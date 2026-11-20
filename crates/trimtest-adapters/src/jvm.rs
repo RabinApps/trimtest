@@ -260,13 +260,12 @@ impl Adapter for Jvm {
         let mut cmds: Vec<Vec<String>> = Vec::new();
         // Where reports land: Gradle writes one per module (the init script makes each cover every
         // module); Maven writes one per module and each only covers that module's classes.
-        let report_glob: &str;
-        if self.gradle {
+        let report_glob: &str = if self.gradle {
             let init = scratch.join("jacoco.init.gradle");
             std::fs::write(&init, INIT_SCRIPT).ok()?;
             let p = if module.is_empty() { String::new() } else { format!(":{}:", module.replace('/', ":")) };
             cmds.push(vec![tool.to_string(), "-I".into(), init.display().to_string(), "--console=plain".into(), format!("{p}cleanTest"), format!("{p}test"), "--tests".into(), fq, format!("{p}jacocoTestReport")]);
-            report_glob = "build/reports/jacoco/test/jacocoTestReport.xml";
+            "build/reports/jacoco/test/jacocoTestReport.xml"
         } else {
             // One shared exec file for the whole reactor, then a report per module: a test in one
             // module routinely executes code from the modules it depends on.
@@ -282,8 +281,8 @@ impl Adapter for Jvm {
             report.extend(scope);
             cmds.push(run);
             cmds.push(report);
-            report_glob = "target/site/jacoco/jacoco.xml";
-        }
+            "target/site/jacoco/jacoco.xml"
+        };
         let steps: Vec<(Command, EnvVars)> = cmds.into_iter().map(|argv| (Command { cwd: self.root.clone(), argv }, vec![])).collect();
         let files = self.repo_files(abs_root);
         let opaque_static = self.opaque_files(abs_root, &files);
