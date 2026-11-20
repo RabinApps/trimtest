@@ -406,3 +406,53 @@ fn js_function_level_selection() {
     edit("LIMIT = 5", "LIMIT = 7");
     assert_eq!(selected(&d), set(&["src/a.test.ts"]), "barrel re-exports everything");
 }
+
+#[test]
+fn kotlin_top_level_functions_are_package_wide() {
+    let d = repo(&[
+        ("build.gradle.kts", "plugins { kotlin(\"jvm\") }\n"),
+        ("src/main/kotlin/app/Util.kt", "package app\n\nfun helper() = 1\n"),
+        ("src/main/kotlin/app/Repo.kt", "package app\n\nclass Repo { fun load() = helper() }\n"),
+        ("src/main/kotlin/other/Lone.kt", "package other\n\nclass Lone\n"),
+        ("src/test/kotlin/app/RepoTest.kt", "package app\n\nimport org.junit.jupiter.api.Test\n\nclass RepoTest { @Test fun t() { Repo().load() } }\n"),
+        ("src/test/kotlin/other/LoneTest.kt", "package other\n\nimport org.junit.jupiter.api.Test\n\nclass LoneTest { @Test fun t() { Lone() } }\n"),
+    ]);
+    // `helper()` is used from Repo.kt with no import and no class name.
+    write(d.path(), "src/main/kotlin/app/Util.kt", "package app\n\nfun helper() = 2\n");
+    assert_eq!(selected(&d), set(&["src/test/kotlin/app/RepoTest.kt"]));
+}
+
+#[test]
+fn jest_and_vitest_in_one_project_do_not_double_claim_tests() {
+    let d = repo(&[
+        ("package.json", r#"{"devDependencies":{"jest":"29","vitest":"1"}}"#),
+        ("src/a.ts", "export const a = 1;\n"),
+        ("src/v.test.ts", "import { test } from 'vitest';\nimport { a } from './a';\ntest('v', () => a);\n"),
+        ("src/j.test.ts", "import { a } from './a';\ntest('j', () => a);\n"),
+    ]);
+    write(d.path(), "src/a.ts", "export const a = 2;\n");
+    let out = bin().arg("--root").arg(d.path()).args(["select", "--json"]).output().unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let mut owners: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+    for a in v["adapters"].as_array().unwrap() {
+        for t in a["selected"].as_array().unwrap() {
+            owners.entry(t["test"].as_str().unwrap().to_string()).or_default().push(a["adapter"].as_str().unwrap().to_string());
+        }
+    }
+    assert_eq!(owners["src/v.test.ts"], vec!["vitest"]);
+    assert_eq!(owners["src/j.test.ts"], vec!["jest"]);
+}
+
+#[test]
+fn playwright_path_mapping_from_config() {
+    let d = repo(&[
+        ("package.json", r#"{"devDependencies":{"@playwright/test":"1"}}"#),
+        ("playwright.config.ts", "export default { testDir: './e2e' };\n"),
+        ("trimtest.toml", "[map]\n\"app/**\" = [\"e2e/home.spec.ts\"]\n"),
+        ("app/price.ts", "export const price = 5;\n"),
+        ("e2e/home.spec.ts", "import { test } from '@playwright/test';\ntest('home', async () => {});\n"),
+        ("e2e/other.spec.ts", "import { test } from '@playwright/test';\ntest('other', async () => {});\n"),
+    ]);
+    write(d.path(), "app/price.ts", "export const price = 6;\n");
+    assert_eq!(selected(&d), set(&["e2e/home.spec.ts"]), "E2E specs have no import link to app code; [map] supplies it");
+}

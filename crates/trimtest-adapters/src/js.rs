@@ -18,6 +18,13 @@ pub struct Js {
     pub e2e_dirs: Vec<String>,
     /// tsconfig `paths`: (prefix, replacement dirs) with the trailing `*` removed.
     pub aliases: Vec<(String, Vec<String>)>,
+    /// Both Jest and Vitest are configured here: each test file belongs to exactly one of them.
+    pub peer_unit_runner: bool,
+}
+
+/// Does this test source use Vitest (imports it, or uses the `vi` global)?
+fn uses_vitest(src: &str) -> bool {
+    src.contains("from 'vitest'") || src.contains("from \"vitest\"") || src.contains("require('vitest')") || src.contains("require(\"vitest\")") || src.contains("vi.fn(") || src.contains("vi.mock(") || src.contains("vi.spyOn(")
 }
 
 const EXTS: &[&str] = &["ts", "tsx", "js", "jsx", "mjs", "cjs", "mts", "cts"];
@@ -88,6 +95,8 @@ impl Adapter for Js {
         let candidate = is_test_candidate(rel);
         let is_test = match self.flavor {
             Flavor::Playwright => candidate && self.in_e2e(rel),
+            Flavor::Vitest if self.peer_unit_runner => candidate && !self.in_e2e(rel) && uses_vitest(src),
+            Flavor::Jest if self.peer_unit_runner => candidate && !self.in_e2e(rel) && !uses_vitest(src),
             _ => candidate && !self.in_e2e(rel),
         };
         Extracted { imports, provides: vec![], is_test }

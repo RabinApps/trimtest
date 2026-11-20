@@ -105,7 +105,7 @@ pub fn detect(root: &Path) -> Vec<Box<dyn Adapter>> {
             }
             for (flag, flavor, kind) in [(jest, Flavor::Jest, "jest"), (vitest, Flavor::Vitest, "vitest"), (pw, Flavor::Playwright, "playwright")] {
                 if flag && claim(kind, dir) {
-                    out.push(Box::new(js::Js { root: dir.clone(), flavor, e2e_dirs: e2e.clone(), aliases: aliases.clone() }));
+                    out.push(Box::new(js::Js { root: dir.clone(), flavor, e2e_dirs: e2e.clone(), aliases: aliases.clone(), peer_unit_runner: jest && vitest }));
                 }
             }
         }

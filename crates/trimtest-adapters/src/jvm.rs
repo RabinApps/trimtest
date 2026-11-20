@@ -144,6 +144,17 @@ impl Adapter for Jvm {
         let test = TEST.get_or_init(|| Regex::new(r"@(?:\w+\.)*(?:Test|ParameterizedTest|RepeatedTest|TestFactory)\b|extends\s+TestCase").unwrap());
         let package = pkg.captures(src).map(|c| c[1].to_string()).unwrap_or_default();
         let mut provides = vec![format!("pkg:{package}")];
+        // Kotlin top-level functions/properties are visible to the whole package without an import
+        // and without naming a class, so name matching cannot find their users. Treat them as
+        // package-wide: every Kotlin file in the package depends on files that declare them.
+        let is_kt = rel.ends_with(".kt");
+        if is_kt {
+            static TOP: OnceLock<Regex> = OnceLock::new();
+            let top = TOP.get_or_init(|| Regex::new(r"(?m)^(?:(?:public|internal|private|inline|suspend|const|tailrec|operator|infix|lateinit|external|actual|expect)\s+)*(?:fun|val|var|typealias)\b").unwrap());
+            if top.is_match(src) {
+                provides.push(format!("kt-top:{package}"));
+            }
+        }
         let mut types: BTreeSet<String> = ty.captures_iter(src).map(|c| c[1].to_string()).collect();
         types.insert(stem(rel).to_string());
         for t in &types {
@@ -153,6 +164,9 @@ impl Adapter for Jvm {
         let names: BTreeSet<&str> = tok.find_iter(src).map(|m| m.as_str()).filter(|n| !types.contains(*n)).collect();
         if !names.is_empty() {
             imports.push(format!("refs:{}:{}", package, names.into_iter().collect::<Vec<_>>().join(",")));
+        }
+        if is_kt {
+            imports.push(format!("kt-top:{package}"));
         }
         imports.sort();
         imports.dedup();
@@ -184,6 +198,8 @@ impl Adapter for Jvm {
                     out.extend(idx.provided(&format!("pkg:{}", parts[..parts.len() - 1].join("."))));
                 }
             }
+        } else if spec.starts_with("kt-top:") {
+            out.extend(idx.provided(spec));
         } else if let Some(rest) = spec.strip_prefix("refs:") {
             if let Some((pkg, names)) = rest.split_once(':') {
                 for n in names.split(',') {

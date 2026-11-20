@@ -27,6 +27,8 @@ REPOS = {
     "logrus": dict(url="https://github.com/sirupsen/logrus", lang="go", ref=None, setup=[]),
     "aho": dict(url="https://github.com/BurntSushi/aho-corasick", lang="rs", ref=None, setup=[]),
     "collection": dict(url="https://github.com/dart-lang/core", lang="dart", ref=None, subdir="pkgs/collection", setup=[["dart", "pub", "get"]]),
+    "kcd": dict(url="https://github.com/kentcdodds/kcd-scripts", lang="ts", ref=None, setup=[["npm", "install", "--silent", "--no-audit", "--no-fund", "--legacy-peer-deps"]]),
+    "argparser": dict(url="https://github.com/apple/swift-argument-parser", lang="swift", ref=None, setup=[]),
     "ufo": dict(url="https://github.com/unjs/ufo", lang="ts", ref=None, setup=[["npm", "install", "--silent", "--no-audit", "--no-fund", "--legacy-peer-deps"]]),
 }
 
@@ -37,15 +39,16 @@ MUTATORS = {
     "py": [(r" == ", " != "), (r" != ", " == "), (r" < ", " >= "), (r" > ", " <= "), (r" \+ ", " - "), (r"\bTrue\b", "False"), (r"\band\b", "or"), (r"return 0\b", "return 1")],
     "java": [(r" == ", " != "), (r" != ", " == "), (r" < ", " >= "), (r" > ", " <= "), (r" \+ ", " - "), (r"\btrue\b", "false"), (r" && ", " || "), (r"return 0;", "return 1;")],
     "dart": [(r" == ", " != "), (r" != ", " == "), (r" < ", " >= "), (r" > ", " <= "), (r" \+ ", " - "), (r"\btrue\b", "false"), (r" && ", " || "), (r"return 0;", "return 1;")],
+    "swift": [(r" == ", " != "), (r" != ", " == "), (r" < ", " >= "), (r" > ", " <= "), (r" \+ ", " - "), (r"\btrue\b", "false"), (r" && ", " || "), (r"return 0\b", "return 1")],
     "ts": [(r" === ", " !== "), (r" !== ", " === "), (r" < ", " >= "), (r" > ", " <= "), (r" \+ ", " - "), (r"\btrue\b", "false"), (r" && ", " || "), (r"return 0\b", "return 1")],
 }
-EXT = {"java": (".java",), "dart": (".dart",), "go": (".go",), "rs": (".rs",), "py": (".py",), "ts": (".ts", ".tsx", ".js", ".mjs")}
+EXT = {"swift": (".swift",), "java": (".java",), "dart": (".dart",), "go": (".go",), "rs": (".rs",), "py": (".py",), "ts": (".ts", ".tsx", ".js", ".mjs")}
 COMMENT = ("//", "#", "*", "/*", "import ", "from ", "use ", "package ", "assert", "debug_assert")
 
 
 def is_test_path(lang, p):
     s = str(p)
-    return (any(x in s for x in ("/test/", "/tests/", "/__tests__/", "/testdata/", "/examples/", "/docs/", "/node_modules/", "/.venv/", "/target/", "/benchmarks/", "/src/test/", "/.dart_tool/"))
+    return (any(x in s for x in ("/test/", "/tests/", "/__tests__/", "/testdata/", "/examples/", "/docs/", "/node_modules/", "/.venv/", "/target/", "/benchmarks/", "/src/test/", "/.dart_tool/", "/Tests/", "/.build/"))
             or re.search(r"(_test\.go|\.test\.|\.spec\.|/test_[^/]*\.py|_test\.py|conftest\.py|_test\.dart|Test\.java|Tests\.java)$", s) is not None)
 
 
