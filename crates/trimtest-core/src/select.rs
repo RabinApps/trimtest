@@ -1,4 +1,4 @@
-use crate::adapter::{under_root, Adapter, Index};
+use crate::adapter::{under_root, Adapter, Index, Unit, UnitKind};
 use crate::config::Config;
 use crate::glob;
 use crate::map::{CacheEntry, Map, RecEntry};
@@ -73,15 +73,16 @@ pub fn scan(root: &Path, adapters: &[Box<dyn Adapter>], cfg: &Config, old: Optio
         for rel in paths.iter().filter(|p| a.owns(p)) {
             let Some(src) = sources.get(rel) else { continue };
             let fp = a.fingerprint(rel, src);
-            let ex = match old_cache.and_then(|c| c.get(rel)) {
-                Some(hit) if hit.fp == fp => hit.ex.clone(),
-                _ => a.extract(rel, src),
+            let (ex, units) = match old_cache.and_then(|c| c.get(rel)) {
+                Some(hit) if hit.fp == fp && hit.units.is_some() => (hit.ex.clone(), hit.units.clone()),
+                Some(hit) if hit.fp == fp => (hit.ex.clone(), a.units(rel, src)),
+                _ => (a.extract(rel, src), a.units(rel, src)),
             };
             idx.files.insert(rel.clone());
             for sym in &ex.provides {
                 idx.provides.entry(sym.clone()).or_default().push(rel.clone());
             }
-            entries.insert(rel.clone(), CacheEntry { fp, ex, edges: Vec::new() });
+            entries.insert(rel.clone(), CacheEntry { fp, ex, edges: Vec::new(), units });
         }
         let froms: Vec<String> = entries.keys().cloned().collect();
         for from in froms {
@@ -316,14 +317,29 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
             }
         }
 
-        // 3b. Recorded tier: tests that actually executed a changed file.
+        // 3b. Recorded tier: tests that actually executed a changed file, narrowed to the
+        // changed functions/statements when line-level data is available.
         if let Some(r) = rec {
+            let old_cache = recorded.and_then(|m| m.cache.get(&a.name()));
             for (t, e) in r {
                 if valid_rec(t).is_none() {
                     continue;
                 }
-                if let Some(f) = all_changed.iter().find(|c| e.files.binary_search(c).is_ok()) {
-                    add(t, format!("executes {f} (recorded)"), 2);
+                for f in all_changed.iter().filter(|c| e.files.binary_search(c).is_ok()) {
+                    let new_units = graph.get(f.as_str()).and_then(|g| g.units.as_ref());
+                    let old_units = old_cache.and_then(|c| c.get(f.as_str())).and_then(|c| c.units.as_ref());
+                    let reason = match (new_units, old_units, e.exec.get(f)) {
+                        (Some(n), Some(o), Some(exec)) => {
+                            let importers: Vec<&str> = rev.get(f.as_str()).map(|v| v.iter().copied().filter(|g| e.files.binary_search(&g.to_string()).is_ok()).collect()).unwrap_or_default();
+                            unit_decision(f, o, n, exec, e, &importers, old_cache)
+                        }
+                        // No line-level data or no parse: the whole file counts.
+                        _ => Some(format!("executes {f} (recorded)")),
+                    };
+                    if let Some(reason) = reason {
+                        add(t, reason, 2);
+                        break;
+                    }
                 }
             }
         }
@@ -444,4 +460,72 @@ pub fn full_selection(scan: &Scan, adapters: &[Box<dyn Adapter>], reason: &str) 
         })
         .collect();
     Selection { baseline: "none".into(), changed: vec![], unobserved: vec![], adapters: out }
+}
+
+/// Function-level decision for one test and one changed file it executed.
+/// `exec` = function keys the test ran in `file` (from the recording, i.e. the old version).
+fn unit_decision(file: &str, old: &[Unit], new: &[Unit], exec: &[String], rec: &RecEntry, importers: &[&str], old_cache: Option<&BTreeMap<String, CacheEntry>>) -> Option<String> {
+    let om: HashMap<&str, &Unit> = old.iter().map(|u| (u.key.as_str(), u)).collect();
+    let nm: HashMap<&str, &Unit> = new.iter().map(|u| (u.key.as_str(), u)).collect();
+    let keys: BTreeSet<&str> = om.keys().chain(nm.keys()).copied().collect();
+    for k in keys {
+        let (o, n) = (om.get(k), nm.get(k));
+        if let (Some(o), Some(n)) = (o, n) {
+            if o.hash == n.hash {
+                continue;
+            }
+        }
+        let u = o.or(n).copied().unwrap();
+        match u.kind {
+            UnitKind::Func => {
+                // A function that is new in this version cannot have run before.
+                if o.is_some() && exec.iter().any(|x| x == k) {
+                    return Some(format!("executes {file}::{k} (function-level)"));
+                }
+            }
+            UnitKind::Class | UnitKind::Stmt => {
+                let names: BTreeSet<&str> = o.iter().chain(n.iter()).flat_map(|u| u.names.iter().map(String::as_str)).collect();
+                if names.is_empty() {
+                    return Some(format!("module-level code in {file} changed ({k})"));
+                }
+                if u.kind == UnitKind::Class {
+                    let prefix = format!("{}.", k.trim_start_matches("class:"));
+                    if exec.iter().any(|x| x.starts_with(&prefix)) {
+                        return Some(format!("executes a method of {} (class header changed)", k.trim_start_matches("class:")));
+                    }
+                }
+                // Name-based propagation: executed code (here and in importers) that mentions a
+                // changed name. Statements and class headers run on import, so they always count.
+                let mentions = |units: &[Unit], ran: Option<&Vec<String>>, skip_key: Option<&str>| -> Option<String> {
+                    for v in units {
+                        if Some(v.key.as_str()) == skip_key {
+                            continue;
+                        }
+                        if v.kind == UnitKind::Func && ran.map(|r| !r.contains(&v.key)).unwrap_or(false) {
+                            continue;
+                        }
+                        if v.refs.iter().any(|r| r == "*") {
+                            return Some("*".to_string());
+                        }
+                        if let Some(nm) = names.iter().find(|nm| v.refs.iter().any(|r| r == **nm)) {
+                            return Some(nm.to_string());
+                        }
+                    }
+                    None
+                };
+                if let Some(name) = mentions(old, Some(&exec.to_vec()), Some(k)) {
+                    return Some(format!("reads {name} from {file} ({k} changed)"));
+                }
+                for g in importers {
+                    let Some(gu) = old_cache.and_then(|c| c.get(*g)).and_then(|c| c.units.as_ref()) else {
+                        return Some(format!("imports {file}, whose {k} changed (no unit data for {g})"));
+                    };
+                    if let Some(name) = mentions(gu, rec.exec.get(*g), None) {
+                        return Some(format!("{g} reads {name} from {file} ({k} changed)"));
+                    }
+                }
+            }
+        }
+    }
+    None
 }

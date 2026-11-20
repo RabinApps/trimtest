@@ -264,12 +264,20 @@ fn record_coverage(root: &Path, adapters: &[Box<dyn Adapter>], sc: &trimtest_cor
                 failed.push((*test).clone());
                 continue;
             }
-            let files: std::collections::BTreeSet<String> = (run.parse)().with_context(|| format!("reading coverage for {test}"))?;
+            let covered = (run.parse)().with_context(|| format!("reading coverage for {test}"))?;
+            let files = covered.files;
+            // Function-level: which function bodies ran, using this snapshot's unit line ranges.
+            let mut exec: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+            for (f, lines) in &covered.lines {
+                if let Some(units) = graph.get(f).and_then(|g| g.units.as_ref()) {
+                    exec.insert(f.clone(), trimtest_core::executed_units(units, lines));
+                }
+            }
             if files.is_empty() {
                 eprintln!("  warning: no executed files recorded for {test}; it keeps using the static graph");
                 continue;
             }
-            out.entry(a.name()).or_default().insert((*test).clone(), RecEntry { fp: entry.fp.clone(), files: files.into_iter().collect() });
+            out.entry(a.name()).or_default().insert((*test).clone(), RecEntry { fp: entry.fp.clone(), files: files.into_iter().collect(), exec });
         }
         if !supported && !tests.is_empty() {
             println!("{}: no coverage support yet; using the static graph", a.name());

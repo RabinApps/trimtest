@@ -249,3 +249,77 @@ fn recorded_tier_overrides_static_graph() {
     write(d.path(), "pkg/util.py", "def f():\n    return 2\n");
     assert_eq!(selected_tier(&d, "auto"), set(&["tests/test_core.py"]), "stale recording must not hide dependents");
 }
+
+fn inject_rec_exec(d: &TempDir, test: &str, files: &[&str], exec: serde_json::Value) {
+    let p = d.path().join(".trimtest/map.json");
+    let mut m: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
+    let fp = m["cache"]["pytest"][test]["fp"].as_str().unwrap().to_string();
+    m["rec"] = serde_json::json!({ "pytest": { test: { "fp": fp, "files": files, "exec": exec } } });
+    std::fs::write(p, serde_json::to_string(&m).unwrap()).unwrap();
+}
+
+const UTIL: &str = "LIMIT = 5\n\ndef f():\n    return 1\n\ndef g():\n    return LIMIT\n\nclass Box:\n    size = 2\n\n    def area(self):\n        return self.size\n\nif __name__ == \"__main__\":\n    print(f())\n";
+
+#[test]
+fn function_level_selection() {
+    let files: &[(&str, &str)] = &[
+        ("pyproject.toml", "[project]\nname='x'\n"),
+        ("pkg/__init__.py", ""),
+        ("pkg/util.py", UTIL),
+        ("pkg/star.py", "from pkg.util import *\n"),
+        ("tests/test_a.py", "from pkg.util import f\n\ndef test_f():\n    assert f() == 1\n"),
+    ];
+    let d = repo(files);
+    // The test ran only `f` (+ module code) in util.py.
+    inject_rec_exec(&d, "tests/test_a.py", &["pkg/util.py", "tests/test_a.py"], serde_json::json!({ "pkg/util.py": ["f"] }));
+
+    let edit = |from: &str, to: &str| write(d.path(), "pkg/util.py", &UTIL.replacen(from, to, 1));
+
+    edit("return LIMIT", "return LIMIT + 1");
+    assert_eq!(selected(&d), set(&[]), "an unexecuted function changed");
+    edit("    return 1\n", "    return 2\n");
+    assert_eq!(selected(&d), set(&["tests/test_a.py"]), "the executed function changed");
+    edit("LIMIT = 5", "LIMIT = 6");
+    assert_eq!(selected(&d), set(&[]), "a constant nothing executed reads");
+    edit("size = 2", "size = 3");
+    assert_eq!(selected(&d), set(&[]), "class header changed but none of its methods ran");
+    edit("print(f())", "print(f(), 1)");
+    assert_eq!(selected(&d), set(&[]), "__main__ block never runs on import");
+    edit("LIMIT = 5\n", "LIMIT = 5\nregister()\n");
+    assert_eq!(selected(&d), set(&["tests/test_a.py"]), "new import-time statement can have side effects");
+    write(d.path(), "pkg/util.py", UTIL);
+
+    // A wildcard importer that ran makes every changed name relevant.
+    inject_rec_exec(&d, "tests/test_a.py", &["pkg/star.py", "pkg/util.py", "tests/test_a.py"], serde_json::json!({ "pkg/util.py": ["f"] }));
+    edit("LIMIT = 5", "LIMIT = 6");
+    assert_eq!(selected(&d), set(&["tests/test_a.py"]), "`from util import *` may use LIMIT");
+
+    // A function that reads the changed constant and ran => selected, even without the wildcard.
+    inject_rec_exec(&d, "tests/test_a.py", &["pkg/util.py", "tests/test_a.py"], serde_json::json!({ "pkg/util.py": ["g"] }));
+    edit("LIMIT = 5", "LIMIT = 6");
+    assert_eq!(selected(&d), set(&["tests/test_a.py"]), "g ran and reads LIMIT");
+}
+
+/// Full path with the real toolchain; skipped when pytest/coverage are not installed.
+#[test]
+fn function_level_with_real_coverage() {
+    let ok = |m: &str| Command::new("python3").args(["-c", &format!("import {m}")]).output().map(|o| o.status.success()).unwrap_or(false);
+    if !ok("pytest") || !ok("coverage") {
+        eprintln!("skipping: python3 with pytest and coverage not available");
+        return;
+    }
+    let d = tempfile::tempdir().unwrap();
+    for (p, c) in [
+        ("pyproject.toml", "[project]\nname='x'\n"),
+        ("pkg/__init__.py", ""),
+        ("pkg/util.py", "def f():\n    return 1\n\ndef h():\n    return 3\n"),
+        ("tests/test_f.py", "from pkg.util import f\n\ndef test_f():\n    assert f() == 1\n"),
+        ("tests/test_h.py", "from pkg.util import h\n\ndef test_h():\n    assert h() == 3\n"),
+    ] {
+        write(d.path(), p, c);
+    }
+    let out = bin().arg("--root").arg(d.path()).args(["record", "--coverage"]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    write(d.path(), "pkg/util.py", "def f():\n    return 1\n\ndef h():\n    return 4\n");
+    assert_eq!(selected(&d), set(&["tests/test_h.py"]));
+}

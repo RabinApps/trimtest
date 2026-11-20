@@ -40,6 +40,20 @@ Jest/Vitest). `select` and `run` then use those measurements for any test with a
 - skips imports that never executed (e.g. type-only imports erased by the compiler),
 - a recording is ignored if the test file changed since, and tests without one fall back to the graph.
 
+**Function-level (Python):** the recording also keeps which function bodies ran (coverage.py line data
+mapped to each function's body). Files are split into units: functions/methods, class headers and
+module-level statements, each with its own comment-insensitive hash. A changed file then selects a test only if
+- a function it executed changed or was removed,
+- a changed module-level name (`LIMIT = 5`) or class header is mentioned by code that test ran, here or in an
+  importer (`from m import *` always counts),
+- a class header changed and the test ran one of its methods, or
+- import-time code with no bound name changed (imports, bare calls, `if`/`try` blocks).
+
+An unrelated function edit, an unexecuted function, or an edit to an `if __name__ == "__main__":` block selects
+nothing. Name matching is by identifier, not by call graph, so it errs toward selecting; dynamic access by
+string (`getattr(mod, "LIMIT")`) is not seen. JS/TS recordings stay file-level because Vitest/Jest report V8
+offsets of transformed code (source maps would be needed).
+
 Requires `coverage` installed for Python. Vitest is measured with `--pool=threads` because forked
 workers are killed before they flush V8 coverage. Granularity is file-level (a changed file selects
 every test that executed it). Plain `trimtest record` drops recordings, so re-run `--coverage` when
@@ -74,7 +88,7 @@ Runner invocations verified end to end against real toolchains: `go test`, `swif
 This is the **static tier** from [PLAN.md](PLAN.md): precise where imports are explicit (Dart, Go,
 TS/JS, Rust, Python), module-level for Swift, and conservative around dynamic features
 (reflection, DI, `eval`, macros, named Zig modules, Playwright E2E). The recorded tier is described above and covers only Python/Jest/Vitest. Always keep a nightly full
-run as a safety net. Selection granularity is file-level; function-level fingerprints are planned.
+run as a safety net. Selection granularity is file-level, except Python tests with a `--coverage` recording (function-level).
 
 ## CI
 

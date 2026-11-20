@@ -180,6 +180,161 @@ pub fn js_imports(lang: Lang, src: &str) -> Vec<String> {
     out
 }
 
+/// Granularity of a unit of Python code, see `python_units`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RawKind {
+    /// A function or method (qualified name key). Only its body runs when called.
+    Func,
+    /// A class header: bases, decorators and class-level statements, without method bodies.
+    Class,
+    /// A module-level statement that runs at import.
+    Stmt,
+}
+
+#[derive(Clone, Debug)]
+pub struct RawUnit {
+    pub key: String,
+    pub kind: RawKind,
+    /// Comment/whitespace-free token stream (hash it for a fingerprint).
+    pub tokens: String,
+    /// Names this unit binds at module/class level (assignment targets, class name).
+    pub names: Vec<String>,
+    /// Every identifier appearing in the unit; `*` marks a wildcard import.
+    pub refs: Vec<String>,
+    /// 1-based inclusive line range of a function body (0,0 for other kinds).
+    pub body: (u32, u32),
+}
+
+fn collect(node: Node, src: &[u8], skip: &dyn Fn(Node) -> bool, tokens: &mut String, refs: &mut std::collections::BTreeSet<String>) {
+    if node.kind() == "comment" || skip(node) {
+        return;
+    }
+    if node.kind() == "wildcard_import" {
+        refs.insert("*".to_string());
+    }
+    if node.child_count() == 0 {
+        let t = node.utf8_text(src).unwrap_or("");
+        tokens.push_str(t);
+        tokens.push('\u{1}');
+        if node.kind() == "identifier" {
+            refs.insert(t.to_string());
+        }
+    } else {
+        let mut c = node.walk();
+        for ch in node.children(&mut c) {
+            collect(ch, src, skip, tokens, refs);
+        }
+    }
+}
+
+fn is_main_guard(node: Node, src: &[u8]) -> bool {
+    node.kind() == "if_statement"
+        && node.child_by_field_name("condition").map(|c| {
+            let t = text(c, src);
+            t.contains("__name__") && t.contains("__main__")
+        }).unwrap_or(false)
+}
+
+fn bound_names(node: Node, src: &[u8]) -> Vec<String> {
+    let Some(first) = (node.kind() == "expression_statement").then(|| node.named_child(0)).flatten() else { return vec![] };
+    if !matches!(first.kind(), "assignment" | "augmented_assignment") {
+        return vec![];
+    }
+    let Some(left) = first.child_by_field_name("left") else { return vec![] };
+    match left.kind() {
+        "identifier" => vec![text(left, src).to_string()],
+        "pattern_list" | "tuple_pattern" | "list_pattern" => {
+            let mut c = left.walk();
+            let v: Vec<String> = left.named_children(&mut c).filter(|n| n.kind() == "identifier").map(|n| text(n, src).to_string()).collect();
+            v
+        }
+        _ => vec![],
+    }
+}
+
+/// Split a Python file into units that can be fingerprinted and tracked independently:
+/// functions/methods (`f`, `Cls.m`), class headers (`class:Cls`) and module-level statements
+/// (`n:NAME` for simple assignments, `x:#i` for everything else, including imports).
+/// `if __name__ == "__main__":` blocks never run on import and are omitted.
+/// Returns `None` when the file does not parse cleanly (callers fall back to file level).
+pub fn python_units(src: &str) -> Option<Vec<RawUnit>> {
+    let tree = parse(Lang::Python, src)?;
+    if tree.root_node().has_error() {
+        return None;
+    }
+    let bytes = src.as_bytes();
+    let mut units: Vec<RawUnit> = Vec::new();
+    let mut positional = 0usize;
+    let mut used: std::collections::BTreeMap<String, usize> = Default::default();
+    let mut c = tree.root_node().walk();
+    let children: Vec<Node> = tree.root_node().named_children(&mut c).collect();
+    for child in children {
+        match child.kind() {
+            "comment" => {}
+            "function_definition" | "class_definition" | "decorated_definition" => python_def(child, child, "", bytes, &mut units),
+            _ if is_main_guard(child, bytes) => {}
+            _ => {
+                let mut tokens = String::new();
+                let mut refs = Default::default();
+                collect(child, bytes, &|_| false, &mut tokens, &mut refs);
+                let names = bound_names(child, bytes);
+                let key = if names.is_empty() {
+                    positional += 1;
+                    format!("x:#{positional}")
+                } else {
+                    let mut sorted = names.clone();
+                    sorted.sort();
+                    let base = format!("n:{}", sorted.join(","));
+                    let n = used.entry(base.clone()).or_insert(0);
+                    *n += 1;
+                    if *n == 1 { base } else { format!("{base}#{n}") }
+                };
+                units.push(RawUnit { key, kind: RawKind::Stmt, tokens, names, refs: refs.into_iter().collect(), body: (0, 0) });
+            }
+        }
+    }
+    Some(units)
+}
+
+fn python_def(node: Node, outer: Node, prefix: &str, src: &[u8], units: &mut Vec<RawUnit>) {
+    // `outer` includes decorators; `node` is the def itself.
+    let def = if node.kind() == "decorated_definition" { node.child_by_field_name("definition").unwrap_or(node) } else { node };
+    let outer = if node.kind() == "decorated_definition" { node } else { outer };
+    let name = def.child_by_field_name("name").map(|n| text(n, src).to_string()).unwrap_or_default();
+    let qual = if prefix.is_empty() { name.clone() } else { format!("{prefix}.{name}") };
+    match def.kind() {
+        "function_definition" => {
+            let mut tokens = String::new();
+            let mut refs = Default::default();
+            collect(outer, src, &|_| false, &mut tokens, &mut refs);
+            let body = def.child_by_field_name("body").map(|b| (b.start_position().row as u32 + 1, b.end_position().row as u32 + 1)).unwrap_or((0, 0));
+            units.push(RawUnit { key: qual, kind: RawKind::Func, tokens, names: vec![], refs: refs.into_iter().collect(), body });
+        }
+        "class_definition" => {
+            // Methods and nested classes become their own units; everything else is the header.
+            let mut nested: Vec<(Node, Node)> = Vec::new();
+            if let Some(body) = def.child_by_field_name("body") {
+                let mut c = body.walk();
+                for ch in body.named_children(&mut c) {
+                    let inner = if ch.kind() == "decorated_definition" { ch.child_by_field_name("definition") } else { Some(ch) };
+                    if matches!(inner.map(|n| n.kind()), Some("function_definition") | Some("class_definition")) {
+                        nested.push((ch, ch));
+                    }
+                }
+            }
+            let skip_ids: Vec<usize> = nested.iter().map(|(n, _)| n.id()).collect();
+            let mut tokens = String::new();
+            let mut refs = Default::default();
+            collect(outer, src, &|n| skip_ids.contains(&n.id()), &mut tokens, &mut refs);
+            units.push(RawUnit { key: format!("class:{qual}"), kind: RawKind::Class, tokens, names: vec![name], refs: refs.into_iter().collect(), body: (0, 0) });
+            for (n, o) in nested {
+                python_def(n, o, &qual, src, units);
+            }
+        }
+        _ => {}
+    }
+}
+
 fn walk(node: Node, f: &mut dyn FnMut(Node)) {
     f(node);
     let mut cursor = node.walk();
@@ -217,5 +372,53 @@ mod tests {
         let c = token_stream(Lang::Python, "def f(x):\n    return x+2\n").unwrap();
         assert_eq!(a, b);
         assert_ne!(a, c);
+    }
+
+    #[test]
+    fn python_unit_split() {
+        let src = "import os
+LIMIT = 5
+
+def f(x):
+    return x + LIMIT
+
+@deco
+def g():
+    return 1
+
+class C(Base):
+    attr = 1
+
+    def m(self):
+        return f(1)
+
+    class Inner:
+        def n(self): pass
+
+if __name__ == \"__main__\":
+    f(2)
+";
+        let units = python_units(src).unwrap();
+        let keys: Vec<&str> = units.iter().map(|u| u.key.as_str()).collect();
+        assert_eq!(keys, vec!["x:#1", "n:LIMIT", "f", "g", "class:C", "C.m", "class:C.Inner", "C.Inner.n"]);
+        let f = units.iter().find(|u| u.key == "f").unwrap();
+        assert!(f.refs.contains(&"LIMIT".to_string()));
+        assert_eq!(f.kind, RawKind::Func);
+        assert_eq!(f.body, (5, 5));
+        let c = units.iter().find(|u| u.key == "class:C").unwrap();
+        assert!(c.refs.contains(&"attr".to_string()) && !c.refs.contains(&"f".to_string()), "method bodies are not part of the header");
+        let g = units.iter().find(|u| u.key == "g").unwrap();
+        assert!(g.refs.contains(&"deco".to_string()), "decorators belong to the function unit");
+    }
+
+    #[test]
+    fn python_units_detect_edits_precisely() {
+        let a = "def f():\n    return 1\n\ndef g():\n    return 2\n";
+        let b = "def f():\n    return 1\n\ndef g():\n    return 3\n";
+        let ua = python_units(a).unwrap();
+        let ub = python_units(b).unwrap();
+        assert_eq!(ua[0].tokens, ub[0].tokens);
+        assert_ne!(ua[1].tokens, ub[1].tokens);
+        assert!(python_units("def broken(:\n").is_none());
     }
 }

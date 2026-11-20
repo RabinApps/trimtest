@@ -1,4 +1,4 @@
-use crate::adapter::Extracted;
+use crate::adapter::{Extracted, Unit};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -12,6 +12,9 @@ pub struct CacheEntry {
     pub ex: Extracted,
     /// Resolved import edges (file -> files it depends on) as of recording.
     pub edges: Vec<String>,
+    /// Function-level breakdown (None = file-level tracking only).
+    #[serde(default)]
+    pub units: Option<Vec<Unit>>,
 }
 
 /// Files a test unit actually executed, measured by the ecosystem's coverage tooling.
@@ -21,6 +24,9 @@ pub struct RecEntry {
     pub fp: String,
     /// Sorted repo-relative files the test executed.
     pub files: Vec<String>,
+    /// file -> keys of function units that ran (only for files measured with line data).
+    #[serde(default)]
+    pub exec: BTreeMap<String, Vec<String>>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

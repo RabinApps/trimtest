@@ -5,7 +5,7 @@ pub mod glob;
 pub mod map;
 pub mod select;
 
-pub use adapter::{Adapter, Command, CoverageRun, EnvVars, Extracted, Index};
+pub use adapter::{executed_units, Adapter, Command, Covered, CoverageRun, EnvVars, Extracted, Index, Unit, UnitKind};
 pub use map::Map;
 pub use select::{select, Selection, Tier};
 

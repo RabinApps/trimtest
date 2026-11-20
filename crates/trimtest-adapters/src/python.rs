@@ -1,8 +1,8 @@
 use crate::util::*;
 use trimtest_core::adapter::{join, normalize, parent, strip_root, under_root};
 use std::path::Path;
-use trimtest_core::{hash_str, Adapter, Command, CoverageRun, Extracted, Index};
-use trimtest_graph::{python_imports, token_stream, Lang};
+use trimtest_core::{hash_str, Adapter, Command, Covered, CoverageRun, Extracted, Index, Unit, UnitKind};
+use trimtest_graph::{python_imports, python_units, token_stream, Lang, RawKind};
 
 pub struct Python {
     pub root: String,
@@ -60,6 +60,25 @@ impl Adapter for Python {
     }
     fn extract(&self, rel: &str, src: &str) -> Extracted {
         Extracted { imports: python_imports(src), provides: vec![], is_test: is_test_name(rel) }
+    }
+    fn units(&self, _rel: &str, src: &str) -> Option<Vec<Unit>> {
+        Some(
+            python_units(src)?
+                .into_iter()
+                .map(|u| Unit {
+                    key: u.key,
+                    kind: match u.kind {
+                        RawKind::Func => UnitKind::Func,
+                        RawKind::Class => UnitKind::Class,
+                        RawKind::Stmt => UnitKind::Stmt,
+                    },
+                    hash: hash_str(&u.tokens),
+                    names: u.names,
+                    refs: u.refs,
+                    lines: u.body,
+                })
+                .collect(),
+        )
     }
     fn resolve(&self, from: &str, spec: &str, idx: &Index) -> Vec<String> {
         let mut out = Vec::new();
@@ -141,7 +160,14 @@ impl Adapter for Python {
             steps: vec![(run, vec![]), (report, vec![])],
             parse: Box::new(move || {
                 let text = std::fs::read_to_string(&json)?;
-                Ok(crate::cov::coveragepy_files(&text)?.iter().filter_map(|f| crate::cov::to_repo_rel(&root, &proj, f)).collect())
+                let mut cov = Covered::default();
+                for (f, lines) in crate::cov::coveragepy_lines(&text)? {
+                    if let Some(rel) = crate::cov::to_repo_rel(&root, &proj, &f) {
+                        cov.files.insert(rel.clone());
+                        cov.lines.insert(rel, lines);
+                    }
+                }
+                Ok(cov)
             }),
         })
     }

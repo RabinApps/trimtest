@@ -47,7 +47,48 @@ pub struct Command {
     pub argv: Vec<String>,
 }
 
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub enum UnitKind {
+    /// Function/method: only its body runs when called.
+    Func,
+    /// Class header (bases, decorators, class-level statements).
+    Class,
+    /// Module-level statement that runs at import.
+    Stmt,
+}
+
+/// A separately fingerprinted piece of a file (function-level tracking).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Unit {
+    pub key: String,
+    pub kind: UnitKind,
+    pub hash: String,
+    /// Names bound at module/class level.
+    pub names: Vec<String>,
+    /// Identifiers the unit mentions (`*` = wildcard import).
+    pub refs: Vec<String>,
+    /// 1-based inclusive body lines for functions, (0, 0) otherwise.
+    pub lines: (u32, u32),
+}
+
+/// Keys of the function units whose body contains at least one executed line.
+pub fn executed_units(units: &[Unit], lines: &std::collections::BTreeSet<u32>) -> Vec<String> {
+    units
+        .iter()
+        .filter(|u| u.kind == UnitKind::Func && u.lines.0 > 0 && lines.range(u.lines.0..=u.lines.1).next().is_some())
+        .map(|u| u.key.clone())
+        .collect()
+}
+
 pub type EnvVars = Vec<(String, String)>;
+
+/// What a measured test run executed.
+#[derive(Default)]
+pub struct Covered {
+    pub files: BTreeSet<String>,
+    /// Executed lines per file, when the tool reports them (enables function-level tracking).
+    pub lines: BTreeMap<String, BTreeSet<u32>>,
+}
 
 /// A measured execution of one test unit: run the steps, then `parse` yields the
 /// repo-relative files that were executed.
@@ -55,7 +96,7 @@ pub struct CoverageRun {
     /// Cleanup/prep run just before the steps (e.g. removing stale profiles).
     pub before: Box<dyn Fn() + Send + Sync>,
     pub steps: Vec<(Command, EnvVars)>,
-    pub parse: Box<dyn Fn() -> anyhow::Result<std::collections::BTreeSet<String>> + Send + Sync>,
+    pub parse: Box<dyn Fn() -> anyhow::Result<Covered> + Send + Sync>,
 }
 
 pub trait Adapter: Send + Sync {
@@ -69,6 +110,10 @@ pub trait Adapter: Send + Sync {
     /// and must change for anything that can alter behavior.
     fn fingerprint(&self, rel: &str, src: &str) -> String;
     fn extract(&self, rel: &str, src: &str) -> Extracted;
+    /// Function-level breakdown of a file. `None` = track the file as a whole.
+    fn units(&self, _rel: &str, _src: &str) -> Option<Vec<Unit>> {
+        None
+    }
     /// Resolve one import spec from `from` to files in `idx`.
     fn resolve(&self, from: &str, spec: &str, idx: &Index) -> Vec<String>;
     /// Globs (see `glob::matches`) that force a full run of this project when changed.

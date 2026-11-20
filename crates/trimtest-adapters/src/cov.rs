@@ -1,7 +1,7 @@
 //! Parsers for the coverage formats each ecosystem emits. Every parser reduces its format to
 //! "which source files did this process execute", which is all the recorded tier needs.
 use anyhow::{Context, Result};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 const EXCLUDED: &[&str] = &["node_modules", ".trimtest", ".build", "target", ".git", ".dart_tool", ".venv", "venv", "site-packages", "__pycache__", "Pods", "DerivedData"];
@@ -67,10 +67,15 @@ pub fn v8_files(dir: &Path) -> Result<BTreeSet<String>> {
     Ok(out)
 }
 
-/// coverage.py `json` report: the measured files.
-pub fn coveragepy_files(text: &str) -> Result<Vec<String>> {
+/// coverage.py `json` report: measured files and their executed lines.
+pub fn coveragepy_lines(text: &str) -> Result<BTreeMap<String, BTreeSet<u32>>> {
     let v: serde_json::Value = serde_json::from_str(text)?;
-    Ok(v["files"].as_object().map(|o| o.keys().cloned().collect()).unwrap_or_default())
+    let mut out = BTreeMap::new();
+    for (file, data) in v["files"].as_object().into_iter().flatten() {
+        let lines: BTreeSet<u32> = data["executed_lines"].as_array().into_iter().flatten().filter_map(|l| l.as_u64()).map(|l| l as u32).collect();
+        out.insert(file.clone(), lines);
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -88,7 +93,9 @@ mod tests {
 
     #[test]
     fn coveragepy() {
-        assert_eq!(coveragepy_files(r#"{"files":{"a.py":{},"b/c.py":{}}}"#).unwrap(), vec!["a.py", "b/c.py"]);
+        let m = coveragepy_lines(r#"{"files":{"a.py":{"executed_lines":[1,3]},"b/c.py":{"executed_lines":[]}}}"#).unwrap();
+        assert_eq!(m["a.py"].iter().copied().collect::<Vec<_>>(), vec![1, 3]);
+        assert!(m["b/c.py"].is_empty() && m.contains_key("b/c.py"));
     }
 
     #[test]

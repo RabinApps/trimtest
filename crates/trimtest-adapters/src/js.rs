@@ -1,7 +1,7 @@
 use crate::util::*;
 use trimtest_core::adapter::{join, normalize, parent, strip_root, under_root};
 use std::path::Path;
-use trimtest_core::{hash_str, Adapter, Command, CoverageRun, Extracted, Index};
+use trimtest_core::{hash_str, Adapter, Command, Covered, CoverageRun, Extracted, Index};
 use trimtest_graph::{js_imports, token_stream, Lang};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -161,7 +161,7 @@ impl Adapter for Js {
                 let _ = std::fs::create_dir_all(&d1);
             }),
             steps,
-            parse: Box::new(move || Ok(crate::cov::v8_files(&d2)?.iter().filter_map(|u| crate::cov::to_repo_rel(&root, &root, u)).collect())),
+            parse: Box::new(move || Ok(Covered { files: crate::cov::v8_files(&d2)?.iter().filter_map(|u| crate::cov::to_repo_rel(&root, &root, u)).collect(), lines: Default::default() })),
         })
     }
 }
