@@ -1,5 +1,5 @@
 use crate::adapter::{Extracted, Unit};
-use anyhow::{Context, Result};
+use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -55,31 +55,64 @@ impl Map {
     pub fn path(root: &Path) -> PathBuf {
         Self::dir(root).join("map.json")
     }
+    /// A missing, unreadable or corrupt map counts as "no map" (with a warning) rather than aborting.
     pub fn load(root: &Path) -> Result<Option<Map>> {
         let p = Self::path(root);
         if !p.exists() {
             return Ok(None);
         }
-        let map: Map = serde_json::from_str(&std::fs::read_to_string(&p)?).with_context(|| format!("reading {}", p.display()))?;
-        // An older format is treated as "no map" rather than trusted.
-        Ok(if map.version == MAP_VERSION { Some(map) } else { None })
+        let text = match std::fs::read_to_string(&p) {
+            Ok(t) => t,
+            Err(e) => {
+                eprintln!("trimtest: warning: cannot read {} ({e}); treating it as missing", p.display());
+                return Ok(None);
+            }
+        };
+        match serde_json::from_str::<Map>(&text) {
+            // An older format is treated as "no map" rather than trusted.
+            Ok(map) if map.version == MAP_VERSION => Ok(Some(map)),
+            Ok(_) => Ok(None),
+            Err(e) => {
+                eprintln!("trimtest: warning: {} is corrupt ({e}); treating it as missing, run `trimtest record` to rebuild it", p.display());
+                Ok(None)
+            }
+        }
     }
+    /// Written to a temporary file and renamed, so a crash or a concurrent reader never sees a
+    /// half-written map.
     pub fn save(&self, root: &Path) -> Result<()> {
-        std::fs::create_dir_all(Self::dir(root))?;
-        std::fs::write(Self::path(root), serde_json::to_string(self)?)?;
-        Ok(())
+        write_atomic(&Self::path(root), serde_json::to_string(self)?.as_bytes())
     }
 }
 
-pub fn load_failed(root: &Path) -> Vec<String> {
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+    let dir = path.parent().unwrap_or(Path::new("."));
+    std::fs::create_dir_all(dir)?;
+    let tmp = dir.join(format!(".{}.{}.tmp", path.file_name().and_then(|n| n.to_str()).unwrap_or("file"), std::process::id()));
+    std::fs::write(&tmp, bytes)?;
+    std::fs::rename(&tmp, path)?;
+    Ok(())
+}
+
+#[derive(Serialize, Deserialize, Default)]
+struct Failed {
+    /// Baseline the failures were observed against (map commit or git merge-base).
+    base: String,
+    tests: Vec<String>,
+}
+
+/// Tests that failed the last time they ran against this baseline. Failures seen against another
+/// baseline say nothing about this one.
+pub fn load_failed(root: &Path, base: &str) -> Vec<String> {
     std::fs::read_to_string(Map::dir(root).join("lastfailed.json"))
         .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
+        .and_then(|s| serde_json::from_str::<Failed>(&s).ok())
+        .filter(|f| f.base == base)
+        .map(|f| f.tests)
         .unwrap_or_default()
 }
 
-pub fn save_failed(root: &Path, failed: &[String]) -> Result<()> {
-    std::fs::create_dir_all(Map::dir(root))?;
-    std::fs::write(Map::dir(root).join("lastfailed.json"), serde_json::to_string(failed)?)?;
-    Ok(())
+pub fn save_failed(root: &Path, base: &str, failed: &[String]) -> Result<()> {
+    let f = Failed { base: base.to_string(), tests: failed.to_vec() };
+    write_atomic(&Map::dir(root).join("lastfailed.json"), serde_json::to_string(&f)?.as_bytes())
 }

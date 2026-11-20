@@ -625,6 +625,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "serde",
  "serde_json",
  "tempfile",
  "trimtest-adapters",
@@ -640,6 +641,7 @@ dependencies = [
  "quick-xml",
  "regex",
  "serde_json",
+ "toml",
  "trimtest-core",
  "trimtest-graph",
 ]

@@ -5,6 +5,9 @@ use std::process::Command as Proc;
 use trimtest_core::adapter::join;
 use trimtest_core::config::Config;
 use trimtest_core::map::{load_failed, save_failed};
+
+/// Selected tests per runner invocation; keeps command lines far below OS limits.
+const CHUNK: usize = 100;
 use trimtest_core::map::RecEntry;
 use trimtest_core::select::{full_selection, git_changes, scan, select, Baseline, Tier};
 use trimtest_core::{Adapter, Map, Selection};
@@ -110,8 +113,8 @@ fn real_main() -> Result<()> {
         Cmd::Detect => detect(&root),
         Cmd::Record { run, coverage, lenient, remeasure } => record(&root, run, coverage, lenient, remeasure),
         Cmd::Select { base, full, json, paths, tier } => {
-            let (_, sel) = compute(&root, base, full, tier.into())?;
-            write_last(&root, &sel)?;
+            let Computed { sel, .. } = compute(&root, base, full, tier.into())?;
+            write_last(&root, &sel);
             if json {
                 println!("{}", serde_json::to_string_pretty(&sel)?);
             } else if paths {
@@ -126,52 +129,66 @@ fn real_main() -> Result<()> {
             Ok(())
         }
         Cmd::Run { base, full, dry_run, tier } => {
-            let (adapters, sel) = compute(&root, base, full, tier.into())?;
-            write_last(&root, &sel)?;
+            let Computed { adapters, sel, base_id } = compute(&root, base, full, tier.into())?;
+            if !dry_run {
+                write_last(&root, &sel);
+            }
             print_selection(&sel);
-            let code = run_selection(&root, &adapters, &sel, dry_run)?;
+            let code = run_selection(&root, &adapters, &sel, dry_run, &base_id)?;
             std::process::exit(code);
         }
         Cmd::Explain { test } => explain(&root, &test),
     }
 }
 
-fn compute(root: &Path, base: Option<String>, full: bool, tier: Tier) -> Result<(Vec<Box<dyn Adapter>>, Selection)> {
+/// Selection plus the baseline id failures are scoped to.
+struct Computed {
+    adapters: Vec<Box<dyn Adapter>>,
+    sel: Selection,
+    base_id: String,
+}
+
+fn compute(root: &Path, base: Option<String>, full: bool, tier: Tier) -> Result<Computed> {
     let cfg = Config::load(root)?;
-    let adapters = trimtest_adapters::detect(root);
+    let adapters = trimtest_adapters::detect(root, &cfg);
     if adapters.is_empty() {
         bail!("no supported test project found under {} (looked for pytest, jest, vitest, playwright, cargo, go, flutter/dart, gradle/maven, swiftpm, zig)", root.display());
     }
     let map = Map::load(root)?;
     let sc = scan(root, &adapters, &cfg, map.as_ref())?;
-    let failed = load_failed(root);
-    let sel = if full {
-        full_selection(&sc, &adapters, "--full requested")
+    let (sel, base_id) = if full {
+        (full_selection(&sc, &adapters, "--full requested"), "full".to_string())
     } else if let Some(b) = base {
         let baseline = git_changes(root, &b)?;
-        // A recording describes execution at the commit it was made; against another base it can
-        // miss dependencies added since. Use it only when the base is exactly that commit.
-        let recorded = match (&baseline, map.as_ref()) {
-            (Baseline::Git { merge_base, .. }, Some(m)) if m.commit == *merge_base => Some(m),
-            (Baseline::Git { merge_base, .. }, Some(m)) if !m.rec.is_empty() => {
-                eprintln!("trimtest: warning: recordings were made at {} but the base is {}; using the static graph", m.commit.chars().take(10).collect::<String>(), merge_base.chars().take(10).collect::<String>());
-                None
+        let (merge_base, recorded) = match (&baseline, map.as_ref()) {
+            // A recording describes execution at the commit it was made; against another base it can
+            // miss dependencies added since. Use it only when the base is exactly that commit.
+            (Baseline::Git { merge_base, .. }, Some(m)) if m.commit == *merge_base => (merge_base.clone(), Some(m)),
+            (Baseline::Git { merge_base, .. }, Some(m)) => {
+                if !m.rec.is_empty() {
+                    eprintln!("trimtest: warning: recordings were made at {} but the base is {}; using the static graph", m.commit.chars().take(10).collect::<String>(), merge_base.chars().take(10).collect::<String>());
+                }
+                (merge_base.clone(), None)
             }
-            _ => None,
+            (Baseline::Git { merge_base, .. }, None) => (merge_base.clone(), None),
+            _ => (String::new(), None),
         };
-        select(&sc, &adapters, &cfg, &baseline, &failed, recorded, tier)?
+        let failed = load_failed(root, &merge_base);
+        (select(&sc, &adapters, &cfg, &baseline, &failed, recorded, tier)?, merge_base)
     } else if let Some(m) = &map {
-        select(&sc, &adapters, &cfg, &Baseline::Map(m), &failed, map.as_ref(), tier)?
+        let failed = load_failed(root, &m.commit);
+        (select(&sc, &adapters, &cfg, &Baseline::Map(m), &failed, map.as_ref(), tier)?, m.commit.clone())
     } else {
-        full_selection(&sc, &adapters, "no baseline: run `trimtest record` (or pass --base <ref>)")
+        (full_selection(&sc, &adapters, "no baseline: run `trimtest record` (or pass --base <ref>)"), String::new())
     };
-    Ok((adapters, sel))
+    Ok(Computed { adapters, sel, base_id })
 }
 
-fn write_last(root: &Path, sel: &Selection) -> Result<()> {
-    std::fs::create_dir_all(Map::dir(root))?;
-    std::fs::write(Map::dir(root).join("last-selection.json"), serde_json::to_string_pretty(sel)?)?;
-    Ok(())
+/// Remember the selection for `explain`. Best effort: a read-only checkout must not break `select`.
+fn write_last(root: &Path, sel: &Selection) {
+    if let Ok(json) = serde_json::to_string_pretty(sel) {
+        let _ = trimtest_core::map::write_atomic(&Map::dir(root).join("last-selection.json"), json.as_bytes());
+    }
 }
 
 fn print_selection(sel: &Selection) {
@@ -195,37 +212,57 @@ fn print_selection(sel: &Selection) {
     }
 }
 
-fn run_selection(root: &Path, adapters: &[Box<dyn Adapter>], sel: &Selection, dry_run: bool) -> Result<i32> {
+/// Exit codes: 0 all passed, 1 a runner failed, 3 something selected could not be run.
+/// (2 is reserved for trimtest's own errors.)
+fn run_selection(root: &Path, adapters: &[Box<dyn Adapter>], sel: &Selection, dry_run: bool, base_id: &str) -> Result<i32> {
     let mut failed_tests: Vec<String> = Vec::new();
     let mut any_fail = false;
+    let mut uncertain = false;
     for (a, s) in adapters.iter().zip(&sel.adapters) {
         let tests: Vec<String> = s.selected.iter().map(|t| t.test.clone()).collect();
         let full = s.full.is_some();
         if !full && tests.is_empty() {
             continue;
         }
-        for c in a.run_commands(&tests, full) {
-            let dir = root.join(join("", &c.cwd));
-            println!("\n$ (cd {}) {}", if c.cwd.is_empty() { "." } else { &c.cwd }, c.argv.join(" "));
-            if dry_run {
-                continue;
-            }
-            let status = Proc::new(&c.argv[0]).args(&c.argv[1..]).current_dir(&dir).status().with_context(|| format!("failed to start `{}` (is it installed?)", c.argv[0]))?;
-            if !status.success() {
-                any_fail = true;
-                failed_tests.extend(tests.iter().cloned());
+        let missing = a.unrunnable(&tests);
+        if !missing.is_empty() {
+            eprintln!("trimtest: warning: {} selected test(s) cannot be run by {} and were skipped: {}", missing.len(), a.name(), missing.join(", "));
+            uncertain = true;
+        }
+        let batches: Vec<Vec<String>> = if full { vec![Vec::new()] } else { tests.chunks(CHUNK).map(|c| c.to_vec()).collect() };
+        for batch in batches {
+            let ran: &[String] = if full { &tests } else { &batch };
+            for c in a.run_commands(&batch, full) {
+                let dir = root.join(join("", &c.cwd));
+                println!("\n$ (cd {}) {}", if c.cwd.is_empty() { "." } else { &c.cwd }, c.argv.join(" "));
+                if dry_run {
+                    continue;
+                }
+                match Proc::new(&c.argv[0]).args(&c.argv[1..]).current_dir(&dir).status() {
+                    Ok(status) if status.success() => {}
+                    Ok(_) => {
+                        any_fail = true;
+                        failed_tests.extend(ran.iter().cloned());
+                    }
+                    Err(e) => {
+                        // Still remember what did not run, so the next run retries it first.
+                        eprintln!("trimtest: failed to start `{}` ({e}); is it installed?", c.argv[0]);
+                        any_fail = true;
+                        failed_tests.extend(ran.iter().cloned());
+                    }
+                }
             }
         }
     }
     if !dry_run {
-        save_failed(root, &failed_tests)?;
+        let _ = save_failed(root, base_id, &failed_tests);
     }
-    Ok(if any_fail { 1 } else { 0 })
+    Ok(if any_fail { 1 } else if uncertain { 3 } else { 0 })
 }
 
 fn record(root: &Path, run_first: bool, coverage: bool, lenient: bool, remeasure: bool) -> Result<()> {
     let cfg = Config::load(root)?;
-    let adapters = trimtest_adapters::detect(root);
+    let adapters = trimtest_adapters::detect(root, &cfg);
     if adapters.is_empty() {
         bail!("no supported test project found under {}", root.display());
     }
@@ -234,16 +271,40 @@ fn record(root: &Path, run_first: bool, coverage: bool, lenient: bool, remeasure
     // `--coverage` runs every test (under measurement), so a separate full run would be redundant.
     if run_first && !coverage {
         let sel = full_selection(&sc, &adapters, "recording baseline");
-        let code = run_selection(root, &adapters, &sel, false)?;
+        let code = run_selection(root, &adapters, &sel, false, "")?;
         if code != 0 {
             bail!("tests failed; baseline not recorded");
         }
     }
     // Recordings stay valid while the test file and every file it executed are unchanged (same
     // inputs, same execution), so re-baselining only re-measures what changed.
-    let reused = if remeasure { Default::default() } else { reuse_recordings(old.as_ref(), &adapters, &sc) };
+    // Progress from an interrupted `record --coverage` counts too (same validity rule).
+    let progress: Option<Progress> = std::fs::read_to_string(Map::dir(root).join("rec-progress.json")).ok().and_then(|t| serde_json::from_str(&t).ok());
+    let mut reused: Recorded = Default::default();
+    if !remeasure {
+        if let Some(o) = old.as_ref() {
+            merge_recorded(&mut reused, reuse_recordings(&o.snap, &o.rec, &adapters, &sc));
+        }
+        if let Some(p) = &progress {
+            merge_recorded(&mut reused, reuse_recordings(&p.snap, &p.rec, &adapters, &sc));
+        }
+    }
     let kept: usize = reused.values().map(|m| m.len()).sum();
-    let rec = if coverage { record_coverage(root, &adapters, &sc, lenient, reused)? } else { reused };
+    let rec = if coverage {
+        // Save every finished measurement as we go: a long run (minutes per suite) that is
+        // interrupted or fails resumes instead of starting over. The baseline map itself is only
+        // replaced when everything succeeded.
+        let mut checkpoint = |r: &Recorded| {
+            let p = Progress { snap: sc.snap.clone(), rec: r.clone() };
+            if let Ok(json) = serde_json::to_string(&p) {
+                let _ = trimtest_core::map::write_atomic(&Map::dir(root).join("rec-progress.json"), json.as_bytes());
+            }
+        };
+        record_coverage(root, &adapters, &sc, lenient, reused, &mut checkpoint)?
+    } else {
+        reused
+    };
+    let _ = std::fs::remove_file(Map::dir(root).join("rec-progress.json"));
     // Running tests can create files (Cargo.lock, caches); baseline the tree as it is now so those
     // do not look like changes on the next `select`.
     let sc = if run_first || coverage { scan(root, &adapters, &cfg, old.as_ref())? } else { sc };
@@ -259,15 +320,27 @@ fn record(root: &Path, run_first: bool, coverage: bool, lenient: bool, remeasure
 type Recorded = std::collections::BTreeMap<String, std::collections::BTreeMap<String, RecEntry>>;
 
 /// Run each test unit alone under its ecosystem's coverage tooling and keep the executed files.
-/// Recordings from the previous map that are still valid for the current tree.
-fn reuse_recordings(old: Option<&Map>, adapters: &[Box<dyn Adapter>], sc: &trimtest_core::select::Scan) -> Recorded {
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Progress {
+    snap: std::collections::BTreeMap<String, String>,
+    rec: Recorded,
+}
+
+fn merge_recorded(into: &mut Recorded, from: Recorded) {
+    for (adapter, tests) in from {
+        into.entry(adapter).or_default().extend(tests);
+    }
+}
+
+/// Recordings from an earlier snapshot (`snap`, `rec`) that are still valid for the current tree:
+/// the test file and every file it executed are unchanged.
+fn reuse_recordings(snap: &std::collections::BTreeMap<String, String>, rec: &Recorded, adapters: &[Box<dyn Adapter>], sc: &trimtest_core::select::Scan) -> Recorded {
     let mut out: Recorded = Default::default();
-    let Some(old) = old else { return out };
     for (a, graph) in adapters.iter().zip(&sc.graphs) {
-        let Some(recs) = old.rec.get(&a.name()) else { continue };
+        let Some(recs) = rec.get(&a.name()) else { continue };
         for (test, e) in recs {
             let unchanged_test = graph.get(test).map(|g| g.ex.is_test && g.fp == e.fp).unwrap_or(false);
-            let unchanged_deps = e.files.iter().all(|f| old.snap.contains_key(f) && old.snap.get(f) == sc.snap.get(f));
+            let unchanged_deps = e.files.iter().all(|f| snap.contains_key(f) && snap.get(f) == sc.snap.get(f));
             if unchanged_test && unchanged_deps {
                 out.entry(a.name()).or_default().insert(test.clone(), e.clone());
             }
@@ -276,7 +349,7 @@ fn reuse_recordings(old: Option<&Map>, adapters: &[Box<dyn Adapter>], sc: &trimt
     out
 }
 
-fn record_coverage(root: &Path, adapters: &[Box<dyn Adapter>], sc: &trimtest_core::select::Scan, lenient: bool, reused: Recorded) -> Result<Recorded> {
+fn record_coverage(root: &Path, adapters: &[Box<dyn Adapter>], sc: &trimtest_core::select::Scan, lenient: bool, reused: Recorded, checkpoint: &mut dyn FnMut(&Recorded)) -> Result<Recorded> {
     let scratch_root = Map::dir(root).join("tmp");
     let mut out: Recorded = reused;
     let mut failed: Vec<String> = Vec::new();
@@ -353,6 +426,7 @@ fn record_coverage(root: &Path, adapters: &[Box<dyn Adapter>], sc: &trimtest_cor
                 continue;
             }
             out.entry(a.name()).or_default().insert((*test).clone(), RecEntry { fp: entry.fp.clone(), files: files.into_iter().collect(), exec });
+            checkpoint(&out);
         }
         if !supported && !tests.is_empty() {
             println!("{}: no coverage support yet; using the static graph", a.name());
@@ -379,7 +453,7 @@ fn record_coverage(root: &Path, adapters: &[Box<dyn Adapter>], sc: &trimtest_cor
 
 fn detect(root: &Path) -> Result<()> {
     let cfg = Config::load(root)?;
-    let adapters = trimtest_adapters::detect(root);
+    let adapters = trimtest_adapters::detect(root, &cfg);
     let sc = scan(root, &adapters, &cfg, None)?;
     for (a, g) in adapters.iter().zip(&sc.graphs) {
         let tests = g.values().filter(|e| e.ex.is_test).count();

@@ -20,6 +20,8 @@ pub struct Js {
     pub aliases: Vec<(String, Vec<String>)>,
     /// Both Jest and Vitest are configured here: each test file belongs to exactly one of them.
     pub peer_unit_runner: bool,
+    /// Launcher prefix (`pnpm exec`, `yarn`, `bunx`); empty = `npx`.
+    pub prefix: Vec<String>,
 }
 
 /// Does this test source use Vitest (imports it, or uses the `vi` global)?
@@ -29,9 +31,23 @@ fn uses_vitest(src: &str) -> bool {
 
 const EXTS: &[&str] = &["ts", "tsx", "js", "jsx", "mjs", "cjs", "mts", "cts"];
 
-fn is_test_candidate(rel: &str) -> bool {
+fn is_test_candidate(rel: &str, flavor: Flavor) -> bool {
     let n = file_name(rel);
-    n.contains(".test.") || n.contains(".spec.") || rel.contains("/__tests__/") || rel.starts_with("__tests__/")
+    let suffix = n.contains(".test.") || n.contains(".spec.");
+    // Jest also runs every file under __tests__; Vitest and Playwright only match by name.
+    suffix || (flavor == Flavor::Jest && (rel.contains("/__tests__/") || rel.starts_with("__tests__/")))
+}
+
+/// Backslash-escape regex metacharacters.
+fn regex_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 4);
+    for c in s.chars() {
+        if "\\.+*?()|[]{}^$".contains(c) {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
 }
 
 impl Js {
@@ -92,7 +108,7 @@ impl Adapter for Js {
     }
     fn extract(&self, rel: &str, src: &str) -> Extracted {
         let imports = Lang::from_path(rel).map(|l| js_imports(l, src)).unwrap_or_default();
-        let candidate = is_test_candidate(rel);
+        let candidate = is_test_candidate(rel, self.flavor);
         let is_test = match self.flavor {
             Flavor::Playwright => candidate && self.in_e2e(rel),
             Flavor::Vitest if self.peer_unit_runner => candidate && !self.in_e2e(rel) && uses_vitest(src),
@@ -151,19 +167,24 @@ impl Adapter for Js {
         .collect()
     }
     fn run_commands(&self, tests: &[String], all: bool) -> Vec<Command> {
-        let mut argv: Vec<String> = match self.flavor {
-            Flavor::Jest => vec!["npx", "jest"],
-            Flavor::Vitest => vec!["npx", "vitest", "run"],
-            Flavor::Playwright => vec!["npx", "playwright", "test"],
-        }
-        .into_iter()
-        .map(String::from)
-        .collect();
+        let launcher: Vec<String> = if self.prefix.is_empty() { vec!["npx".to_string()] } else { self.prefix.clone() };
+        let tool: &[&str] = match self.flavor {
+            Flavor::Jest => &["jest"],
+            Flavor::Vitest => &["vitest", "run"],
+            Flavor::Playwright => &["playwright", "test"],
+        };
+        let mut argv: Vec<String> = launcher.into_iter().chain(tool.iter().map(|s| s.to_string())).collect();
         if !all {
             if self.flavor == Flavor::Jest {
                 argv.push("--runTestsByPath".into());
             }
-            argv.extend(rel_args(&self.root, tests));
+            if self.flavor == Flavor::Playwright {
+                // Playwright treats arguments as regular expressions: `[id].spec.ts` or `(auth)/x`
+                // would otherwise match nothing.
+                argv.extend(rel_args(&self.root, tests).iter().map(|t| regex_escape(t)));
+            } else {
+                argv.extend(rel_args(&self.root, tests));
+            }
         }
         vec![Command { cwd: self.root.clone(), argv }]
     }

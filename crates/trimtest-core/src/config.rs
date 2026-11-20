@@ -16,6 +16,16 @@ pub struct Config {
     /// Honour `.gitignore` when scanning (set to false to track gitignored generated sources).
     #[serde(default = "yes")]
     pub respect_gitignore: bool,
+    /// Extra globs of files that are tests (for naming conventions trimtest does not know).
+    #[serde(default)]
+    pub tests: Vec<String>,
+    /// Command prefix per runner kind (`python`, `js`, `jest`, `vitest`, `playwright`), e.g.
+    /// `python = "uv run"`, `js = "pnpm exec"`. Overrides what is detected from lockfiles.
+    #[serde(default)]
+    pub runner: BTreeMap<String, String>,
+    /// Extra directories (repo-relative) searched when resolving Python imports.
+    #[serde(default)]
+    pub import_roots: Vec<String>,
 }
 
 fn yes() -> bool {
@@ -24,7 +34,7 @@ fn yes() -> bool {
 
 impl Default for Config {
     fn default() -> Config {
-        Config { full_run: FullRun::default(), map: BTreeMap::new(), ignore: Vec::new(), respect_gitignore: true }
+        Config { full_run: FullRun::default(), map: BTreeMap::new(), ignore: Vec::new(), respect_gitignore: true, tests: Vec::new(), runner: BTreeMap::new(), import_roots: Vec::new() }
     }
 }
 
@@ -49,7 +59,7 @@ impl Config {
 
     /// Reject bad globs up front instead of silently matching nothing.
     pub fn validate(&self) -> Result<(), String> {
-        let globs = self.full_run.extra.iter().chain(self.ignore.iter()).chain(self.map.keys()).chain(self.map.values().flatten());
+        let globs = self.full_run.extra.iter().chain(self.ignore.iter()).chain(self.tests.iter()).chain(self.map.keys()).chain(self.map.values().flatten());
         for g in globs {
             crate::glob::validate(g)?;
         }

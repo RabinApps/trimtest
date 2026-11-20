@@ -173,6 +173,11 @@ pub trait Adapter: Send + Sync {
     }
     /// Native commands that run `tests` (or everything when `all`).
     fn run_commands(&self, tests: &[String], all: bool) -> Vec<Command>;
+    /// Selected tests this adapter cannot run (no owning crate, no matching task, ...). They are
+    /// reported instead of silently dropped.
+    fn unrunnable(&self, _tests: &[String]) -> Vec<String> {
+        Vec::new()
+    }
     /// Does this test source start other processes (CLI binaries, scripts)? Coverage of the test
     /// process cannot see what children execute, so such a test is recorded as depending on
     /// every file of the project rather than on the measured subset.

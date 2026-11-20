@@ -6,10 +6,31 @@ use std::sync::{Arc, OnceLock};
 use trimtest_core::adapter::{join, parent, strip_root, under_root};
 use trimtest_core::{Adapter, Command, Covered, CoverageRun, Extracted, Index};
 
+/// What matters from one `Cargo.toml`.
+#[derive(Clone, Debug, Default)]
+pub struct CrateInfo {
+    /// Package name (what `-p` takes).
+    pub name: String,
+    /// Library crate name used in `use name::...` (`[lib] name`, else the package name with `-` -> `_`).
+    pub lib_name: String,
+    /// Cargo auto-discovers `tests/*.rs` unless `autotests = false`.
+    pub autotests: bool,
+    /// Explicit `[[test]]` targets.
+    pub tests: Vec<TestTarget>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct TestTarget {
+    pub name: String,
+    /// Path relative to the crate directory (defaults to `tests/<name>.rs`).
+    pub path: String,
+    pub features: Vec<String>,
+}
+
 pub struct Rust {
     pub root: String,
-    /// crate dir (repo-relative) -> package name
-    pub crates: BTreeMap<String, String>,
+    /// crate dir (repo-relative) -> manifest facts
+    pub crates: BTreeMap<String, CrateInfo>,
     /// Lazily built: files whose use line coverage cannot prove.
     pub opaque: OnceLock<Arc<BTreeSet<String>>>,
 }
@@ -61,7 +82,7 @@ pub fn expand_use(tree: &str) -> Vec<String> {
 }
 
 impl Rust {
-    fn crate_of(&self, rel: &str) -> Option<(&String, &String)> {
+    fn crate_of(&self, rel: &str) -> Option<(&String, &CrateInfo)> {
         self.crates.iter().filter(|(d, _)| under_root(d, rel)).max_by_key(|(d, _)| d.len())
     }
 
@@ -98,9 +119,26 @@ impl Rust {
     }
 
     fn is_integration_test(&self, rel: &str) -> bool {
-        let Some((dir, _)) = self.crate_of(rel) else { return false };
-        let Some(rest) = rel.strip_prefix(&format!("{}/", join(dir, "tests"))).or_else(|| (dir.is_empty()).then(|| rel.strip_prefix("tests/")).flatten()) else { return false };
-        !rest.contains('/') || rest.ends_with("/main.rs") && rest.matches('/').count() == 1
+        self.test_target(rel).is_some()
+    }
+
+    /// Cargo test target (name, required features) a file is the root of: an explicit `[[test]]`
+    /// path, or (unless `autotests = false`) `tests/x.rs` / `tests/x/main.rs`.
+    fn test_target(&self, rel: &str) -> Option<(String, Vec<String>)> {
+        let (dir, info) = self.crate_of(rel)?;
+        let in_crate = strip_root(dir, rel);
+        if let Some(t) = info.tests.iter().find(|t| t.path == in_crate) {
+            return Some((t.name.clone(), t.features.clone()));
+        }
+        if !info.autotests {
+            return None;
+        }
+        let rest = in_crate.strip_prefix("tests/")?;
+        if !rest.contains('/') {
+            return Some((stem(rest).to_string(), vec![]));
+        }
+        let (d, f) = rest.split_once('/')?;
+        (f == "main.rs" && !d.contains('/')).then(|| (d.to_string(), vec![]))
     }
 
     /// Module path (segments below `src/`) a file defines.
@@ -219,7 +257,7 @@ impl Adapter for Rust {
                 Self::resolve_path(&src, &base, &parts[i..], base_is_root(&base), idx)
             }
             first => {
-                if let Some((d, _)) = self.crates.iter().find(|(_, n)| n.replace('-', "_") == first) {
+                if let Some((d, _)) = self.crates.iter().find(|(_, ci)| ci.lib_name == first) {
                     return Self::resolve_path(&Self::src_dir(d), &[], &parts[1..], true, idx);
                 }
                 Self::resolve_path(&src, &me, &parts, false, idx)
@@ -234,24 +272,25 @@ impl Adapter for Rust {
         if all || self.crates.is_empty() {
             return vec![cmd(vec!["cargo".into(), "test".into(), "--workspace".into()])];
         }
-        let mut whole: BTreeMap<String, bool> = BTreeMap::new();
-        let mut integ: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        let mut whole: BTreeSet<String> = BTreeSet::new();
+        // crate -> (targets, features they require)
+        let mut integ: BTreeMap<String, (Vec<String>, BTreeSet<String>)> = BTreeMap::new();
         for t in tests {
-            let Some((_, name)) = self.crate_of(t) else { continue };
-            if self.is_integration_test(t) {
-                let rest = t.rsplit_once("/tests/").map(|(_, r)| r).unwrap_or(t);
-                let target = rest.strip_suffix("/main.rs").map(String::from).unwrap_or_else(|| stem(rest).to_string());
-                integ.entry(name.clone()).or_default().push(target);
+            let Some((_, info)) = self.crate_of(t) else { continue };
+            if let Some((target, features)) = self.test_target(t) {
+                let e = integ.entry(info.name.clone()).or_default();
+                e.0.push(target);
+                e.1.extend(features);
             } else {
-                whole.insert(name.clone(), true);
+                whole.insert(info.name.clone());
             }
         }
         let mut cmds = Vec::new();
-        for name in whole.keys() {
+        for name in &whole {
             cmds.push(cmd(vec!["cargo".into(), "test".into(), "-p".into(), name.clone()]));
         }
-        for (name, targets) in integ {
-            if whole.contains_key(&name) {
+        for (name, (targets, features)) in integ {
+            if whole.contains(&name) {
                 continue;
             }
             let mut argv: Vec<String> = vec!["cargo".into(), "test".into(), "-p".into(), name];
@@ -259,32 +298,49 @@ impl Adapter for Rust {
                 argv.push("--test".into());
                 argv.push(t);
             }
+            if !features.is_empty() {
+                argv.push("--features".into());
+                argv.push(features.into_iter().collect::<Vec<_>>().join(","));
+            }
             cmds.push(cmd(argv));
         }
-        let _ = strip_root;
         cmds
+    }
+    fn unrunnable(&self, tests: &[String]) -> Vec<String> {
+        tests.iter().filter(|t| self.crate_of(t).is_none()).cloned().collect()
     }
     fn spawns_processes(&self, src: &str) -> bool {
         static RE: OnceLock<Regex> = OnceLock::new();
         re(&RE, r"CARGO_BIN_EXE|cargo_bin|assert_cmd|process::Command|\bCommand::new\(").is_match(src)
     }
     fn coverage(&self, test: &str, abs_root: &Path, scratch: &Path) -> Option<CoverageRun> {
-        let (cdir, name) = self.crate_of(test)?;
+        let (cdir, info) = self.crate_of(test)?;
+        let name = &info.name;
         let out = scratch.join("cov.json");
         let mut argv: Vec<String> = ["cargo", "llvm-cov", "--json", "--output-path"].iter().map(|s| s.to_string()).collect();
         argv.push(out.display().to_string());
         argv.extend(["-p".to_string(), name.clone()]);
-        if self.is_integration_test(test) {
-            let rest = test.rsplit_once("/tests/").map(|(_, r)| r).unwrap_or(test);
-            let target = rest.strip_suffix("/main.rs").map(String::from).unwrap_or_else(|| stem(rest).to_string());
+        if let Some((target, features)) = self.test_target(test) {
             argv.extend(["--test".to_string(), target]);
+            if !features.is_empty() {
+                argv.extend(["--features".to_string(), features.join(",")]);
+            }
         } else {
-            // Inline unit tests live in the crate's lib (or bin) test harness; filter by module path.
-            argv.push(if abs_root.join(Self::src_dir(cdir)).join("lib.rs").exists() { "--lib".into() } else { "--bins".into() });
-            let m = self.module_path(test);
-            if !m.is_empty() {
-                argv.push("--".into());
-                argv.push(format!("{}::", m.join("::")));
+            // Inline unit tests live in the crate's lib or bin test harness. A binary's own tests
+            // (`src/main.rs`, `src/bin/x.rs`) are not part of the lib harness even when a lib exists.
+            let in_crate = strip_root(cdir, test);
+            if in_crate == "src/main.rs" {
+                argv.extend(["--bin".to_string(), name.clone()]);
+            } else if let Some(bin) = in_crate.strip_prefix("src/bin/") {
+                let bin = bin.strip_suffix("/main.rs").map(String::from).unwrap_or_else(|| stem(bin).to_string());
+                argv.extend(["--bin".to_string(), bin]);
+            } else {
+                argv.push(if abs_root.join(Self::src_dir(cdir)).join("lib.rs").exists() { "--lib".into() } else { "--bins".into() });
+                let m = self.module_path(test);
+                if !m.is_empty() {
+                    argv.push("--".into());
+                    argv.push(format!("{}::", m.join("::")));
+                }
             }
         }
         let root = abs_root.to_path_buf();
@@ -315,20 +371,25 @@ fn base_is_root(base: &[String]) -> bool {
     base.is_empty()
 }
 
-pub fn parse_crate_name(cargo_toml: &str) -> Option<String> {
-    let mut in_pkg = false;
-    for l in cargo_toml.lines() {
-        let t = l.trim();
-        if t.starts_with('[') {
-            in_pkg = t == "[package]";
-        } else if in_pkg {
-            if let Some(rest) = t.strip_prefix("name") {
-                let v = rest.trim_start().strip_prefix('=')?.trim().trim_matches('"');
-                return Some(v.to_string());
-            }
-        }
-    }
-    None
+/// Read a `Cargo.toml`. `None` for manifests without a `[package]` (virtual workspaces).
+pub fn parse_crate(cargo_toml: &str) -> Option<CrateInfo> {
+    let v: toml::Value = toml::from_str(cargo_toml).ok()?;
+    let name = v.get("package")?.get("name")?.as_str()?.to_string();
+    let lib_name = v.get("lib").and_then(|l| l.get("name")).and_then(|n| n.as_str()).map(String::from).unwrap_or_else(|| name.replace('-', "_"));
+    let autotests = v.get("package").and_then(|p| p.get("autotests")).and_then(|a| a.as_bool()).unwrap_or(true);
+    let tests = v
+        .get("test")
+        .and_then(|t| t.as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|t| {
+            let tname = t.get("name")?.as_str()?.to_string();
+            let path = t.get("path").and_then(|p| p.as_str()).map(String::from).unwrap_or_else(|| format!("tests/{tname}.rs"));
+            let features = t.get("required-features").and_then(|f| f.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
+            Some(TestTarget { name: tname, path, features })
+        })
+        .collect();
+    Some(CrateInfo { name, lib_name, autotests, tests })
 }
 
 #[cfg(test)]
@@ -339,5 +400,13 @@ mod tests {
         let mut got = expand_use("crate::a::{b::C, d as e, self, f::*}");
         got.sort();
         assert_eq!(got, vec!["crate::a", "crate::a::b::C", "crate::a::d", "crate::a::f"]);
+    }
+
+    #[test]
+    fn manifest_facts() {
+        let c = parse_crate("[package]\nname = \"my-crate\" # comment\nautotests = false\n[lib]\nname = 'core_x'\n[[test]]\nname = \"slow\"\npath = \"it/slow.rs\"\nrequired-features = [\"big\"]\n").unwrap();
+        assert_eq!((c.name.as_str(), c.lib_name.as_str(), c.autotests), ("my-crate", "core_x", false));
+        assert_eq!((c.tests[0].name.as_str(), c.tests[0].path.as_str(), c.tests[0].features.clone()), ("slow", "it/slow.rs", vec!["big".to_string()]));
+        assert!(parse_crate("[workspace]\nmembers = []\n").is_none());
     }
 }

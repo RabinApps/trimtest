@@ -10,6 +10,10 @@ pub struct Jvm {
     pub root: String,
     pub gradle: bool,
     pub wrapper: bool,
+    /// Absolute project directory (to read test sources when building runner filters).
+    pub abs: std::path::PathBuf,
+    /// Gradle `project(":x").projectDir = file("dir")` overrides: dir -> project path.
+    pub project_dirs: BTreeMap<String, String>,
     /// Lazily built: every Java/Kotlin source file (repo-relative).
     pub files: OnceLock<Arc<Vec<String>>>,
     /// Lazily built: files whose use JaCoCo line coverage cannot prove.
@@ -105,16 +109,47 @@ impl Jvm {
             .clone()
     }
 
-    /// (module dir relative to the project root, fully qualified class) for a test path.
-    fn class_of(&self, rel: &str) -> Option<(String, String)> {
-        let rel = strip_root(&self.root, rel);
-        let m = test_path_re().find(rel)?;
-        let module = rel[..m.start()].trim_end_matches('/').to_string();
-        let after = &rel[m.end()..];
+    /// Where a test lives and which classes it declares. The package and class names come from the
+    /// file's contents (a file can be named differently from its class, or declare several).
+    fn test_ref(&self, rel: &str) -> Option<TestRef> {
+        static PKG: OnceLock<Regex> = OnceLock::new();
+        static CLS: OnceLock<Regex> = OnceLock::new();
+        let r = strip_root(&self.root, rel);
+        let m = test_path_re().find(r)?;
+        let module = r[..m.start()].trim_end_matches('/').to_string();
+        let source_set = m.as_str().trim_matches('/').strip_prefix("src/").unwrap_or("test").trim_end_matches('/').to_string();
+        let after = &r[m.end()..];
         let (_, path) = after.split_once('/')?; // skip java|kotlin
-        let fq = path.rsplit_once('.')?.0.replace('/', ".");
-        Some((module, fq))
+        let from_path = path.rsplit_once('.')?.0.replace('/', ".");
+        let src = std::fs::read_to_string(self.abs.join(r)).unwrap_or_default();
+        let pkg = PKG.get_or_init(|| Regex::new(r"(?m)^\s*package\s+([\w.]+)").unwrap());
+        let cls = CLS.get_or_init(|| Regex::new(r"(?m)^(?:(?:public|internal|final|abstract|open|private|sealed|data|static)\s+)*(?:class|object)\s+([A-Z]\w*)").unwrap());
+        let package = pkg.captures(&src).map(|c| c[1].to_string()).unwrap_or_default();
+        let mut classes: Vec<String> = cls.captures_iter(&src).map(|c| if package.is_empty() { c[1].to_string() } else { format!("{package}.{}", &c[1]) }).collect();
+        if classes.is_empty() {
+            classes.push(from_path);
+        }
+        Some(TestRef { module, source_set, classes })
     }
+
+    /// Gradle project path for a module directory (`a/b` -> `:a:b`, honouring projectDir overrides).
+    fn gradle_path(&self, module: &str) -> String {
+        match self.project_dirs.get(module) {
+            Some(p) => p.clone(),
+            None => format!(":{}", module.replace('/', ":")),
+        }
+    }
+
+    /// Gradle task for a test source set: `src/test` -> `test`, `src/integrationTest` -> `integrationTest`.
+    fn gradle_task(source_set: &str) -> String {
+        source_set.to_string()
+    }
+}
+
+struct TestRef {
+    module: String,
+    source_set: String,
+    classes: Vec<String>,
 }
 
 impl Adapter for Jvm {
@@ -221,40 +256,48 @@ impl Adapter for Jvm {
         if all {
             return vec![c(vec![tool.into(), "test".into()])];
         }
-        let mut by_module: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        // (module, source set) -> classes
+        let mut groups: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
         for t in tests {
-            if let Some((m, fq)) = self.class_of(t) {
-                by_module.entry(m).or_default().push(fq);
+            if let Some(tr) = self.test_ref(t) {
+                groups.entry((tr.module, tr.source_set)).or_default().extend(tr.classes);
             }
         }
         let mut cmds = Vec::new();
-        for (module, classes) in by_module {
+        for ((module, set), classes) in groups {
             let mut argv: Vec<String> = vec![tool.into()];
             if self.gradle {
-                let task = if module.is_empty() { "test".to_string() } else { format!(":{}:test", module.replace('/', ":")) };
-                argv.push(task);
+                let task = Self::gradle_task(&set);
+                argv.push(if module.is_empty() { task } else { format!("{}:{task}", self.gradle_path(&module)) });
                 for cl in classes {
+                    // `Outer*` also matches nested classes (`Outer$Inner`).
                     argv.push("--tests".into());
-                    argv.push(cl);
+                    argv.push(format!("{cl}*"));
                 }
             } else {
                 argv.push("test".into());
                 if !module.is_empty() {
-                    argv.extend(["-pl".into(), module.clone()]);
+                    // `-am` builds sibling modules from the working tree instead of ~/.m2.
+                    argv.extend(["-pl".into(), module.clone(), "-am".into()]);
                 }
-                argv.push(format!("-Dtest={}", classes.join(",")));
+                let patterns: Vec<String> = classes.iter().flat_map(|cl| [cl.clone(), format!("{cl}$*")]).collect();
+                argv.push(format!("-Dtest={}", patterns.join(",")));
                 argv.push("-Dsurefire.failIfNoSpecifiedTests=false".into());
             }
             cmds.push(c(argv));
         }
         cmds
     }
+    fn unrunnable(&self, tests: &[String]) -> Vec<String> {
+        tests.iter().filter(|t| self.test_ref(t).is_none()).cloned().collect()
+    }
     fn spawns_processes(&self, src: &str) -> bool {
         static RE: OnceLock<Regex> = OnceLock::new();
         RE.get_or_init(|| Regex::new(r"\bProcessBuilder\b|Runtime\.getRuntime\(\)\.exec|\bProcessHandle\b").unwrap()).is_match(src)
     }
     fn coverage(&self, test: &str, abs_root: &Path, scratch: &Path) -> Option<CoverageRun> {
-        let (module, fq) = self.class_of(test)?;
+        let tr = self.test_ref(test)?;
+        let (module, set, classes) = (tr.module, tr.source_set, tr.classes);
         let tool = if self.gradle { if self.wrapper { "./gradlew" } else { "gradle" } } else if self.wrapper { "./mvnw" } else { "mvn" };
         let proj_abs = abs_root.join(&self.root);
         let mut cmds: Vec<Vec<String>> = Vec::new();
@@ -263,8 +306,19 @@ impl Adapter for Jvm {
         let report_glob: &str = if self.gradle {
             let init = scratch.join("jacoco.init.gradle");
             std::fs::write(&init, INIT_SCRIPT).ok()?;
-            let p = if module.is_empty() { String::new() } else { format!(":{}:", module.replace('/', ":")) };
-            cmds.push(vec![tool.to_string(), "-I".into(), init.display().to_string(), "--console=plain".into(), format!("{p}cleanTest"), format!("{p}test"), "--tests".into(), fq, format!("{p}jacocoTestReport")]);
+            let p = if module.is_empty() { String::new() } else { format!("{}:", self.gradle_path(&module)) };
+            // JaCoCo's plugin only creates a report task for the default `test` task; other source
+            // sets (integrationTest, jvmTest) keep using the static graph.
+            if set != "test" {
+                return None;
+            }
+            let mut argv = vec![tool.to_string(), "-I".into(), init.display().to_string(), "--console=plain".into(), format!("{p}cleanTest"), format!("{p}test")];
+            for cl in &classes {
+                argv.push("--tests".into());
+                argv.push(format!("{cl}*"));
+            }
+            argv.push(format!("{p}jacocoTestReport"));
+            cmds.push(argv);
             "build/reports/jacoco/test/jacocoTestReport.xml"
         } else {
             // One shared exec file for the whole reactor, then a report per module: a test in one
@@ -275,7 +329,7 @@ impl Adapter for Jvm {
             if !module.is_empty() {
                 scope.extend(["-pl".to_string(), module.clone(), "-am".to_string()]);
             }
-            let mut run = vec![tool.to_string(), goal("prepare-agent"), "test".into(), format!("-Dtest={fq}"), "-Dsurefire.failIfNoSpecifiedTests=false".into(), format!("-Djacoco.destFile={}", exec.display())];
+            let mut run = vec![tool.to_string(), goal("prepare-agent"), "test".into(), format!("-Dtest={}", classes.iter().flat_map(|cl| [cl.clone(), format!("{cl}$*")]).collect::<Vec<_>>().join(",")), "-Dsurefire.failIfNoSpecifiedTests=false".into(), format!("-Djacoco.destFile={}", exec.display())];
             run.extend(scope.clone());
             let mut report = vec![tool.to_string(), goal("report"), format!("-Djacoco.dataFile={}", exec.display())];
             report.extend(scope);

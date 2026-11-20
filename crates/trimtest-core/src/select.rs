@@ -179,6 +179,10 @@ pub fn scan(root: &Path, adapters: &[Box<dyn Adapter>], cfg: &Config, old: Optio
                 Some(hit) if hit.fp == fp => (hit.ex.clone(), a.units(rel, src)),
                 _ => (a.extract(rel, src), a.units(rel, src)),
             };
+            let mut ex = ex;
+            if !ex.is_test && cfg.tests.iter().any(|g| glob::matches(g, rel)) {
+                ex.is_test = true;
+            }
             idx.files.insert(rel.clone());
             for sym in &ex.provides {
                 idx.provides.entry(sym.clone()).or_default().push(rel.clone());

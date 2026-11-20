@@ -6,6 +6,10 @@ use trimtest_graph::{python_imports, python_units, token_stream, Lang, RawKind};
 
 pub struct Python {
     pub root: String,
+    /// Runner prefix (`uv run`, `poetry run`); empty = system `python3 -m pytest`.
+    pub prefix: Vec<String>,
+    /// Extra repo-relative directories searched for imports (`import_roots` in trimtest.toml).
+    pub extra_roots: Vec<String>,
 }
 
 fn is_test_name(rel: &str) -> bool {
@@ -89,10 +93,14 @@ impl Adapter for Python {
             // Search roots: project root, src/, lib/, and every ancestor directory of the importer
             // (pytest's rootdir/conftest conventions put test dirs on sys.path).
             let mut roots = vec![self.root.clone(), join(&self.root, "src"), join(&self.root, "lib")];
+            roots.extend(self.extra_roots.iter().cloned());
             let mut dir = parent(from).to_string();
             loop {
                 if under_root(&self.root, &dir) {
                     roots.push(dir.clone());
+                    // Monorepo layouts: <ancestor>/src/<pkg> and <ancestor>/lib/<pkg>.
+                    roots.push(join(&dir, "src"));
+                    roots.push(join(&dir, "lib"));
                 }
                 if dir.is_empty() || dir == self.root {
                     break;
@@ -134,7 +142,11 @@ impl Adapter for Python {
         (file_name(rel) == "conftest.py").then(|| parent(rel).to_string())
     }
     fn run_commands(&self, tests: &[String], all: bool) -> Vec<Command> {
-        let mut argv: Vec<String> = ["python3", "-m", "pytest"].iter().map(|s| s.to_string()).collect();
+        let mut argv: Vec<String> = if self.prefix.is_empty() {
+            ["python3", "-m", "pytest"].iter().map(|s| s.to_string()).collect()
+        } else {
+            self.prefix.iter().cloned().chain(std::iter::once("pytest".to_string())).collect()
+        };
         if !all {
             argv.extend(tests.iter().map(|t| strip_root(&self.root, t).to_string()));
         }
