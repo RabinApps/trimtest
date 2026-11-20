@@ -1,6 +1,7 @@
 use crate::util::*;
 use trimtest_core::adapter::{join, normalize, parent, strip_root, under_root};
-use trimtest_core::{hash_str, Adapter, Command, Extracted, Index};
+use std::path::Path;
+use trimtest_core::{hash_str, Adapter, Command, CoverageRun, Extracted, Index};
 use trimtest_graph::{python_imports, token_stream, Lang};
 
 pub struct Python {
@@ -119,5 +120,29 @@ impl Adapter for Python {
             argv.extend(tests.iter().map(|t| strip_root(&self.root, t).to_string()));
         }
         vec![Command { cwd: self.root.clone(), argv }]
+    }
+    fn coverage(&self, test: &str, abs_root: &Path, scratch: &Path) -> Option<CoverageRun> {
+        let proj = abs_root.join(&self.root);
+        let data = scratch.join("cov.data");
+        let json = scratch.join("cov.json");
+        let cmd = |argv: Vec<String>| Command { cwd: self.root.clone(), argv };
+        let s = |x: &str| x.to_string();
+        let run = cmd(vec![
+            s("python3"), s("-m"), s("coverage"), s("run"),
+            format!("--data-file={}", data.display()),
+            format!("--include={}/*", proj.display()),
+            s("--omit=*/site-packages/*,*/.venv/*,*/venv/*"),
+            s("-m"), s("pytest"), strip_root(&self.root, test).to_string(),
+        ]);
+        let report = cmd(vec![s("python3"), s("-m"), s("coverage"), s("json"), format!("--data-file={}", data.display()), s("-o"), json.display().to_string()]);
+        let root = abs_root.to_path_buf();
+        Some(CoverageRun {
+            before: Box::new(|| {}),
+            steps: vec![(run, vec![]), (report, vec![])],
+            parse: Box::new(move || {
+                let text = std::fs::read_to_string(&json)?;
+                Ok(crate::cov::coveragepy_files(&text)?.iter().filter_map(|f| crate::cov::to_repo_rel(&root, &proj, f)).collect())
+            }),
+        })
     }
 }

@@ -5,9 +5,9 @@ pub mod glob;
 pub mod map;
 pub mod select;
 
-pub use adapter::{Adapter, Command, Extracted, Index};
+pub use adapter::{Adapter, Command, CoverageRun, EnvVars, Extracted, Index};
 pub use map::Map;
-pub use select::{select, Selection};
+pub use select::{select, Selection, Tier};
 
 pub fn hash_str(s: &str) -> String {
     hash_bytes(s.as_bytes())

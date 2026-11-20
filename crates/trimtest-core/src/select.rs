@@ -1,7 +1,7 @@
 use crate::adapter::{under_root, Adapter, Index};
 use crate::config::Config;
 use crate::glob;
-use crate::map::{CacheEntry, Map};
+use crate::map::{CacheEntry, Map, RecEntry};
 use crate::hash_bytes;
 use anyhow::{bail, Result};
 use ignore::WalkBuilder;
@@ -113,6 +113,7 @@ impl Scan {
             commit: self.commit.clone(),
             snap: self.snap.clone(),
             cache,
+            rec: BTreeMap::new(),
         }
     }
 }
@@ -150,7 +151,16 @@ pub enum Baseline<'a> {
     Git { changed: Vec<String>, deleted: Vec<String>, label: String },
 }
 
-pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline: &Baseline, failed: &[String]) -> Result<Selection> {
+/// Which evidence selection may use.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Tier {
+    /// Use recorded coverage for tests that have a valid recording; static graph for the rest.
+    Auto,
+    /// Ignore recordings.
+    Static,
+}
+
+pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline: &Baseline, failed: &[String], recorded: Option<&Map>, tier: Tier) -> Result<Selection> {
     let (changed, deleted, old_map, label): (Vec<String>, Vec<String>, Option<&Map>, String) = match baseline {
         Baseline::Map(m) => {
             let mut changed = Vec::new();
@@ -228,6 +238,22 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
             }
         }
 
+        // Recorded tier: only trust a recording made against the current version of the test file.
+        let rec: Option<&BTreeMap<String, RecEntry>> = if tier == Tier::Auto { recorded.and_then(|m| m.rec.get(&a.name())) } else { None };
+        let valid_rec = |t: &str| -> Option<&RecEntry> { rec.and_then(|r| r.get(t)).filter(|e| graph.get(t).map(|g| g.fp == e.fp).unwrap_or(false)) };
+        let mut rec_hit: BTreeSet<&str> = BTreeSet::new();
+        if let Some(r) = rec {
+            for (t, e) in r {
+                if valid_rec(t).is_some() {
+                    for c in &all_changed {
+                        if e.files.binary_search(c).is_ok() {
+                            rec_hit.insert(c.as_str());
+                        }
+                    }
+                }
+            }
+        }
+
         let mut chosen: BTreeMap<String, SelectedTest> = BTreeMap::new();
         let mut add = |t: &str, reason: String, rank: u8| {
             if !graph.get(t).map(|e| e.ex.is_test).unwrap_or(false) {
@@ -259,6 +285,10 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
                 if !graph.get(r).map(|e| e.ex.is_test).unwrap_or(false) {
                     continue;
                 }
+                if r != seed.as_str() && valid_rec(r).is_some() {
+                    // Measured execution replaces the static guess for this test (see below).
+                    continue;
+                }
                 reached_test = true;
                 if r == seed {
                     add(r, "test changed".to_string(), 1);
@@ -273,7 +303,7 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
                     add(r, hops.join(" -> "), 2);
                 }
             }
-            if !reached_test && !deleted.contains(seed) {
+            if !reached_test && !rec_hit.contains(seed.as_str()) && !deleted.contains(seed) {
                 unobserved.insert(seed.clone());
             }
             // Scope files (conftest.py etc.) affect everything beneath their directory.
@@ -282,6 +312,18 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
                     if under_root(&dir, t) {
                         add(t, format!("{seed} changed (applies to {dir}/)"), 1);
                     }
+                }
+            }
+        }
+
+        // 3b. Recorded tier: tests that actually executed a changed file.
+        if let Some(r) = rec {
+            for (t, e) in r {
+                if valid_rec(t).is_none() {
+                    continue;
+                }
+                if let Some(f) = all_changed.iter().find(|c| e.files.binary_search(c).is_ok()) {
+                    add(t, format!("executes {f} (recorded)"), 2);
                 }
             }
         }

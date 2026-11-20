@@ -29,6 +29,27 @@ that failed last time always run; deleting a file without a map falls back to a 
 files nothing is known to depend on are reported as `unobserved`; non-code files (fixtures, data)
 select tests whose source mentions the file name.
 
+## Recorded tier (Python, Jest, Vitest)
+
+`trimtest record --coverage` runs every test file on its own under the ecosystem's coverage tooling
+and stores the files it actually executed (`coverage.py` for pytest, `NODE_V8_COVERAGE` for
+Jest/Vitest). `select` and `run` then use those measurements for any test with a valid recording
+(`--tier static` ignores them):
+
+- catches dependencies the import graph cannot see (`importlib.import_module`, `await import(variable)`),
+- skips imports that never executed (e.g. type-only imports erased by the compiler),
+- a recording is ignored if the test file changed since, and tests without one fall back to the graph.
+
+Requires `coverage` installed for Python. Vitest is measured with `--pool=threads` because forked
+workers are killed before they flush V8 coverage. Granularity is file-level (a changed file selects
+every test that executed it). Plain `trimtest record` drops recordings, so re-run `--coverage` when
+you re-baseline.
+
+Deliberately not recorded: Go, Swift and Dart resolve imports at compile time, so the static graph is
+already exact there (and statement-less files such as Go constants never appear in coverage output,
+which would make recordings *less* safe). JVM (JaCoCo; reflection and DI make it valuable), Rust,
+Zig and Playwright are not implemented.
+
 ## Usage
 
 ```bash
@@ -36,6 +57,7 @@ cargo install --path crates/trimtest-cli
 trimtest init
 trimtest detect            # which projects were found
 trimtest record --run      # run everything once; record baseline only if green
+trimtest record --coverage # same, but per-test (Python/Jest/Vitest) to learn what each test executes
 trimtest select            # what would run, and why
 trimtest run               # run only the affected tests
 trimtest run --base origin/main   # PR mode, no map needed
@@ -51,8 +73,7 @@ Runner invocations verified end to end against real toolchains: `go test`, `swif
 
 This is the **static tier** from [PLAN.md](PLAN.md): precise where imports are explicit (Dart, Go,
 TS/JS, Rust, Python), module-level for Swift, and conservative around dynamic features
-(reflection, DI, `eval`, macros, named Zig modules, Playwright E2E). The recorded tier (per-test
-coverage from coverage.py, V8, JaCoCo, lcov, llvm-cov) is not built yet. Always keep a nightly full
+(reflection, DI, `eval`, macros, named Zig modules, Playwright E2E). The recorded tier is described above and covers only Python/Jest/Vitest. Always keep a nightly full
 run as a safety net. Selection granularity is file-level; function-level fingerprints are planned.
 
 ## CI

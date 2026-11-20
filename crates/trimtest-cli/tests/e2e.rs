@@ -202,3 +202,50 @@ fn git_base_mode_and_run_dry() {
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(text.contains("python3 -m pytest test_m.py"), "{text}");
 }
+
+/// Edit `.trimtest/map.json` to simulate a `record --coverage` result without needing the
+/// ecosystem's coverage tooling installed.
+fn inject_rec(d: &TempDir, adapter: &str, test: &str, files: &[&str], stale_fp: bool) {
+    let p = d.path().join(".trimtest/map.json");
+    let mut m: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
+    let fp = if stale_fp { "stale".to_string() } else { m["cache"][adapter][test]["fp"].as_str().unwrap().to_string() };
+    m["rec"] = serde_json::json!({ adapter: { test: { "fp": fp, "files": files } } });
+    std::fs::write(p, serde_json::to_string(&m).unwrap()).unwrap();
+}
+
+fn selected_tier(d: &TempDir, tier: &str) -> BTreeSet<String> {
+    let out = bin().arg("--root").arg(d.path()).args(["select", "--paths", "--tier", tier]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8_lossy(&out.stdout).lines().map(String::from).collect()
+}
+
+#[test]
+fn recorded_tier_overrides_static_graph() {
+    let files: &[(&str, &str)] = &[
+        ("pyproject.toml", "[project]\nname='x'\n"),
+        ("pkg/__init__.py", ""),
+        ("pkg/util.py", "def f():\n    return 1\n"),
+        ("pkg/dyn.py", "def d():\n    return 1\n"),
+        ("pkg/core.py", "from pkg.util import f\n\ndef g():\n    return f()\n"),
+        ("tests/test_core.py", "from pkg.core import g\n\ndef test_g():\n    assert g() == 1\n"),
+    ];
+    // Measured: the test never executed util.py (e.g. erased import) but did execute dyn.py
+    // through a dynamic import that the static graph cannot see.
+    let d = repo(files);
+    inject_rec(&d, "pytest", "tests/test_core.py", &["pkg/core.py", "pkg/dyn.py", "tests/test_core.py"], false);
+
+    write(d.path(), "pkg/util.py", "def f():\n    return 2\n");
+    assert_eq!(selected_tier(&d, "auto"), set(&[]), "measured execution says util.py is not reached");
+    assert_eq!(selected_tier(&d, "static"), set(&["tests/test_core.py"]), "--tier static ignores recordings");
+
+    write(d.path(), "pkg/util.py", "def f():\n    return 1\n");
+    write(d.path(), "pkg/dyn.py", "def d():\n    return 2\n");
+    assert_eq!(selected_tier(&d, "auto"), set(&["tests/test_core.py"]), "dynamic dependency caught");
+    assert_eq!(selected_tier(&d, "static"), set(&[]), "static graph is blind to it");
+
+    // A recording made against an older version of the test is ignored (falls back to static).
+    let d = repo(files);
+    inject_rec(&d, "pytest", "tests/test_core.py", &["tests/test_core.py"], true);
+    write(d.path(), "pkg/util.py", "def f():\n    return 2\n");
+    assert_eq!(selected_tier(&d, "auto"), set(&["tests/test_core.py"]), "stale recording must not hide dependents");
+}

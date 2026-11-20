@@ -14,6 +14,15 @@ pub struct CacheEntry {
     pub edges: Vec<String>,
 }
 
+/// Files a test unit actually executed, measured by the ecosystem's coverage tooling.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct RecEntry {
+    /// Fingerprint of the test file when it was measured; stale entries are ignored.
+    pub fp: String,
+    /// Sorted repo-relative files the test executed.
+    pub files: Vec<String>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Map {
     pub version: u32,
@@ -23,6 +32,9 @@ pub struct Map {
     pub snap: BTreeMap<String, String>,
     /// adapter name -> path -> cached extraction.
     pub cache: BTreeMap<String, BTreeMap<String, CacheEntry>>,
+    /// Recorded tier: adapter name -> test -> measured files (absent until `record --coverage`).
+    #[serde(default)]
+    pub rec: BTreeMap<String, BTreeMap<String, RecEntry>>,
 }
 
 impl Map {

@@ -1,4 +1,5 @@
 //! Per-ecosystem adapters and project detection.
+mod cov;
 mod dart;
 mod go;
 mod js;

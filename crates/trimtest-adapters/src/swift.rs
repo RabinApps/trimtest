@@ -92,4 +92,5 @@ impl Adapter for Swift {
         }
         vec![Command { cwd: self.root.clone(), argv }]
     }
+
 }

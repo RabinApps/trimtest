@@ -80,4 +80,5 @@ impl Adapter for Go {
         }
         vec![Command { cwd: self.root.clone(), argv }]
     }
+
 }

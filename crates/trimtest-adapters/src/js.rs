@@ -1,6 +1,7 @@
 use crate::util::*;
 use trimtest_core::adapter::{join, normalize, parent, strip_root, under_root};
-use trimtest_core::{hash_str, Adapter, Command, Extracted, Index};
+use std::path::Path;
+use trimtest_core::{hash_str, Adapter, Command, CoverageRun, Extracted, Index};
 use trimtest_graph::{js_imports, token_stream, Lang};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -134,6 +135,34 @@ impl Adapter for Js {
             argv.extend(rel_args(&self.root, tests));
         }
         vec![Command { cwd: self.root.clone(), argv }]
+    }
+    fn coverage(&self, test: &str, abs_root: &Path, scratch: &Path) -> Option<CoverageRun> {
+        // Playwright drives a browser; node-side coverage would only restate the static graph.
+        if self.flavor == Flavor::Playwright {
+            return None;
+        }
+        let dir = scratch.join("v8");
+        let env = vec![("NODE_V8_COVERAGE".to_string(), dir.to_string_lossy().to_string())];
+        let steps = self
+            .run_commands(&[test.to_string()], false)
+            .into_iter()
+            .map(|mut c| {
+                if self.flavor == Flavor::Vitest {
+                    // Forked workers are killed without flushing V8 coverage; worker threads flush.
+                    c.argv.push("--pool=threads".into());
+                }
+                (c, env.clone())
+            })
+            .collect();
+        let (d1, d2, root) = (dir.clone(), dir, abs_root.to_path_buf());
+        Some(CoverageRun {
+            before: Box::new(move || {
+                let _ = std::fs::remove_dir_all(&d1);
+                let _ = std::fs::create_dir_all(&d1);
+            }),
+            steps,
+            parse: Box::new(move || Ok(crate::cov::v8_files(&d2)?.iter().filter_map(|u| crate::cov::to_repo_rel(&root, &root, u)).collect())),
+        })
     }
 }
 

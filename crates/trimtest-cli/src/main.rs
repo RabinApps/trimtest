@@ -1,11 +1,12 @@
 use anyhow::{bail, Context, Result};
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueEnum};
 use std::path::{Path, PathBuf};
 use std::process::Command as Proc;
 use trimtest_core::adapter::join;
 use trimtest_core::config::Config;
 use trimtest_core::map::{load_failed, save_failed};
-use trimtest_core::select::{full_selection, git_changes, scan, select, Baseline};
+use trimtest_core::map::RecEntry;
+use trimtest_core::select::{full_selection, git_changes, scan, select, Baseline, Tier};
 use trimtest_core::{Adapter, Map, Selection};
 
 #[derive(Parser)]
@@ -16,6 +17,23 @@ struct Cli {
     root: Option<PathBuf>,
     #[command(subcommand)]
     cmd: Cmd,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum TierArg {
+    /// Use recorded coverage where a valid recording exists, else the static graph.
+    Auto,
+    /// Ignore recordings; import graph only.
+    Static,
+}
+
+impl From<TierArg> for Tier {
+    fn from(t: TierArg) -> Tier {
+        match t {
+            TierArg::Auto => Tier::Auto,
+            TierArg::Static => Tier::Static,
+        }
+    }
 }
 
 #[derive(Subcommand)]
@@ -29,6 +47,10 @@ enum Cmd {
         /// Run the full test suites first and only record when they pass.
         #[arg(long)]
         run: bool,
+        /// Also measure what each test executes (per-test coverage) for precise selection.
+        /// Implies running every test unit individually; fails if any test fails.
+        #[arg(long)]
+        coverage: bool,
     },
     /// Print the tests affected by the current changes.
     Select {
@@ -43,6 +65,8 @@ enum Cmd {
         /// Print only test paths, one per line (for scripting).
         #[arg(long)]
         paths: bool,
+        #[arg(long, value_enum, default_value = "auto")]
+        tier: TierArg,
     },
     /// Select, then run the affected tests with each project's native runner.
     Run {
@@ -53,6 +77,8 @@ enum Cmd {
         /// Print the commands without running them.
         #[arg(long)]
         dry_run: bool,
+        #[arg(long, value_enum, default_value = "auto")]
+        tier: TierArg,
     },
     /// Say why a test was (or was not) selected in the last run.
     Explain { test: String },
@@ -75,9 +101,9 @@ fn real_main() -> Result<()> {
     match cli.cmd {
         Cmd::Init => init(&root),
         Cmd::Detect => detect(&root),
-        Cmd::Record { run } => record(&root, run),
-        Cmd::Select { base, full, json, paths } => {
-            let (_, sel) = compute(&root, base, full)?;
+        Cmd::Record { run, coverage } => record(&root, run, coverage),
+        Cmd::Select { base, full, json, paths, tier } => {
+            let (_, sel) = compute(&root, base, full, tier.into())?;
             write_last(&root, &sel)?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&sel)?);
@@ -92,8 +118,8 @@ fn real_main() -> Result<()> {
             }
             Ok(())
         }
-        Cmd::Run { base, full, dry_run } => {
-            let (adapters, sel) = compute(&root, base, full)?;
+        Cmd::Run { base, full, dry_run, tier } => {
+            let (adapters, sel) = compute(&root, base, full, tier.into())?;
             write_last(&root, &sel)?;
             print_selection(&sel);
             let code = run_selection(&root, &adapters, &sel, dry_run)?;
@@ -103,7 +129,7 @@ fn real_main() -> Result<()> {
     }
 }
 
-fn compute(root: &Path, base: Option<String>, full: bool) -> Result<(Vec<Box<dyn Adapter>>, Selection)> {
+fn compute(root: &Path, base: Option<String>, full: bool, tier: Tier) -> Result<(Vec<Box<dyn Adapter>>, Selection)> {
     let cfg = Config::load(root)?;
     let adapters = trimtest_adapters::detect(root);
     if adapters.is_empty() {
@@ -116,9 +142,9 @@ fn compute(root: &Path, base: Option<String>, full: bool) -> Result<(Vec<Box<dyn
         full_selection(&sc, &adapters, "--full requested")
     } else if let Some(b) = base {
         let baseline = git_changes(root, &b)?;
-        select(&sc, &adapters, &cfg, &baseline, &failed)?
+        select(&sc, &adapters, &cfg, &baseline, &failed, map.as_ref(), tier)?
     } else if let Some(m) = &map {
-        select(&sc, &adapters, &cfg, &Baseline::Map(m), &failed)?
+        select(&sc, &adapters, &cfg, &Baseline::Map(m), &failed, map.as_ref(), tier)?
     } else {
         full_selection(&sc, &adapters, "no baseline: run `trimtest record` (or pass --base <ref>)")
     };
@@ -180,7 +206,7 @@ fn run_selection(root: &Path, adapters: &[Box<dyn Adapter>], sel: &Selection, dr
     Ok(if any_fail { 1 } else { 0 })
 }
 
-fn record(root: &Path, run_first: bool) -> Result<()> {
+fn record(root: &Path, run_first: bool, coverage: bool) -> Result<()> {
     let cfg = Config::load(root)?;
     let adapters = trimtest_adapters::detect(root);
     if adapters.is_empty() {
@@ -188,18 +214,72 @@ fn record(root: &Path, run_first: bool) -> Result<()> {
     }
     let old = Map::load(root)?;
     let sc = scan(root, &adapters, &cfg, old.as_ref())?;
-    if run_first {
+    // `--coverage` runs every test (under measurement), so a separate full run would be redundant.
+    if run_first && !coverage {
         let sel = full_selection(&sc, &adapters, "recording baseline");
         let code = run_selection(root, &adapters, &sel, false)?;
         if code != 0 {
             bail!("tests failed; baseline not recorded");
         }
     }
-    let map = sc.to_map(&adapters);
+    let mut map = sc.to_map(&adapters);
+    if coverage {
+        map.rec = record_coverage(root, &adapters, &sc)?;
+    }
     map.save(root)?;
     let tests: usize = sc.graphs.iter().map(|g| g.values().filter(|e| e.ex.is_test).count()).sum();
-    println!("recorded baseline: {} files, {} test units across {} project(s)", map.snap.len(), tests, adapters.len());
+    let measured: usize = map.rec.values().map(|m| m.len()).sum();
+    println!("recorded baseline: {} files, {} test units across {} project(s); {} measured", map.snap.len(), tests, adapters.len(), measured);
     Ok(())
+}
+
+type Recorded = std::collections::BTreeMap<String, std::collections::BTreeMap<String, RecEntry>>;
+
+/// Run each test unit alone under its ecosystem's coverage tooling and keep the executed files.
+fn record_coverage(root: &Path, adapters: &[Box<dyn Adapter>], sc: &trimtest_core::select::Scan) -> Result<Recorded> {
+    let scratch_root = Map::dir(root).join("tmp");
+    let mut out: Recorded = Default::default();
+    let mut failed: Vec<String> = Vec::new();
+    for (a, graph) in adapters.iter().zip(&sc.graphs) {
+        let tests: Vec<(&String, &trimtest_core::map::CacheEntry)> = graph.iter().filter(|(_, e)| e.ex.is_test).collect();
+        let mut supported = false;
+        for (i, (test, entry)) in tests.iter().enumerate() {
+            let scratch = scratch_root.join(format!("{}-{}", a.name().replace(['/', '@'], "_"), i));
+            let _ = std::fs::remove_dir_all(&scratch);
+            std::fs::create_dir_all(&scratch)?;
+            let Some(run) = a.coverage(test, root, &scratch) else { break };
+            supported = true;
+            println!("[{}/{}] {} {}", i + 1, tests.len(), a.name(), test);
+            (run.before)();
+            let mut ok = true;
+            for (cmd, env) in &run.steps {
+                let dir = root.join(&cmd.cwd);
+                let status = Proc::new(&cmd.argv[0]).args(&cmd.argv[1..]).envs(env.iter().map(|(k, v)| (k, v))).current_dir(&dir).status().with_context(|| format!("failed to start `{}` (is it installed?)", cmd.argv[0]))?;
+                if !status.success() {
+                    ok = false;
+                    break;
+                }
+            }
+            if !ok {
+                failed.push((*test).clone());
+                continue;
+            }
+            let files: std::collections::BTreeSet<String> = (run.parse)().with_context(|| format!("reading coverage for {test}"))?;
+            if files.is_empty() {
+                eprintln!("  warning: no executed files recorded for {test}; it keeps using the static graph");
+                continue;
+            }
+            out.entry(a.name()).or_default().insert((*test).clone(), RecEntry { fp: entry.fp.clone(), files: files.into_iter().collect() });
+        }
+        if !supported && !tests.is_empty() {
+            println!("{}: no coverage support yet; using the static graph", a.name());
+        }
+    }
+    let _ = std::fs::remove_dir_all(&scratch_root);
+    if !failed.is_empty() {
+        bail!("{} test unit(s) failed under measurement, baseline not recorded: {}", failed.len(), failed.join(", "));
+    }
+    Ok(out)
 }
 
 fn detect(root: &Path) -> Result<()> {

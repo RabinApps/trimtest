@@ -47,6 +47,17 @@ pub struct Command {
     pub argv: Vec<String>,
 }
 
+pub type EnvVars = Vec<(String, String)>;
+
+/// A measured execution of one test unit: run the steps, then `parse` yields the
+/// repo-relative files that were executed.
+pub struct CoverageRun {
+    /// Cleanup/prep run just before the steps (e.g. removing stale profiles).
+    pub before: Box<dyn Fn() + Send + Sync>,
+    pub steps: Vec<(Command, EnvVars)>,
+    pub parse: Box<dyn Fn() -> anyhow::Result<std::collections::BTreeSet<String>> + Send + Sync>,
+}
+
 pub trait Adapter: Send + Sync {
     /// Display name, unique per project, e.g. `vitest@web`.
     fn name(&self) -> String;
@@ -68,6 +79,11 @@ pub trait Adapter: Send + Sync {
     }
     /// Native commands that run `tests` (or everything when `all`).
     fn run_commands(&self, tests: &[String], all: bool) -> Vec<Command>;
+    /// Run one test unit under the ecosystem's coverage tooling. `scratch` is a private,
+    /// empty directory for outputs. `None` = this adapter has no recorded tier.
+    fn coverage(&self, _test: &str, _abs_root: &std::path::Path, _scratch: &std::path::Path) -> Option<CoverageRun> {
+        None
+    }
 }
 
 /// True when `rel` lies under `root` ("" matches everything).
