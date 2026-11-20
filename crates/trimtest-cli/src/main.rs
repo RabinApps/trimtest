@@ -18,6 +18,12 @@ struct Cli {
     /// Repository root (default: current directory).
     #[arg(long, global = true)]
     root: Option<PathBuf>,
+    /// Print more: the changed files and per-test timing.
+    #[arg(long, global = true)]
+    verbose: bool,
+    /// Print less: only the summary lines.
+    #[arg(long, global = true, conflicts_with = "verbose")]
+    quiet: bool,
     #[command(subcommand)]
     cmd: Cmd,
 }
@@ -39,8 +45,32 @@ impl From<TierArg> for Tier {
     }
 }
 
+/// Narrowing and strictness shared by `select` and `run`.
+#[derive(clap::Args, Clone, Default)]
+struct Scope {
+    /// Only these projects (substring of the name shown by `detect`, e.g. `pytest@api`); repeatable.
+    #[arg(long = "project", alias = "only")]
+    project: Vec<String>,
+    /// Run only shard `i` of `n` (e.g. `2/4`): selected tests are split by a stable hash of their path.
+    #[arg(long)]
+    shard: Option<String>,
+    /// Run everything when a changed file is not known to affect any test (also `on_unobserved = "full"`).
+    #[arg(long)]
+    strict: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum Format {
+    Text,
+    Json,
+    /// Append `any`, `count` and a `matrix` of {adapter, cwd, command} to `$GITHUB_OUTPUT` (and print the text form).
+    Github,
+}
+
 #[derive(Subcommand)]
 enum Cmd {
+    /// Validate trimtest.toml and report what would be detected.
+    Check,
     /// Create trimtest.toml and ignore .trimtest/.
     Init,
     /// List detected test projects and how many tests each tracks.
@@ -61,6 +91,9 @@ enum Cmd {
         /// Measure every test again instead of keeping recordings that are still valid.
         #[arg(long)]
         remeasure: bool,
+        /// Run the affected tests first and re-record only if they all pass.
+        #[arg(long, conflicts_with = "run")]
+        update_if_green: bool,
     },
     /// Print the tests affected by the current changes.
     Select {
@@ -77,6 +110,13 @@ enum Cmd {
         paths: bool,
         #[arg(long, value_enum, default_value = "auto")]
         tier: TierArg,
+        #[arg(long, value_enum, default_value = "text")]
+        format: Format,
+        /// Exit 1 when any test is selected and 0 when none is (like `git diff --exit-code`).
+        #[arg(long)]
+        exit_code: bool,
+        #[command(flatten)]
+        scope: Scope,
     },
     /// Select, then run the affected tests with each project's native runner.
     Run {
@@ -89,6 +129,8 @@ enum Cmd {
         dry_run: bool,
         #[arg(long, value_enum, default_value = "auto")]
         tier: TierArg,
+        #[command(flatten)]
+        scope: Scope,
     },
     /// Say why a test was (or was not) selected in the last run.
     Explain { test: String },
@@ -101,8 +143,20 @@ fn main() {
     }
 }
 
+/// Output verbosity chosen on the command line.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Level {
+    Quiet,
+    Normal,
+    Verbose,
+}
+
 fn real_main() -> Result<()> {
+    if cfg!(windows) {
+        bail!("Windows is not supported yet (trimtest relies on POSIX paths and shells); use WSL or a Linux/macOS CI runner");
+    }
     let cli = Cli::parse();
+    let level = if cli.quiet { Level::Quiet } else if cli.verbose { Level::Verbose } else { Level::Normal };
     let root = match cli.root {
         Some(r) => r,
         None => std::env::current_dir()?,
@@ -110,12 +164,14 @@ fn real_main() -> Result<()> {
     let root = root.canonicalize().with_context(|| format!("cannot open {}", root.display()))?;
     match cli.cmd {
         Cmd::Init => init(&root),
+        Cmd::Check => check(&root),
         Cmd::Detect => detect(&root),
-        Cmd::Record { run, coverage, lenient, remeasure } => record(&root, run, coverage, lenient, remeasure),
-        Cmd::Select { base, full, json, paths, tier } => {
-            let Computed { sel, .. } = compute(&root, base, full, tier.into())?;
+        Cmd::Record { run, coverage, lenient, remeasure, update_if_green } => record(&root, run, coverage, lenient, remeasure, update_if_green, level),
+        Cmd::Select { base, full, json, paths, tier, format, exit_code, scope } => {
+            let Computed { adapters, sel, .. } = compute(&root, base, full, tier.into(), &scope)?;
             write_last(&root, &sel);
-            if json {
+            let format = if json { Format::Json } else { format };
+            if format == Format::Json {
                 println!("{}", serde_json::to_string_pretty(&sel)?);
             } else if paths {
                 for a in &sel.adapters {
@@ -124,21 +180,106 @@ fn real_main() -> Result<()> {
                     }
                 }
             } else {
-                print_selection(&sel);
+                print_selection(&sel, level);
+            }
+            if format == Format::Github {
+                github_output(&adapters, &sel)?;
+            }
+            if exit_code && sel.adapters.iter().any(|a| !a.selected.is_empty() || a.full.is_some()) {
+                std::process::exit(1);
             }
             Ok(())
         }
-        Cmd::Run { base, full, dry_run, tier } => {
-            let Computed { adapters, sel, base_id } = compute(&root, base, full, tier.into())?;
+        Cmd::Run { base, full, dry_run, tier, scope } => {
+            let Computed { adapters, sel, base_id } = compute(&root, base, full, tier.into(), &scope)?;
+            // A dry run or a narrowed run must not rewrite what `explain` and the retry list describe.
             if !dry_run {
                 write_last(&root, &sel);
             }
-            print_selection(&sel);
-            let code = run_selection(&root, &adapters, &sel, dry_run, &base_id)?;
+            print_selection(&sel, level);
+            let partial = scope.shard.is_some() || !scope.project.is_empty();
+            let code = run_selection(&root, &adapters, &sel, dry_run, &base_id, partial, level)?;
             std::process::exit(code);
         }
         Cmd::Explain { test } => explain(&root, &test),
     }
+}
+
+/// `trimtest check`: load and validate the config, then show what detection finds.
+fn check(root: &Path) -> Result<()> {
+    let p = root.join("trimtest.toml");
+    let cfg = Config::load(root)?;
+    if p.exists() {
+        println!("{}: ok", p.display());
+    } else {
+        println!("no trimtest.toml (defaults apply)");
+    }
+    let adapters = trimtest_adapters::detect(root, &cfg);
+    if adapters.is_empty() {
+        bail!("no supported test project found under {}", root.display());
+    }
+    for a in &adapters {
+        println!("  {}", a.name());
+    }
+    for (k, v) in &cfg.runner {
+        if !["python", "js", "jest", "vitest", "playwright"].contains(&k.as_str()) {
+            eprintln!("trimtest: warning: [runner] key `{k}` is not used (python, js, jest, vitest, playwright); value `{v}` ignored");
+        }
+    }
+    Ok(())
+}
+
+/// Write `any`, `count` and `matrix` for GitHub Actions (`needs.x.outputs.matrix` with `fromJSON`).
+fn github_output(adapters: &[Box<dyn Adapter>], sel: &Selection) -> Result<()> {
+    let mut matrix = Vec::new();
+    let mut count = 0;
+    for (a, s) in adapters.iter().zip(&sel.adapters) {
+        let tests: Vec<String> = s.selected.iter().map(|t| t.test.clone()).collect();
+        let full = s.full.is_some();
+        if !full && tests.is_empty() {
+            continue;
+        }
+        count += if full { s.total_tests } else { tests.len() };
+        for batch in if full { vec![Vec::new()] } else { tests.chunks(CHUNK).map(|c| c.to_vec()).collect() } {
+            for c in a.run_commands(&batch, full) {
+                matrix.push(serde_json::json!({ "adapter": a.name(), "cwd": if c.cwd.is_empty() { ".".to_string() } else { c.cwd.clone() }, "command": c.argv.join(" ") }));
+            }
+        }
+    }
+    let body = format!("any={}\ncount={}\nmatrix={}\n", count > 0, count, serde_json::to_string(&serde_json::json!({ "include": matrix }))?);
+    match std::env::var("GITHUB_OUTPUT") {
+        Ok(path) if !path.is_empty() => {
+            use std::io::Write;
+            let mut f = std::fs::OpenOptions::new().append(true).create(true).open(&path).with_context(|| format!("cannot write {path}"))?;
+            f.write_all(body.as_bytes())?;
+        }
+        _ => print!("{body}"),
+    }
+    Ok(())
+}
+
+/// Keep only adapters matching `--project`, then split the selected tests into `--shard i/n`.
+fn narrow(adapters: Vec<Box<dyn Adapter>>, mut sel: Selection, scope: &Scope) -> Result<(Vec<Box<dyn Adapter>>, Selection)> {
+    let mut adapters = adapters;
+    if !scope.project.is_empty() {
+        let keep: Vec<bool> = adapters.iter().map(|a| scope.project.iter().any(|p| a.name().contains(p.as_str()))).collect();
+        if !keep.iter().any(|k| *k) {
+            bail!("--project {:?} matches none of: {}", scope.project, adapters.iter().map(|a| a.name()).collect::<Vec<_>>().join(", "));
+        }
+        let mut it = keep.iter();
+        adapters.retain(|_| *it.next().unwrap());
+        let mut it = keep.iter();
+        sel.adapters.retain(|_| *it.next().unwrap());
+    }
+    if let Some(spec) = &scope.shard {
+        let (i, n) = spec.split_once('/').and_then(|(i, n)| Some((i.trim().parse::<usize>().ok()?, n.trim().parse::<usize>().ok()?))).filter(|(i, n)| *n >= 1 && *i >= 1 && i <= n).with_context(|| format!("--shard expects `i/n` with 1 <= i <= n, got `{spec}`"))?;
+        for a in &mut sel.adapters {
+            // A shard lists its tests explicitly; a full run becomes the explicit list of every test.
+            a.full = None;
+            a.selected.retain(|t| (trimtest_core::hash_str(&t.test).bytes().fold(0usize, |h, b| h.wrapping_mul(31).wrapping_add(b as usize))) % n == i - 1);
+        }
+    }
+    Ok((adapters, sel))
 }
 
 /// Selection plus the baseline id failures are scoped to.
@@ -148,13 +289,14 @@ struct Computed {
     base_id: String,
 }
 
-fn compute(root: &Path, base: Option<String>, full: bool, tier: Tier) -> Result<Computed> {
+fn compute(root: &Path, base: Option<String>, full: bool, tier: Tier, scope: &Scope) -> Result<Computed> {
     let cfg = Config::load(root)?;
     let adapters = trimtest_adapters::detect(root, &cfg);
     if adapters.is_empty() {
         bail!("no supported test project found under {} (looked for pytest, jest, vitest, playwright, cargo, go, flutter/dart, gradle/maven, swiftpm, zig)", root.display());
     }
     let map = Map::load(root)?;
+    warn_if_stale(root, map.as_ref());
     let sc = scan(root, &adapters, &cfg, map.as_ref())?;
     let (sel, base_id) = if full {
         (full_selection(&sc, &adapters, "--full requested"), "full".to_string())
@@ -181,7 +323,36 @@ fn compute(root: &Path, base: Option<String>, full: bool, tier: Tier) -> Result<
     } else {
         (full_selection(&sc, &adapters, "no baseline: run `trimtest record` (or pass --base <ref>)"), String::new())
     };
+    // Strict mode: a changed file nobody is known to reach is uncertainty, so run everything.
+    let (mut sel, mut base_id) = (sel, base_id);
+    if (scope.strict || cfg.on_unobserved == trimtest_core::config::OnUnobserved::Full) && !sel.unobserved.is_empty() && sel.adapters.iter().all(|a| a.full.is_none()) {
+        eprintln!("trimtest: strict: {} changed file(s) are not known to affect any test (e.g. {}); running everything", sel.unobserved.len(), sel.unobserved[0]);
+        let mut all = full_selection(&sc, &adapters, "strict: a change is not known to affect any test");
+        all.changed = sel.changed.clone();
+        all.unobserved = sel.unobserved.clone();
+        sel = all;
+        if base_id.is_empty() {
+            base_id = "full".to_string();
+        }
+    }
+    let (adapters, sel) = narrow(adapters, sel, scope)?;
     Ok(Computed { adapters, sel, base_id })
+}
+
+/// A map recorded long before HEAD describes a very different tree; say so once.
+fn warn_if_stale(root: &Path, map: Option<&Map>) {
+    let Some(m) = map else { return };
+    if m.commit.is_empty() {
+        return;
+    }
+    let out = Proc::new("git").arg("-C").arg(root).args(["rev-list", "--count", &format!("{}..HEAD", m.commit)]).output();
+    if let Ok(o) = out {
+        if let Ok(n) = String::from_utf8_lossy(&o.stdout).trim().parse::<usize>() {
+            if n >= 100 {
+                eprintln!("trimtest: warning: the baseline was recorded {n} commits ago; consider `trimtest record` (a stale baseline selects more, never less)");
+            }
+        }
+    }
 }
 
 /// Remember the selection for `explain`. Best effort: a read-only checkout must not break `select`.
@@ -191,20 +362,27 @@ fn write_last(root: &Path, sel: &Selection) {
     }
 }
 
-fn print_selection(sel: &Selection) {
+fn print_selection(sel: &Selection, level: Level) {
     println!("trimtest: baseline {} · {} changed file(s)", sel.baseline, sel.changed.len());
+    if level == Level::Verbose {
+        for c in &sel.changed {
+            println!("  changed: {c}");
+        }
+    }
     for a in &sel.adapters {
         match &a.full {
             Some(r) => println!("\n{}: FULL RUN, {} tests ({r})", a.adapter, a.total_tests),
             None => {
                 println!("\n{}: {} of {} tests selected", a.adapter, a.selected.len(), a.total_tests);
-                for t in &a.selected {
-                    println!("  {}  [{}]", t.test, t.reason);
+                if level != Level::Quiet {
+                    for t in &a.selected {
+                        println!("  {}  [{}]", t.test, t.reason);
+                    }
                 }
             }
         }
     }
-    if !sel.unobserved.is_empty() {
+    if !sel.unobserved.is_empty() && level != Level::Quiet {
         println!("\nchanged files no test is known to reach:");
         for u in &sel.unobserved {
             println!("  {u}");
@@ -214,7 +392,9 @@ fn print_selection(sel: &Selection) {
 
 /// Exit codes: 0 all passed, 1 a runner failed, 3 something selected could not be run.
 /// (2 is reserved for trimtest's own errors.)
-fn run_selection(root: &Path, adapters: &[Box<dyn Adapter>], sel: &Selection, dry_run: bool, base_id: &str) -> Result<i32> {
+fn run_selection(root: &Path, adapters: &[Box<dyn Adapter>], sel: &Selection, dry_run: bool, base_id: &str, partial: bool, level: Level) -> Result<i32> {
+    let started = std::time::Instant::now();
+    let mut timings: Vec<(String, std::time::Duration)> = Vec::new();
     let mut failed_tests: Vec<String> = Vec::new();
     let mut any_fail = false;
     let mut uncertain = false;
@@ -229,6 +409,7 @@ fn run_selection(root: &Path, adapters: &[Box<dyn Adapter>], sel: &Selection, dr
             eprintln!("trimtest: warning: {} selected test(s) cannot be run by {} and were skipped: {}", missing.len(), a.name(), missing.join(", "));
             uncertain = true;
         }
+        let adapter_start = std::time::Instant::now();
         let batches: Vec<Vec<String>> = if full { vec![Vec::new()] } else { tests.chunks(CHUNK).map(|c| c.to_vec()).collect() };
         for batch in batches {
             let ran: &[String] = if full { &tests } else { &batch };
@@ -253,25 +434,52 @@ fn run_selection(root: &Path, adapters: &[Box<dyn Adapter>], sel: &Selection, dr
                 }
             }
         }
+        timings.push((a.name(), adapter_start.elapsed()));
     }
+    // A narrowed run (--project/--shard) only knows about its own part; keep failures from the rest.
     if !dry_run {
-        let _ = save_failed(root, base_id, &failed_tests);
+        let mut all = if partial { load_failed(root, base_id) } else { Vec::new() };
+        all.retain(|t| !sel.adapters.iter().any(|a| a.selected.iter().any(|s| &s.test == t)) || failed_tests.contains(t));
+        all.extend(failed_tests.iter().cloned());
+        all.sort();
+        all.dedup();
+        let _ = save_failed(root, base_id, &all);
+    }
+    if !dry_run && level != Level::Quiet {
+        println!("\ntrimtest: finished in {:.1}s", started.elapsed().as_secs_f64());
+        for (name, d) in &timings {
+            println!("  {name}: {:.1}s", d.as_secs_f64());
+        }
     }
     Ok(if any_fail { 1 } else if uncertain { 3 } else { 0 })
 }
 
-fn record(root: &Path, run_first: bool, coverage: bool, lenient: bool, remeasure: bool) -> Result<()> {
+fn record(root: &Path, run_first: bool, coverage: bool, lenient: bool, remeasure: bool, update_if_green: bool, level: Level) -> Result<()> {
     let cfg = Config::load(root)?;
     let adapters = trimtest_adapters::detect(root, &cfg);
     if adapters.is_empty() {
         bail!("no supported test project found under {}", root.display());
     }
     let old = Map::load(root)?;
+    let mut run_first = run_first;
+    if update_if_green {
+        if old.is_some() {
+            // Only the affected tests need to pass for the new baseline to be trustworthy.
+            let c = compute(root, None, false, Tier::Auto, &Scope::default())?;
+            print_selection(&c.sel, level);
+            let code = run_selection(root, &c.adapters, &c.sel, false, &c.base_id, false, level)?;
+            if code != 0 {
+                bail!("the affected tests did not all pass (exit {code}); baseline not updated");
+            }
+        } else {
+            run_first = true; // nothing recorded yet: a full green run is the baseline
+        }
+    }
     let sc = scan(root, &adapters, &cfg, old.as_ref())?;
     // `--coverage` runs every test (under measurement), so a separate full run would be redundant.
     if run_first && !coverage {
         let sel = full_selection(&sc, &adapters, "recording baseline");
-        let code = run_selection(root, &adapters, &sel, false, "")?;
+        let code = run_selection(root, &adapters, &sel, false, "", false, level)?;
         if code != 0 {
             bail!("tests failed; baseline not recorded");
         }
@@ -477,7 +685,7 @@ fn init(root: &Path) -> Result<()> {
     if !cfg.exists() {
         std::fs::write(
             &cfg,
-            "# trimtest configuration (all sections optional)\n\n[full_run]\n# Extra globs that force a full run when changed\nextra = []\n\n# Changed-file glob -> test globs, for suites with no import link to app code (e.g. Playwright)\n# [map]\n# \"api/src/**\" = [\"web/e2e/**\"]\n\n# ignore = [\"vendor/**\"]\n",
+            "# trimtest configuration (all sections optional)\n# Top-level keys must come before any [table] below.\n\n# Globs of files that are never tracked\n# ignore = [\"vendor/**\"]\n\n# Run everything when a changed file affects no known test\n# on_unobserved = \"full\"\n\n[full_run]\n# Extra globs that force a full run when changed\nextra = []\n\n# Changed-file glob -> test globs, for suites with no import link to app code (e.g. Playwright)\n# [map]\n# \"api/src/**\" = [\"web/e2e/**\"]\n",
         )?;
         println!("wrote trimtest.toml");
     }
@@ -492,25 +700,56 @@ fn init(root: &Path) -> Result<()> {
     Ok(())
 }
 
-fn explain(root: &Path, test: &str) -> Result<()> {
+fn explain(root: &Path, path: &str) -> Result<()> {
     let p = Map::dir(root).join("last-selection.json");
     let text = std::fs::read_to_string(&p).with_context(|| "no previous selection; run `trimtest select` first")?;
     let sel: serde_json::Value = serde_json::from_str(&text)?;
-    let test = test.trim_start_matches("./");
+    let path = path.trim_start_matches("./");
+    let strs = |v: &serde_json::Value| -> Vec<String> { v.as_array().into_iter().flatten().filter_map(|x| x.as_str().map(String::from)).collect() };
     let mut tracked = false;
     for a in sel["adapters"].as_array().into_iter().flatten() {
         for t in a["selected"].as_array().into_iter().flatten() {
-            if t["test"].as_str() == Some(test) {
-                println!("{test} was SELECTED by {}: {}", a["adapter"].as_str().unwrap_or("?"), t["reason"].as_str().unwrap_or("?"));
+            if t["test"].as_str() == Some(path) {
+                let mut reasons = strs(&t["reasons"]);
+                if reasons.is_empty() {
+                    reasons.push(t["reason"].as_str().unwrap_or("?").to_string());
+                }
+                println!("{path} was SELECTED by {} ({} evidence):", a["adapter"].as_str().unwrap_or("?"), t["tier"].as_str().filter(|x| !x.is_empty()).unwrap_or("static"));
+                for r in reasons {
+                    println!("  - {r}");
+                }
                 return Ok(());
             }
         }
         tracked |= a["total_tests"].as_u64().unwrap_or(0) > 0;
     }
+    // Not a selected test: maybe a changed source file. Show which tests it pulled in.
+    if strs(&sel["changed"]).iter().any(|c| c == path) {
+        let mut hits = Vec::new();
+        for a in sel["adapters"].as_array().into_iter().flatten() {
+            for t in a["selected"].as_array().into_iter().flatten() {
+                let all = strs(&t["reasons"]);
+                if all.iter().chain(std::iter::once(&t["reason"].as_str().unwrap_or("").to_string())).any(|r| r.contains(path)) {
+                    hits.push(format!("  {}  [{}]", t["test"].as_str().unwrap_or("?"), t["reason"].as_str().unwrap_or("?")));
+                }
+            }
+        }
+        if strs(&sel["unobserved"]).iter().any(|c| c == path) {
+            println!("{path} changed, but no test is known to reach it.");
+        } else if hits.is_empty() {
+            println!("{path} changed; it selected no test directly (see `trimtest select` for the full list).");
+        } else {
+            println!("{path} changed and pulled in:");
+            for h in hits {
+                println!("{h}");
+            }
+        }
+        return Ok(());
+    }
     if tracked {
-        println!("{test} was NOT selected: nothing it depends on changed (or it is not a recognised test file; see `trimtest detect`).");
+        println!("{path} was NOT selected: nothing it depends on changed (or it is not a recognised test file; see `trimtest detect`).");
     } else {
-        println!("{test}: no tests are tracked");
+        println!("{path}: no tests are tracked");
     }
     Ok(())
 }

@@ -231,6 +231,13 @@ pub struct SelectedTest {
     pub reason: String,
     /// 0 = failed last run, 1 = changed/new, 2 = affected
     pub rank: u8,
+    /// Every reason this test was picked (`reason` is the first).
+    #[serde(default)]
+    pub reasons: Vec<String>,
+    /// Evidence behind the pick: `static` graph, `recorded` execution, `rule` (config, snapshot,
+    /// name match, previous failure) or `full` (everything runs).
+    #[serde(default)]
+    pub tier: String,
 }
 
 #[derive(Debug, Serialize, Clone)]
@@ -332,7 +339,7 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
             }
         }
         if let Some(r) = full_reason {
-            sel.selected = tests.iter().map(|t| SelectedTest { test: (*t).clone(), reason: r.clone(), rank: 2 }).collect();
+            sel.selected = tests.iter().map(|t| SelectedTest { test: (*t).clone(), reason: r.clone(), rank: 2, reasons: vec![r.clone()], tier: "full".into() }).collect();
             sel.full = Some(r);
             out.push(sel);
             continue;
@@ -375,11 +382,19 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
         }
 
         let mut chosen: BTreeMap<String, SelectedTest> = BTreeMap::new();
-        let mut add = |t: &str, reason: String, rank: u8| {
+        let mut add = |t: &str, reason: String, rank: u8, tier: &str| {
             if !graph.get(t).map(|e| e.ex.is_test).unwrap_or(false) {
                 return;
             }
-            chosen.entry(t.to_string()).and_modify(|s| s.rank = s.rank.min(rank)).or_insert(SelectedTest { test: t.to_string(), reason, rank });
+            chosen
+                .entry(t.to_string())
+                .and_modify(|s| {
+                    s.rank = s.rank.min(rank);
+                    if !s.reasons.contains(&reason) {
+                        s.reasons.push(reason.clone());
+                    }
+                })
+                .or_insert(SelectedTest { test: t.to_string(), reason: reason.clone(), rank, reasons: vec![reason], tier: tier.to_string() });
         };
 
         // 3. Propagate each owned change through the reverse graph.
@@ -424,7 +439,7 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
                 }
                 reached_test = true;
                 if r == seed {
-                    add(r, match via { Some(v) => format!("reads {v}"), None => "test changed".to_string() }, 1);
+                    add(r, match via { Some(v) => format!("reads {v}"), None => "test changed".to_string() }, 1, "static");
                 } else {
                     let mut chain = vec![r];
                     let mut cur = r;
@@ -433,7 +448,7 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
                         cur = p;
                     }
                     let hops: Vec<&str> = chain.iter().rev().cloned().collect();
-                    add(r, hops.join(" -> "), 2);
+                    add(r, hops.join(" -> "), 2, "static");
                 }
             }
             if via.is_none() && !reached_test && !rec_hit.contains(seed.as_str()) && !deleted.contains(seed) {
@@ -445,7 +460,7 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
                 if let Some(dir) = a.scope_dir(r) {
                     for t in &tests {
                         if under_root(&dir, t) {
-                            add(t, if r == seed.as_str() { format!("{seed} changed (applies to {dir}/)") } else { format!("{r} imports a changed file (applies to {dir}/)") }, 1);
+                            add(t, if r == seed.as_str() { format!("{seed} changed (applies to {dir}/)") } else { format!("{r} imports a changed file (applies to {dir}/)") }, 1, "static");
                         }
                     }
                 }
@@ -472,7 +487,7 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
                         _ => Some(format!("executes {f} (recorded)")),
                     };
                     if let Some(reason) = reason {
-                        add(t, reason, 2);
+                        add(t, reason, 2, "recorded");
                         break;
                     }
                 }
@@ -483,7 +498,7 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
         if let Some(old_cache) = old_map.and_then(|m| m.cache.get(&a.name())) {
             for t in &tests {
                 if !old_cache.contains_key(*t) {
-                    add(t, "new test".to_string(), 1);
+                    add(t, "new test".to_string(), 1, "rule");
                 }
             }
         }
@@ -495,7 +510,7 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
                     handled.insert(c.clone());
                     for t in &tests {
                         if targets.iter().any(|g| glob::matches(g, t)) {
-                            add(t, format!("mapped from {c} via [{pat}]"), 2);
+                            add(t, format!("mapped from {c} via [{pat}]"), 2, "rule");
                         }
                     }
                 }
@@ -515,13 +530,13 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
             let mut hit = false;
             if let Some(owner) = snapshot_owner(c) {
                 if tests.iter().any(|t| **t == owner) {
-                    add(&owner, format!("snapshot {base} changed"), 2);
+                    add(&owner, format!("snapshot {base} changed"), 2, "rule");
                     hit = true;
                 }
             }
             for t in &tests {
                 if scan.sources.get(*t).map(|s| s.contains(base)).unwrap_or(false) {
-                    add(t, format!("mentions {base}"), 2);
+                    add(t, format!("mentions {base}"), 2, "rule");
                     hit = true;
                 }
             }
@@ -533,7 +548,7 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
         // 7. Failed last time.
         for f in failed {
             if graph.contains_key(f) {
-                add(f, "failed last run".to_string(), 0);
+                add(f, "failed last run".to_string(), 0, "rule");
             }
         }
 
@@ -604,7 +619,7 @@ pub fn full_selection(scan: &Scan, adapters: &[Box<dyn Adapter>], reason: &str) 
         .iter()
         .zip(&scan.graphs)
         .map(|(a, g)| {
-            let selected: Vec<SelectedTest> = g.iter().filter(|(_, e)| e.ex.is_test).map(|(p, _)| SelectedTest { test: p.clone(), reason: reason.to_string(), rank: 2 }).collect();
+            let selected: Vec<SelectedTest> = g.iter().filter(|(_, e)| e.ex.is_test).map(|(p, _)| SelectedTest { test: p.clone(), reason: reason.to_string(), rank: 2, reasons: vec![reason.to_string()], tier: "full".into() }).collect();
             AdapterSelection { adapter: a.name(), full: Some(reason.to_string()), total_tests: selected.len(), selected }
         })
         .collect();

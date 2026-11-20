@@ -109,8 +109,64 @@ trimtest run --base origin/main   # PR mode, no map needed
 trimtest explain tests/test_core.py
 ```
 
-`trimtest.toml` (optional): `[full_run] extra = [...]`, `[map] "api/src/**" = ["web/e2e/**"]` for
-suites with no import link to app code (Playwright), and `ignore = [...]`.
+### More commands and flags
+
+```bash
+trimtest check                         # validate trimtest.toml (errors name the file and key), list detected projects
+trimtest select --strict               # run everything if a change is not known to affect any test
+trimtest select --format github        # append any/count/matrix to $GITHUB_OUTPUT
+trimtest select --exit-code            # exit 1 when something is selected, 0 when nothing is
+trimtest run --project pytest@api      # only matching projects (repeatable; alias --only)
+trimtest run --shard 2/4               # a stable quarter of the selected tests (for CI matrices)
+trimtest record --update-if-green      # run the affected tests, re-record only if they pass
+trimtest --verbose|--quiet ...         # more or less output; run prints a timing summary
+trimtest explain pkg/util.py           # a test (all reasons, evidence tier) or a changed source file
+```
+
+### Exit codes
+
+| code | meaning |
+|---|---|
+| 0 | everything selected ran and passed (or nothing was selected) |
+| 1 | a test failed (`select --exit-code`: something was selected) |
+| 2 | trimtest itself failed (bad config, no project found, git error, ...) |
+| 3 | selection is uncertain: a selected test cannot be run by the runner |
+
+### `trimtest.toml`
+
+All keys are optional; unknown keys are errors. Top-level keys must come before the first `[table]`.
+
+| key | meaning |
+|---|---|
+| `ignore = [globs]` | files that are never tracked |
+| `tests = [globs]` | extra files that are tests |
+| `import_roots = [dirs]` | extra Python import roots |
+| `respect_gitignore = false` | also track gitignored files |
+| `on_unobserved = "full"` | run everything when a changed file reaches no test (default `"warn"`) |
+| `max_depth = n` | how deep project markers are searched (default 6) |
+| `[full_run] extra = [globs]` | files that force a full run |
+| `[map] "api/**" = ["web/e2e/**"]` | changed glob -> test globs (suites with no import link) |
+| `[runner] python = "uv run"` | command prefix per runner (`python`, `js`, `jest`, `vitest`, `playwright`); detected from lockfiles otherwise |
+| `[[project]] kind = "python"`, `dir = "svc"` | force a project the markers cannot find |
+
+A project nested under another is its own project unless it is a workspace member of it
+(npm/pnpm/yarn workspaces, `go.work`/`replace`, uv/PDM workspaces, Cargo and Gradle/Maven modules).
+
+### Supported and unsupported
+
+| | static | recorded (`--coverage`) | function-level |
+|---|---|---|---|
+| Python (pytest) | yes | yes | yes |
+| JS/TS (Jest, Vitest) | yes | yes | yes (by function name) |
+| Playwright | yes (`[map]` for E2E) | no | no |
+| Rust | yes | yes (`cargo llvm-cov`) | no |
+| Java/Kotlin (Gradle, Maven) | yes | yes (JaCoCo) | no |
+| Go, Swift (SwiftPM), Dart/Flutter, Zig | yes | no | no |
+
+Not supported: **Windows** (trimtest exits with a clear message; use WSL or a Linux/macOS runner),
+Xcode-only Swift projects without `Package.swift`, Android-specific test runners.
+Recordings are tied to the coverage tool version and the commit they were made at; against another
+`--base` they are ignored with a warning.
 
 ## Status and limits
 
