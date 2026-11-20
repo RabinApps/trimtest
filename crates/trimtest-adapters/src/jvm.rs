@@ -259,7 +259,7 @@ impl Adapter for Jvm {
         Some(CoverageRun {
             before: Box::new(move || {
                 remove_exec_files(&proj, 0);
-                let _ = std::fs::remove_file(&report_for_cleanup(&proj, &report_rel));
+                let _ = std::fs::remove_file(report_for_cleanup(&proj, &report_rel));
             }),
             steps: vec![(Command { cwd: self.root.clone(), argv: steps }, vec![])],
             parse: Box::new(move || {
