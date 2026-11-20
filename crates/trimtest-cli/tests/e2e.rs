@@ -456,3 +456,38 @@ fn playwright_path_mapping_from_config() {
     write(d.path(), "app/price.ts", "export const price = 6;\n");
     assert_eq!(selected(&d), set(&["e2e/home.spec.ts"]), "E2E specs have no import link to app code; [map] supplies it");
 }
+
+fn rec_tests(d: &TempDir) -> Vec<String> {
+    let m: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(d.path().join(".trimtest/map.json")).unwrap()).unwrap();
+    m["rec"]["pytest"].as_object().map(|o| o.keys().cloned().collect()).unwrap_or_default()
+}
+
+#[test]
+fn rebaselining_keeps_recordings_that_are_still_valid() {
+    let d = repo(&[
+        ("pyproject.toml", "[project]\nname='x'\n"),
+        ("pkg/__init__.py", ""),
+        ("pkg/util.py", "def f():\n    return 1\n"),
+        ("pkg/other.py", "def g():\n    return 2\n"),
+        ("tests/test_a.py", "from pkg.util import f\n\ndef test_f():\n    assert f() == 1\n"),
+    ]);
+    inject_rec_exec(&d, "tests/test_a.py", &["pkg/util.py", "tests/test_a.py"], serde_json::json!({ "pkg/util.py": ["f"] }));
+    assert_eq!(rec_tests(&d), vec!["tests/test_a.py"]);
+    let record = |d: &TempDir| {
+        let o = bin().arg("--root").arg(d.path()).arg("record").output().unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    };
+
+    // A file the test never executed changes: its recording survives the re-baseline.
+    write(d.path(), "pkg/other.py", "def g():\n    return 3\n");
+    record(&d);
+    assert_eq!(rec_tests(&d), vec!["tests/test_a.py"], "recording of an unaffected test is kept");
+
+    // A file it executed changes: the old measurement no longer describes it, so it is dropped.
+    write(d.path(), "pkg/util.py", "def f():\n    return 1  # same\n    \n");
+    record(&d); // formatting-only: fingerprint unchanged, still valid
+    assert_eq!(rec_tests(&d), vec!["tests/test_a.py"]);
+    write(d.path(), "pkg/util.py", "def f():\n    return 2\n");
+    record(&d);
+    assert!(rec_tests(&d).is_empty(), "recording dropped once an executed file changed");
+}

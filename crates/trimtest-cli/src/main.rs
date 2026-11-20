@@ -55,6 +55,9 @@ enum Cmd {
         /// tests, for example). Those units are not measured and keep using the static graph.
         #[arg(long)]
         lenient: bool,
+        /// Measure every test again instead of keeping recordings that are still valid.
+        #[arg(long)]
+        remeasure: bool,
     },
     /// Print the tests affected by the current changes.
     Select {
@@ -105,7 +108,7 @@ fn real_main() -> Result<()> {
     match cli.cmd {
         Cmd::Init => init(&root),
         Cmd::Detect => detect(&root),
-        Cmd::Record { run, coverage, lenient } => record(&root, run, coverage, lenient),
+        Cmd::Record { run, coverage, lenient, remeasure } => record(&root, run, coverage, lenient, remeasure),
         Cmd::Select { base, full, json, paths, tier } => {
             let (_, sel) = compute(&root, base, full, tier.into())?;
             write_last(&root, &sel)?;
@@ -210,7 +213,7 @@ fn run_selection(root: &Path, adapters: &[Box<dyn Adapter>], sel: &Selection, dr
     Ok(if any_fail { 1 } else { 0 })
 }
 
-fn record(root: &Path, run_first: bool, coverage: bool, lenient: bool) -> Result<()> {
+fn record(root: &Path, run_first: bool, coverage: bool, lenient: bool, remeasure: bool) -> Result<()> {
     let cfg = Config::load(root)?;
     let adapters = trimtest_adapters::detect(root);
     if adapters.is_empty() {
@@ -226,7 +229,11 @@ fn record(root: &Path, run_first: bool, coverage: bool, lenient: bool) -> Result
             bail!("tests failed; baseline not recorded");
         }
     }
-    let rec = if coverage { record_coverage(root, &adapters, &sc, lenient)? } else { Default::default() };
+    // Recordings stay valid while the test file and every file it executed are unchanged (same
+    // inputs, same execution), so re-baselining only re-measures what changed.
+    let reused = if remeasure { Default::default() } else { reuse_recordings(old.as_ref(), &adapters, &sc) };
+    let kept: usize = reused.values().map(|m| m.len()).sum();
+    let rec = if coverage { record_coverage(root, &adapters, &sc, lenient, reused)? } else { reused };
     // Running tests can create files (Cargo.lock, caches); baseline the tree as it is now so those
     // do not look like changes on the next `select`.
     let sc = if run_first || coverage { scan(root, &adapters, &cfg, old.as_ref())? } else { sc };
@@ -235,21 +242,42 @@ fn record(root: &Path, run_first: bool, coverage: bool, lenient: bool) -> Result
     map.save(root)?;
     let tests: usize = sc.graphs.iter().map(|g| g.values().filter(|e| e.ex.is_test).count()).sum();
     let measured: usize = map.rec.values().map(|m| m.len()).sum();
-    println!("recorded baseline: {} files, {} test units across {} project(s); {} measured", map.snap.len(), tests, adapters.len(), measured);
+    println!("recorded baseline: {} files, {} test units across {} project(s); {} measured ({} kept from the previous recording)", map.snap.len(), tests, adapters.len(), measured, kept);
     Ok(())
 }
 
 type Recorded = std::collections::BTreeMap<String, std::collections::BTreeMap<String, RecEntry>>;
 
 /// Run each test unit alone under its ecosystem's coverage tooling and keep the executed files.
-fn record_coverage(root: &Path, adapters: &[Box<dyn Adapter>], sc: &trimtest_core::select::Scan, lenient: bool) -> Result<Recorded> {
-    let scratch_root = Map::dir(root).join("tmp");
+/// Recordings from the previous map that are still valid for the current tree.
+fn reuse_recordings(old: Option<&Map>, adapters: &[Box<dyn Adapter>], sc: &trimtest_core::select::Scan) -> Recorded {
     let mut out: Recorded = Default::default();
+    let Some(old) = old else { return out };
+    for (a, graph) in adapters.iter().zip(&sc.graphs) {
+        let Some(recs) = old.rec.get(&a.name()) else { continue };
+        for (test, e) in recs {
+            let unchanged_test = graph.get(test).map(|g| g.ex.is_test && g.fp == e.fp).unwrap_or(false);
+            let unchanged_deps = e.files.iter().all(|f| old.snap.contains_key(f) && old.snap.get(f) == sc.snap.get(f));
+            if unchanged_test && unchanged_deps {
+                out.entry(a.name()).or_default().insert(test.clone(), e.clone());
+            }
+        }
+    }
+    out
+}
+
+fn record_coverage(root: &Path, adapters: &[Box<dyn Adapter>], sc: &trimtest_core::select::Scan, lenient: bool, reused: Recorded) -> Result<Recorded> {
+    let scratch_root = Map::dir(root).join("tmp");
+    let mut out: Recorded = reused;
     let mut failed: Vec<String> = Vec::new();
     for (a, graph) in adapters.iter().zip(&sc.graphs) {
         let tests: Vec<(&String, &trimtest_core::map::CacheEntry)> = graph.iter().filter(|(_, e)| e.ex.is_test).collect();
         let mut supported = false;
         for (i, (test, entry)) in tests.iter().enumerate() {
+            if out.get(&a.name()).map(|m| m.contains_key(*test)).unwrap_or(false) {
+                println!("[{}/{}] {} {} (recording still valid)", i + 1, tests.len(), a.name(), test);
+                continue;
+            }
             let scratch = scratch_root.join(format!("{}-{}", a.name().replace(['/', '@'], "_"), i));
             let _ = std::fs::remove_dir_all(&scratch);
             std::fs::create_dir_all(&scratch)?;
