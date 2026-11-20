@@ -128,6 +128,12 @@ pub trait Adapter: Send + Sync {
     }
     /// Native commands that run `tests` (or everything when `all`).
     fn run_commands(&self, tests: &[String], all: bool) -> Vec<Command>;
+    /// Does this test source start other processes (CLI binaries, scripts)? Coverage of the test
+    /// process cannot see what children execute, so such a test is recorded as depending on
+    /// every file of the project rather than on the measured subset.
+    fn spawns_processes(&self, _src: &str) -> bool {
+        false
+    }
     /// Run one test unit under the ecosystem's coverage tooling. `scratch` is a private,
     /// empty directory for outputs. `None` = this adapter has no recorded tier.
     fn coverage(&self, _test: &str, _abs_root: &std::path::Path, _scratch: &std::path::Path) -> Option<CoverageRun> {

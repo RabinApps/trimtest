@@ -323,3 +323,45 @@ fn function_level_with_real_coverage() {
     write(d.path(), "pkg/util.py", "def f():\n    return 1\n\ndef h():\n    return 4\n");
     assert_eq!(selected(&d), set(&["tests/test_h.py"]));
 }
+
+/// Real `cargo llvm-cov`; skipped when it is not installed.
+#[test]
+fn rust_recording_with_real_llvm_cov() {
+    let ok = Command::new("cargo").args(["llvm-cov", "--version"]).output().map(|o| o.status.success()).unwrap_or(false);
+    if !ok {
+        eprintln!("skipping: cargo-llvm-cov not available");
+        return;
+    }
+    let d = tempfile::tempdir().unwrap();
+    for (p, c) in [
+        ("Cargo.toml", "[package]\nname = \"mycrate\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
+        ("src/lib.rs", "pub mod a;\npub mod heavy;\npub mod konst;\n"),
+        ("src/a.rs", "use crate::heavy::h;\npub fn f() -> i32 { 1 }\npub fn uses_heavy() -> i32 { h() }\n"),
+        ("src/heavy.rs", "pub fn h() -> i32 { 7 }\n"),
+        ("src/konst.rs", "pub const K: i32 = 5;\n"),
+        ("tests/uses_a.rs", "use mycrate::a::f;\nuse mycrate::konst::K;\n#[test]\nfn it() { assert_eq!(f() + K, 6); }\n"),
+        // Starts a process: coverage cannot see the child, so it must depend on everything.
+        ("tests/spawns.rs", "#[test]\nfn it() { let _ = std::process::Command::new(\"true\").status(); }\n"),
+    ] {
+        write(d.path(), p, c);
+    }
+    let out = bin().arg("--root").arg(d.path()).args(["record", "--coverage"]).output().unwrap();
+    assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    let rd = TempDirRef(d.path());
+    // `heavy.rs::h` never ran for uses_a (only the spawning test depends on it).
+    write(d.path(), "src/heavy.rs", "pub fn h() -> i32 { 8 }\n");
+    assert_eq!(rd.sel(), set(&["tests/spawns.rs"]));
+    // A constant is folded into callers: still selected for the test that uses it.
+    write(d.path(), "src/heavy.rs", "pub fn h() -> i32 { 7 }\n");
+    write(d.path(), "src/konst.rs", "pub const K: i32 = 6;\n");
+    assert_eq!(rd.sel(), set(&["tests/spawns.rs", "tests/uses_a.rs"]));
+}
+
+struct TempDirRef<'a>(&'a Path);
+impl TempDirRef<'_> {
+    fn sel(&self) -> BTreeSet<String> {
+        let out = bin().arg("--root").arg(self.0).args(["select", "--paths"]).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).lines().map(String::from).collect()
+    }
+}

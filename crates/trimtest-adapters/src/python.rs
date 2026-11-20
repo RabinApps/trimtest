@@ -140,6 +140,10 @@ impl Adapter for Python {
         }
         vec![Command { cwd: self.root.clone(), argv }]
     }
+    fn spawns_processes(&self, src: &str) -> bool {
+        static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+        RE.get_or_init(|| regex::Regex::new(r"\bsubprocess\b|\bos\.(?:system|popen|exec\w*|spawn\w*)\(|\bmultiprocessing\b|\bpexpect\b").unwrap()).is_match(src)
+    }
     fn coverage(&self, test: &str, abs_root: &Path, scratch: &Path) -> Option<CoverageRun> {
         let proj = abs_root.join(&self.root);
         let data = scratch.join("cov.data");

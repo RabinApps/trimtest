@@ -119,7 +119,7 @@ pub fn detect(root: &Path) -> Vec<Box<dyn Adapter>> {
                     }
                 }
             }
-            out.push(Box::new(rust::Rust { root: dir.clone(), crates }));
+            out.push(Box::new(rust::Rust { root: dir.clone(), crates, opaque: Default::default() }));
         }
         // Go
         if names.iter().any(|n| n == "go.mod") && claim("go", dir) {

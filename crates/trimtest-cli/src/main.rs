@@ -222,10 +222,12 @@ fn record(root: &Path, run_first: bool, coverage: bool) -> Result<()> {
             bail!("tests failed; baseline not recorded");
         }
     }
+    let rec = if coverage { record_coverage(root, &adapters, &sc)? } else { Default::default() };
+    // Running tests can create files (Cargo.lock, caches); baseline the tree as it is now so those
+    // do not look like changes on the next `select`.
+    let sc = if run_first || coverage { scan(root, &adapters, &cfg, old.as_ref())? } else { sc };
     let mut map = sc.to_map(&adapters);
-    if coverage {
-        map.rec = record_coverage(root, &adapters, &sc)?;
-    }
+    map.rec = rec;
     map.save(root)?;
     let tests: usize = sc.graphs.iter().map(|g| g.values().filter(|e| e.ex.is_test).count()).sum();
     let measured: usize = map.rec.values().map(|m| m.len()).sum();
@@ -264,7 +266,13 @@ fn record_coverage(root: &Path, adapters: &[Box<dyn Adapter>], sc: &trimtest_cor
                 failed.push((*test).clone());
                 continue;
             }
-            let covered = (run.parse)().with_context(|| format!("reading coverage for {test}"))?;
+            let mut covered = (run.parse)().with_context(|| format!("reading coverage for {test}"))?;
+            if sc.sources.get(*test).map(|src| a.spawns_processes(src)).unwrap_or(false) {
+                // Children are invisible to the measurement: depend on the whole project instead.
+                println!("  {test} starts other processes; recording it as depending on every project file");
+                covered.files = graph.keys().cloned().collect();
+                covered.lines.clear();
+            }
             let mut files = covered.files;
             // Opaque files (constants, inline code, test helpers) can't be proven by coverage, so
             // keep the ones the test statically depends on.

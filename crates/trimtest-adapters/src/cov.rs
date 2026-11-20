@@ -78,6 +78,21 @@ pub fn coveragepy_lines(text: &str) -> Result<BTreeMap<String, BTreeSet<u32>>> {
     Ok(out)
 }
 
+/// llvm-cov export JSON (`cargo llvm-cov --json`): (filename, covered lines, instrumentable lines).
+pub fn llvm_cov_files(text: &str) -> Result<Vec<(String, u64, u64)>> {
+    let v: serde_json::Value = serde_json::from_str(text)?;
+    let mut out = Vec::new();
+    for d in v["data"].as_array().into_iter().flatten() {
+        for f in d["files"].as_array().into_iter().flatten() {
+            if let Some(name) = f["filename"].as_str() {
+                let lines = &f["summary"]["lines"];
+                out.push((name.to_string(), lines["covered"].as_u64().unwrap_or(0), lines["count"].as_u64().unwrap_or(0)));
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// One `<sourcefile>` of a JaCoCo XML report.
 #[derive(Debug, PartialEq)]
 pub struct JacocoFile {
@@ -146,6 +161,12 @@ mod tests {
         let m = coveragepy_lines(r#"{"files":{"a.py":{"executed_lines":[1,3]},"b/c.py":{"executed_lines":[]}}}"#).unwrap();
         assert_eq!(m["a.py"].iter().copied().collect::<Vec<_>>(), vec![1, 3]);
         assert!(m["b/c.py"].is_empty() && m.contains_key("b/c.py"));
+    }
+
+    #[test]
+    fn llvm_cov() {
+        let j = r#"{"data":[{"files":[{"filename":"/r/src/a.rs","summary":{"lines":{"count":4,"covered":3}}},{"filename":"/r/src/k.rs","summary":{"lines":{"count":0,"covered":0}}}]}]}"#;
+        assert_eq!(llvm_cov_files(j).unwrap(), vec![("/r/src/a.rs".to_string(), 3, 4), ("/r/src/k.rs".to_string(), 0, 0)]);
     }
 
     #[test]

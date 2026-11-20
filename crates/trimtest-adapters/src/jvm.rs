@@ -233,6 +233,10 @@ impl Adapter for Jvm {
         }
         cmds
     }
+    fn spawns_processes(&self, src: &str) -> bool {
+        static RE: OnceLock<Regex> = OnceLock::new();
+        RE.get_or_init(|| Regex::new(r"\bProcessBuilder\b|Runtime\.getRuntime\(\)\.exec|\bProcessHandle\b").unwrap()).is_match(src)
+    }
     fn coverage(&self, test: &str, abs_root: &Path, scratch: &Path) -> Option<CoverageRun> {
         let (module, fq) = self.class_of(test)?;
         let tool = if self.gradle { if self.wrapper { "./gradlew" } else { "gradle" } } else if self.wrapper { "./mvnw" } else { "mvn" };

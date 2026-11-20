@@ -29,7 +29,7 @@ that failed last time always run; deleting a file without a map falls back to a 
 files nothing is known to depend on are reported as `unobserved`; non-code files (fixtures, data)
 select tests whose source mentions the file name.
 
-## Recorded tier (Python, Jest, Vitest, Java/Kotlin)
+## Recorded tier (Python, Jest, Vitest, Java/Kotlin, Rust)
 
 `trimtest record --coverage` runs every test file on its own under the ecosystem's coverage tooling
 and stores the files it actually executed (`coverage.py` for pytest, `NODE_V8_COVERAGE` for
@@ -54,9 +54,9 @@ nothing. Name matching is by identifier, not by call graph, so it errs toward se
 string (`getattr(mod, "LIMIT")`) is not seen. JS/TS recordings stay file-level because Vitest/Jest report V8
 offsets of transformed code (source maps would be needed).
 
-Requires `coverage` installed for Python (and a JDK plus Gradle/Maven for the JVM). Vitest is measured with `--pool=threads` because forked
+Requires `coverage` installed for Python (a JDK plus Gradle/Maven for the JVM, `cargo-llvm-cov` for Rust). Vitest is measured with `--pool=threads` because forked
 workers are killed before they flush V8 coverage. Granularity is file-level (a changed file selects
-every test that executed it). Plain `trimtest record` drops recordings, so re-run `--coverage` when
+every test that executed it). `record` baselines the tree after the run (so files tests create, like `Cargo.lock`, are not seen as changes). Plain `trimtest record` drops recordings, so re-run `--coverage` when
 you re-baseline.
 
 **JVM (Gradle and Maven):** each test class runs alone under JaCoCo and the executed source files are kept.
@@ -71,9 +71,22 @@ JDK 17. Not verified: Kotlin sources, Android modules (no `java` plugin, so they
 Multi-module Maven is refused (the report only sees one module's classes) and uses the graph. JVM
 recordings are file-level (no function-level breakdown yet).
 
+**Rust:** each integration test (`tests/*.rs`) and each file with inline `#[cfg(test)]` tests runs alone under
+`cargo llvm-cov` (inline files filter by module path, so they run the file's tests plus any whose module path
+matches). Needs `cargo-llvm-cov` and the `llvm-tools` rustup component. Rust has no reflection, so the gain is
+narrowing, not catching hidden dependencies: a test that imports a module but never runs the code that uses
+`heavy.rs` is not selected when `heavy.rs` changes. Constants/statics, `macro_rules!`, `include_str!` users and
+everything under `tests/`, `benches/` and `examples/` (llvm-cov leaves those out) stay attached to tests that
+statically depend on them. File-level only.
+
+**Tests that start other processes** (Rust `Command::new`/`CARGO_BIN_EXE_*`, Python `subprocess`/`os.system`,
+JVM `ProcessBuilder`) cannot be measured through their children, so `record --coverage` records them as
+depending on every file of the project: they run on any change. Node children inherit the V8 coverage
+environment, so Jest/Vitest are measured normally.
+
 Deliberately not recorded: Go, Swift and Dart resolve imports at compile time, so the static graph is
 already exact there (and statement-less files such as Go constants never appear in coverage output,
-which would make recordings *less* safe). Rust, Zig and Playwright are not implemented.
+which would make recordings *less* safe). Zig and Playwright are not implemented.
 
 ## Usage
 
@@ -98,7 +111,7 @@ Runner invocations verified end to end against real toolchains: `go test`, `swif
 
 This is the **static tier** from [PLAN.md](PLAN.md): precise where imports are explicit (Dart, Go,
 TS/JS, Rust, Python), module-level for Swift, and conservative around dynamic features
-(reflection, DI, `eval`, macros, named Zig modules, Playwright E2E). The recorded tier is described above and covers Python, Jest, Vitest and Java/Kotlin. Always keep a nightly full
+(reflection, DI, `eval`, macros, named Zig modules, Playwright E2E). The recorded tier is described above and covers Python, Jest, Vitest, Java/Kotlin and Rust. Always keep a nightly full
 run as a safety net. Selection granularity is file-level, except Python tests with a `--coverage` recording (function-level).
 
 ## CI

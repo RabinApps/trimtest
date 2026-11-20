@@ -1,14 +1,17 @@
 use crate::util::*;
 use regex::Regex;
-use std::collections::BTreeMap;
-use std::sync::OnceLock;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+use std::sync::{Arc, OnceLock};
 use trimtest_core::adapter::{join, parent, strip_root, under_root};
-use trimtest_core::{Adapter, Command, Extracted, Index};
+use trimtest_core::{Adapter, Command, Covered, CoverageRun, Extracted, Index};
 
 pub struct Rust {
     pub root: String,
     /// crate dir (repo-relative) -> package name
     pub crates: BTreeMap<String, String>,
+    /// Lazily built: files whose use line coverage cannot prove.
+    pub opaque: OnceLock<Arc<BTreeSet<String>>>,
 }
 
 fn re(cell: &'static OnceLock<Regex>, pat: &str) -> &'static Regex {
@@ -60,6 +63,34 @@ pub fn expand_use(tree: &str) -> Vec<String> {
 impl Rust {
     fn crate_of(&self, rel: &str) -> Option<(&String, &String)> {
         self.crates.iter().filter(|(d, _)| under_root(d, rel)).max_by_key(|(d, _)| d.len())
+    }
+
+    /// Files coverage cannot vouch for: constants/statics and macros are folded into callers, and
+    /// `cargo llvm-cov` leaves out `tests/`, `benches/` and `examples/` helpers entirely.
+    fn opaque_files(&self, abs_root: &Path) -> Arc<BTreeSet<String>> {
+        self.opaque
+            .get_or_init(|| {
+                let re = Regex::new(r"(?m)^\s*(?:pub(?:\([^)]*\))?\s+)?(?:const|static)\s+(?:mut\s+)?[A-Z_0-9]+\s*:|\bmacro_rules!|\binclude_(?:str|bytes)!").unwrap();
+                let mut set = BTreeSet::new();
+                let walker = ignore::WalkBuilder::new(abs_root)
+                    .hidden(false)
+                    .require_git(false)
+                    .filter_entry(|e| !(e.file_type().map(|t| t.is_dir()).unwrap_or(false) && trimtest_core::select::SKIP_DIRS.contains(&e.file_name().to_string_lossy().as_ref())))
+                    .build();
+                for e in walker.flatten() {
+                    let Ok(rel) = e.path().strip_prefix(abs_root) else { continue };
+                    let rel = rel.to_string_lossy().replace('\\', "/");
+                    if !rel.ends_with(".rs") {
+                        continue;
+                    }
+                    let helper = rel.split('/').any(|c| matches!(c, "tests" | "benches" | "examples"));
+                    if helper || std::fs::read_to_string(e.path()).map(|t| re.is_match(&t)).unwrap_or(false) {
+                        set.insert(rel);
+                    }
+                }
+                Arc::new(set)
+            })
+            .clone()
     }
 
     fn src_dir(dir: &str) -> String {
@@ -232,6 +263,51 @@ impl Adapter for Rust {
         }
         let _ = strip_root;
         cmds
+    }
+    fn spawns_processes(&self, src: &str) -> bool {
+        static RE: OnceLock<Regex> = OnceLock::new();
+        re(&RE, r"CARGO_BIN_EXE|cargo_bin|assert_cmd|process::Command|\bCommand::new\(").is_match(src)
+    }
+    fn coverage(&self, test: &str, abs_root: &Path, scratch: &Path) -> Option<CoverageRun> {
+        let (cdir, name) = self.crate_of(test)?;
+        let out = scratch.join("cov.json");
+        let mut argv: Vec<String> = ["cargo", "llvm-cov", "--json", "--output-path"].iter().map(|s| s.to_string()).collect();
+        argv.push(out.display().to_string());
+        argv.extend(["-p".to_string(), name.clone()]);
+        if self.is_integration_test(test) {
+            let rest = test.rsplit_once("/tests/").map(|(_, r)| r).unwrap_or(test);
+            let target = rest.strip_suffix("/main.rs").map(String::from).unwrap_or_else(|| stem(rest).to_string());
+            argv.extend(["--test".to_string(), target]);
+        } else {
+            // Inline unit tests live in the crate's lib (or bin) test harness; filter by module path.
+            argv.push(if abs_root.join(Self::src_dir(cdir)).join("lib.rs").exists() { "--lib".into() } else { "--bins".into() });
+            let m = self.module_path(test);
+            if !m.is_empty() {
+                argv.push("--".into());
+                argv.push(format!("{}::", m.join("::")));
+            }
+        }
+        let root = abs_root.to_path_buf();
+        let opaque_static = self.opaque_files(abs_root);
+        Some(CoverageRun {
+            before: Box::new(|| {}),
+            steps: vec![(Command { cwd: self.root.clone(), argv }, vec![])],
+            parse: Box::new(move || {
+                let text = std::fs::read_to_string(&out)?;
+                let mut cov = Covered::default();
+                cov.opaque.extend(opaque_static.iter().cloned());
+                for (f, covered, count) in crate::cov::llvm_cov_files(&text)? {
+                    let Some(rel) = crate::cov::to_repo_rel(&root, &root, &f) else { continue };
+                    if covered > 0 {
+                        cov.files.insert(rel.clone());
+                    }
+                    if count == 0 {
+                        cov.opaque.insert(rel);
+                    }
+                }
+                Ok(cov)
+            }),
+        })
     }
 }
 
