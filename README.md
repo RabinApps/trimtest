@@ -1,0 +1,58 @@
+# trimtest
+
+Run only the tests a change can reach, across languages. A Rust CLI inspired by
+[Ar9av/testscope](https://github.com/Ar9av/testscope) (Python/pytest only), generalized to a
+language-agnostic core plus per-ecosystem adapters.
+
+| Ecosystem | Runner | Graph source |
+|---|---|---|
+| Python | pytest | tree-sitter imports, package `__init__` chain, `conftest.py` scoping |
+| JS/TS | Jest, Vitest, Playwright | tree-sitter imports/`require`/`import()`/`jest.mock`, tsconfig `paths`, barrels |
+| Rust | cargo test | `mod`/`use`/`crate::` paths, workspace crate names, inline `#[cfg(test)]` tests |
+| Go | go test | package = directory, module-path imports |
+| Dart/Flutter | flutter test / dart test | `import`/`export`/`part`, `package:` URIs |
+| Java, Kotlin | Gradle / Maven | `import`, wildcard, same-package references |
+| Swift | SwiftPM (`swift test`) | SwiftPM target layout (module-level) |
+| Zig | `zig build test` | `@import("x.zig")`, inline `test` blocks |
+
+## How it works
+
+1. `trimtest record` snapshots every file by a **semantic fingerprint** (token stream without
+   comments/whitespace where a grammar exists) and caches each file's imports in `.trimtest/map.json`.
+2. `trimtest select` diffs the tree against the map (so uncommitted edits and stale branches work),
+   walks the reverse dependency graph from every changed file, and prints the tests it reaches with a
+   reason chain. `--base <ref>` compares against git instead and needs no map.
+3. `trimtest run` selects and invokes each project's native runner with a filter.
+
+Safety rules: lockfiles / build configs force a **full run** for that project; new tests and tests
+that failed last time always run; deleting a file without a map falls back to a full run; changed
+files nothing is known to depend on are reported as `unobserved`; non-code files (fixtures, data)
+select tests whose source mentions the file name.
+
+## Usage
+
+```bash
+cargo install --path crates/trimtest-cli
+trimtest init
+trimtest detect            # which projects were found
+trimtest record --run      # run everything once; record baseline only if green
+trimtest select            # what would run, and why
+trimtest run               # run only the affected tests
+trimtest run --base origin/main   # PR mode, no map needed
+trimtest explain tests/test_core.py
+```
+
+`trimtest.toml` (optional): `[full_run] extra = [...]`, `[map] "api/src/**" = ["web/e2e/**"]` for
+suites with no import link to app code (Playwright), and `ignore = [...]`.
+
+## Status and limits
+
+This is the **static tier** from [PLAN.md](PLAN.md): precise where imports are explicit (Dart, Go,
+TS/JS, Rust, Python), module-level for Swift, and conservative around dynamic features
+(reflection, DI, `eval`, macros, named Zig modules, Playwright E2E). The recorded tier (per-test
+coverage from coverage.py, V8, JaCoCo, lcov, llvm-cov) is not built yet. Always keep a nightly full
+run as a safety net. Selection granularity is file-level; function-level fingerprints are planned.
+
+## CI
+
+See [examples/github-actions.yml](examples/github-actions.yml).

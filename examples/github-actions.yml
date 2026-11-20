@@ -1,0 +1,21 @@
+# PRs run only affected tests; main and nightly run everything as the safety net.
+name: tests
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "0 3 * * *"
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - run: cargo install --git https://github.com/RabinApps/trimtest trimtest
+      - name: Affected tests (PR)
+        if: github.event_name == 'pull_request'
+        run: trimtest run --base origin/${{ github.base_ref }}
+      - name: Full run (main / nightly)
+        if: github.event_name != 'pull_request'
+        run: trimtest run --full

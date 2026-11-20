@@ -1,0 +1,173 @@
+use crate::util::*;
+use trimtest_core::adapter::{join, normalize, parent, strip_root, under_root};
+use trimtest_core::{hash_str, Adapter, Command, Extracted, Index};
+use trimtest_graph::{js_imports, token_stream, Lang};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Flavor {
+    Jest,
+    Vitest,
+    Playwright,
+}
+
+pub struct Js {
+    pub root: String,
+    pub flavor: Flavor,
+    /// Directories (repo-relative) holding Playwright specs. Unit runners skip these.
+    pub e2e_dirs: Vec<String>,
+    /// tsconfig `paths`: (prefix, replacement dirs) with the trailing `*` removed.
+    pub aliases: Vec<(String, Vec<String>)>,
+}
+
+const EXTS: &[&str] = &["ts", "tsx", "js", "jsx", "mjs", "cjs", "mts", "cts"];
+
+fn is_test_candidate(rel: &str) -> bool {
+    let n = file_name(rel);
+    n.contains(".test.") || n.contains(".spec.") || rel.contains("/__tests__/") || rel.starts_with("__tests__/")
+}
+
+impl Js {
+    fn in_e2e(&self, rel: &str) -> bool {
+        self.e2e_dirs.iter().any(|d| under_root(d, rel))
+    }
+
+    fn try_path(p: &str, idx: &Index, out: &mut Vec<String>) {
+        let Some(p) = normalize(p) else { return };
+        if idx.has(&p) && EXTS.contains(&ext(&p)) {
+            out.push(p.clone());
+        }
+        // TS-style imports spell the compiled extension.
+        let swaps: &[(&str, &[&str])] = &[(".js", &[".ts", ".tsx"]), (".jsx", &[".tsx"]), (".mjs", &[".mts"]), (".cjs", &[".cts"])];
+        for (from, tos) in swaps {
+            if let Some(stem) = p.strip_suffix(from) {
+                for to in *tos {
+                    let c = format!("{stem}{to}");
+                    if idx.has(&c) {
+                        out.push(c);
+                    }
+                }
+            }
+        }
+        for e in EXTS {
+            let c = format!("{p}.{e}");
+            if idx.has(&c) {
+                out.push(c);
+            }
+            let i = format!("{p}/index.{e}");
+            if idx.has(&i) {
+                out.push(i);
+            }
+        }
+    }
+}
+
+impl Adapter for Js {
+    fn name(&self) -> String {
+        let f = match self.flavor {
+            Flavor::Jest => "jest",
+            Flavor::Vitest => "vitest",
+            Flavor::Playwright => "playwright",
+        };
+        if self.root.is_empty() { f.into() } else { format!("{f}@{}", self.root) }
+    }
+    fn root(&self) -> &str {
+        &self.root
+    }
+    fn owns(&self, rel: &str) -> bool {
+        EXTS.contains(&ext(rel)) && under_root(&self.root, rel)
+    }
+    fn fingerprint(&self, rel: &str, src: &str) -> String {
+        match Lang::from_path(rel).and_then(|l| token_stream(l, src)) {
+            Some(t) => hash_str(&t),
+            None => hash_str(src),
+        }
+    }
+    fn extract(&self, rel: &str, src: &str) -> Extracted {
+        let imports = Lang::from_path(rel).map(|l| js_imports(l, src)).unwrap_or_default();
+        let candidate = is_test_candidate(rel);
+        let is_test = match self.flavor {
+            Flavor::Playwright => candidate && self.in_e2e(rel),
+            _ => candidate && !self.in_e2e(rel),
+        };
+        Extracted { imports, provides: vec![], is_test }
+    }
+    fn resolve(&self, from: &str, spec: &str, idx: &Index) -> Vec<String> {
+        let mut out = Vec::new();
+        if spec.starts_with('.') {
+            Self::try_path(&join(parent(from), spec), idx, &mut out);
+        } else {
+            for (prefix, dirs) in &self.aliases {
+                if let Some(rest) = spec.strip_prefix(prefix.as_str()) {
+                    for d in dirs {
+                        Self::try_path(&join(d, rest), idx, &mut out);
+                    }
+                }
+            }
+        }
+        out.sort();
+        out.dedup();
+        out
+    }
+    fn full_run_triggers(&self) -> Vec<String> {
+        [
+            "package.json", "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "bun.lockb", "bun.lock", "tsconfig*.json",
+            "jest.config.*", "vitest.config.*", "vitest.workspace.*", "vite.config.*", "playwright.config.*", "babel.config.*",
+            ".babelrc", "*.setup.*", "setupTests.*", "setup-tests.*", "global-setup.*", "global-teardown.*",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect()
+    }
+    fn run_commands(&self, tests: &[String], all: bool) -> Vec<Command> {
+        let mut argv: Vec<String> = match self.flavor {
+            Flavor::Jest => vec!["npx", "jest"],
+            Flavor::Vitest => vec!["npx", "vitest", "run"],
+            Flavor::Playwright => vec!["npx", "playwright", "test"],
+        }
+        .into_iter()
+        .map(String::from)
+        .collect();
+        if !all {
+            if self.flavor == Flavor::Jest {
+                argv.push("--runTestsByPath".into());
+            }
+            argv.extend(rel_args(&self.root, tests));
+        }
+        vec![Command { cwd: self.root.clone(), argv }]
+    }
+}
+
+/// Parse `compilerOptions.paths` / `baseUrl` from tsconfig.json (comments tolerated).
+pub fn tsconfig_aliases(root_rel: &str, text: &str) -> Vec<(String, Vec<String>)> {
+    let cleaned: String = text
+        .lines()
+        .filter(|l| !l.trim_start().starts_with("//"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let cleaned = strip_trailing_commas(&cleaned);
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(&cleaned) else { return vec![] };
+    let opts = &v["compilerOptions"];
+    let base = opts["baseUrl"].as_str().unwrap_or(".");
+    let base_dir = normalize(&join(root_rel, base)).unwrap_or_default();
+    let mut out = Vec::new();
+    if let Some(paths) = opts["paths"].as_object() {
+        for (k, targets) in paths {
+            let prefix = k.trim_end_matches('*').to_string();
+            let dirs: Vec<String> = targets
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|t| t.as_str())
+                .filter_map(|t| normalize(&join(&base_dir, t.trim_end_matches('*'))))
+                .collect();
+            out.push((prefix, dirs));
+        }
+    }
+    let _ = strip_root;
+    out
+}
+
+fn strip_trailing_commas(s: &str) -> String {
+    let re = regex::Regex::new(r",(\s*[}\]])").unwrap();
+    re.replace_all(s, "$1").to_string()
+}

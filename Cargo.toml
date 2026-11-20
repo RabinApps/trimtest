@@ -1,0 +1,24 @@
+[workspace]
+resolver = "2"
+members = ["crates/trimtest-core", "crates/trimtest-graph", "crates/trimtest-adapters", "crates/trimtest-cli"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+repository = "https://github.com/RabinApps/trimtest"
+
+[workspace.dependencies]
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ignore = "0.4"
+blake3 = "1"
+regex = "1"
+clap = { version = "4", features = ["derive"] }
+tree-sitter = "0.25"
+tree-sitter-python = "0.23"
+tree-sitter-javascript = "0.23"
+tree-sitter-typescript = "0.23"
+tempfile = "3"
+toml = "0.8"

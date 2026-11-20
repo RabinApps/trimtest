@@ -1,0 +1,204 @@
+//! End-to-end checks: build a tiny repo per ecosystem, record a baseline, apply scripted
+//! edits, and assert exactly which tests are selected.
+use std::collections::BTreeSet;
+use std::path::Path;
+use std::process::Command;
+use tempfile::TempDir;
+
+fn bin() -> Command {
+    Command::new(env!("CARGO_BIN_EXE_trimtest"))
+}
+
+fn write(dir: &Path, rel: &str, content: &str) {
+    let p = dir.join(rel);
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    std::fs::write(p, content).unwrap();
+}
+
+fn repo(files: &[(&str, &str)]) -> TempDir {
+    let d = tempfile::tempdir().unwrap();
+    for (p, c) in files {
+        write(d.path(), p, c);
+    }
+    let out = bin().arg("--root").arg(d.path()).arg("record").output().unwrap();
+    assert!(out.status.success(), "record failed: {}", String::from_utf8_lossy(&out.stderr));
+    d
+}
+
+fn selected(d: &TempDir) -> BTreeSet<String> {
+    let out = bin().arg("--root").arg(d.path()).args(["select", "--paths"]).output().unwrap();
+    assert!(out.status.success(), "select failed: {}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8_lossy(&out.stdout).lines().map(String::from).collect()
+}
+
+fn set(items: &[&str]) -> BTreeSet<String> {
+    items.iter().map(|s| s.to_string()).collect()
+}
+
+#[test]
+fn python_selection() {
+    let d = repo(&[
+        ("pyproject.toml", "[project]\nname='x'\n"),
+        ("pkg/__init__.py", ""),
+        ("pkg/util.py", "def f():\n    return 1\n"),
+        ("pkg/core.py", "from pkg.util import f\n\ndef g():\n    return f()\n"),
+        ("pkg/other.py", "def h():\n    return 2\n"),
+        ("tests/test_core.py", "from pkg.core import g\n\ndef test_g():\n    assert g() == 1\n"),
+        ("tests/test_other.py", "from pkg import other\n\ndef test_h():\n    assert other.h() == 2\n"),
+        ("tests/sub/conftest.py", "import pytest\n"),
+        ("tests/sub/test_sub.py", "def test_x():\n    assert True\n"),
+    ]);
+    assert_eq!(selected(&d), set(&[]), "unchanged tree selects nothing");
+
+    // Comment/format-only edit: nothing.
+    write(d.path(), "pkg/util.py", "# docs\ndef f():\n    return  1   # one\n");
+    assert_eq!(selected(&d), set(&[]), "format/comment-only edit selects nothing");
+
+    // Real edit to a leaf: transitive dependents only.
+    write(d.path(), "pkg/util.py", "def f():\n    return 3\n");
+    assert_eq!(selected(&d), set(&["tests/test_core.py"]));
+
+    // Back to baseline, then touch conftest: its directory's tests only.
+    write(d.path(), "pkg/util.py", "def f():\n    return 1\n");
+    write(d.path(), "tests/sub/conftest.py", "import pytest\nX = 1\n");
+    assert_eq!(selected(&d), set(&["tests/sub/test_sub.py"]));
+
+    // New test files are always selected.
+    write(d.path(), "tests/sub/conftest.py", "import pytest\n");
+    write(d.path(), "tests/test_new.py", "def test_n():\n    pass\n");
+    assert_eq!(selected(&d), set(&["tests/test_new.py"]));
+    std::fs::remove_file(d.path().join("tests/test_new.py")).unwrap();
+
+    // Dependency manifest change: full run.
+    write(d.path(), "pyproject.toml", "[project]\nname='x'\nversion='2'\n");
+    assert_eq!(selected(&d), set(&["tests/sub/test_sub.py", "tests/test_core.py", "tests/test_other.py"]));
+}
+
+#[test]
+fn vitest_and_playwright_selection() {
+    let d = repo(&[
+        ("package.json", r#"{"devDependencies":{"vitest":"1","@playwright/test":"1"}}"#),
+        ("tsconfig.json", r#"{"compilerOptions":{"baseUrl":".","paths":{"@/*":["src/*"]}}}"#),
+        ("playwright.config.ts", "export default { testDir: './e2e' };\n"),
+        ("src/a.ts", "export const a = 1;\n"),
+        ("src/b.ts", "import { a } from './a';\nexport const b = a + 1;\n"),
+        ("src/c.ts", "export const c = 1;\n"),
+        ("src/b.test.ts", "import { b } from '@/b';\nimport { test } from 'vitest';\ntest('b', () => b);\n"),
+        ("src/c.test.ts", "import { c } from './c';\nimport { test } from 'vitest';\ntest('c', () => c);\n"),
+        ("e2e/pages/home.ts", "export class Home {}\n"),
+        ("e2e/home.spec.ts", "import { Home } from './pages/home';\nimport { test } from '@playwright/test';\ntest('home', () => new Home());\n"),
+    ]);
+    assert_eq!(selected(&d), set(&[]));
+    write(d.path(), "src/a.ts", "export const a = 2;\n");
+    assert_eq!(selected(&d), set(&["src/b.test.ts"]), "alias import + transitive dep");
+    write(d.path(), "src/a.ts", "export const a = 1;\n");
+    write(d.path(), "e2e/pages/home.ts", "export class Home { go() {} }\n");
+    assert_eq!(selected(&d), set(&["e2e/home.spec.ts"]), "page object -> spec");
+    write(d.path(), "e2e/pages/home.ts", "export class Home {}\n");
+    write(d.path(), "src/c.ts", "export const c = 1; // comment\n");
+    assert_eq!(selected(&d), set(&[]), "comment-only edit");
+    write(d.path(), "package.json", r#"{"devDependencies":{"vitest":"2","@playwright/test":"1"}}"#);
+    assert_eq!(selected(&d), set(&["e2e/home.spec.ts", "src/b.test.ts", "src/c.test.ts"]));
+}
+
+#[test]
+fn rust_selection() {
+    let d = repo(&[
+        ("Cargo.toml", "[package]\nname = \"mycrate\"\nversion = \"0.1.0\"\n"),
+        ("src/lib.rs", "pub mod a;\npub mod b;\n"),
+        ("src/a.rs", "pub fn f() -> i32 { 1 }\n"),
+        ("src/b.rs", "pub fn g() -> i32 { 2 }\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() { assert_eq!(super::g(), 2); }\n}\n"),
+        ("tests/uses_a.rs", "use mycrate::a::f;\n#[test]\nfn it() { assert_eq!(f(), 1); }\n"),
+        ("tests/uses_b.rs", "use mycrate::b::g;\n#[test]\nfn it() { assert_eq!(g(), 2); }\n"),
+    ]);
+    assert_eq!(selected(&d), set(&[]));
+    write(d.path(), "src/a.rs", "pub fn f() -> i32 { 1 + 0 }\n");
+    assert_eq!(selected(&d), set(&["tests/uses_a.rs"]));
+    write(d.path(), "src/a.rs", "pub fn f() -> i32 { 1 }\n");
+    write(d.path(), "src/b.rs", "pub fn g() -> i32 { 3 }\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() { assert_eq!(super::g(), 3); }\n}\n");
+    assert_eq!(selected(&d), set(&["src/b.rs", "tests/uses_b.rs"]), "inline tests + integration dependent");
+    write(d.path(), "Cargo.lock", "# lock\n");
+    assert_eq!(selected(&d).len(), 3, "Cargo.lock forces a full run");
+}
+
+#[test]
+fn go_selection() {
+    let d = repo(&[
+        ("go.mod", "module example.com/x\n\ngo 1.22\n"),
+        ("util/util.go", "package util\n\nfunc F() int { return 1 }\n"),
+        ("util/util_test.go", "package util\n\nimport \"testing\"\n\nfunc TestF(t *testing.T) {}\n"),
+        ("app/app.go", "package app\n\nimport \"example.com/x/util\"\n\nfunc G() int { return util.F() }\n"),
+        ("app/app_test.go", "package app\n\nimport \"testing\"\n\nfunc TestG(t *testing.T) {}\n"),
+        ("solo/solo_test.go", "package solo\n\nimport \"testing\"\n\nfunc TestS(t *testing.T) {}\n"),
+    ]);
+    write(d.path(), "util/util.go", "package util\n\nfunc F() int { return 2 }\n");
+    assert_eq!(selected(&d), set(&["app/app_test.go", "util/util_test.go"]));
+}
+
+#[test]
+fn dart_zig_jvm_swift_selection() {
+    let d = repo(&[
+        ("pubspec.yaml", "name: demo\ndependencies:\n  flutter:\n    sdk: flutter\n"),
+        ("lib/a.dart", "int a() => 1;\n"),
+        ("lib/b.dart", "import 'package:demo/a.dart';\nint b() => a();\n"),
+        ("lib/c.dart", "int c() => 3;\n"),
+        ("test/b_test.dart", "import 'package:demo/b.dart';\nvoid main() {}\n"),
+        ("test/c_test.dart", "import '../lib/c.dart';\nvoid main() {}\n"),
+    ]);
+    write(d.path(), "lib/a.dart", "int a() => 2;\n");
+    assert_eq!(selected(&d), set(&["test/b_test.dart"]));
+
+    let z = repo(&[
+        ("build.zig", "pub fn build(b: *std.Build) void { _ = b; }\n"),
+        ("src/a.zig", "pub fn a() i32 { return 1; }\ntest \"a\" { }\n"),
+        ("src/b.zig", "const a = @import(\"a.zig\");\npub fn b() i32 { return a.a(); }\ntest \"b\" { }\n"),
+        ("src/c.zig", "pub fn c() i32 { return 3; }\ntest \"c\" { }\n"),
+    ]);
+    write(z.path(), "src/a.zig", "pub fn a() i32 { return 2; }\ntest \"a\" { }\n");
+    assert_eq!(selected(&z), set(&["src/a.zig", "src/b.zig"]));
+
+    let j = repo(&[
+        ("build.gradle.kts", "plugins { kotlin(\"jvm\") }\n"),
+        ("src/main/kotlin/app/Repo.kt", "package app\nclass Repo { fun load() = 1 }\n"),
+        ("src/main/kotlin/app/Other.kt", "package app\nclass Other\n"),
+        ("src/test/kotlin/app/RepoTest.kt", "package app\nimport org.junit.jupiter.api.Test\nclass RepoTest { @Test fun t() { Repo().load() } }\n"),
+        ("src/test/kotlin/app/OtherTest.kt", "package app\nimport org.junit.jupiter.api.Test\nclass OtherTest { @Test fun t() { Other() } }\n"),
+    ]);
+    write(j.path(), "src/main/kotlin/app/Repo.kt", "package app\nclass Repo { fun load() = 2 }\n");
+    assert_eq!(selected(&j), set(&["src/test/kotlin/app/RepoTest.kt"]));
+
+    let s = repo(&[
+        ("Package.swift", "// swift-tools-version:5.9\n"),
+        ("Sources/Core/Core.swift", "public func core() -> Int { 1 }\n"),
+        ("Sources/Feature/Feature.swift", "import Core\npublic func feature() -> Int { core() }\n"),
+        ("Sources/Lone/Lone.swift", "public func lone() {}\n"),
+        ("Tests/FeatureTests/FeatureTests.swift", "import XCTest\n@testable import Feature\nfinal class FeatureTests: XCTestCase { func testF() {} }\n"),
+        ("Tests/LoneTests/LoneTests.swift", "import XCTest\n@testable import Lone\nfinal class LoneTests: XCTestCase { func testL() {} }\n"),
+    ]);
+    write(s.path(), "Sources/Core/Core.swift", "public func core() -> Int { 2 }\n");
+    assert_eq!(selected(&s), set(&["Tests/FeatureTests/FeatureTests.swift"]));
+}
+
+#[test]
+fn git_base_mode_and_run_dry() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path();
+    write(p, "pyproject.toml", "[project]\nname='x'\n");
+    write(p, "m.py", "def f():\n    return 1\n");
+    write(p, "test_m.py", "from m import f\n\ndef test_f():\n    assert f() == 1\n");
+    write(p, "test_free.py", "def test_z():\n    pass\n");
+    let git = |args: &[&str]| {
+        let s = Command::new("git").args(args).current_dir(p).output().unwrap();
+        assert!(s.status.success(), "{}", String::from_utf8_lossy(&s.stderr));
+    };
+    git(&["init", "-q"]);
+    git(&["-c", "user.email=a@b.c", "-c", "user.name=t", "add", "-A"]);
+    git(&["-c", "user.email=a@b.c", "-c", "user.name=t", "commit", "-qm", "init"]);
+    write(p, "m.py", "def f():\n    return 2\n");
+    let out = bin().arg("--root").arg(p).args(["select", "--paths", "--base", "HEAD"]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "test_m.py");
+    let out = bin().arg("--root").arg(p).args(["run", "--base", "HEAD", "--dry-run"]).output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("python3 -m pytest test_m.py"), "{text}");
+}

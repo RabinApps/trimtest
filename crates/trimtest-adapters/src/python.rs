@@ -1,0 +1,123 @@
+use crate::util::*;
+use trimtest_core::adapter::{join, normalize, parent, strip_root, under_root};
+use trimtest_core::{hash_str, Adapter, Command, Extracted, Index};
+use trimtest_graph::{python_imports, token_stream, Lang};
+
+pub struct Python {
+    pub root: String,
+}
+
+fn is_test_name(rel: &str) -> bool {
+    let n = file_name(rel);
+    n.ends_with(".py") && (n.starts_with("test_") || n.ends_with("_test.py"))
+}
+
+impl Python {
+    fn module_candidates(base: &str, module: &str, idx: &Index, out: &mut Vec<String>) -> bool {
+        let m = module.replace('.', "/");
+        let mut found = false;
+        for cand in [join(base, &format!("{m}.py")), join(base, &format!("{m}/__init__.py"))] {
+            if let Some(c) = normalize(&cand) {
+                if idx.has(&c) {
+                    out.push(c);
+                    found = true;
+                }
+            }
+        }
+        if found {
+            // Importing a.b.c also executes the __init__.py of every parent package.
+            let mut path = String::new();
+            for seg in module.split('.').filter(|s| !s.is_empty()) {
+                path = if path.is_empty() { seg.to_string() } else { format!("{path}/{seg}") };
+                let init = join(base, &format!("{path}/__init__.py"));
+                if let Some(c) = normalize(&init) {
+                    if idx.has(&c) {
+                        out.push(c);
+                    }
+                }
+            }
+        }
+        found
+    }
+}
+
+impl Adapter for Python {
+    fn name(&self) -> String {
+        if self.root.is_empty() { "pytest".into() } else { format!("pytest@{}", self.root) }
+    }
+    fn root(&self) -> &str {
+        &self.root
+    }
+    fn owns(&self, rel: &str) -> bool {
+        ext(rel) == "py" && under_root(&self.root, rel)
+    }
+    fn fingerprint(&self, _rel: &str, src: &str) -> String {
+        match token_stream(Lang::Python, src) {
+            Some(t) => hash_str(&t),
+            None => hash_str(src),
+        }
+    }
+    fn extract(&self, rel: &str, src: &str) -> Extracted {
+        Extracted { imports: python_imports(src), provides: vec![], is_test: is_test_name(rel) }
+    }
+    fn resolve(&self, from: &str, spec: &str, idx: &Index) -> Vec<String> {
+        let mut out = Vec::new();
+        if let Some(m) = spec.strip_prefix("abs:") {
+            if m.is_empty() {
+                return out;
+            }
+            // Search roots: project root, src/, lib/, and every ancestor directory of the importer
+            // (pytest's rootdir/conftest conventions put test dirs on sys.path).
+            let mut roots = vec![self.root.clone(), join(&self.root, "src"), join(&self.root, "lib")];
+            let mut dir = parent(from).to_string();
+            loop {
+                if under_root(&self.root, &dir) {
+                    roots.push(dir.clone());
+                }
+                if dir.is_empty() || dir == self.root {
+                    break;
+                }
+                dir = parent(&dir).to_string();
+            }
+            roots.sort();
+            roots.dedup();
+            for r in roots {
+                Self::module_candidates(&r, m, idx, &mut out);
+            }
+        } else if let Some(rest) = spec.strip_prefix("rel:") {
+            let (dots, m) = rest.split_once(':').unwrap_or(("1", ""));
+            let n: usize = dots.parse().unwrap_or(1);
+            let mut base = parent(from).to_string();
+            for _ in 1..n {
+                base = parent(&base).to_string();
+            }
+            if m.is_empty() {
+                let init = join(&base, "__init__.py");
+                if idx.has(&init) {
+                    out.push(init);
+                }
+            } else {
+                Self::module_candidates(&base, m, idx, &mut out);
+            }
+        }
+        out.sort();
+        out.dedup();
+        out
+    }
+    fn full_run_triggers(&self) -> Vec<String> {
+        ["pyproject.toml", "setup.py", "setup.cfg", "tox.ini", "pytest.ini", "noxfile.py", "requirements*.txt", "*.lock", "Pipfile", ".python-version", "constraints*.txt", "poetry.lock", "uv.lock"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect()
+    }
+    fn scope_dir(&self, rel: &str) -> Option<String> {
+        (file_name(rel) == "conftest.py").then(|| parent(rel).to_string())
+    }
+    fn run_commands(&self, tests: &[String], all: bool) -> Vec<Command> {
+        let mut argv: Vec<String> = ["python3", "-m", "pytest"].iter().map(|s| s.to_string()).collect();
+        if !all {
+            argv.extend(tests.iter().map(|t| strip_root(&self.root, t).to_string()));
+        }
+        vec![Command { cwd: self.root.clone(), argv }]
+    }
+}

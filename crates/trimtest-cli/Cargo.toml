@@ -1,0 +1,20 @@
+[package]
+name = "trimtest"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Run only the tests a change can reach, across languages."
+
+[[bin]]
+name = "trimtest"
+path = "src/main.rs"
+
+[dependencies]
+trimtest-core = { path = "../trimtest-core" }
+trimtest-adapters = { path = "../trimtest-adapters" }
+anyhow.workspace = true
+clap.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -1,0 +1,13 @@
+[package]
+name = "trimtest-adapters"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+trimtest-core = { path = "../trimtest-core" }
+trimtest-graph = { path = "../trimtest-graph" }
+anyhow.workspace = true
+regex.workspace = true
+serde_json.workspace = true
+ignore.workspace = true
