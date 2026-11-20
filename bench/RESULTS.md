@@ -62,3 +62,29 @@ Run it yourself: `python3 bench/bench.py <chi|semver|click|ufo|logrus|collection
 - Jest was benchmarked only on kcd-scripts (9 test files; 3 of 12 faults were caught by the suite).
 - Not benchmarked: Zig, Playwright (verified by hand with Chromium, not by mutation), Kotlin
   (verified on a small real Gradle build, not by mutation) and multi-module Gradle on a real repo.
+
+## Structural faults (`--faults all`)
+
+Added after the soundness work: besides operator swaps the bench now deletes a source file, renames
+one, breaks the project config (`go.mod`, `Cargo.toml`, `package.json`, `pyproject.toml`,
+`pubspec.yaml`, `Package.swift`) and mutates sources under `build/dist/venv/target` directories.
+One sample per kind per repo, seed 1, static/auto tier (`record --run` baseline).
+
+| Repo | delete | rename | break config | build-like dir |
+|---|---|---|---|---|
+| go-chi/chi | caught | survived (full suite also passes) | caught (full run) | n/a |
+| logrus | caught | survived (full suite also passes) | caught (full run) | n/a |
+| jinja | caught | caught | caught (full run) | n/a |
+| dart collection | caught | caught | caught (full run) | n/a |
+| unjs/pathe | survived (full suite also passes) | survived (full suite also passes) | caught (full run) | n/a |
+| unjs/ufo | caught | caught | caught (full run) | n/a |
+| aho-corasick | caught | caught | caught (full run) | n/a |
+| swift-algorithms | caught (full run) | survived (full suite also passes) | caught (full run) | n/a |
+| dtolnay/semver | **MISS** (`benches/parse.rs`: selected 0/6) | caught | caught (full run) | n/a |
+
+**Open miss:** deleting a Cargo bench target (`benches/parse.rs`) breaks `cargo test --workspace`
+because the manifest still declares it, but no test depends on that file, so nothing is selected.
+
+Not run: click (baseline not green in this environment), kcd-scripts (`npm install` failed),
+commons-codec (no Maven installed). No repo had tracked sources under a build-like directory, so
+that fault kind was never exercised end to end (it is covered by `phase1.rs` fixtures instead).
