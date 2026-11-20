@@ -5,7 +5,7 @@ use std::process::Command as Proc;
 use trimtest_core::adapter::join;
 use trimtest_core::config::Config;
 use trimtest_core::map::{load_failed, save_failed};
-use trimtest_core::select::{full_selection, git_changes, scan, select, Baseline, Scan};
+use trimtest_core::select::{full_selection, git_changes, scan, select, Baseline};
 use trimtest_core::{Adapter, Map, Selection};
 
 #[derive(Parser)]
@@ -77,7 +77,7 @@ fn real_main() -> Result<()> {
         Cmd::Detect => detect(&root),
         Cmd::Record { run } => record(&root, run),
         Cmd::Select { base, full, json, paths } => {
-            let (_, _, _, sel) = compute(&root, base, full)?;
+            let (_, sel) = compute(&root, base, full)?;
             write_last(&root, &sel)?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&sel)?);
@@ -93,7 +93,7 @@ fn real_main() -> Result<()> {
             Ok(())
         }
         Cmd::Run { base, full, dry_run } => {
-            let (_, adapters, _, sel) = compute(&root, base, full)?;
+            let (adapters, sel) = compute(&root, base, full)?;
             write_last(&root, &sel)?;
             print_selection(&sel);
             let code = run_selection(&root, &adapters, &sel, dry_run)?;
@@ -103,7 +103,7 @@ fn real_main() -> Result<()> {
     }
 }
 
-fn compute(root: &Path, base: Option<String>, full: bool) -> Result<(Config, Vec<Box<dyn Adapter>>, Scan, Selection)> {
+fn compute(root: &Path, base: Option<String>, full: bool) -> Result<(Vec<Box<dyn Adapter>>, Selection)> {
     let cfg = Config::load(root)?;
     let adapters = trimtest_adapters::detect(root);
     if adapters.is_empty() {
@@ -122,7 +122,7 @@ fn compute(root: &Path, base: Option<String>, full: bool) -> Result<(Config, Vec
     } else {
         full_selection(&sc, &adapters, "no baseline: run `trimtest record` (or pass --base <ref>)")
     };
-    Ok((cfg, adapters, sc, sel))
+    Ok((adapters, sel))
 }
 
 fn write_last(root: &Path, sel: &Selection) -> Result<()> {

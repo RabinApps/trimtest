@@ -47,6 +47,8 @@ suites with no import link to app code (Playwright), and `ignore = [...]`.
 
 ## Status and limits
 
+Runner invocations verified end to end against real toolchains: `go test`, `swift test`, and Vitest (via `npx`). The pytest, Jest, Playwright, cargo, Flutter/Dart, Gradle/Maven and Zig commands are covered only by `--dry-run`/unit tests so far.
+
 This is the **static tier** from [PLAN.md](PLAN.md): precise where imports are explicit (Dart, Go,
 TS/JS, Rust, Python), module-level for Swift, and conservative around dynamic features
 (reflection, DI, `eval`, macros, named Zig modules, Playwright E2E). The recorded tier (per-test

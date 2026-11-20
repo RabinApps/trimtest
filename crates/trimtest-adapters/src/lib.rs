@@ -51,6 +51,7 @@ pub fn detect(root: &Path) -> Vec<Box<dyn Adapter>> {
     }
     let has = |names: &[String], pats: &[&str]| names.iter().any(|n| pats.iter().any(|p| trimtest_core::glob::matches(p, n)));
 
+    let test_dir_re = regex::Regex::new(r#"testDir\s*:\s*['"`]([^'"`]+)['"`]"#).unwrap();
     let mut out: Vec<Box<dyn Adapter>> = Vec::new();
     let mut taken: BTreeMap<&'static str, Vec<String>> = BTreeMap::new();
     let mut claim = |kind: &'static str, dir: &str| -> bool {
@@ -90,8 +91,7 @@ pub fn detect(root: &Path) -> Vec<Box<dyn Adapter>> {
             if pw {
                 let cfg_name = names.iter().find(|n| n.starts_with("playwright.config."));
                 let cfg = cfg_name.map(|n| read(root, dir, n)).unwrap_or_default();
-                let re = regex::Regex::new(r#"testDir\s*:\s*['"`]([^'"`]+)['"`]"#).unwrap();
-                if let Some(c) = re.captures(&cfg) {
+                if let Some(c) = test_dir_re.captures(&cfg) {
                     if let Some(p) = normalize(&join(dir, &c[1])) {
                         e2e.push(p);
                     }
