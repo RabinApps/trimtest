@@ -64,8 +64,7 @@ TypeScript types are tracked by name like any other declaration. Verified on Vit
 
 Requires `coverage` installed for Python (a JDK plus Gradle/Maven for the JVM, `cargo-llvm-cov` for Rust). Vitest is measured with `--pool=threads` because forked
 workers are killed before they flush V8 coverage. Granularity is file-level (a changed file selects
-every test that executed it). `record` baselines the tree after the run (so files tests create, like `Cargo.lock`, are not seen as changes). Plain `trimtest record` drops recordings, so re-run `--coverage` when
-you re-baseline.
+every test that executed it). Re-baselining (`record`, with or without `--coverage`) keeps every recording whose test file and executed files are unchanged and only re-measures the rest (`--remeasure` forces everything). `record` baselines the tree after the run (so files tests create, like `Cargo.lock`, are not seen as changes). 
 
 **JVM (Gradle and Maven):** each test class runs alone under JaCoCo and the executed source files are kept.
 For Gradle an init script (`-I`, nothing in your build files changes) applies the `jacoco` plugin to every
@@ -74,10 +73,10 @@ For Maven the `jacoco-maven-plugin` goals are invoked directly. This catches ref
 service loaders and DI-created classes that the import graph cannot see. Because JaCoCo cannot vouch for
 compile-time constants (`static final`, `const val`), `inline` code, statement-less classes (interfaces,
 annotations) or test helpers (only main classes are measured), those files stay attached to every test that
-statically depends on them. Verified with a multi-module Gradle 8 build and a single-module Maven build on
-JDK 17. Not verified: Kotlin sources, Android modules (no `java` plugin, so they fall back to the graph).
-Multi-module Maven is refused (the report only sees one module's classes) and uses the graph. JVM
-recordings are file-level (no function-level breakdown yet).
+statically depends on them. Verified with a multi-module Gradle 8 build (Java and Kotlin) and Maven builds on JDK 17. Not supported: Android modules (no `java` plugin, so they fall back to the graph).
+For multi-module Maven builds one shared exec file collects the whole reactor (`-pl <module> -am`) and a
+report is produced per module, so a test executing code in a dependency module is still seen. Verified on
+a two-module Maven build. JVM recordings are file-level (no function-level breakdown yet).
 
 **Rust:** each integration test (`tests/*.rs`) and each file with inline `#[cfg(test)]` tests runs alone under
 `cargo llvm-cov` (inline files filter by module path, so they run the file's tests plus any whose module path

@@ -3,8 +3,8 @@ use regex::Regex;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
-use trimtest_core::adapter::{join, strip_root, under_root};
-use trimtest_core::{Adapter, Command, Covered, CoverageRun, Extracted, Index};
+use trimtest_core::adapter::{strip_root, under_root};
+use trimtest_core::{Adapter, Command, Covered, CoverageRun, EnvVars, Extracted, Index};
 
 pub struct Jvm {
     pub root: String,
@@ -257,33 +257,53 @@ impl Adapter for Jvm {
         let (module, fq) = self.class_of(test)?;
         let tool = if self.gradle { if self.wrapper { "./gradlew" } else { "gradle" } } else if self.wrapper { "./mvnw" } else { "mvn" };
         let proj_abs = abs_root.join(&self.root);
-        let (steps, report_rel): (Vec<String>, String) = if self.gradle {
+        let mut cmds: Vec<Vec<String>> = Vec::new();
+        // Where reports land: Gradle writes one per module (the init script makes each cover every
+        // module); Maven writes one per module and each only covers that module's classes.
+        let report_glob: &str;
+        if self.gradle {
             let init = scratch.join("jacoco.init.gradle");
             std::fs::write(&init, INIT_SCRIPT).ok()?;
             let p = if module.is_empty() { String::new() } else { format!(":{}:", module.replace('/', ":")) };
-            let argv = vec![tool.to_string(), "-I".into(), init.display().to_string(), "--console=plain".into(), format!("{p}cleanTest"), format!("{p}test"), "--tests".into(), fq, format!("{p}jacocoTestReport")];
-            (argv, join(&module, "build/reports/jacoco/test/jacocoTestReport.xml"))
+            cmds.push(vec![tool.to_string(), "-I".into(), init.display().to_string(), "--console=plain".into(), format!("{p}cleanTest"), format!("{p}test"), "--tests".into(), fq, format!("{p}jacocoTestReport")]);
+            report_glob = "build/reports/jacoco/test/jacocoTestReport.xml";
         } else {
-            // JaCoCo's Maven report only sees the module's own classes; refuse multi-module builds
-            // rather than record something that silently misses dependencies.
-            if !module.is_empty() || std::fs::read_to_string(proj_abs.join("pom.xml")).map(|p| p.contains("<modules>")).unwrap_or(true) {
-                return None;
-            }
+            // One shared exec file for the whole reactor, then a report per module: a test in one
+            // module routinely executes code from the modules it depends on.
+            let exec = scratch.join("jacoco.exec");
             let goal = |g: &str| format!("org.jacoco:jacoco-maven-plugin:{JACOCO_VERSION}:{g}");
-            let argv = vec![tool.to_string(), goal("prepare-agent"), "test".into(), format!("-Dtest={fq}"), "-Dsurefire.failIfNoSpecifiedTests=false".into(), goal("report")];
-            (argv, "target/site/jacoco/jacoco.xml".to_string())
-        };
+            let mut scope: Vec<String> = Vec::new();
+            if !module.is_empty() {
+                scope.extend(["-pl".to_string(), module.clone(), "-am".to_string()]);
+            }
+            let mut run = vec![tool.to_string(), goal("prepare-agent"), "test".into(), format!("-Dtest={fq}"), "-Dsurefire.failIfNoSpecifiedTests=false".into(), format!("-Djacoco.destFile={}", exec.display())];
+            run.extend(scope.clone());
+            let mut report = vec![tool.to_string(), goal("report"), format!("-Djacoco.dataFile={}", exec.display())];
+            report.extend(scope);
+            cmds.push(run);
+            cmds.push(report);
+            report_glob = "target/site/jacoco/jacoco.xml";
+        }
+        let steps: Vec<(Command, EnvVars)> = cmds.into_iter().map(|argv| (Command { cwd: self.root.clone(), argv }, vec![])).collect();
         let files = self.repo_files(abs_root);
         let opaque_static = self.opaque_files(abs_root, &files);
-        let (report, proj) = (proj_abs.join(&report_rel), proj_abs.clone());
+        let (proj, glob) = (proj_abs.clone(), report_glob.to_string());
         Some(CoverageRun {
-            before: Box::new(move || {
-                remove_exec_files(&proj, 0);
-                let _ = std::fs::remove_file(report_for_cleanup(&proj, &report_rel));
+            before: Box::new({
+                let (proj, glob) = (proj.clone(), glob.clone());
+                move || {
+                    remove_exec_files(&proj, 0);
+                    for r in find_reports(&proj, &glob) {
+                        let _ = std::fs::remove_file(r);
+                    }
+                }
             }),
-            steps: vec![(Command { cwd: self.root.clone(), argv: steps }, vec![])],
+            steps,
             parse: Box::new(move || {
-                let text = std::fs::read_to_string(&report).map_err(|e| anyhow::anyhow!("no JaCoCo report at {} ({e}); is the java plugin applied?", report.display()))?;
+                let reports = find_reports(&proj, &glob);
+                if reports.is_empty() {
+                    anyhow::bail!("no JaCoCo report ({glob}) under {}; is the java plugin applied?", proj.display());
+                }
                 // "<package>/<SourceFile>" -> repo files
                 let mut by_key: HashMap<String, Vec<&String>> = HashMap::new();
                 for f in files.iter() {
@@ -294,7 +314,11 @@ impl Adapter for Jvm {
                 }
                 let mut cov = Covered::default();
                 cov.opaque.extend(opaque_static.iter().cloned());
-                for jf in crate::cov::jacoco_xml(&text)? {
+                let mut parsed = Vec::new();
+                for r in &reports {
+                    parsed.extend(crate::cov::jacoco_xml(&std::fs::read_to_string(r)?)?);
+                }
+                for jf in parsed {
                     let key = if jf.package.is_empty() { jf.name.clone() } else { format!("{}/{}", jf.package, jf.name) };
                     let suffix = format!("/{key}");
                     let paths: Vec<&String> = by_key.get(&key).cloned().unwrap_or_else(|| files.iter().filter(|f| f.ends_with(&suffix) || **f == key).collect());
@@ -314,6 +338,27 @@ impl Adapter for Jvm {
     }
 }
 
-fn report_for_cleanup(proj: &Path, rel: &str) -> std::path::PathBuf {
-    proj.join(rel)
+/// Every file under `dir` whose path ends with `suffix` (e.g. `target/site/jacoco/jacoco.xml`).
+fn find_reports(dir: &Path, suffix: &str) -> Vec<std::path::PathBuf> {
+    fn walk(dir: &Path, suffix: &str, depth: usize, out: &mut Vec<std::path::PathBuf>) {
+        if depth > 8 {
+            return;
+        }
+        let Ok(rd) = std::fs::read_dir(dir) else { return };
+        for e in rd.flatten() {
+            let p = e.path();
+            let name = e.file_name().to_string_lossy().to_string();
+            if p.is_dir() {
+                if matches!(name.as_str(), ".git" | "node_modules" | "src" | ".gradle" | ".trimtest") {
+                    continue;
+                }
+                walk(&p, suffix, depth + 1, out);
+            } else if p.to_string_lossy().replace('\\', "/").ends_with(&format!("/{suffix}")) {
+                out.push(p);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(dir, suffix, 0, &mut out);
+    out
 }
