@@ -1,2 +1,4 @@
 /target
 .trimtest/
+bench/work/
+bench/results.json

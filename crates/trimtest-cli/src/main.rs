@@ -51,6 +51,10 @@ enum Cmd {
         /// Implies running every test unit individually; fails if any test fails.
         #[arg(long)]
         coverage: bool,
+        /// With --coverage: keep going when a test unit fails when run alone (order-dependent
+        /// tests, for example). Those units are not measured and keep using the static graph.
+        #[arg(long)]
+        lenient: bool,
     },
     /// Print the tests affected by the current changes.
     Select {
@@ -101,7 +105,7 @@ fn real_main() -> Result<()> {
     match cli.cmd {
         Cmd::Init => init(&root),
         Cmd::Detect => detect(&root),
-        Cmd::Record { run, coverage } => record(&root, run, coverage),
+        Cmd::Record { run, coverage, lenient } => record(&root, run, coverage, lenient),
         Cmd::Select { base, full, json, paths, tier } => {
             let (_, sel) = compute(&root, base, full, tier.into())?;
             write_last(&root, &sel)?;
@@ -206,7 +210,7 @@ fn run_selection(root: &Path, adapters: &[Box<dyn Adapter>], sel: &Selection, dr
     Ok(if any_fail { 1 } else { 0 })
 }
 
-fn record(root: &Path, run_first: bool, coverage: bool) -> Result<()> {
+fn record(root: &Path, run_first: bool, coverage: bool, lenient: bool) -> Result<()> {
     let cfg = Config::load(root)?;
     let adapters = trimtest_adapters::detect(root);
     if adapters.is_empty() {
@@ -222,7 +226,7 @@ fn record(root: &Path, run_first: bool, coverage: bool) -> Result<()> {
             bail!("tests failed; baseline not recorded");
         }
     }
-    let rec = if coverage { record_coverage(root, &adapters, &sc)? } else { Default::default() };
+    let rec = if coverage { record_coverage(root, &adapters, &sc, lenient)? } else { Default::default() };
     // Running tests can create files (Cargo.lock, caches); baseline the tree as it is now so those
     // do not look like changes on the next `select`.
     let sc = if run_first || coverage { scan(root, &adapters, &cfg, old.as_ref())? } else { sc };
@@ -238,7 +242,7 @@ fn record(root: &Path, run_first: bool, coverage: bool) -> Result<()> {
 type Recorded = std::collections::BTreeMap<String, std::collections::BTreeMap<String, RecEntry>>;
 
 /// Run each test unit alone under its ecosystem's coverage tooling and keep the executed files.
-fn record_coverage(root: &Path, adapters: &[Box<dyn Adapter>], sc: &trimtest_core::select::Scan) -> Result<Recorded> {
+fn record_coverage(root: &Path, adapters: &[Box<dyn Adapter>], sc: &trimtest_core::select::Scan, lenient: bool) -> Result<Recorded> {
     let scratch_root = Map::dir(root).join("tmp");
     let mut out: Recorded = Default::default();
     let mut failed: Vec<String> = Vec::new();
@@ -318,7 +322,19 @@ fn record_coverage(root: &Path, adapters: &[Box<dyn Adapter>], sc: &trimtest_cor
     }
     let _ = std::fs::remove_dir_all(&scratch_root);
     if !failed.is_empty() {
-        bail!("{} test unit(s) failed under measurement, baseline not recorded: {}", failed.len(), failed.join(", "));
+        if lenient {
+            eprintln!(
+                "warning: {} test unit(s) failed when run alone (order-dependent or broken); they are not measured and use the static graph: {}",
+                failed.len(),
+                failed.join(", ")
+            );
+        } else {
+            bail!(
+                "{} test unit(s) failed under measurement, baseline not recorded: {}\n(if they pass in the full suite they probably depend on test order; rerun with --lenient to skip measuring them)",
+                failed.len(),
+                failed.join(", ")
+            );
+        }
     }
     Ok(out)
 }
