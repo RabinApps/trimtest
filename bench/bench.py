@@ -20,6 +20,13 @@ REPOS = {
     "semver": dict(url="https://github.com/dtolnay/semver", lang="rs", ref=None, setup=[]),
     "click": dict(url="https://github.com/pallets/click", lang="py", ref=None,
                   setup=[["python3.12", "-m", "venv", "--clear", ".venv"], [".venv/bin/pip", "install", "-q", "-e", ".", "pytest", "coverage"]]),
+    "codec": dict(url="https://github.com/apache/commons-codec", lang="java", ref=None, setup=[], env="maven"),
+    "jinja": dict(url="https://github.com/pallets/jinja", lang="py", ref=None,
+                  setup=[["python3.12", "-m", "venv", "--clear", ".venv"], [".venv/bin/pip", "install", "-q", "-e", ".", "pytest", "coverage", "trio"]]),
+    "pathe": dict(url="https://github.com/unjs/pathe", lang="ts", ref=None, setup=[["npm", "install", "--silent", "--no-audit", "--no-fund", "--legacy-peer-deps"]]),
+    "logrus": dict(url="https://github.com/sirupsen/logrus", lang="go", ref=None, setup=[]),
+    "aho": dict(url="https://github.com/BurntSushi/aho-corasick", lang="rs", ref=None, setup=[]),
+    "collection": dict(url="https://github.com/dart-lang/core", lang="dart", ref=None, subdir="pkgs/collection", setup=[["dart", "pub", "get"]]),
     "ufo": dict(url="https://github.com/unjs/ufo", lang="ts", ref=None, setup=[["npm", "install", "--silent", "--no-audit", "--no-fund", "--legacy-peer-deps"]]),
 }
 
@@ -28,16 +35,18 @@ MUTATORS = {
     "go": [(r" == ", " != "), (r" != ", " == "), (r" < ", " >= "), (r" > ", " <= "), (r" \+ ", " - "), (r"\btrue\b", "false"), (r" && ", " || "), (r"return 0\b", "return 1")],
     "rs": [(r" == ", " != "), (r" != ", " == "), (r" < ", " >= "), (r" > ", " <= "), (r" \+ ", " - "), (r"\btrue\b", "false"), (r" && ", " || ")],
     "py": [(r" == ", " != "), (r" != ", " == "), (r" < ", " >= "), (r" > ", " <= "), (r" \+ ", " - "), (r"\bTrue\b", "False"), (r"\band\b", "or"), (r"return 0\b", "return 1")],
+    "java": [(r" == ", " != "), (r" != ", " == "), (r" < ", " >= "), (r" > ", " <= "), (r" \+ ", " - "), (r"\btrue\b", "false"), (r" && ", " || "), (r"return 0;", "return 1;")],
+    "dart": [(r" == ", " != "), (r" != ", " == "), (r" < ", " >= "), (r" > ", " <= "), (r" \+ ", " - "), (r"\btrue\b", "false"), (r" && ", " || "), (r"return 0;", "return 1;")],
     "ts": [(r" === ", " !== "), (r" !== ", " === "), (r" < ", " >= "), (r" > ", " <= "), (r" \+ ", " - "), (r"\btrue\b", "false"), (r" && ", " || "), (r"return 0\b", "return 1")],
 }
-EXT = {"go": (".go",), "rs": (".rs",), "py": (".py",), "ts": (".ts", ".tsx", ".js", ".mjs")}
+EXT = {"java": (".java",), "dart": (".dart",), "go": (".go",), "rs": (".rs",), "py": (".py",), "ts": (".ts", ".tsx", ".js", ".mjs")}
 COMMENT = ("//", "#", "*", "/*", "import ", "from ", "use ", "package ", "assert", "debug_assert")
 
 
 def is_test_path(lang, p):
     s = str(p)
-    return (any(x in s for x in ("/test/", "/tests/", "/__tests__/", "/testdata/", "/examples/", "/docs/", "/node_modules/", "/.venv/", "/target/", "/benchmarks/"))
-            or re.search(r"(_test\.go|\.test\.|\.spec\.|/test_[^/]*\.py|_test\.py|conftest\.py)$", s) is not None)
+    return (any(x in s for x in ("/test/", "/tests/", "/__tests__/", "/testdata/", "/examples/", "/docs/", "/node_modules/", "/.venv/", "/target/", "/benchmarks/", "/src/test/", "/.dart_tool/"))
+            or re.search(r"(_test\.go|\.test\.|\.spec\.|/test_[^/]*\.py|_test\.py|conftest\.py|_test\.dart|Test\.java|Tests\.java)$", s) is not None)
 
 
 def sources(repo, lang):
@@ -91,16 +100,21 @@ def main():
     ap.add_argument("--coverage", action="store_true")
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--workdir", default=str(HERE / "work"))
+    ap.add_argument("--out", default=str(HERE / "results.json"))
     a = ap.parse_args()
     work = Path(a.workdir)
     work.mkdir(parents=True, exist_ok=True)
     results = []
     for key in a.repos:
         cfg = REPOS[key]
-        repo = work / key
+        clone = work / key
+        repo = clone / cfg["subdir"] if cfg.get("subdir") else clone
         env = dict(os.environ)
-        if not repo.exists():
-            run(["git", "clone", "-q", "--depth", "1", cfg["url"], str(repo)], work, env, check=True)
+        if cfg.get("env") == "maven":
+            env["JAVA_HOME"] = subprocess.run(["/usr/libexec/java_home", "-v", "17"], capture_output=True, text=True).stdout.strip()
+            env["PATH"] = f"{os.environ['MVN_BIN']}:{env['PATH']}"
+        if not clone.exists():
+            run(["git", "clone", "-q", "--depth", "1", cfg["url"], str(clone)], work, env, check=True)
         marker = work / f".{key}.setup-done"
         if not marker.exists():
             for step in cfg["setup"]:
@@ -121,6 +135,14 @@ def main():
             results.append(dict(repo=key, skipped="baseline failed"))
             continue
         print(f"   baseline recorded in {secs:.0f}s")
+        # The unmodified tree must pass the full suite, otherwise every comparison below is
+        # meaningless (--lenient recording tolerates failures, so check explicitly).
+        rc, out, _ = run(tt("run", "--full"), repo, env, timeout=3600)
+        (repo / ".trimtest" / "lastfailed.json").unlink(missing_ok=True)
+        if rc != 0:
+            print(f"   full suite is not green on the unmodified tree, skipping {key}:\n{out[-1200:]}")
+            results.append(dict(repo=key, skipped="full suite failed on clean tree"))
+            continue
         rc, sel, _ = run(tt("select", "--full", "--json"), repo, env)
         total = sum(x["total_tests"] for x in json.loads(sel)["adapters"])
         rng = random.Random(a.seed)
@@ -188,7 +210,7 @@ def main():
         stats["mean_selected_pct"] = round(100 * sum(fr) / max(len(fr), 1), 1)
         del stats["selected_frac"]
         results.append(stats)
-    out = HERE / "results.json"
+    out = Path(a.out)
     out.write_text(json.dumps(results, indent=2))
     print(json.dumps(results, indent=2))
 
