@@ -25,10 +25,12 @@ Run it yourself: `python3 bench/bench.py <chi|semver|click|ufo|logrus|collection
 | BurntSushi/aho-corasick | Rust (cargo) | recorded (cargo-llvm-cov) | 12 | 7 | 0 | 59% |
 | apache/commons-codec | Java / Maven | recorded (JaCoCo) | 10 | 9 | 0 | **12%** (87 test classes) |
 | pallets/jinja | Python / pytest | recorded + function-level | 15 | 10 | 0 | 35% |
+| kentcdodds/kcd-scripts | JS / Jest | recorded + function-level | 12 | 3 | 0 | 33% |
+| apple/swift-algorithms | Swift (SwiftPM) | static | 8 | 8 | 0 | 100% (module-level granularity) |
 
 ## What this shows
 
-- **No misses in any final run.** Across the 10 repos above (8 on recorded or static tiers in 6 language/runner combinations) the selected subset caught every fault the
+- **No misses in any final run.** Across the 12 repos above (Go, Rust, Python, TS/Vitest, JS/Jest, Java/Maven, Dart, Swift) the selected subset caught every fault the
   full suite caught.
 - **The static tier is sound but gives little saving on tightly coupled code** (chi, click, ufo all
   select 75-100%): one hub module imports everything, so most changes reach most tests.
@@ -53,5 +55,10 @@ Run it yourself: `python3 bench/bench.py <chi|semver|click|ufo|logrus|collection
 - Spurious subset failures (tests that only fail when run alone, like click's `test_echo_via_pager.py`,
   which depends on another test importing a module first) can make a fault look "caught". They cannot
   hide a miss. `record --coverage --lenient` skips measuring such units.
-- Not benchmarked: Swift, Zig, Playwright, Jest (only Vitest) and multi-module Gradle (only a
-  single-module Maven project; the Gradle path was only checked on a small fixture).
+- Swift is module-level: every `Sources/Algorithms` change selects all 27 test units (sound, no
+  saving). `swift-argument-parser` could not be used: its own suite fails on a clean tree here
+  (tests look for a built `generate-manual` executable at a path the new SwiftPM layout does not
+  produce), so the bench refused to start.
+- Jest was benchmarked only on kcd-scripts (9 test files; 3 of 12 faults were caught by the suite).
+- Not benchmarked: Zig, Playwright (verified by hand with Chromium, not by mutation), Kotlin
+  (verified on a small real Gradle build, not by mutation) and multi-module Gradle on a real repo.
