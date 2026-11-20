@@ -8,8 +8,11 @@ pub struct Python {
     pub root: String,
     /// Runner prefix (`uv run`, `poetry run`); empty = system `python3 -m pytest`.
     pub prefix: Vec<String>,
-    /// Extra repo-relative directories searched for imports (`import_roots` in trimtest.toml).
+    /// Extra repo-relative directories searched for imports (`import_roots` in trimtest.toml and
+    /// `pythonpath` in the pytest config).
     pub extra_roots: Vec<String>,
+    /// pytest runs doctests (`--doctest-modules`): modules containing `>>>` are test files.
+    pub doctest: bool,
 }
 
 fn is_test_name(rel: &str) -> bool {
@@ -18,6 +21,29 @@ fn is_test_name(rel: &str) -> bool {
 }
 
 impl Python {
+    /// Directories searched for absolute imports: the project root, `src/`, `lib/`, configured extra
+    /// roots, and every ancestor directory of the importer with its `src/` and `lib/` (pytest's
+    /// rootdir and conftest conventions put test directories on `sys.path`).
+    fn search_roots(&self, from: &str) -> Vec<String> {
+        let mut roots = vec![self.root.clone(), join(&self.root, "src"), join(&self.root, "lib")];
+        roots.extend(self.extra_roots.iter().cloned());
+        let mut dir = parent(from).to_string();
+        loop {
+            if under_root(&self.root, &dir) {
+                roots.push(dir.clone());
+                roots.push(join(&dir, "src"));
+                roots.push(join(&dir, "lib"));
+            }
+            if dir.is_empty() || dir == self.root {
+                break;
+            }
+            dir = parent(&dir).to_string();
+        }
+        roots.sort();
+        roots.dedup();
+        roots
+    }
+
     fn module_candidates(base: &str, module: &str, idx: &Index, out: &mut Vec<String>) -> bool {
         let m = module.replace('.', "/");
         let mut found = false;
@@ -63,7 +89,8 @@ impl Adapter for Python {
         }
     }
     fn extract(&self, rel: &str, src: &str) -> Extracted {
-        Extracted { imports: python_imports(src), provides: vec![], is_test: is_test_name(rel) }
+        let is_test = is_test_name(rel) || (self.doctest && src.contains(">>>"));
+        Extracted { imports: python_imports(src), provides: vec![], is_test, reads: vec![] }
     }
     fn units(&self, _rel: &str, src: &str) -> Option<Vec<Unit>> {
         Some(
@@ -90,27 +117,24 @@ impl Adapter for Python {
             if m.is_empty() {
                 return out;
             }
-            // Search roots: project root, src/, lib/, and every ancestor directory of the importer
-            // (pytest's rootdir/conftest conventions put test dirs on sys.path).
-            let mut roots = vec![self.root.clone(), join(&self.root, "src"), join(&self.root, "lib")];
-            roots.extend(self.extra_roots.iter().cloned());
-            let mut dir = parent(from).to_string();
-            loop {
-                if under_root(&self.root, &dir) {
-                    roots.push(dir.clone());
-                    // Monorepo layouts: <ancestor>/src/<pkg> and <ancestor>/lib/<pkg>.
-                    roots.push(join(&dir, "src"));
-                    roots.push(join(&dir, "lib"));
+            for r in self.search_roots(from) {
+                Self::module_candidates(&r, m, idx, &mut out);
+            }
+        } else if let Some(m) = spec.strip_prefix("str:") {
+            // A dotted string may name a module or an attribute of one: take the longest prefix
+            // that resolves to a file.
+            let segs: Vec<&str> = m.split('.').collect();
+            let roots = self.search_roots(from);
+            for k in (1..=segs.len()).rev() {
+                let prefix = segs[..k].join(".");
+                let mut found = Vec::new();
+                for r in &roots {
+                    Self::module_candidates(r, &prefix, idx, &mut found);
                 }
-                if dir.is_empty() || dir == self.root {
+                if !found.is_empty() {
+                    out.extend(found);
                     break;
                 }
-                dir = parent(&dir).to_string();
-            }
-            roots.sort();
-            roots.dedup();
-            for r in roots {
-                Self::module_candidates(&r, m, idx, &mut out);
             }
         } else if let Some(rest) = spec.strip_prefix("rel:") {
             let (dots, m) = rest.split_once(':').unwrap_or(("1", ""));
@@ -154,7 +178,7 @@ impl Adapter for Python {
     }
     fn spawns_processes(&self, src: &str) -> bool {
         static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-        RE.get_or_init(|| regex::Regex::new(r"\bsubprocess\b|\bos\.(?:system|popen|exec\w*|spawn\w*)\(|\bmultiprocessing\b|\bpexpect\b").unwrap()).is_match(src)
+        RE.get_or_init(|| regex::Regex::new(r"\bsubprocess\b|\bos\.(?:system|popen|exec\w*|spawn\w*|fork|forkpty)\(|\bmultiprocessing\b|\bpexpect\b|\basyncio\.create_subprocess_\w+|\bcreate_subprocess_(?:exec|shell)\b|\bProcessPoolExecutor\b|\bimport\s+pty\b|\bpty\.(?:spawn|fork)\b|\bconcurrent\.futures\b.*Process").unwrap()).is_match(src)
     }
     fn coverage(&self, test: &str, abs_root: &Path, scratch: &Path) -> Option<CoverageRun> {
         let proj = abs_root.join(&self.root);

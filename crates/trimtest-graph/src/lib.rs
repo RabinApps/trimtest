@@ -38,8 +38,18 @@ fn parse(lang: Lang, src: &str) -> Option<Tree> {
     parser.parse(src, None)
 }
 
+/// Comments that change behaviour and so belong in a fingerprint: Python coding cookies, JS/TS test
+/// environment pragmas, JSX pragmas and TypeScript directives.
+pub fn semantic_comment(text: &str) -> bool {
+    ["coding:", "coding=", "@jest", "@vitest", "@jsx", "@ts-", "@flow", "@refresh"].iter().any(|k| text.contains(k))
+}
+
+fn is_ignorable_comment(node: Node, src: &[u8]) -> bool {
+    node.kind() == "comment" && !semantic_comment(node.utf8_text(src).unwrap_or(""))
+}
+
 fn leaves(node: Node, src: &[u8], out: &mut String) {
-    if node.kind() == "comment" {
+    if is_ignorable_comment(node, src) {
         return;
     }
     if node.child_count() == 0 {
@@ -85,7 +95,34 @@ pub fn python_imports(src: &str) -> Vec<String> {
     let mut out = Vec::new();
     let Some(tree) = parse(Lang::Python, src) else { return out };
     let bytes = src.as_bytes();
+    let dotted = regex::Regex::new(r"^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+$").unwrap();
+    let mut strings = 0usize;
     walk(tree.root_node(), &mut |node| match node.kind() {
+        // `mock.patch("app.services.send")`, `import_module("a.b")`, `INSTALLED_APPS = ["app.core"]`:
+        // a string that is exactly a dotted path may name a module (over-approximation).
+        "string" if strings < 400 => {
+            let mut c = node.walk();
+            let content: Vec<Node> = node.children(&mut c).filter(|n| n.kind() == "string_content").collect();
+            if let [only] = content.as_slice() {
+                let t = text(*only, bytes);
+                if t.len() < 200 && dotted.is_match(t) {
+                    strings += 1;
+                    out.push(format!("str:{t}"));
+                }
+            }
+        }
+        // `pytest_plugins = ["pkg.plugin"]` loads modules by name.
+        "assignment" => {
+            if node.child_by_field_name("left").map(|l| text(l, bytes) == "pytest_plugins").unwrap_or(false) {
+                if let Some(right) = node.child_by_field_name("right") {
+                    walk(right, &mut |n| {
+                        if n.kind() == "string_content" {
+                            out.push(format!("abs:{}", text(n, bytes)));
+                        }
+                    });
+                }
+            }
+        }
         "import_statement" => {
             let mut c = node.walk();
             for child in node.children_by_field_name("name", &mut c) {
@@ -145,6 +182,15 @@ const JS_CALLS: &[&str] = &[
     "vi.doMock",
     "vi.importActual",
     "vi.importMock",
+    "vi.unmock",
+    "vi.doUnmock",
+    "jest.unmock",
+    "jest.unstable_mockModule",
+    "jest.setMock",
+    "jest.createMockFromModule",
+    "jest.genMockFromModule",
+    "jest.requireMock",
+    "require.resolve",
 ];
 
 /// Module specifiers imported by a JS/TS file (static imports, re-exports,
@@ -158,6 +204,17 @@ pub fn js_imports(lang: Lang, src: &str) -> Vec<String> {
             if let Some(s) = node.child_by_field_name("source") {
                 if let Some(v) = string_value(s, bytes) {
                     out.push(v);
+                }
+            }
+        }
+        // TypeScript `import x = require("y")`
+        "import_require_clause" => {
+            let mut c = node.walk();
+            for child in node.named_children(&mut c) {
+                if child.kind() == "string" {
+                    if let Some(v) = string_value(child, bytes) {
+                        out.push(v);
+                    }
                 }
             }
         }
@@ -213,7 +270,7 @@ fn collect(node: Node, src: &[u8], skip: &dyn Fn(Node) -> bool, tokens: &mut Str
 }
 
 fn collect_k(node: Node, src: &[u8], skip: &dyn Fn(Node) -> bool, tokens: &mut String, refs: &mut std::collections::BTreeSet<String>, kinds: &[&str]) {
-    if node.kind() == "comment" || skip(node) {
+    if is_ignorable_comment(node, src) || skip(node) {
         return;
     }
     if node.kind() == "wildcard_import" {
@@ -309,6 +366,19 @@ fn python_def(node: Node, outer: Node, prefix: &str, src: &[u8], units: &mut Vec
     let outer = if node.kind() == "decorated_definition" { node } else { outer };
     let name = def.child_by_field_name("name").map(|n| text(n, src).to_string()).unwrap_or_default();
     let qual = if prefix.is_empty() { name.clone() } else { format!("{prefix}.{name}") };
+    // Decorators run at import time (route registration, caches, `@dataclass`), so a decorator change
+    // affects every importer even when the decorated function body never runs.
+    if node.kind() == "decorated_definition" {
+        let mut tokens = String::new();
+        let mut refs: std::collections::BTreeSet<String> = Default::default();
+        let mut c = node.walk();
+        for ch in node.children(&mut c) {
+            if ch.kind() == "decorator" {
+                collect(ch, src, &|_| false, &mut tokens, &mut refs);
+            }
+        }
+        units.push(RawUnit { key: format!("sig:{qual}"), kind: RawKind::Stmt, tokens, names: vec![], refs: refs.into_iter().collect(), body: (0, 0) });
+    }
     match def.kind() {
         "function_definition" => {
             let mut tokens = String::new();
@@ -541,7 +611,7 @@ if __name__ == \"__main__\":
 ";
         let units = python_units(src).unwrap();
         let keys: Vec<&str> = units.iter().map(|u| u.key.as_str()).collect();
-        assert_eq!(keys, vec!["x:#1", "n:LIMIT", "f", "g", "class:C", "C.m", "class:C.Inner", "C.Inner.n"]);
+        assert_eq!(keys, vec!["x:#1", "n:LIMIT", "f", "sig:g", "g", "class:C", "C.m", "class:C.Inner", "C.Inner.n"]);
         let f = units.iter().find(|u| u.key == "f").unwrap();
         assert!(f.refs.contains(&"LIMIT".to_string()));
         assert_eq!(f.kind, RawKind::Func);
@@ -599,5 +669,35 @@ if __name__ == \"__main__\":
         assert_eq!(ua[0].tokens, ub[0].tokens);
         assert_ne!(ua[1].tokens, ub[1].tokens);
         assert!(js_units(Lang::JavaScript, "function (").is_none());
+    }
+
+    #[test]
+    fn python_dotted_strings_and_pytest_plugins() {
+        let src = "import pytest\npytest_plugins = [\"tests.plugin\", \"plain\"]\nX = mock.patch(\"app.services.send\")\nY = \"not a path\"\nZ = \"v1.2\"\n";
+        let got = python_imports(src);
+        assert!(got.contains(&"abs:tests.plugin".to_string()) && got.contains(&"abs:plain".to_string()), "{got:?}");
+        assert!(got.contains(&"str:app.services.send".to_string()), "{got:?}");
+        assert!(!got.iter().any(|g| g.contains("not a path")));
+    }
+
+    #[test]
+    fn semantic_comments_stay_in_fingerprints() {
+        let a = token_stream(Lang::JavaScript, "/** @jest-environment node */\nconst a = 1;\n").unwrap();
+        let b = token_stream(Lang::JavaScript, "/** @jest-environment jsdom */\nconst a = 1;\n").unwrap();
+        let c = token_stream(Lang::JavaScript, "/** just a note */\nconst a = 1;\n").unwrap();
+        let d = token_stream(Lang::JavaScript, "const a = 1;\n").unwrap();
+        assert_ne!(a, b);
+        assert_eq!(c, d);
+        let p1 = token_stream(Lang::Python, "# -*- coding: latin-1 -*-\nx = 1\n").unwrap();
+        let p2 = token_stream(Lang::Python, "# -*- coding: utf-8 -*-\nx = 1\n").unwrap();
+        assert_ne!(p1, p2);
+    }
+
+    #[test]
+    fn import_equals_require_and_mock_variants() {
+        let got = js_imports(Lang::TypeScript, "import x = require('./a');\njest.unstable_mockModule('./b', () => ({}));\nvi.unmock('./c');\n");
+        for want in ["./a", "./b", "./c"] {
+            assert!(got.contains(&want.to_string()), "missing {want} in {got:?}");
+        }
     }
 }

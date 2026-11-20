@@ -3,6 +3,7 @@ mod cov;
 mod dart;
 mod go;
 mod js;
+mod jsconfig;
 mod jvm;
 mod python;
 mod rust;
@@ -57,8 +58,119 @@ fn gradle_project_dirs(groovy: &str, kts: &str) -> BTreeMap<String, String> {
     out
 }
 
-fn nested(roots: &[String], dir: &str) -> bool {
-    roots.iter().any(|r| r != dir && under_root(r, dir))
+/// `pythonpath` entries and the doctest switch from pyproject.toml / pytest.ini / tox.ini / setup.cfg.
+fn pytest_config(root: &Path, dir: &str, names: &[String]) -> (Vec<String>, bool) {
+    let mut text = String::new();
+    for n in ["pyproject.toml", "pytest.ini", "tox.ini", "setup.cfg"] {
+        if names.iter().any(|x| x == n) {
+            text.push_str(&read(root, dir, n));
+            text.push('\n');
+        }
+    }
+    let doctest = text.contains("--doctest-modules") || text.contains("doctest_modules");
+    let mut paths = Vec::new();
+    // pyproject: pythonpath = ["src", "lib"]   pytest.ini: pythonpath = src lib
+    let re = regex::Regex::new(r"(?m)^\s*pythonpath\s*=\s*(\[[^\]]*\]|[^\n]*)").unwrap();
+    let quoted = regex::Regex::new(r#"['"]([^'"]+)['"]"#).unwrap();
+    for c in re.captures_iter(&text) {
+        let v = &c[1];
+        let items: Vec<String> = if v.trim_start().starts_with('[') { quoted.captures_iter(v).map(|q| q[1].to_string()).collect() } else { v.split_whitespace().map(String::from).collect() };
+        for i in items {
+            if let Some(p) = normalize(&join(dir, &i)) {
+                paths.push(p);
+            }
+        }
+    }
+    (paths, doctest)
+}
+
+/// `name: my_app # comment` -> `my_app`
+fn pubspec_name(spec: &str) -> String {
+    spec.lines().find_map(|l| l.strip_prefix("name:")).map(|n| n.split('#').next().unwrap_or("").trim().trim_matches(|c| c == '"' || c == '\'').to_string()).unwrap_or_default()
+}
+
+/// Path dependencies and pub-workspace members of a pubspec: (package name, repo-relative dir).
+fn dart_local_packages(root: &Path, dir: &str, spec: &str) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    let nested = regex::Regex::new(r"(?m)^[ \t]+(\w+):[ \t]*\n[ \t]+path:[ \t]*(\S+)").unwrap();
+    let inline = regex::Regex::new(r"(\w+):[ \t]*\{[^}]*path:[ \t]*([^,}\s]+)").unwrap();
+    for c in nested.captures_iter(spec).chain(inline.captures_iter(spec)) {
+        if let Some(d) = normalize(&join(dir, c[2].trim_matches(|ch| ch == '"' || ch == '\''))) {
+            out.push((c[1].to_string(), d));
+        }
+    }
+    // pub workspaces: `workspace:` lists member directories.
+    if let Some(i) = spec.find("\nworkspace:") {
+        for l in spec[i + 1..].lines().skip(1) {
+            let t = l.trim();
+            match t.strip_prefix("- ") {
+                Some(m) => {
+                    if let Some(d) = normalize(&join(dir, m.trim())) {
+                        let name = pubspec_name(&read(root, &d, "pubspec.yaml"));
+                        if !name.is_empty() {
+                            out.push((name, d));
+                        }
+                    }
+                }
+                None if t.is_empty() || t.starts_with('#') => {}
+                None => break,
+            }
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// Local modules a Go module can import: `replace x => ../x` and `go.work` members.
+fn go_local_modules(root: &Path, dir: &str) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    let module_of = |d: &str| read(root, d, "go.mod").lines().find_map(|l| l.trim().strip_prefix("module ").map(|m| m.trim().trim_matches('"').to_string()));
+    let replace = regex::Regex::new(r"(?m)^\s*(?:replace\s+)?(\S+)(?:\s+v\S+)?\s*=>\s*(\.{1,2}/\S*)").unwrap();
+    for c in replace.captures_iter(&read(root, dir, "go.mod")) {
+        if let Some(d) = normalize(&join(dir, &c[2])) {
+            out.push((c[1].to_string(), d));
+        }
+    }
+    // go.work in the project dir or an ancestor
+    let item = regex::Regex::new(r"(?m)^\s*(?:use\s+)?(\.{1,2}(?:/\S*)?)\s*$").unwrap();
+    let mut d = dir.to_string();
+    loop {
+        let work = read(root, &d, "go.work");
+        if !work.is_empty() {
+            for c in item.captures_iter(&work) {
+                if let Some(m) = normalize(&join(&d, &c[1])) {
+                    if m != dir {
+                        if let Some(name) = module_of(&m) {
+                            out.push((name, m));
+                        }
+                    }
+                }
+            }
+            break;
+        }
+        if d.is_empty() {
+            break;
+        }
+        d = trimtest_core::adapter::parent(&d).to_string();
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// Is `dir` (below `outer`) a workspace member of the `kind` project rooted at `outer`?
+/// Kinds without a workspace notion always count as members, so their nested markers stay skipped.
+fn is_member(root: &Path, kind: &str, outer: &str, dir: &str) -> bool {
+    match kind {
+        "jest" | "vitest" | "playwright" => jsconfig::workspace_packages(root, outer).iter().any(|p| p.dir == dir),
+        "go" => go_local_modules(root, outer).iter().any(|(_, d)| d == dir),
+        "python" => {
+            let t = read(root, outer, "pyproject.toml");
+            t.contains("tool.uv.workspace") || t.contains("tool.hatch.envs") || t.contains("tool.pdm") || t.contains("tool.poetry.packages")
+        }
+        _ => true,
+    }
 }
 
 /// Find projects by marker files (package.json, Cargo.toml, go.mod, ...) up to a few levels deep.
@@ -68,7 +180,7 @@ pub fn detect(root: &Path, cfg: &trimtest_core::config::Config) -> Vec<Box<dyn A
     let walker = WalkBuilder::new(root)
         .hidden(false)
         .require_git(false)
-        .max_depth(Some(6))
+        .max_depth(Some(cfg.max_depth.unwrap_or(6)))
         .follow_links(true)
         .filter_entry(|e| !trimtest_core::select::skip_entry(e))
         .build();
@@ -82,6 +194,27 @@ pub fn detect(root: &Path, cfg: &trimtest_core::config::Config) -> Vec<Box<dyn A
             markers.entry(dir).or_default().push(name);
         }
     }
+    for pr in &cfg.project {
+        let marker = match pr.kind.as_str() {
+            "python" => "pyproject.toml",
+            "js" => "package.json",
+            "rust" => "Cargo.toml",
+            "go" => "go.mod",
+            "dart" => "pubspec.yaml",
+            "jvm" => "pom.xml",
+            "swift" => "Package.swift",
+            "zig" => "build.zig",
+            other => {
+                eprintln!("trimtest: warning: [[project]] kind `{other}` is not recognised (python, js, rust, go, dart, jvm, swift, zig)");
+                continue;
+            }
+        };
+        let dir = pr.dir.trim_matches('/').to_string();
+        let names = markers.entry(dir).or_default();
+        if !names.iter().any(|n| n == marker) {
+            names.push(marker.to_string());
+        }
+    }
     let has = |names: &[String], pats: &[&str]| names.iter().any(|n| pats.iter().any(|p| trimtest_core::glob::matches(p, n)));
 
     let test_dir_re = regex::Regex::new(r#"testDir\s*:\s*(?:(?:path\.)?(?:join|resolve)\(\s*__dirname\s*,\s*)?['"`]([^'"`]+)['"`]"#).unwrap();
@@ -89,17 +222,31 @@ pub fn detect(root: &Path, cfg: &trimtest_core::config::Config) -> Vec<Box<dyn A
     let mut taken: BTreeMap<&'static str, Vec<String>> = BTreeMap::new();
     let mut claim = |kind: &'static str, dir: &str| -> bool {
         let list = taken.entry(kind).or_default();
-        if nested(list, dir) || list.iter().any(|r| under_root(r, dir)) {
+        // A project nested under a claimed one is skipped only when it is a workspace member of it;
+        // a separate project that happens to live below gets its own adapter.
+        if list.iter().any(|r| under_root(r, dir) && (r == dir || is_member(root, kind, r, dir))) {
             return false;
         }
         list.push(dir.to_string());
         true
     };
+    let strong_py: Vec<String> = markers
+        .iter()
+        .filter(|(_, n)| has(n, &["pyproject.toml", "pytest.ini", "setup.py", "setup.cfg", "tox.ini"]))
+        .map(|(d, _)| d.clone())
+        .collect();
 
     for (dir, names) in &markers {
         // Python
-        if has(names, &["pyproject.toml", "pytest.ini", "setup.py", "setup.cfg", "tox.ini", "conftest.py"]) && claim("python", dir) {
-            out.push(Box::new(python::Python { root: dir.clone(), prefix: runner_prefix(cfg, &["python", "pytest"], root, dir, &[("uv.lock", &["uv", "run"]), ("poetry.lock", &["poetry", "run"])]), extra_roots: cfg.import_roots.clone() }));
+        // A lone conftest.py only makes a project when no real Python project config encloses or sits below it.
+        let weak_py = !has(names, &["pyproject.toml", "pytest.ini", "setup.py", "setup.cfg", "tox.ini"]);
+        let py_ok = has(names, &["pyproject.toml", "pytest.ini", "setup.py", "setup.cfg", "tox.ini"])
+            || (names.iter().any(|n| n == "conftest.py") && weak_py && !strong_py.iter().any(|d| under_root(d, dir) || under_root(dir, d)));
+        if py_ok && claim("python", dir) {
+            out.push(Box::new({
+                let (pythonpath, doctest) = pytest_config(root, dir, names);
+                python::Python { root: dir.clone(), prefix: runner_prefix(cfg, &["python", "pytest"], root, dir, &[("uv.lock", &["uv", "run"]), ("poetry.lock", &["poetry", "run"])]), extra_roots: cfg.import_roots.iter().cloned().chain(pythonpath).collect(), doctest }
+            }));
         }
         // JavaScript / TypeScript runners
         if names.iter().any(|n| n == "package.json") {
@@ -114,11 +261,18 @@ pub fn detect(root: &Path, cfg: &trimtest_core::config::Config) -> Vec<Box<dyn A
             let jest = dep(&["jest", "ts-jest", "babel-jest", "@jest/core"]) || has(names, &["jest.config.*"]);
             let vitest = dep(&["vitest"]) || has(names, &["vitest.config.*", "vitest.workspace.*"]);
             let pw = dep(&["@playwright/test"]) || has(names, &["playwright.config.*"]);
-            let mut aliases = Vec::new();
-            let ts = read(root, dir, "tsconfig.json");
-            if !ts.is_empty() {
-                aliases = js::tsconfig_aliases(dir, &ts);
+            let tsconfig = jsconfig::load_tsconfig(root, dir);
+            let mut aliases = tsconfig.aliases.clone();
+            aliases.extend(jsconfig::package_imports(root, dir));
+            let workspace = jsconfig::workspace_packages(root, dir);
+            // Member packages declare their own `#imports`; treat them as aliases too (over-approximate, never misses).
+            for p in &workspace {
+                if p.dir != *dir {
+                    aliases.extend(jsconfig::package_imports(root, &p.dir));
+                }
             }
+            let extra_dirs: Vec<String> = workspace.iter().filter(|p| !under_root(dir, &p.dir)).map(|p| p.dir.clone()).collect();
+            let rc = jsconfig::runner_config(root, dir, names);
             // Playwright test dir(s): configured `testDir`, else conventional e2e/tests folders.
             let mut e2e: Vec<String> = Vec::new();
             if pw {
@@ -138,7 +292,7 @@ pub fn detect(root: &Path, cfg: &trimtest_core::config::Config) -> Vec<Box<dyn A
             }
             for (flag, flavor, kind) in [(jest, Flavor::Jest, "jest"), (vitest, Flavor::Vitest, "vitest"), (pw, Flavor::Playwright, "playwright")] {
                 if flag && claim(kind, dir) {
-                    out.push(Box::new(js::Js { root: dir.clone(), flavor, e2e_dirs: e2e.clone(), aliases: aliases.clone(), peer_unit_runner: jest && vitest, prefix: runner_prefix(cfg, &[kind, "js"], root, dir, &[("pnpm-lock.yaml", &["pnpm", "exec"]), ("yarn.lock", &["yarn"]), ("bun.lock", &["bunx"]), ("bun.lockb", &["bunx"])]) }));
+                    out.push(Box::new(js::Js { root: dir.clone(), flavor, e2e_dirs: e2e.clone(), aliases: aliases.clone(), base_url: tsconfig.base_url.clone(), workspace: workspace.clone(), extra_dirs: extra_dirs.clone(), test_globs: rc.test_globs.clone(), setup_files: rc.setup_files.clone(), peer_unit_runner: jest && vitest, prefix: runner_prefix(cfg, &[kind, "js"], root, dir, &[("pnpm-lock.yaml", &["pnpm", "exec"]), ("yarn.lock", &["yarn"]), ("bun.lock", &["bunx"]), ("bun.lockb", &["bunx"])]) }));
                 }
             }
         }
@@ -156,31 +310,32 @@ pub fn detect(root: &Path, cfg: &trimtest_core::config::Config) -> Vec<Box<dyn A
                     }
                 }
             }
-            out.push(Box::new(rust::Rust { root: dir.clone(), crates, opaque: Default::default() }));
+            out.push(Box::new(rust::Rust { root: dir.clone(), crates, opaque: Default::default(), expr: Default::default() }));
         }
         // Go
         if names.iter().any(|n| n == "go.mod") && claim("go", dir) {
             let module = read(root, dir, "go.mod").lines().find_map(|l| l.trim().strip_prefix("module ").map(|m| m.trim().trim_matches('"').to_string())).unwrap_or_default();
-            out.push(Box::new(go::Go { root: dir.clone(), module }));
+            out.push(Box::new(go::Go { root: dir.clone(), module, local_modules: go_local_modules(root, dir) }));
         }
         // Dart / Flutter
         if names.iter().any(|n| n == "pubspec.yaml") {
             let spec = read(root, dir, "pubspec.yaml");
-            let package = spec.lines().find_map(|l| l.strip_prefix("name:").map(|n| n.trim().trim_matches('"').to_string())).unwrap_or_default();
+            let package = pubspec_name(&spec);
             let flutter = spec.contains("sdk: flutter");
             if claim("dart", dir) {
-                out.push(Box::new(dart::Dart { root: dir.clone(), package, flutter }));
+                out.push(Box::new(dart::Dart { root: dir.clone(), package, flutter, local_packages: dart_local_packages(root, dir, &spec) }));
             }
         }
         // JVM (Java + Kotlin)
         if has(names, &["pom.xml", "build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts"]) && claim("jvm", dir) {
-            let gradle = has(names, &["*.gradle", "*.gradle.kts"]);
+            // Maven wins when both exist (a pom.xml is the build; stray *.gradle files are not).
+            let gradle = has(names, &["*.gradle", "*.gradle.kts"]) && !names.iter().any(|n| n == "pom.xml");
             let wrapper = names.iter().any(|n| n == if gradle { "gradlew" } else { "mvnw" });
             out.push(Box::new(jvm::Jvm { root: dir.clone(), gradle, wrapper, abs: root.join(dir), project_dirs: gradle_project_dirs(&read(root, dir, "settings.gradle"), &read(root, dir, "settings.gradle.kts")), files: Default::default(), opaque: Default::default() }));
         }
         // SwiftPM
         if names.iter().any(|n| n == "Package.swift") && claim("swift", dir) {
-            out.push(Box::new(swift::Swift { root: dir.clone(), abs: root.join(dir) }));
+            out.push(Box::new(swift::Swift { root: dir.clone(), abs: root.join(dir), targets: swift::parse_package(&read(root, dir, "Package.swift")) }));
         }
         // Zig
         if names.iter().any(|n| n == "build.zig") && claim("zig", dir) {

@@ -1,18 +1,209 @@
 use trimtest_core::hash_str;
 
-/// Fingerprint that ignores blank lines, leading/trailing whitespace and lines the
-/// `is_comment` predicate flags. Used by languages without a tree-sitter grammar here.
-pub fn fp_lines(src: &str, is_comment: &dyn Fn(&str) -> bool) -> String {
+/// How a C-like language writes comments, strings and character literals.
+pub struct Style {
+    pub line_comment: &'static str,
+    pub block_comments: bool,
+    pub nested_blocks: bool,
+    /// Go raw strings.
+    pub backtick_strings: bool,
+    /// Java/Kotlin/Swift text blocks.
+    pub triple_quotes: bool,
+    /// Rust raw strings `r"..."`, `r#"..."#`.
+    pub rust_raw: bool,
+    /// Zig multi-line string lines (`\\text` to the end of the line).
+    pub zig_multiline: bool,
+    pub single_quote: SingleQuote,
+    /// Comments whose text must stay part of the fingerprint (directives, doc comments).
+    pub keep_comment: fn(&str) -> bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum SingleQuote {
+    /// `'x'` is a character literal (Go, Java, Kotlin, Swift).
+    Char,
+    /// `'...'` is a string (Dart).
+    Str,
+    /// `'a'` is a character but `'a` is a lifetime (Rust).
+    RustChar,
+}
+
+/// Fingerprint of C-like source that ignores comments and whitespace but never looks inside a
+/// string: a `//` or an indentation change inside a raw string or text block changes behaviour
+/// and therefore changes the fingerprint. Plain per-line stripping gets those wrong.
+pub fn fp_clike(src: &str, st: &Style) -> String {
+    let b = src.as_bytes();
     let mut out = String::with_capacity(src.len());
-    for line in src.lines() {
-        let t = line.trim();
-        if t.is_empty() || is_comment(t) {
+    let mut i = 0;
+    let n = b.len();
+    let push_space = |out: &mut String| {
+        if !out.ends_with(' ') && !out.is_empty() {
+            out.push(' ');
+        }
+    };
+    // Copy bytes [from, to) verbatim (always on char boundaries: delimiters are ASCII).
+    let copy = |out: &mut String, from: usize, to: usize| out.push_str(&src[from..to]);
+    while i < n {
+        let c = b[i];
+        // whitespace
+        if c.is_ascii_whitespace() {
+            push_space(&mut out);
+            i += 1;
             continue;
         }
-        out.push_str(t);
-        out.push('\n');
+        // line comment
+        if src[i..].starts_with(st.line_comment) {
+            let end = src[i..].find('\n').map(|e| i + e).unwrap_or(n);
+            if (st.keep_comment)(&src[i..end]) {
+                push_space(&mut out);
+                copy(&mut out, i, end);
+                out.push('\n');
+            } else {
+                push_space(&mut out);
+            }
+            i = end;
+            continue;
+        }
+        // block comment
+        if st.block_comments && src[i..].starts_with("/*") {
+            let mut depth = 1;
+            let mut j = i + 2;
+            while j < n && depth > 0 {
+                if src[j..].starts_with("*/") {
+                    depth -= 1;
+                    j += 2;
+                } else if st.nested_blocks && src[j..].starts_with("/*") {
+                    depth += 1;
+                    j += 2;
+                } else {
+                    j += 1;
+                }
+            }
+            if (st.keep_comment)(&src[i..j.min(n)]) {
+                push_space(&mut out);
+                copy(&mut out, i, j.min(n));
+                out.push(' ');
+            } else {
+                push_space(&mut out);
+            }
+            i = j.min(n);
+            continue;
+        }
+        // Zig multi-line string: `\\...` to end of line
+        if st.zig_multiline && src[i..].starts_with("\\\\") {
+            let end = src[i..].find('\n').map(|e| i + e + 1).unwrap_or(n);
+            copy(&mut out, i, end);
+            i = end;
+            continue;
+        }
+        // Rust raw string
+        if st.rust_raw && c == b'r' && (i == 0 || !(b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'_')) {
+            let mut j = i + 1;
+            let mut hashes = 0;
+            while j < n && b[j] == b'#' {
+                hashes += 1;
+                j += 1;
+            }
+            if j < n && b[j] == b'"' {
+                let close = format!("\"{}", "#".repeat(hashes));
+                let end = src[j + 1..].find(&close).map(|e| j + 1 + e + close.len()).unwrap_or(n);
+                copy(&mut out, i, end);
+                i = end;
+                continue;
+            }
+        }
+        // triple-quoted text block
+        if st.triple_quotes && src[i..].starts_with("\"\"\"") {
+            let end = src[i + 3..].find("\"\"\"").map(|e| i + 3 + e + 3).unwrap_or(n);
+            copy(&mut out, i, end);
+            i = end;
+            continue;
+        }
+        // backtick string
+        if st.backtick_strings && c == b'`' {
+            let end = src[i + 1..].find('`').map(|e| i + 1 + e + 1).unwrap_or(n);
+            copy(&mut out, i, end);
+            i = end;
+            continue;
+        }
+        // ordinary string / char literal
+        let is_dq = c == b'"';
+        let is_sq = c == b'\'' && match st.single_quote {
+            SingleQuote::Char | SingleQuote::Str => true,
+            // `'a'` / `'\n'` are characters; `'a` is a lifetime and stays plain text.
+            SingleQuote::RustChar => (i + 2 < n && b[i + 1] != b'\\' && b[i + 2] == b'\'') || (i + 1 < n && b[i + 1] == b'\\'),
+        };
+        if is_dq || is_sq {
+            let quote = c;
+            let mut j = i + 1;
+            while j < n {
+                if b[j] == b'\\' {
+                    j += 2;
+                    continue;
+                }
+                if b[j] == quote {
+                    j += 1;
+                    break;
+                }
+                j += 1;
+            }
+            let end = j.min(n);
+            copy(&mut out, i, end);
+            i = end;
+            continue;
+        }
+        // any other character: copy the whole UTF-8 sequence
+        let len = src[i..].chars().next().map(|ch| ch.len_utf8()).unwrap_or(1);
+        copy(&mut out, i, i + len);
+        i += len;
     }
-    hash_str(&out)
+    hash_str(out.trim())
+}
+
+pub fn keep_nothing(_: &str) -> bool {
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const RUST: Style = Style { line_comment: "//", block_comments: true, nested_blocks: true, backtick_strings: false, triple_quotes: false, rust_raw: true, zig_multiline: false, single_quote: SingleQuote::RustChar, keep_comment: |c| c.starts_with("///") || c.starts_with("//!") };
+    const GO: Style = Style { line_comment: "//", block_comments: true, nested_blocks: false, backtick_strings: true, triple_quotes: false, rust_raw: false, zig_multiline: false, single_quote: SingleQuote::Char, keep_comment: |c| c.starts_with("//go:") || c.starts_with("//export") || c.starts_with("// +build") || c.starts_with("// #cgo") };
+    const KT: Style = Style { line_comment: "//", block_comments: true, nested_blocks: true, backtick_strings: false, triple_quotes: true, rust_raw: false, zig_multiline: false, single_quote: SingleQuote::Char, keep_comment: |_| false };
+
+    #[test]
+    fn comments_and_whitespace_do_not_matter() {
+        let a = fp_clike("fn f() -> i32 { 1 } // note\n/* block /* nested */ */\nfn g() {}\n", &RUST);
+        let b = fp_clike("fn f()  ->  i32 {\n    1\n}\n\n\nfn g() {}\n", &RUST);
+        assert_eq!(a, b);
+        assert_ne!(a, fp_clike("fn f() -> i32 { 2 }\nfn g() {}\n", &RUST));
+    }
+
+    #[test]
+    fn strings_are_opaque() {
+        // `//` inside a raw string is data, and so is its indentation.
+        let a = fp_clike("let s = r#\"a // b\n  c\"#;", &RUST);
+        let b = fp_clike("let s = r#\"a // b\n    c\"#;", &RUST);
+        assert_ne!(a, b, "indentation inside a raw string is content");
+        assert_ne!(fp_clike("let s = \"x // y\";", &RUST), fp_clike("let s = \"x\";", &RUST));
+        let g1 = fp_clike("s := `line // one\n  two`\n", &GO);
+        let g2 = fp_clike("s := `line // one\n two`\n", &GO);
+        assert_ne!(g1, g2);
+        let k1 = fp_clike("val t = \"\"\"\n * item\n\"\"\"\n", &KT);
+        let k2 = fp_clike("val t = \"\"\"\n item\n\"\"\"\n", &KT);
+        assert_ne!(k1, k2, "a line starting with * inside a text block is content");
+    }
+
+    #[test]
+    fn directives_and_lifetimes() {
+        assert_ne!(fp_clike("//go:build linux\npackage a\n", &GO), fp_clike("//go:build darwin\npackage a\n", &GO));
+        assert_ne!(fp_clike("// +build linux\npackage a\n", &GO), fp_clike("// +build darwin\npackage a\n", &GO));
+        assert_eq!(fp_clike("// just a note\npackage a\n", &GO), fp_clike("package a\n", &GO));
+        // a lifetime is not an unterminated char literal that swallows the rest of the file
+        assert_ne!(fp_clike("fn f<'a>(x: &'a str) -> &'a str { x } // c\nfn g() { 1 }", &RUST), fp_clike("fn f<'a>(x: &'a str) -> &'a str { x } // c\nfn g() { 2 }", &RUST));
+        assert_eq!(fp_clike("/** doc */ class A { /* x */ }", &KT), fp_clike("class A { }", &KT));
+    }
 }
 
 pub fn ext(rel: &str) -> &str {

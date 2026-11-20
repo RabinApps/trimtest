@@ -26,6 +26,20 @@ pub struct Config {
     /// Extra directories (repo-relative) searched when resolving Python imports.
     #[serde(default)]
     pub import_roots: Vec<String>,
+    /// How many directory levels deep project markers are searched for (default 6).
+    #[serde(default)]
+    pub max_depth: Option<usize>,
+    /// Explicit projects, for layouts marker detection cannot see.
+    #[serde(default)]
+    pub project: Vec<Project>,
+}
+
+/// `[[project]]`: force an adapter of `kind` at `dir`.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Project {
+    /// `python`, `js`, `rust`, `go`, `dart`, `jvm`, `swift` or `zig`.
+    pub kind: String,
+    pub dir: String,
 }
 
 fn yes() -> bool {
@@ -34,7 +48,7 @@ fn yes() -> bool {
 
 impl Default for Config {
     fn default() -> Config {
-        Config { full_run: FullRun::default(), map: BTreeMap::new(), ignore: Vec::new(), respect_gitignore: true, tests: Vec::new(), runner: BTreeMap::new(), import_roots: Vec::new() }
+        Config { max_depth: None, project: Vec::new(), full_run: FullRun::default(), map: BTreeMap::new(), ignore: Vec::new(), respect_gitignore: true, tests: Vec::new(), runner: BTreeMap::new(), import_roots: Vec::new() }
     }
 }
 

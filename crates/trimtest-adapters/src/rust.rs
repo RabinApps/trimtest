@@ -3,7 +3,7 @@ use regex::Regex;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
-use trimtest_core::adapter::{join, parent, strip_root, under_root};
+use trimtest_core::adapter::{join, normalize, parent, strip_root, under_root};
 use trimtest_core::{Adapter, Command, Covered, CoverageRun, Extracted, Index};
 
 /// What matters from one `Cargo.toml`.
@@ -27,12 +27,110 @@ pub struct TestTarget {
     pub features: Vec<String>,
 }
 
+/// Doc comments stay in the fingerprint: `cargo test` runs the examples inside them.
+const RUST_STYLE: Style = Style { line_comment: "//", block_comments: true, nested_blocks: true, backtick_strings: false, triple_quotes: false, rust_raw: true, zig_multiline: false, single_quote: SingleQuote::RustChar, keep_comment: |c| c.starts_with("///") || c.starts_with("//!") || c.starts_with("/**") || c.starts_with("/*!") };
+
 pub struct Rust {
     pub root: String,
     /// crate dir (repo-relative) -> manifest facts
     pub crates: BTreeMap<String, CrateInfo>,
     /// Lazily built: files whose use line coverage cannot prove.
     pub opaque: OnceLock<Arc<BTreeSet<String>>>,
+    /// Lazily built: `(lib_a|lib_b)::path` references in expressions.
+    pub expr: OnceLock<Option<Regex>>,
+}
+
+/// Number of enclosing inline `mod name { ... }` blocks at each byte offset (strings and comments
+/// blanked first). `super::` inside `mod tests { use super::*; }` names the file's own module, not
+/// the file's parent.
+fn inline_mod_depths(src: &str) -> Vec<u8> {
+    let b = src.as_bytes();
+    let n = b.len();
+    let mut blank = vec![b' '; n];
+    let mut i = 0;
+    while i < n {
+        let c = b[i];
+        if src[i..].starts_with("//") {
+            while i < n && b[i] != b'\n' {
+                i += 1;
+            }
+        } else if src[i..].starts_with("/*") {
+            let end = src[i + 2..].find("*/").map(|e| i + 2 + e + 2).unwrap_or(n);
+            i = end;
+        } else if c == b'"' {
+            i += 1;
+            while i < n && b[i] != b'"' {
+                if b[i] == b'\\' {
+                    i += 1;
+                }
+                i += 1;
+            }
+            i += 1;
+        } else {
+            blank[i] = c;
+            i += 1;
+        }
+    }
+    let text = String::from_utf8_lossy(&blank).to_string();
+    let mod_open = Regex::new(r"\bmod\s+\w+\s*$").unwrap();
+    let mut depths = vec![0u8; n];
+    let mut stack: Vec<bool> = Vec::new();
+    let mut mods = 0u8;
+    for (i, ch) in text.char_indices() {
+        if i < n {
+            depths[i] = mods;
+        }
+        match ch {
+            '{' => {
+                let is_mod = mod_open.is_match(&text[..i]);
+                stack.push(is_mod);
+                if is_mod {
+                    mods = mods.saturating_add(1);
+                }
+            }
+            '}' if stack.pop() == Some(true) => {
+                mods = mods.saturating_sub(1);
+            }
+            _ => {}
+        }
+    }
+    depths
+}
+
+/// Rewrite a `super::...` / `self::...` path seen inside `depth` inline modules: those first
+/// consume the inline nesting. `None` = it names a module of this very file (no edge needed).
+fn adjust_relative(path: &str, depth: usize) -> Option<String> {
+    if let Some(rest) = path.strip_prefix("self::") {
+        return (depth == 0).then(|| path.to_string()).or_else(|| {
+            let _ = rest;
+            None
+        });
+    }
+    let mut supers = 0;
+    let mut rest = path;
+    while let Some(r) = rest.strip_prefix("super::") {
+        supers += 1;
+        rest = r;
+    }
+    if supers == 0 {
+        return Some(path.to_string());
+    }
+    if supers <= depth {
+        return None;
+    }
+    Some(format!("{}{}", "super::".repeat(supers - depth), rest))
+}
+
+/// `#[test]`, `#[cfg(test)]`, `#[tokio::test]`...
+fn inline_tests(src: &str) -> bool {
+    static TEST: OnceLock<Regex> = OnceLock::new();
+    re(&TEST, r"#\[(?:cfg\(test\)|cfg\(all\(test|(?:\w+::)*test(?:\(.*\))?)\]").is_match(src)
+}
+
+/// Doc comments with a runnable code fence: `cargo test` runs them as doctests.
+fn doc_tests(src: &str) -> bool {
+    static DOC: OnceLock<Regex> = OnceLock::new();
+    re(&DOC, r"(?m)^\s*//[/!]\s*```\s*(?:rust|no_run|should_panic|edition\d+|,)*\s*$").is_match(src)
 }
 
 fn re(cell: &'static OnceLock<Regex>, pat: &str) -> &'static Regex {
@@ -208,20 +306,24 @@ impl Adapter for Rust {
     }
     fn fingerprint(&self, _rel: &str, src: &str) -> String {
         // Keep doc comments: they can contain doctests that `cargo test` runs.
-        fp_lines(src, &|l| l.starts_with("//") && !l.starts_with("///") && !l.starts_with("//!"))
+        fp_clike(src, &RUST_STYLE)
     }
     fn extract(&self, rel: &str, src: &str) -> Extracted {
         static MOD: OnceLock<Regex> = OnceLock::new();
         static USE: OnceLock<Regex> = OnceLock::new();
         static CRATE: OnceLock<Regex> = OnceLock::new();
-        static TEST: OnceLock<Regex> = OnceLock::new();
         let mut imports = Vec::new();
         for c in re(&MOD, r"(?m)^[ \t]*(?:pub(?:\([^)]*\))?[ \t]+)?mod[ \t]+(\w+)[ \t]*;").captures_iter(src) {
             imports.push(format!("mod:{}", &c[1]));
         }
+        let depths = inline_mod_depths(src);
+        let depth_at = |off: usize| depths.get(off).copied().unwrap_or(0) as usize;
         for c in re(&USE, r"(?ms)^[ \t]*(?:pub(?:\([^)]*\))?[ \t]+)?use[ \t]+(.*?);").captures_iter(src) {
+            let d = depth_at(c.get(0).map(|m| m.start()).unwrap_or(0));
             for p in expand_use(&c[1]) {
-                imports.push(format!("use:{p}"));
+                if let Some(p) = adjust_relative(&p, d) {
+                    imports.push(format!("use:{p}"));
+                }
             }
         }
         for c in re(&CRATE, r"\bcrate::((?:\w+::)*\w+)").captures_iter(src) {
@@ -229,8 +331,42 @@ impl Adapter for Rust {
         }
         imports.sort();
         imports.dedup();
-        let inline = re(&TEST, r"#\[(?:cfg\(test\)|cfg\(all\(test|(?:\w+::)*test(?:\(.*\))?)\]").is_match(src);
-        Extracted { imports, provides: vec![], is_test: inline || self.is_integration_test(rel) }
+        // Paths written out in expressions need no `use`: `mycrate::parse()`, `super::helper()`,
+        // `extern crate foo;`, `#[path = "x.rs"] mod y;`.
+        let expr = self.expr.get_or_init(|| {
+            let names: Vec<String> = self.crates.values().map(|c| regex::escape(&c.lib_name)).collect();
+            (!names.is_empty()).then(|| Regex::new(&format!(r"\b({})::((?:\w+::)*\w+)", names.join("|"))).unwrap())
+        });
+        if let Some(e) = expr {
+            for c in e.captures_iter(src) {
+                imports.push(format!("use:{}::{}", &c[1], &c[2]));
+            }
+        }
+        static REL: OnceLock<Regex> = OnceLock::new();
+        for c in re(&REL, r"\b((?:super::)+|self::)((?:\w+::)*\w+)").captures_iter(src) {
+            let d = depth_at(c.get(0).map(|m| m.start()).unwrap_or(0));
+            if let Some(p) = adjust_relative(&format!("{}{}", &c[1], &c[2]), d) {
+                imports.push(format!("use:{p}"));
+            }
+        }
+        static EXTERN: OnceLock<Regex> = OnceLock::new();
+        for c in re(&EXTERN, r"(?m)^[ \t]*extern[ \t]+crate[ \t]+(\w+)").captures_iter(src) {
+            imports.push(format!("use:{}", &c[1]));
+        }
+        static PATH: OnceLock<Regex> = OnceLock::new();
+        for c in re(&PATH, r#"#\[path\s*=\s*"([^"]+)"\]\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*;"#).captures_iter(src) {
+            imports.push(format!("path:{}", &c[1]));
+        }
+        imports.sort();
+        imports.dedup();
+        // Files read at compile time without a `use`.
+        static INC: OnceLock<Regex> = OnceLock::new();
+        let reads: Vec<String> = re(&INC, r#"\binclude(?:_str|_bytes)?!\(\s*"([^"]+)"\s*\)"#)
+            .captures_iter(src)
+            .filter_map(|c| normalize(&join(parent(rel), &c[1])))
+            .collect();
+        let is_test = inline_tests(src) || doc_tests(src) || self.is_integration_test(rel);
+        Extracted { imports, provides: vec![], is_test, reads }
     }
     fn resolve(&self, from: &str, spec: &str, idx: &Index) -> Vec<String> {
         let Some((cdir, _)) = self.crate_of(from) else { return vec![] };
@@ -241,12 +377,15 @@ impl Adapter for Rust {
             let dir = if root_like { parent(from).to_string() } else { join(parent(from), stem) };
             return [join(&dir, &format!("{name}.rs")), join(&dir, &format!("{name}/mod.rs"))].into_iter().filter(|p| idx.has(p)).collect();
         }
+        if let Some(p) = spec.strip_prefix("path:") {
+            return normalize(&join(parent(from), p)).filter(|p| idx.has(p)).into_iter().collect();
+        }
         let Some(path) = spec.strip_prefix("use:") else { return vec![] };
         let parts: Vec<String> = path.split("::").map(String::from).collect();
         let me = self.module_path(from);
         match parts[0].as_str() {
             "crate" => Self::resolve_path(&src, &[], &parts[1..], true, idx),
-            "self" => Self::resolve_path(&src, &me, &parts[1..], false, idx),
+            "self" => Self::resolve_path(&src, &me, &parts[1..], true, idx),
             "super" => {
                 let mut base = me;
                 let mut i = 0;
@@ -254,7 +393,7 @@ impl Adapter for Rust {
                     base.pop();
                     i += 1;
                 }
-                Self::resolve_path(&src, &base, &parts[i..], base_is_root(&base), idx)
+                Self::resolve_path(&src, &base, &parts[i..], true, idx)
             }
             first => {
                 if let Some((d, _)) = self.crates.iter().find(|(_, ci)| ci.lib_name == first) {
@@ -316,6 +455,12 @@ impl Adapter for Rust {
     fn coverage(&self, test: &str, abs_root: &Path, scratch: &Path) -> Option<CoverageRun> {
         let (cdir, info) = self.crate_of(test)?;
         let name = &info.name;
+        // A file whose only tests are doctests has no harness `cargo llvm-cov` can filter to.
+        if let Ok(src) = std::fs::read_to_string(abs_root.join(test)) {
+            if !inline_tests(&src) && doc_tests(&src) && !self.is_integration_test(test) {
+                return None;
+            }
+        }
         let out = scratch.join("cov.json");
         let mut argv: Vec<String> = ["cargo", "llvm-cov", "--json", "--output-path"].iter().map(|s| s.to_string()).collect();
         argv.push(out.display().to_string());
@@ -367,9 +512,6 @@ impl Adapter for Rust {
     }
 }
 
-fn base_is_root(base: &[String]) -> bool {
-    base.is_empty()
-}
 
 /// Read a `Cargo.toml`. `None` for manifests without a `[package]` (virtual workspaces).
 pub fn parse_crate(cargo_toml: &str) -> Option<CrateInfo> {

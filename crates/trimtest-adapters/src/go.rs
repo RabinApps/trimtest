@@ -5,9 +5,33 @@ use std::sync::OnceLock;
 use trimtest_core::adapter::{join, parent, under_root};
 use trimtest_core::{Adapter, Command, Extracted, Index};
 
+const GO_STYLE: Style = Style {
+    line_comment: "//",
+    block_comments: true,
+    nested_blocks: false,
+    backtick_strings: true,
+    triple_quotes: false,
+    rust_raw: false,
+    zig_multiline: false,
+    single_quote: SingleQuote::Char,
+    // Build constraints, cgo preambles and exports change what is compiled.
+    keep_comment: |c| c.starts_with("//go:") || c.starts_with("//export") || c.starts_with("// +build") || c.starts_with("//+build") || c.starts_with("// #cgo") || c.starts_with("//line "),
+};
+
+const NATIVE: &[&str] = &["c", "h", "cc", "cpp", "cxx", "hpp", "s", "syso", "m"];
+
 pub struct Go {
     pub root: String,
     pub module: String,
+    /// Other local modules this one imports: `replace x => ../x` and `go.work` members
+    /// (module path, repo-relative dir). Their sources are part of the graph, their tests are not.
+    pub local_modules: Vec<(String, String)>,
+}
+
+impl Go {
+    fn in_vendor_or_testdata(rel: &str) -> bool {
+        rel.split('/').any(|c| c == "vendor" || c == "testdata")
+    }
 }
 
 impl Adapter for Go {
@@ -18,30 +42,63 @@ impl Adapter for Go {
         &self.root
     }
     fn owns(&self, rel: &str) -> bool {
-        ext(rel) == "go" && under_root(&self.root, rel)
+        // cgo and assembly files are part of their package: editing one changes what is compiled.
+        let e = ext(rel);
+        (e == "go" || NATIVE.contains(&e))
+            && !Self::in_vendor_or_testdata(rel)
+            && (under_root(&self.root, rel) || self.local_modules.iter().any(|(_, d)| under_root(d, rel)))
     }
-    fn fingerprint(&self, _rel: &str, src: &str) -> String {
-        fp_lines(src, &|l| l.starts_with("//") && !l.starts_with("//go:"))
+    fn fingerprint(&self, rel: &str, src: &str) -> String {
+        if ext(rel) == "go" { fp_clike(src, &GO_STYLE) } else { trimtest_core::hash_str(src) }
     }
     fn extract(&self, rel: &str, src: &str) -> Extracted {
-        static SINGLE: OnceLock<Regex> = OnceLock::new();
-        static BLOCK: OnceLock<Regex> = OnceLock::new();
-        static QUOTED: OnceLock<Regex> = OnceLock::new();
-        let single = SINGLE.get_or_init(|| Regex::new(r#"(?m)^\s*import\s+(?:[\w.]+\s+)?"([^"]+)""#).unwrap());
-        let block = BLOCK.get_or_init(|| Regex::new(r"(?s)\bimport\s*\((.*?)\)").unwrap());
-        let quoted = QUOTED.get_or_init(|| Regex::new(r#""([^"]+)""#).unwrap());
-        let mut imports: BTreeSet<String> = BTreeSet::new();
-        for c in single.captures_iter(src) {
-            imports.insert(format!("imp:{}", &c[1]));
+        if ext(rel) != "go" {
+            return Extracted::default();
         }
-        for b in block.captures_iter(src) {
-            for q in quoted.captures_iter(&b[1]) {
-                imports.insert(format!("imp:{}", &q[1]));
+        static QUOTED: OnceLock<Regex> = OnceLock::new();
+        static EMBED: OnceLock<Regex> = OnceLock::new();
+        let quoted = QUOTED.get_or_init(|| Regex::new(r#""([^"]+)""#).unwrap());
+        let embed = EMBED.get_or_init(|| Regex::new(r"(?m)^\s*//go:embed\s+(.+)$").unwrap());
+        let mut imports: BTreeSet<String> = BTreeSet::new();
+        // Line scanner: an import block ends at the first line that is exactly `)`, and a trailing
+        // comment containing `)` must not end it early.
+        let mut in_block = false;
+        for line in src.lines() {
+            let t = line.trim();
+            if in_block {
+                if t.starts_with(')') {
+                    in_block = false;
+                } else if !t.starts_with("//") {
+                    if let Some(q) = quoted.captures(t) {
+                        imports.insert(format!("imp:{}", &q[1]));
+                    }
+                }
+            } else if let Some(rest) = t.strip_prefix("import") {
+                let rest = rest.trim_start();
+                if rest.starts_with('(') {
+                    in_block = !rest.contains(')');
+                    for q in quoted.captures_iter(rest) {
+                        imports.insert(format!("imp:{}", &q[1]));
+                    }
+                } else if let Some(q) = quoted.captures(rest) {
+                    imports.insert(format!("imp:{}", &q[1]));
+                }
             }
         }
         // A package is one unit: files in the same directory see each other.
         imports.insert("pkg:".to_string());
-        Extracted { imports: imports.into_iter().collect(), provides: vec![], is_test: rel.ends_with("_test.go") }
+        // `//go:embed dir/*.html all:static` pulls those files into the binary.
+        let mut reads = Vec::new();
+        for c in embed.captures_iter(src) {
+            for tok in c[1].split_whitespace() {
+                let tok = tok.trim_matches('"').trim_matches('`').trim_start_matches("all:");
+                if let Some(p) = trimtest_core::adapter::normalize(&join(parent(rel), tok)) {
+                    reads.push(format!("{p}/**"));
+                    reads.push(p);
+                }
+            }
+        }
+        Extracted { imports: imports.into_iter().collect(), provides: vec![], is_test: rel.ends_with("_test.go") && under_root(&self.root, rel), reads }
     }
     fn resolve(&self, from: &str, spec: &str, idx: &Index) -> Vec<String> {
         let non_test = |v: Vec<String>| v.into_iter().filter(|f| !f.ends_with("_test.go")).collect::<Vec<_>>();
@@ -49,20 +106,25 @@ impl Adapter for Go {
             return non_test(idx.in_dir(parent(from)));
         }
         let Some(path) = spec.strip_prefix("imp:") else { return vec![] };
-        if self.module.is_empty() {
-            return vec![];
+        let mut modules: Vec<(&str, &str)> = vec![(self.module.as_str(), self.root.as_str())];
+        modules.extend(self.local_modules.iter().map(|(m, d)| (m.as_str(), d.as_str())));
+        for (module, dir) in modules {
+            if module.is_empty() {
+                continue;
+            }
+            let rest = if path == module {
+                String::new()
+            } else if let Some(r) = path.strip_prefix(&format!("{module}/")) {
+                r.to_string()
+            } else {
+                continue;
+            };
+            return non_test(idx.in_dir(&join(dir, &rest)));
         }
-        let rest = if path == self.module {
-            String::new()
-        } else if let Some(r) = path.strip_prefix(&format!("{}/", self.module)) {
-            r.to_string()
-        } else {
-            return vec![];
-        };
-        non_test(idx.in_dir(&join(&self.root, &rest)))
+        vec![]
     }
     fn full_run_triggers(&self) -> Vec<String> {
-        ["go.mod", "go.sum", "go.work", "go.work.sum"].iter().map(|s| s.to_string()).collect()
+        ["go.mod", "go.sum", "go.work", "go.work.sum", "vendor/modules.txt"].iter().map(|s| s.to_string()).collect()
     }
     fn run_commands(&self, tests: &[String], all: bool) -> Vec<Command> {
         let mut argv: Vec<String> = vec!["go".into(), "test".into()];

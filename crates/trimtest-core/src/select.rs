@@ -381,8 +381,21 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
         };
 
         // 3. Propagate each owned change through the reverse graph.
-        for seed in all_changed.iter().filter(|c| a.owns(c)) {
-            handled.insert(seed.clone());
+        // Seeds: changed files this adapter owns, plus files that read a changed file at build or run
+        // time without importing it (`//go:embed`, `include_str!`).
+        let mut seeds: Vec<(String, Option<String>)> = all_changed.iter().filter(|c| a.owns(c)).map(|c| (c.clone(), None)).collect();
+        for c in &all_changed {
+            for (f, e) in graph.iter() {
+                if e.ex.reads.iter().any(|g| glob::matches(g, c)) {
+                    seeds.push((f.clone(), Some(c.clone())));
+                    handled.insert(c.clone());
+                }
+            }
+        }
+        for (seed, via) in &seeds {
+            if via.is_none() {
+                handled.insert(seed.clone());
+            }
             let mut parent: HashMap<&str, &str> = HashMap::new();
             let mut seen: BTreeSet<&str> = BTreeSet::new();
             let mut queue: VecDeque<&str> = VecDeque::new();
@@ -409,7 +422,7 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
                 }
                 reached_test = true;
                 if r == seed {
-                    add(r, "test changed".to_string(), 1);
+                    add(r, match via { Some(v) => format!("reads {v}"), None => "test changed".to_string() }, 1);
                 } else {
                     let mut chain = vec![r];
                     let mut cur = r;
@@ -421,14 +434,17 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
                     add(r, hops.join(" -> "), 2);
                 }
             }
-            if !reached_test && !rec_hit.contains(seed.as_str()) && !deleted.contains(seed) {
+            if via.is_none() && !reached_test && !rec_hit.contains(seed.as_str()) && !deleted.contains(seed) {
                 unobserved.insert(seed.clone());
             }
-            // Scope files (conftest.py etc.) affect everything beneath their directory.
-            if let Some(dir) = a.scope_dir(seed) {
-                for t in &tests {
-                    if under_root(&dir, t) {
-                        add(t, format!("{seed} changed (applies to {dir}/)"), 1);
+            // Scope files (conftest.py etc.) affect everything beneath their directory, whether
+            // they changed themselves or something they import did.
+            for &r in &seen {
+                if let Some(dir) = a.scope_dir(r) {
+                    for t in &tests {
+                        if under_root(&dir, t) {
+                            add(t, if r == seed.as_str() { format!("{seed} changed (applies to {dir}/)") } else { format!("{r} imports a changed file (applies to {dir}/)") }, 1);
+                        }
                     }
                 }
             }

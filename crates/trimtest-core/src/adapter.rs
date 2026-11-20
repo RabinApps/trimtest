@@ -10,6 +10,10 @@ pub struct Extracted {
     pub provides: Vec<String>,
     /// True when this file is a test unit (a test file, or a source file with inline tests).
     pub is_test: bool,
+    /// Globs (repo-relative) of files this file reads at build or run time without importing them
+    /// (`//go:embed`, `include_str!`): a change to a matching file selects like a change here.
+    #[serde(default)]
+    pub reads: Vec<String>,
 }
 
 /// All files an adapter owns, plus a symbol -> files table.

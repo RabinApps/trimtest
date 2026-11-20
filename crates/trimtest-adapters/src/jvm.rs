@@ -6,6 +6,8 @@ use std::sync::{Arc, OnceLock};
 use trimtest_core::adapter::{strip_root, under_root};
 use trimtest_core::{Adapter, Command, Covered, CoverageRun, EnvVars, Extracted, Index};
 
+const JVM_STYLE: Style = Style { line_comment: "//", block_comments: true, nested_blocks: true, backtick_strings: false, triple_quotes: true, rust_raw: false, zig_multiline: false, single_quote: SingleQuote::Char, keep_comment: keep_nothing };
+
 pub struct Jvm {
     pub root: String,
     pub gradle: bool,
@@ -164,7 +166,7 @@ impl Adapter for Jvm {
         matches!(ext(rel), "java" | "kt") && under_root(&self.root, rel)
     }
     fn fingerprint(&self, _rel: &str, src: &str) -> String {
-        fp_lines(src, &|l| l.starts_with("//") || l.starts_with("/*") || l.starts_with('*'))
+        fp_clike(src, &JVM_STYLE)
     }
     fn extract(&self, rel: &str, src: &str) -> Extracted {
         static PKG: OnceLock<Regex> = OnceLock::new();
@@ -212,7 +214,7 @@ impl Adapter for Jvm {
         imports.sort();
         imports.dedup();
         let is_test = test_path_re().is_match(rel) && test.is_match(src);
-        Extracted { imports, provides, is_test }
+        Extracted { imports, provides, is_test, reads: vec![] }
     }
     fn resolve(&self, _from: &str, spec: &str, idx: &Index) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
@@ -254,7 +256,7 @@ impl Adapter for Jvm {
         out
     }
     fn full_run_triggers(&self) -> Vec<String> {
-        ["pom.xml", "build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts", "gradle.properties", "*.versions.toml", "gradle-wrapper.properties", "*.gradle", "*.gradle.kts"].iter().map(|s| s.to_string()).collect()
+        ["pom.xml", "build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts", "gradle.properties", "*.versions.toml", "gradle-wrapper.properties", "*.gradle", "*.gradle.kts", "buildSrc/", "build-logic/", ".mvn/", "src/main/resources/", "src/test/resources/", "META-INF/services/"].iter().map(|s| s.to_string()).collect()
     }
     fn run_commands(&self, tests: &[String], all: bool) -> Vec<Command> {
         let tool = if self.gradle { if self.wrapper { "./gradlew" } else { "gradle" } } else if self.wrapper { "./mvnw" } else { "mvn" };

@@ -4,6 +4,8 @@ use std::sync::OnceLock;
 use trimtest_core::adapter::{join, normalize, parent, under_root};
 use trimtest_core::{Adapter, Command, Extracted, Index};
 
+const ZIG_STYLE: Style = Style { line_comment: "//", block_comments: false, nested_blocks: false, backtick_strings: false, triple_quotes: false, rust_raw: false, zig_multiline: true, single_quote: SingleQuote::Char, keep_comment: keep_nothing };
+
 pub struct Zig {
     pub root: String,
 }
@@ -19,7 +21,7 @@ impl Adapter for Zig {
         ext(rel) == "zig" && under_root(&self.root, rel)
     }
     fn fingerprint(&self, _rel: &str, src: &str) -> String {
-        fp_lines(src, &|l| l.starts_with("//"))
+        fp_clike(src, &ZIG_STYLE)
     }
     fn extract(&self, _rel: &str, src: &str) -> Extracted {
         static IMP: OnceLock<Regex> = OnceLock::new();
@@ -29,7 +31,7 @@ impl Adapter for Zig {
         let mut imports: Vec<String> = imp.captures_iter(src).map(|c| c[1].to_string()).collect();
         imports.sort();
         imports.dedup();
-        Extracted { imports, provides: vec![], is_test: test.is_match(src) }
+        Extracted { imports, provides: vec![], is_test: test.is_match(src), reads: vec![] }
     }
     fn resolve(&self, from: &str, spec: &str, idx: &Index) -> Vec<String> {
         // Named modules ("std", build.zig modules) are not files; build.zig changes force a full run.

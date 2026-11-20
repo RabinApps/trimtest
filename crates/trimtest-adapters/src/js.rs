@@ -1,7 +1,8 @@
 use crate::util::*;
-use trimtest_core::adapter::{join, normalize, parent, strip_root, under_root};
+use trimtest_core::adapter::{join, normalize, parent, under_root};
 use std::path::Path;
 use trimtest_core::{hash_str, Adapter, Command, Covered, CoverageRun, Extracted, FuncNames, Index, Unit, UnitKind};
+use crate::jsconfig::WsPkg;
 use trimtest_graph::{js_imports, js_units, token_stream, Lang, RawKind};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -22,6 +23,17 @@ pub struct Js {
     pub peer_unit_runner: bool,
     /// Launcher prefix (`pnpm exec`, `yarn`, `bunx`); empty = `npx`.
     pub prefix: Vec<String>,
+    /// tsconfig `baseUrl` (repo-relative): bare specifiers are also tried against it.
+    pub base_url: Option<String>,
+    /// Workspace packages (`@org/shared` -> packages/shared).
+    pub workspace: Vec<WsPkg>,
+    /// Workspace member directories outside this project that it can import from; their sources
+    /// are part of the graph (never their tests).
+    pub extra_dirs: Vec<String>,
+    /// Extra test-file globs from jest/vitest config.
+    pub test_globs: Vec<String>,
+    /// Setup files every test loads (a change there affects every test).
+    pub setup_files: Vec<String>,
 }
 
 /// Does this test source use Vitest (imports it, or uses the `vi` global)?
@@ -30,6 +42,27 @@ fn uses_vitest(src: &str) -> bool {
 }
 
 const EXTS: &[&str] = &["ts", "tsx", "js", "jsx", "mjs", "cjs", "mts", "cts"];
+/// Single-file components and assets that scripts import: tracked so a change reaches importers.
+const OTHER_EXTS: &[&str] = &["vue", "svelte", "astro", "json", "css", "scss", "sass", "less", "graphql", "gql"];
+
+fn tracked(rel: &str) -> bool {
+    let e = ext(rel);
+    (EXTS.contains(&e) || OTHER_EXTS.contains(&e)) && !matches!(file_name(rel), "package-lock.json" | "npm-shrinkwrap.json")
+}
+
+/// Imports of a non-script file: `<script>` blocks of components, `@import` in stylesheets.
+fn other_imports(rel: &str, src: &str) -> Vec<String> {
+    static SCRIPT: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    static CSS: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let script = SCRIPT.get_or_init(|| regex::Regex::new(r#"(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\(\s*)['"]([^'"]+)['"]"#).unwrap());
+    let css = CSS.get_or_init(|| regex::Regex::new(r#"@(?:import|use|forward)\s+(?:url\()?['"]([^'"]+)['"]"#).unwrap());
+    let re = match ext(rel) {
+        "vue" | "svelte" | "astro" => script,
+        "css" | "scss" | "sass" | "less" => css,
+        _ => return vec![],
+    };
+    re.captures_iter(src).map(|c| c[1].to_string()).collect()
+}
 
 fn is_test_candidate(rel: &str, flavor: Flavor) -> bool {
     let n = file_name(rel);
@@ -57,7 +90,7 @@ impl Js {
 
     fn try_path(p: &str, idx: &Index, out: &mut Vec<String>) {
         let Some(p) = normalize(p) else { return };
-        if idx.has(&p) && EXTS.contains(&ext(&p)) {
+        if idx.has(&p) {
             out.push(p.clone());
         }
         // TS-style imports spell the compiled extension.
@@ -98,7 +131,7 @@ impl Adapter for Js {
         &self.root
     }
     fn owns(&self, rel: &str) -> bool {
-        EXTS.contains(&ext(rel)) && under_root(&self.root, rel)
+        tracked(rel) && (under_root(&self.root, rel) || self.extra_dirs.iter().any(|d| under_root(d, rel)))
     }
     fn fingerprint(&self, rel: &str, src: &str) -> String {
         match Lang::from_path(rel).and_then(|l| token_stream(l, src)) {
@@ -107,15 +140,22 @@ impl Adapter for Js {
         }
     }
     fn extract(&self, rel: &str, src: &str) -> Extracted {
-        let imports = Lang::from_path(rel).map(|l| js_imports(l, src)).unwrap_or_default();
-        let candidate = is_test_candidate(rel, self.flavor);
+        let mut imports = match Lang::from_path(rel) {
+            Some(l) => js_imports(l, src),
+            None => other_imports(rel, src),
+        };
+        // Tests belong to this project only; workspace siblings are sources here.
+        let candidate = under_root(&self.root, rel) && (is_test_candidate(rel, self.flavor) || self.test_globs.iter().any(|g| trimtest_core::glob::matches(g, rel)));
         let is_test = match self.flavor {
             Flavor::Playwright => candidate && self.in_e2e(rel),
             Flavor::Vitest if self.peer_unit_runner => candidate && !self.in_e2e(rel) && uses_vitest(src),
             Flavor::Jest if self.peer_unit_runner => candidate && !self.in_e2e(rel) && !uses_vitest(src),
             _ => candidate && !self.in_e2e(rel),
         };
-        Extracted { imports, provides: vec![], is_test }
+        if is_test {
+            imports.extend(self.setup_files.iter().map(|p| format!("setup:{p}")));
+        }
+        Extracted { imports, provides: vec![], is_test, reads: vec![] }
     }
     fn units(&self, rel: &str, src: &str) -> Option<Vec<Unit>> {
         if self.flavor == Flavor::Playwright {
@@ -139,8 +179,23 @@ impl Adapter for Js {
                 .collect(),
         )
     }
+    fn spawns_processes(&self, src: &str) -> bool {
+        static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+        RE.get_or_init(|| {
+            regex::Regex::new(r#"child_process|\bexeca\b|\bcross-spawn\b|\bnew\s+Worker\s*\(|worker_threads|\bcluster\.fork\b|\bshelljs\b|\bzx\b"#).unwrap()
+        })
+        .is_match(src)
+    }
     fn resolve(&self, from: &str, spec: &str, idx: &Index) -> Vec<String> {
         let mut out = Vec::new();
+        if let Some(p) = spec.strip_prefix("setup:") {
+            Self::try_path(p, idx, &mut out);
+            out.sort();
+            out.dedup();
+            return out;
+        }
+        // `?raw`, `?worker`, `?inline` query suffixes are bundler instructions, not part of the path.
+        let spec = spec.split('?').next().unwrap_or(spec);
         if spec.starts_with('.') {
             Self::try_path(&join(parent(from), spec), idx, &mut out);
         } else {
@@ -151,6 +206,22 @@ impl Adapter for Js {
                     }
                 }
             }
+            for p in &self.workspace {
+                if spec == p.name {
+                    for e in &p.entries {
+                        Self::try_path(e, idx, &mut out);
+                    }
+                    for guess in ["src/index", "index", "src"] {
+                        Self::try_path(&join(&p.dir, guess), idx, &mut out);
+                    }
+                } else if let Some(sub) = spec.strip_prefix(&format!("{}/", p.name)) {
+                    Self::try_path(&join(&p.dir, sub), idx, &mut out);
+                    Self::try_path(&join(&join(&p.dir, "src"), sub), idx, &mut out);
+                }
+            }
+            if let Some(base) = &self.base_url {
+                Self::try_path(&join(base, spec), idx, &mut out);
+            }
         }
         out.sort();
         out.dedup();
@@ -160,7 +231,7 @@ impl Adapter for Js {
         [
             "package.json", "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "bun.lockb", "bun.lock", "tsconfig*.json",
             "jest.config.*", "vitest.config.*", "vitest.workspace.*", "vite.config.*", "playwright.config.*", "babel.config.*",
-            ".babelrc", "*.setup.*", "setupTests.*", "setup-tests.*", "global-setup.*", "global-teardown.*",
+            ".babelrc", "*.setup.*", "setupTests.*", "setup-tests.*", "global-setup.*", "global-teardown.*", "__mocks__/", "jest.preset.*", "babel.config.*", ".swcrc",
         ]
         .iter()
         .map(|s| s.to_string())
@@ -227,39 +298,4 @@ impl Adapter for Js {
             }),
         })
     }
-}
-
-/// Parse `compilerOptions.paths` / `baseUrl` from tsconfig.json (comments tolerated).
-pub fn tsconfig_aliases(root_rel: &str, text: &str) -> Vec<(String, Vec<String>)> {
-    let cleaned: String = text
-        .lines()
-        .filter(|l| !l.trim_start().starts_with("//"))
-        .collect::<Vec<_>>()
-        .join("\n");
-    let cleaned = strip_trailing_commas(&cleaned);
-    let Ok(v) = serde_json::from_str::<serde_json::Value>(&cleaned) else { return vec![] };
-    let opts = &v["compilerOptions"];
-    let base = opts["baseUrl"].as_str().unwrap_or(".");
-    let base_dir = normalize(&join(root_rel, base)).unwrap_or_default();
-    let mut out = Vec::new();
-    if let Some(paths) = opts["paths"].as_object() {
-        for (k, targets) in paths {
-            let prefix = k.trim_end_matches('*').to_string();
-            let dirs: Vec<String> = targets
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|t| t.as_str())
-                .filter_map(|t| normalize(&join(&base_dir, t.trim_end_matches('*'))))
-                .collect();
-            out.push((prefix, dirs));
-        }
-    }
-    let _ = strip_root;
-    out
-}
-
-fn strip_trailing_commas(s: &str) -> String {
-    let re = regex::Regex::new(r",(\s*[}\]])").unwrap();
-    re.replace_all(s, "$1").to_string()
 }
