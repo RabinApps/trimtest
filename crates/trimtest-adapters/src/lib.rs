@@ -139,7 +139,7 @@ pub fn detect(root: &Path) -> Vec<Box<dyn Adapter>> {
         if has(names, &["pom.xml", "build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts"]) && claim("jvm", dir) {
             let gradle = has(names, &["*.gradle", "*.gradle.kts"]);
             let wrapper = names.iter().any(|n| n == if gradle { "gradlew" } else { "mvnw" });
-            out.push(Box::new(jvm::Jvm { root: dir.clone(), gradle, wrapper }));
+            out.push(Box::new(jvm::Jvm { root: dir.clone(), gradle, wrapper, files: Default::default(), opaque: Default::default() }));
         }
         // SwiftPM
         if names.iter().any(|n| n == "Package.swift") && claim("swift", dir) {

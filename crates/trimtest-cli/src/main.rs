@@ -265,7 +265,23 @@ fn record_coverage(root: &Path, adapters: &[Box<dyn Adapter>], sc: &trimtest_cor
                 continue;
             }
             let covered = (run.parse)().with_context(|| format!("reading coverage for {test}"))?;
-            let files = covered.files;
+            let mut files = covered.files;
+            // Opaque files (constants, inline code, test helpers) can't be proven by coverage, so
+            // keep the ones the test statically depends on.
+            if !covered.opaque.is_empty() {
+                let mut seen: std::collections::BTreeSet<&str> = Default::default();
+                let mut stack: Vec<&str> = vec![test.as_str()];
+                while let Some(n) = stack.pop() {
+                    if let Some(e) = graph.get(n) {
+                        for d in &e.edges {
+                            if seen.insert(d.as_str()) {
+                                stack.push(d.as_str());
+                            }
+                        }
+                    }
+                }
+                files.extend(seen.into_iter().filter(|f| covered.opaque.contains(*f)).map(String::from));
+            }
             // Function-level: which function bodies ran, using this snapshot's unit line ranges.
             let mut exec: std::collections::BTreeMap<String, Vec<String>> = Default::default();
             for (f, lines) in &covered.lines {

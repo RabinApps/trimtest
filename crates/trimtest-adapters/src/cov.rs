@@ -78,6 +78,56 @@ pub fn coveragepy_lines(text: &str) -> Result<BTreeMap<String, BTreeSet<u32>>> {
     Ok(out)
 }
 
+/// One `<sourcefile>` of a JaCoCo XML report.
+#[derive(Debug, PartialEq)]
+pub struct JacocoFile {
+    /// Package path with `/` separators (`app/model`).
+    pub package: String,
+    pub name: String,
+    pub covered: BTreeSet<u32>,
+    /// Number of instrumentable lines.
+    pub total: usize,
+}
+
+/// Parse a JaCoCo XML report (`<package name=..><sourcefile name=..><line nr ci/>`).
+pub fn jacoco_xml(text: &str) -> Result<Vec<JacocoFile>> {
+    use quick_xml::events::Event;
+    let mut reader = quick_xml::Reader::from_str(text);
+    let mut out: Vec<JacocoFile> = Vec::new();
+    let mut package = String::new();
+    let mut cur: Option<JacocoFile> = None;
+    let attr = |e: &quick_xml::events::BytesStart, key: &[u8]| -> Option<String> {
+        e.attributes().flatten().find(|a| a.key.as_ref() == key).and_then(|a| a.unescape_value().ok().map(|v| v.to_string()))
+    };
+    loop {
+        match reader.read_event().context("parsing JaCoCo XML")? {
+            Event::Start(e) | Event::Empty(e) => match e.name().as_ref() {
+                b"package" => package = attr(&e, b"name").unwrap_or_default(),
+                b"sourcefile" => cur = Some(JacocoFile { package: package.clone(), name: attr(&e, b"name").unwrap_or_default(), covered: BTreeSet::new(), total: 0 }),
+                b"line" => {
+                    if let Some(f) = cur.as_mut() {
+                        f.total += 1;
+                        let nr = attr(&e, b"nr").and_then(|v| v.parse::<u32>().ok());
+                        let ci = attr(&e, b"ci").and_then(|v| v.parse::<u32>().ok()).unwrap_or(0);
+                        if let (Some(nr), true) = (nr, ci > 0) {
+                            f.covered.insert(nr);
+                        }
+                    }
+                }
+                _ => {}
+            },
+            Event::End(e) if e.name().as_ref() == b"sourcefile" => {
+                if let Some(f) = cur.take() {
+                    out.push(f);
+                }
+            }
+            Event::Eof => break,
+            _ => {}
+        }
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -96,6 +146,20 @@ mod tests {
         let m = coveragepy_lines(r#"{"files":{"a.py":{"executed_lines":[1,3]},"b/c.py":{"executed_lines":[]}}}"#).unwrap();
         assert_eq!(m["a.py"].iter().copied().collect::<Vec<_>>(), vec![1, 3]);
         assert!(m["b/c.py"].is_empty() && m.contains_key("b/c.py"));
+    }
+
+    #[test]
+    fn jacoco() {
+        let x = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<!DOCTYPE report PUBLIC "-//JACOCO//DTD Report 1.1//EN" "report.dtd">
+<report name="t"><package name="app/model"><class name="app/model/Repo" sourcefilename="Repo.kt"><method name="load" desc="()I" line="2"><counter type="LINE" missed="0" covered="1"/></method></class>
+<sourcefile name="Repo.kt"><line nr="2" mi="0" ci="3" mb="0" cb="0"/><line nr="3" mi="2" ci="0" mb="0" cb="0"/></sourcefile>
+<sourcefile name="Consts.java"></sourcefile></package></report>"#;
+        let got = jacoco_xml(x).unwrap();
+        assert_eq!(got.len(), 2);
+        assert_eq!((got[0].package.as_str(), got[0].name.as_str(), got[0].total), ("app/model", "Repo.kt", 2));
+        assert_eq!(got[0].covered.iter().copied().collect::<Vec<_>>(), vec![2]);
+        assert_eq!(got[1].total, 0);
     }
 
     #[test]

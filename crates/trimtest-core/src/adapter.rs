@@ -88,6 +88,10 @@ pub struct Covered {
     pub files: BTreeSet<String>,
     /// Executed lines per file, when the tool reports them (enables function-level tracking).
     pub lines: BTreeMap<String, BTreeSet<u32>>,
+    /// Files whose use coverage cannot prove (statement-less classes, inlined constants, test
+    /// helpers outside the measured classes). Selection treats the ones a test statically
+    /// depends on as executed.
+    pub opaque: BTreeSet<String>,
 }
 
 /// A measured execution of one test unit: run the steps, then `parse` yields the

@@ -1,14 +1,63 @@
 use crate::util::*;
 use regex::Regex;
-use std::collections::{BTreeMap, BTreeSet};
-use std::sync::OnceLock;
-use trimtest_core::adapter::{strip_root, under_root};
-use trimtest_core::{Adapter, Command, Extracted, Index};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::Path;
+use std::sync::{Arc, OnceLock};
+use trimtest_core::adapter::{join, strip_root, under_root};
+use trimtest_core::{Adapter, Command, Covered, CoverageRun, Extracted, Index};
 
 pub struct Jvm {
     pub root: String,
     pub gradle: bool,
     pub wrapper: bool,
+    /// Lazily built: every Java/Kotlin source file (repo-relative).
+    pub files: OnceLock<Arc<Vec<String>>>,
+    /// Lazily built: files whose use JaCoCo line coverage cannot prove.
+    pub opaque: OnceLock<Arc<BTreeSet<String>>>,
+}
+
+const JACOCO_VERSION: &str = "0.8.12";
+
+const INIT_SCRIPT: &str = r#"
+// Injected by trimtest: measure with JaCoCo without touching the project's build files.
+allprojects { p ->
+    p.plugins.withId('java') {
+        p.pluginManager.apply('jacoco')
+    }
+}
+gradle.projectsEvaluated {
+    def javaProjects = rootProject.allprojects.findAll { it.plugins.hasPlugin('java') }
+    javaProjects.each { p ->
+        p.tasks.withType(JacocoReport).configureEach { r ->
+            r.reports.xml.required = true
+            r.reports.html.required = false
+            // Cover every module's classes: a test may exercise code from its dependencies.
+            javaProjects.each { q ->
+                r.classDirectories.from(q.sourceSets.main.output.classesDirs)
+                r.sourceDirectories.from(q.sourceSets.main.allSource.srcDirs)
+            }
+        }
+    }
+}
+"#;
+
+fn remove_exec_files(dir: &Path, depth: usize) {
+    if depth > 7 {
+        return;
+    }
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    for e in rd.flatten() {
+        let p = e.path();
+        let name = e.file_name().to_string_lossy().to_string();
+        if p.is_dir() {
+            if matches!(name.as_str(), ".git" | "node_modules" | "src" | ".gradle") {
+                continue;
+            }
+            remove_exec_files(&p, depth + 1);
+        } else if name.ends_with(".exec") && p.to_string_lossy().contains("jacoco") {
+            let _ = std::fs::remove_file(&p);
+        }
+    }
 }
 
 fn test_path_re() -> &'static Regex {
@@ -17,6 +66,45 @@ fn test_path_re() -> &'static Regex {
 }
 
 impl Jvm {
+    fn repo_files(&self, abs_root: &Path) -> Arc<Vec<String>> {
+        self.files
+            .get_or_init(|| {
+                let mut v = Vec::new();
+                let walker = ignore::WalkBuilder::new(abs_root)
+                    .hidden(false)
+                    .require_git(false)
+                    .filter_entry(|e| !(e.file_type().map(|t| t.is_dir()).unwrap_or(false) && trimtest_core::select::SKIP_DIRS.contains(&e.file_name().to_string_lossy().as_ref())))
+                    .build();
+                for e in walker.flatten() {
+                    if let Ok(rel) = e.path().strip_prefix(abs_root) {
+                        let rel = rel.to_string_lossy().replace('\\', "/");
+                        if rel.ends_with(".java") || rel.ends_with(".kt") {
+                            v.push(rel);
+                        }
+                    }
+                }
+                Arc::new(v)
+            })
+            .clone()
+    }
+
+    /// Files that coverage cannot vouch for even when a test depends on them: compile-time
+    /// constants (`static final`, `const val`) and `inline` code are folded into callers, and
+    /// test helpers live outside the measured main classes.
+    fn opaque_files(&self, abs_root: &Path, files: &[String]) -> Arc<BTreeSet<String>> {
+        self.opaque
+            .get_or_init(|| {
+                let re = regex::Regex::new(r"\bconst\s+val\b|\binline\s+(?:fun|class|val)\b|\bstatic\s+final\b|\btypealias\b").unwrap();
+                let set = files
+                    .iter()
+                    .filter(|f| test_path_re().is_match(f) || std::fs::read_to_string(abs_root.join(f)).map(|t| re.is_match(&t)).unwrap_or(false))
+                    .cloned()
+                    .collect();
+                Arc::new(set)
+            })
+            .clone()
+    }
+
     /// (module dir relative to the project root, fully qualified class) for a test path.
     fn class_of(&self, rel: &str) -> Option<(String, String)> {
         let rel = strip_root(&self.root, rel);
@@ -145,4 +233,67 @@ impl Adapter for Jvm {
         }
         cmds
     }
+    fn coverage(&self, test: &str, abs_root: &Path, scratch: &Path) -> Option<CoverageRun> {
+        let (module, fq) = self.class_of(test)?;
+        let tool = if self.gradle { if self.wrapper { "./gradlew" } else { "gradle" } } else if self.wrapper { "./mvnw" } else { "mvn" };
+        let proj_abs = abs_root.join(&self.root);
+        let (steps, report_rel): (Vec<String>, String) = if self.gradle {
+            let init = scratch.join("jacoco.init.gradle");
+            std::fs::write(&init, INIT_SCRIPT).ok()?;
+            let p = if module.is_empty() { String::new() } else { format!(":{}:", module.replace('/', ":")) };
+            let argv = vec![tool.to_string(), "-I".into(), init.display().to_string(), "--console=plain".into(), format!("{p}cleanTest"), format!("{p}test"), "--tests".into(), fq, format!("{p}jacocoTestReport")];
+            (argv, join(&module, "build/reports/jacoco/test/jacocoTestReport.xml"))
+        } else {
+            // JaCoCo's Maven report only sees the module's own classes; refuse multi-module builds
+            // rather than record something that silently misses dependencies.
+            if !module.is_empty() || std::fs::read_to_string(proj_abs.join("pom.xml")).map(|p| p.contains("<modules>")).unwrap_or(true) {
+                return None;
+            }
+            let goal = |g: &str| format!("org.jacoco:jacoco-maven-plugin:{JACOCO_VERSION}:{g}");
+            let argv = vec![tool.to_string(), goal("prepare-agent"), "test".into(), format!("-Dtest={fq}"), "-Dsurefire.failIfNoSpecifiedTests=false".into(), goal("report")];
+            (argv, "target/site/jacoco/jacoco.xml".to_string())
+        };
+        let files = self.repo_files(abs_root);
+        let opaque_static = self.opaque_files(abs_root, &files);
+        let (report, proj) = (proj_abs.join(&report_rel), proj_abs.clone());
+        Some(CoverageRun {
+            before: Box::new(move || {
+                remove_exec_files(&proj, 0);
+                let _ = std::fs::remove_file(&report_for_cleanup(&proj, &report_rel));
+            }),
+            steps: vec![(Command { cwd: self.root.clone(), argv: steps }, vec![])],
+            parse: Box::new(move || {
+                let text = std::fs::read_to_string(&report).map_err(|e| anyhow::anyhow!("no JaCoCo report at {} ({e}); is the java plugin applied?", report.display()))?;
+                // "<package>/<SourceFile>" -> repo files
+                let mut by_key: HashMap<String, Vec<&String>> = HashMap::new();
+                for f in files.iter() {
+                    if let Some(i) = f.find("/java/").or_else(|| f.find("/kotlin/")) {
+                        let rest = &f[i + if f[i..].starts_with("/java/") { 6 } else { 8 }..];
+                        by_key.entry(rest.to_string()).or_default().push(f);
+                    }
+                }
+                let mut cov = Covered::default();
+                cov.opaque.extend(opaque_static.iter().cloned());
+                for jf in crate::cov::jacoco_xml(&text)? {
+                    let key = if jf.package.is_empty() { jf.name.clone() } else { format!("{}/{}", jf.package, jf.name) };
+                    let suffix = format!("/{key}");
+                    let paths: Vec<&String> = by_key.get(&key).cloned().unwrap_or_else(|| files.iter().filter(|f| f.ends_with(&suffix) || **f == key).collect());
+                    for p in paths {
+                        if !jf.covered.is_empty() {
+                            cov.files.insert(p.clone());
+                            cov.lines.insert(p.clone(), jf.covered.clone());
+                        }
+                        if jf.total == 0 {
+                            cov.opaque.insert(p.clone());
+                        }
+                    }
+                }
+                Ok(cov)
+            }),
+        })
+    }
+}
+
+fn report_for_cleanup(proj: &Path, rel: &str) -> std::path::PathBuf {
+    proj.join(rel)
 }
