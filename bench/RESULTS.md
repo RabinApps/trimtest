@@ -82,8 +82,10 @@ One sample per kind per repo, seed 1, static/auto tier (`record --run` baseline)
 | swift-algorithms | caught (full run) | survived (full suite also passes) | caught (full run) | n/a |
 | dtolnay/semver | **MISS** (`benches/parse.rs`: selected 0/6) | caught | caught (full run) | n/a |
 
-**Open miss:** deleting a Cargo bench target (`benches/parse.rs`) breaks `cargo test --workspace`
-because the manifest still declares it, but no test depends on that file, so nothing is selected.
+**Fixed miss:** deleting a Cargo bench target (`benches/parse.rs`) breaks `cargo test --workspace`
+because the manifest still declares it, but no test depends on that file, so nothing was selected.
+A deleted tracked file that no test is known to depend on now forces a full run for its adapter;
+re-checked on semver (selects 6/6) and by `deleting_a_file_no_test_depends_on_runs_everything`.
 
 Not run: click (baseline not green in this environment), kcd-scripts (`npm install` failed),
 commons-codec (no Maven installed). No repo had tracked sources under a build-like directory, so

@@ -143,3 +143,20 @@ fn comment_and_format_edits_keep_the_fingerprint_and_semantic_edits_change_it() 
         assert!(sem.contains(c.test), "{}: a semantic edit must select {}, got {sem:?}", c.name, c.test);
     }
 }
+
+#[test]
+fn deleting_a_file_no_test_depends_on_runs_everything() {
+    let d = tempfile::tempdir().unwrap();
+    for (p, c) in [
+        ("Cargo.toml", "[package]\nname = \"c\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[[bench]]\nname = \"parse\"\nharness = false\n"),
+        ("src/lib.rs", "pub fn f() -> i32 { 1 }\n"),
+        ("benches/parse.rs", "fn main() {}\n"),
+        ("tests/t.rs", "use c::f;\n#[test]\nfn it() { assert_eq!(f(), 1); }\n"),
+    ] {
+        write(d.path(), p, c);
+    }
+    assert!(bin().arg("--root").arg(d.path()).arg("record").output().unwrap().status.success());
+    std::fs::remove_file(d.path().join("benches/parse.rs")).unwrap();
+    let (tests, _) = selected(d.path(), &[]);
+    assert!(tests.contains("tests/t.rs"), "deleting the bench target breaks the build, so the tests must run: {tests:?}");
+}

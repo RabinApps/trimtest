@@ -409,6 +409,7 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
                 }
             }
         }
+        let mut orphan_deleted: Option<String> = None;
         for (seed, via) in &seeds {
             if via.is_none() {
                 handled.insert(seed.clone());
@@ -453,6 +454,11 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
             }
             if via.is_none() && !reached_test && !rec_hit.contains(seed.as_str()) && !deleted.contains(seed) {
                 unobserved.insert(seed.clone());
+            }
+            // A deleted file nothing is known to depend on can still break the build (a bench or
+            // example target the manifest declares, a file pulled in by a macro): run everything.
+            if via.is_none() && !reached_test && deleted.contains(seed) && !tests.contains(&seed) {
+                orphan_deleted.get_or_insert_with(|| format!("{seed} was deleted and no test is known to depend on it"));
             }
             // Scope files (conftest.py etc.) affect everything beneath their directory, whether
             // they changed themselves or something they import did.
@@ -552,6 +558,12 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
             }
         }
 
+        if let Some(r) = orphan_deleted {
+            sel.selected = tests.iter().map(|t| SelectedTest { test: (*t).clone(), reason: r.clone(), rank: 2, reasons: vec![r.clone()], tier: "full".into() }).collect();
+            sel.full = Some(r);
+            out.push(sel);
+            continue;
+        }
         let mut v: Vec<SelectedTest> = chosen.into_values().collect();
         v.sort_by(|x, y| x.rank.cmp(&y.rank).then(x.test.cmp(&y.test)));
         sel.selected = v;
