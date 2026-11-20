@@ -196,6 +196,12 @@ impl Adapter for Jvm {
             provides.push(format!("fq:{}", if package.is_empty() { t.clone() } else { format!("{package}.{t}") }));
         }
         let mut imports: Vec<String> = imp.captures_iter(src).map(|c| format!("imp:{}", &c[1])).collect();
+        // Fully qualified references in code (`core.Other.v()`) need no import statement.
+        static QUAL: OnceLock<Regex> = OnceLock::new();
+        let qual = QUAL.get_or_init(|| Regex::new(r"\b((?:[a-z_]\w*\.)+[A-Z]\w*)").unwrap());
+        for m in qual.find_iter(src) {
+            imports.push(format!("imp:{}", m.as_str()));
+        }
         let names: BTreeSet<&str> = tok.find_iter(src).map(|m| m.as_str()).filter(|n| !types.contains(*n)).collect();
         if !names.is_empty() {
             imports.push(format!("refs:{}:{}", package, names.into_iter().collect::<Vec<_>>().join(",")));
