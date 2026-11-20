@@ -188,6 +188,16 @@ pub trait Adapter: Send + Sync {
     fn spawns_processes(&self, _src: &str) -> bool {
         false
     }
+    /// Does a valid recording of a test unit always list the test's own file? When true, a
+    /// recording without it is rejected (the measurement did not see the test run).
+    fn records_test_file(&self) -> bool {
+        false
+    }
+    /// Version of the coverage tooling (empty = unknown). Stored with each recording; a changed
+    /// tool invalidates it, since the files it reports may differ.
+    fn tool_version(&self, _abs_root: &std::path::Path) -> String {
+        String::new()
+    }
     /// Run one test unit under the ecosystem's coverage tooling. `scratch` is a private,
     /// empty directory for outputs. `None` = this adapter has no recorded tier.
     fn coverage(&self, _test: &str, _abs_root: &std::path::Path, _scratch: &std::path::Path) -> Option<CoverageRun> {

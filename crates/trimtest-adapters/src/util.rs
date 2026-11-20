@@ -226,3 +226,17 @@ pub fn stem(rel: &str) -> &str {
 pub fn rel_args(root: &str, tests: &[String]) -> Vec<String> {
     tests.iter().map(|t| trimtest_core::adapter::strip_root(root, t).to_string()).collect()
 }
+
+/// First line of a tool's `--version`-style output (empty when it cannot run).
+pub fn tool_output(argv: &[&str], cwd: &std::path::Path) -> String {
+    std::process::Command::new(argv[0])
+        .args(&argv[1..])
+        .current_dir(cwd)
+        .output()
+        .ok()
+        .map(|o| {
+            let t = String::from_utf8_lossy(if o.stdout.is_empty() { &o.stderr } else { &o.stdout }).to_string();
+            t.lines().next().unwrap_or("").trim().to_string()
+        })
+        .unwrap_or_default()
+}

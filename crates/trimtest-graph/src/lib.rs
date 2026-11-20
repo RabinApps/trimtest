@@ -366,9 +366,32 @@ fn python_def(node: Node, outer: Node, prefix: &str, src: &[u8], units: &mut Vec
     let outer = if node.kind() == "decorated_definition" { node } else { outer };
     let name = def.child_by_field_name("name").map(|n| text(n, src).to_string()).unwrap_or_default();
     let qual = if prefix.is_empty() { name.clone() } else { format!("{prefix}.{name}") };
-    // Decorators run at import time (route registration, caches, `@dataclass`), so a decorator change
-    // affects every importer even when the decorated function body never runs.
-    if node.kind() == "decorated_definition" {
+    // Decorators, default values and annotations run at import time (route registration, caches,
+    // `@dataclass`, `def f(x=compute())`), so a change there affects every importer even when the
+    // function body never runs.
+    let has_defaults = def.child_by_field_name("parameters").map(|p| {
+        let mut c = p.walk();
+        let r = p.children(&mut c).any(|x| matches!(x.kind(), "default_parameter" | "typed_default_parameter"));
+        r
+    });
+    if def.kind() == "function_definition" && (node.kind() == "decorated_definition" || has_defaults == Some(true)) {
+        let mut tokens = String::new();
+        let mut refs: std::collections::BTreeSet<String> = Default::default();
+        if node.kind() == "decorated_definition" {
+            let mut c = node.walk();
+            for ch in node.children(&mut c) {
+                if ch.kind() == "decorator" {
+                    collect(ch, src, &|_| false, &mut tokens, &mut refs);
+                }
+            }
+        }
+        for f in ["parameters", "return_type"] {
+            if let Some(h) = def.child_by_field_name(f) {
+                collect(h, src, &|_| false, &mut tokens, &mut refs);
+            }
+        }
+        units.push(RawUnit { key: format!("sig:{qual}"), kind: RawKind::Stmt, tokens, names: vec![], refs: refs.into_iter().collect(), body: (0, 0) });
+    } else if node.kind() == "decorated_definition" {
         let mut tokens = String::new();
         let mut refs: std::collections::BTreeSet<String> = Default::default();
         let mut c = node.walk();
@@ -699,5 +722,15 @@ if __name__ == \"__main__\":
         for want in ["./a", "./b", "./c"] {
             assert!(got.contains(&want.to_string()), "missing {want} in {got:?}");
         }
+    }
+
+    #[test]
+    fn python_default_arguments_and_decorators_are_import_time_units() {
+        let a = python_units("def f(x=compute(1)):\n    return x\n").unwrap();
+        let b = python_units("def f(x=compute(2)):\n    return x\n").unwrap();
+        let sa = a.iter().find(|u| u.key == "sig:f").expect("defaults get a sig unit");
+        let sb = b.iter().find(|u| u.key == "sig:f").unwrap();
+        assert_ne!(sa.tokens, sb.tokens);
+        assert!(python_units("def g(x):\n    return x\n").unwrap().iter().all(|u| u.key != "sig:g"));
     }
 }

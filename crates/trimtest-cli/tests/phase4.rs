@@ -1,0 +1,57 @@
+//! Recorded-tier regression tests.
+use std::collections::BTreeSet;
+use std::path::Path;
+use std::process::Command;
+
+fn bin() -> Command {
+    Command::new(env!("CARGO_BIN_EXE_trimtest"))
+}
+
+fn write(dir: &Path, rel: &str, content: &str) {
+    let p = dir.join(rel);
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    std::fs::write(p, content).unwrap();
+}
+
+fn selected(d: &Path) -> BTreeSet<String> {
+    let out = bin().arg("--root").arg(d).args(["select", "--paths"]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8_lossy(&out.stdout).lines().map(String::from).collect()
+}
+
+fn repo_with_recording(tool: Option<&str>) -> tempfile::TempDir {
+    let d = tempfile::tempdir().unwrap();
+    for (p, c) in [
+        ("pyproject.toml", "[project]\nname='x'\n"),
+        ("pkg/__init__.py", ""),
+        ("pkg/util.py", "def f():\n    return 1\n"),
+        ("pkg/core.py", "from pkg.util import f\n\ndef g():\n    return f()\n"),
+        ("tests/test_core.py", "from pkg.core import g\n\ndef test_g():\n    assert g() == 1\n"),
+    ] {
+        write(d.path(), p, c);
+    }
+    assert!(bin().arg("--root").arg(d.path()).arg("record").output().unwrap().status.success());
+    let p = d.path().join(".trimtest/map.json");
+    let mut m: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
+    let fp = m["cache"]["pytest"]["tests/test_core.py"]["fp"].as_str().unwrap().to_string();
+    // Measured: the test reached core.py only, never util.py.
+    let mut rec = serde_json::json!({ "fp": fp, "files": ["pkg/core.py", "tests/test_core.py"] });
+    if let Some(t) = tool {
+        rec["tool"] = serde_json::json!(t);
+    }
+    m["rec"] = serde_json::json!({ "pytest": { "tests/test_core.py": rec } });
+    std::fs::write(p, serde_json::to_string(&m).unwrap()).unwrap();
+    d
+}
+
+#[test]
+fn recording_from_a_different_coverage_tool_is_ignored() {
+    // Matching/unknown version: the measurement is trusted (util.py was not reached).
+    let d = repo_with_recording(None);
+    write(d.path(), "pkg/util.py", "def f():\n    return 2\n");
+    assert!(selected(d.path()).is_empty());
+    // A recording stamped by some other tool version falls back to the static graph.
+    let d = repo_with_recording(Some("coverage 0.0.0-someone-else"));
+    write(d.path(), "pkg/util.py", "def f():\n    return 2\n");
+    assert_eq!(selected(d.path()), ["tests/test_core.py".to_string()].into_iter().collect());
+}

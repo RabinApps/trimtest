@@ -100,12 +100,32 @@ impl Jvm {
     fn opaque_files(&self, abs_root: &Path, files: &[String]) -> Arc<BTreeSet<String>> {
         self.opaque
             .get_or_init(|| {
-                let re = regex::Regex::new(r"\bconst\s+val\b|\binline\s+(?:fun|class|val)\b|\bstatic\s+final\b|\btypealias\b").unwrap();
-                let set = files
-                    .iter()
-                    .filter(|f| test_path_re().is_match(f) || std::fs::read_to_string(abs_root.join(f)).map(|t| re.is_match(&t)).unwrap_or(false))
-                    .cloned()
-                    .collect();
+                // Statement-less declarations (interfaces, abstract/sealed types, enums, annotations)
+                // and inlined constants never show up as executed lines.
+                let re = regex::Regex::new(r"\bconst\s+val\b|\binline\s+(?:fun|class|val)\b|\bstatic\s+final\b|\btypealias\b|\binterface\s+\w|@interface\b|\babstract\s+class\b|\bsealed\s+(?:class|interface)\b|\benum\s+(?:class\s+)?\w").unwrap();
+                // Types a test mocks or spies on are never executed, only referenced.
+                let mock = regex::Regex::new(r"\b(?:mock|spy|mockk|spyk|mock-maker)\s*(?:<\s*|\(\s*)([A-Z]\w*)|@(?:Mock|MockBean|Spy|SpyBean|MockK|SpyK)\b[^\n;]*?\b([A-Z]\w*)\s+\w+\s*[;=]").unwrap();
+                let mut mocked: BTreeSet<String> = BTreeSet::new();
+                let mut set: BTreeSet<String> = BTreeSet::new();
+                for f in files {
+                    let text = std::fs::read_to_string(abs_root.join(f)).unwrap_or_default();
+                    if test_path_re().is_match(f) {
+                        set.insert(f.clone());
+                        for c in mock.captures_iter(&text) {
+                            if let Some(m) = c.get(1).or_else(|| c.get(2)) {
+                                mocked.insert(m.as_str().to_string());
+                            }
+                        }
+                    } else if re.is_match(&text) {
+                        set.insert(f.clone());
+                    }
+                }
+                for f in files {
+                    let stem = f.rsplit('/').next().unwrap_or(f).split('.').next().unwrap_or("");
+                    if mocked.contains(stem) {
+                        set.insert(f.clone());
+                    }
+                }
                 Arc::new(set)
             })
             .clone()

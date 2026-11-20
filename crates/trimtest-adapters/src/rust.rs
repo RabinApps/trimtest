@@ -17,6 +17,10 @@ pub struct CrateInfo {
     pub autotests: bool,
     /// Explicit `[[test]]` targets.
     pub tests: Vec<TestTarget>,
+    /// `[lib] proc-macro = true`: its expansion is invisible to line coverage.
+    pub proc_macro: bool,
+    /// Names of every dependency (any table), as written in the manifest.
+    pub deps: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -189,7 +193,10 @@ impl Rust {
     fn opaque_files(&self, abs_root: &Path) -> Arc<BTreeSet<String>> {
         self.opaque
             .get_or_init(|| {
-                let re = Regex::new(r"(?m)^\s*(?:pub(?:\([^)]*\))?\s+)?(?:const|static)\s+(?:mut\s+)?[A-Z_0-9]+\s*:|\bmacro_rules!|\binclude_(?:str|bytes)!").unwrap();
+                let re = Regex::new(r"(?m)^\s*(?:pub(?:\([^)]*\))?\s+)?(?:const|static)\s+(?:mut\s+)?[A-Z_0-9]+\s*:|\bmacro_rules!|\binclude_(?:str|bytes)!|(?m)^\s*(?:pub(?:\([^)]*\))?\s+)?(?:struct|enum|trait|type|union)\s+\w|(?m)^\s*(?:unsafe\s+)?impl\b|#\[derive").unwrap();
+                // Proc-macro crates and the crates that use them: expansion is not visible to line coverage.
+                let pm: BTreeSet<&str> = self.crates.values().filter(|c| c.proc_macro).flat_map(|c| [c.name.as_str(), c.lib_name.as_str()]).collect();
+                let pm_dirs: Vec<&String> = self.crates.iter().filter(|(_, c)| c.proc_macro || c.deps.iter().any(|d| pm.contains(d.as_str()) || pm.contains(d.replace('-', "_").as_str()))).map(|(d, _)| d).collect();
                 let mut set = BTreeSet::new();
                 let walker = ignore::WalkBuilder::new(abs_root)
                     .hidden(false)
@@ -203,7 +210,7 @@ impl Rust {
                         continue;
                     }
                     let helper = rel.split('/').any(|c| matches!(c, "tests" | "benches" | "examples"));
-                    if helper || std::fs::read_to_string(e.path()).map(|t| re.is_match(&t)).unwrap_or(false) {
+                    if helper || pm_dirs.iter().any(|d| under_root(d, &rel)) || std::fs::read_to_string(e.path()).map(|t| re.is_match(&t)).unwrap_or(false) {
                         set.insert(rel);
                     }
                 }
@@ -452,6 +459,9 @@ impl Adapter for Rust {
         static RE: OnceLock<Regex> = OnceLock::new();
         re(&RE, r"CARGO_BIN_EXE|cargo_bin|assert_cmd|process::Command|\bCommand::new\(").is_match(src)
     }
+    fn tool_version(&self, abs_root: &Path) -> String {
+        crate::util::tool_output(&["cargo", "llvm-cov", "--version"], &abs_root.join(&self.root))
+    }
     fn coverage(&self, test: &str, abs_root: &Path, scratch: &Path) -> Option<CoverageRun> {
         let (cdir, info) = self.crate_of(test)?;
         let name = &info.name;
@@ -531,7 +541,19 @@ pub fn parse_crate(cargo_toml: &str) -> Option<CrateInfo> {
             Some(TestTarget { name: tname, path, features })
         })
         .collect();
-    Some(CrateInfo { name, lib_name, autotests, tests })
+    let proc_macro = v.get("lib").and_then(|l| l.get("proc-macro").or_else(|| l.get("proc_macro"))).and_then(|b| b.as_bool()).unwrap_or(false);
+    let mut deps: Vec<String> = Vec::new();
+    for table in ["dependencies", "dev-dependencies", "build-dependencies"] {
+        if let Some(t) = v.get(table).and_then(|t| t.as_table()) {
+            for (k, val) in t {
+                deps.push(k.clone());
+                if let Some(real) = val.get("package").and_then(|p| p.as_str()) {
+                    deps.push(real.to_string());
+                }
+            }
+        }
+    }
+    Some(CrateInfo { name, lib_name, autotests, tests, proc_macro, deps })
 }
 
 #[cfg(test)]
@@ -550,5 +572,14 @@ mod tests {
         assert_eq!((c.name.as_str(), c.lib_name.as_str(), c.autotests), ("my-crate", "core_x", false));
         assert_eq!((c.tests[0].name.as_str(), c.tests[0].path.as_str(), c.tests[0].features.clone()), ("slow", "it/slow.rs", vec!["big".to_string()]));
         assert!(parse_crate("[workspace]\nmembers = []\n").is_none());
+    }
+
+    #[test]
+    fn proc_macro_crates_and_their_dependents_are_known() {
+        let pm = parse_crate("[package]\nname = \"my-derive\"\n[lib]\nproc-macro = true\n").unwrap();
+        assert!(pm.proc_macro);
+        let user = parse_crate("[package]\nname = \"app\"\n[dependencies]\nmy-derive = { path = \"../d\" }\nserde = \"1\"\n[dev-dependencies]\ntempfile = \"3\"\n").unwrap();
+        assert!(!user.proc_macro);
+        assert!(user.deps.contains(&"my-derive".to_string()) && user.deps.contains(&"tempfile".to_string()));
     }
 }

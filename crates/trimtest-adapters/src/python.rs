@@ -180,20 +180,38 @@ impl Adapter for Python {
         static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
         RE.get_or_init(|| regex::Regex::new(r"\bsubprocess\b|\bos\.(?:system|popen|exec\w*|spawn\w*|fork|forkpty)\(|\bmultiprocessing\b|\bpexpect\b|\basyncio\.create_subprocess_\w+|\bcreate_subprocess_(?:exec|shell)\b|\bProcessPoolExecutor\b|\bimport\s+pty\b|\bpty\.(?:spawn|fork)\b|\bconcurrent\.futures\b.*Process").unwrap()).is_match(src)
     }
+    fn records_test_file(&self) -> bool {
+        true
+    }
+    fn tool_version(&self, abs_root: &Path) -> String {
+        format!("{}; {}", crate::util::tool_output(&["python3", "-m", "coverage", "--version"], &abs_root.join(&self.root)), crate::util::tool_output(&["python3", "--version"], abs_root))
+    }
     fn coverage(&self, test: &str, abs_root: &Path, scratch: &Path) -> Option<CoverageRun> {
         let proj = abs_root.join(&self.root);
         let data = scratch.join("cov.data");
         let json = scratch.join("cov.json");
         let cmd = |argv: Vec<String>| Command { cwd: self.root.clone(), argv };
         let s = |x: &str| x.to_string();
-        let run = cmd(vec![
-            s("python3"), s("-m"), s("coverage"), s("run"),
+        // coverage.py ignores --include when the project's config sets `source`, which would limit the
+        // recording to that package. Measure with a minimal config of our own in that case.
+        let rcfile = coverage_rcfile(&proj, scratch);
+        let mut argv = vec![s("python3"), s("-m"), s("coverage"), s("run")];
+        if let Some(rc) = &rcfile {
+            argv.push(format!("--rcfile={}", rc.display()));
+        }
+        argv.extend([
             format!("--data-file={}", data.display()),
             format!("--include={}/*", proj.display()),
             s("--omit=*/site-packages/*,*/.venv/*,*/venv/*"),
-            s("-m"), s("pytest"), strip_root(&self.root, test).to_string(),
+            s("-m"), s("pytest"), s("-p"), s("no:xdist"), strip_root(&self.root, test).to_string(),
         ]);
-        let report = cmd(vec![s("python3"), s("-m"), s("coverage"), s("json"), format!("--data-file={}", data.display()), s("-o"), json.display().to_string()]);
+        let run = cmd(argv);
+        let mut rep = vec![s("python3"), s("-m"), s("coverage"), s("json")];
+        if let Some(rc) = &rcfile {
+            rep.push(format!("--rcfile={}", rc.display()));
+        }
+        rep.extend([format!("--data-file={}", data.display()), s("-o"), json.display().to_string()]);
+        let report = cmd(rep);
         let root = abs_root.to_path_buf();
         Some(CoverageRun {
             before: Box::new(|| {}),
@@ -211,4 +229,35 @@ impl Adapter for Python {
             }),
         })
     }
+}
+
+/// When the project's coverage config sets `source`/`source_pkgs`, return a minimal replacement
+/// config (keeping only `concurrency`) written under `scratch`; `--include` is ignored otherwise.
+fn coverage_rcfile(proj: &Path, scratch: &Path) -> Option<std::path::PathBuf> {
+    let source = regex::Regex::new(r"(?m)^\s*source(?:_pkgs|_dirs)?\s*=").unwrap();
+    let conc = regex::Regex::new(r"(?m)^\s*concurrency\s*=\s*(.+)$").unwrap();
+    let mut found = false;
+    let mut concurrency = None;
+    for name in [".coveragerc", "setup.cfg", "tox.ini", "pyproject.toml"] {
+        let Ok(t) = std::fs::read_to_string(proj.join(name)) else { continue };
+        if name == "pyproject.toml" && !t.contains("tool.coverage") {
+            continue;
+        }
+        if source.is_match(&t) {
+            found = true;
+        }
+        if concurrency.is_none() {
+            concurrency = conc.captures(&t).map(|c| c[1].trim().trim_matches(|x| x == '[' || x == ']' || x == '"' || x == '\'').replace(['"', '\''], ""));
+        }
+    }
+    if !found {
+        return None;
+    }
+    let rc = scratch.join("coveragerc");
+    let mut body = String::from("[run]\n");
+    if let Some(c) = concurrency {
+        body.push_str(&format!("concurrency = {c}\n"));
+    }
+    std::fs::write(&rc, body).ok()?;
+    Some(rc)
 }

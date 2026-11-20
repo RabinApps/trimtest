@@ -4,7 +4,19 @@ use anyhow::{Context, Result};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-const EXCLUDED: &[&str] = &["node_modules", ".trimtest", ".build", "target", ".git", ".dart_tool", ".venv", "venv", "site-packages", "__pycache__", "Pods", "DerivedData"];
+/// Directories that are never source, wherever they are.
+const EXCLUDED: &[&str] = &["node_modules", ".trimtest", ".build", ".git", ".dart_tool", ".venv", "site-packages", "__pycache__", "Pods", "DerivedData"];
+
+/// `target` and `venv` are build output only when a marker says so; a real package may carry
+/// those names (`com/acme/target/Foo.java`, `app/venv/__init__.py`).
+fn is_build_output(abs_root: &Path, rel_dir: &Path, name: &str) -> bool {
+    let dir = abs_root.join(rel_dir);
+    match name {
+        "target" => ["Cargo.toml", "pom.xml", "build.gradle", "build.gradle.kts", "settings.gradle"].iter().any(|m| dir.join(m).exists()),
+        "venv" => dir.join(name).join("pyvenv.cfg").exists(),
+        _ => false,
+    }
+}
 
 /// Convert a path from a coverage report to a repo-relative path. Relative inputs are
 /// resolved against `base`. Returns `None` for files outside the repo or in vendored dirs.
@@ -21,6 +33,12 @@ pub fn to_repo_rel(abs_root: &Path, base: &Path, raw: &str) -> Option<String> {
     let s = rel.to_string_lossy().replace('\\', "/");
     if s.is_empty() || s.split('/').any(|c| EXCLUDED.contains(&c)) {
         return None;
+    }
+    let comps: Vec<&str> = s.split('/').collect();
+    for (i, c) in comps.iter().enumerate() {
+        if matches!(*c, "target" | "venv") && is_build_output(abs_root, Path::new(&comps[..i].join("/")), c) {
+            return None;
+        }
     }
     Some(s)
 }
@@ -209,5 +227,27 @@ mod tests {
         let a = &got["file:///r/a.js"];
         assert_eq!(a.ran.iter().collect::<Vec<_>>(), vec!["used"]);
         assert_eq!(a.all.iter().collect::<Vec<_>>(), vec!["idle", "used"]);
+    }
+
+    #[test]
+    fn target_and_venv_are_excluded_only_as_build_output() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        let touch = |rel: &str| {
+            let p = root.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, "").unwrap();
+        };
+        // A real package named `target` and `venv` (no build markers) stays in.
+        touch("src/main/java/com/acme/target/Foo.java");
+        touch("app/venv/__init__.py");
+        assert_eq!(to_repo_rel(root, root, &format!("{}/src/main/java/com/acme/target/Foo.java", root.display())).as_deref(), Some("src/main/java/com/acme/target/Foo.java"));
+        assert_eq!(to_repo_rel(root, root, &format!("{}/app/venv/__init__.py", root.display())).as_deref(), Some("app/venv/__init__.py"));
+        // Real build output is out.
+        touch("Cargo.toml");
+        touch("target/debug/x.rs");
+        assert_eq!(to_repo_rel(root, root, &format!("{}/target/debug/x.rs", root.display())), None);
+        touch("env/venv/pyvenv.cfg");
+        assert_eq!(to_repo_rel(root, root, &format!("{}/env/venv/lib/a.py", root.display())), None);
     }
 }

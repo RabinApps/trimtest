@@ -338,8 +338,9 @@ fn reuse_recordings(snap: &std::collections::BTreeMap<String, String>, rec: &Rec
     let mut out: Recorded = Default::default();
     for (a, graph) in adapters.iter().zip(&sc.graphs) {
         let Some(recs) = rec.get(&a.name()) else { continue };
+        let tool = a.tool_version(&sc.root);
         for (test, e) in recs {
-            let unchanged_test = graph.get(test).map(|g| g.ex.is_test && g.fp == e.fp).unwrap_or(false);
+            let unchanged_test = graph.get(test).map(|g| g.ex.is_test && g.fp == e.fp).unwrap_or(false) && (e.tool.is_empty() || e.tool == tool);
             let unchanged_deps = e.files.iter().all(|f| snap.contains_key(f) && snap.get(f) == sc.snap.get(f));
             if unchanged_test && unchanged_deps {
                 out.entry(a.name()).or_default().insert(test.clone(), e.clone());
@@ -356,6 +357,7 @@ fn record_coverage(root: &Path, adapters: &[Box<dyn Adapter>], sc: &trimtest_cor
     for (a, graph) in adapters.iter().zip(&sc.graphs) {
         let tests: Vec<(&String, &trimtest_core::map::CacheEntry)> = graph.iter().filter(|(_, e)| e.ex.is_test).collect();
         let mut supported = false;
+        let tool = a.tool_version(root);
         for (i, (test, entry)) in tests.iter().enumerate() {
             if out.get(&a.name()).map(|m| m.contains_key(*test)).unwrap_or(false) {
                 println!("[{}/{}] {} {} (recording still valid)", i + 1, tests.len(), a.name(), test);
@@ -425,7 +427,11 @@ fn record_coverage(root: &Path, adapters: &[Box<dyn Adapter>], sc: &trimtest_cor
                 eprintln!("  warning: no executed files recorded for {test}; it keeps using the static graph");
                 continue;
             }
-            out.entry(a.name()).or_default().insert((*test).clone(), RecEntry { fp: entry.fp.clone(), files: files.into_iter().collect(), exec });
+            if a.records_test_file() && !files.contains(test.as_str()) {
+                eprintln!("  warning: the measurement of {test} does not include the test file itself (it did not run under coverage); it keeps using the static graph");
+                continue;
+            }
+            out.entry(a.name()).or_default().insert((*test).clone(), RecEntry { fp: entry.fp.clone(), files: files.into_iter().collect(), exec, tool: tool.clone() });
             checkpoint(&out);
         }
         if !supported && !tests.is_empty() {

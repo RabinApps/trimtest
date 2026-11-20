@@ -358,7 +358,9 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
 
         // Recorded tier: only trust a recording made against the current version of the test file.
         let rec: Option<&BTreeMap<String, RecEntry>> = if tier == Tier::Auto { recorded.and_then(|m| m.rec.get(&a.name())) } else { None };
-        let valid_rec = |t: &str| -> Option<&RecEntry> { rec.and_then(|r| r.get(t)).filter(|e| graph.get(t).map(|g| g.fp == e.fp).unwrap_or(false)) };
+        // A recording is also stale when the coverage tool changed since it was made.
+        let cur_tool = if rec.is_some() { a.tool_version(&scan.root) } else { String::new() };
+        let valid_rec = |t: &str| -> Option<&RecEntry> { rec.and_then(|r| r.get(t)).filter(|e| graph.get(t).map(|g| g.fp == e.fp).unwrap_or(false) && (e.tool.is_empty() || e.tool == cur_tool)) };
         let mut rec_hit: BTreeSet<&str> = BTreeSet::new();
         if let Some(r) = rec {
             for (t, e) in r {

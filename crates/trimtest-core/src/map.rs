@@ -29,6 +29,9 @@ pub struct RecEntry {
     /// file -> keys of function units that ran (only for files measured with line data).
     #[serde(default)]
     pub exec: BTreeMap<String, Vec<String>>,
+    /// Coverage tool version the recording was made with (empty = not recorded).
+    #[serde(default)]
+    pub tool: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

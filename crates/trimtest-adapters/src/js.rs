@@ -84,6 +84,16 @@ fn regex_escape(s: &str) -> String {
 }
 
 impl Js {
+    /// Does any vitest/vite config of this project contain `needle`?
+    fn config_mentions(&self, abs_root: &Path, needle: &str) -> bool {
+        let dir = abs_root.join(&self.root);
+        let Ok(rd) = std::fs::read_dir(dir) else { return false };
+        rd.flatten().any(|e| {
+            let n = e.file_name().to_string_lossy().to_string();
+            (n.starts_with("vitest.config.") || n.starts_with("vite.config.") || n.starts_with("vitest.workspace.")) && std::fs::read_to_string(e.path()).map(|t| t.contains(needle)).unwrap_or(false)
+        })
+    }
+
     fn in_e2e(&self, rel: &str) -> bool {
         self.e2e_dirs.iter().any(|d| under_root(d, rel))
     }
@@ -179,6 +189,12 @@ impl Adapter for Js {
                 .collect(),
         )
     }
+    fn records_test_file(&self) -> bool {
+        true
+    }
+    fn tool_version(&self, abs_root: &Path) -> String {
+        crate::util::tool_output(&["node", "--version"], &abs_root.join(&self.root))
+    }
     fn spawns_processes(&self, src: &str) -> bool {
         static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
         RE.get_or_init(|| {
@@ -262,6 +278,11 @@ impl Adapter for Js {
     fn coverage(&self, test: &str, abs_root: &Path, scratch: &Path) -> Option<CoverageRun> {
         // Playwright drives a browser; node-side coverage would only restate the static graph.
         if self.flavor == Flavor::Playwright {
+            return None;
+        }
+        // `poolMatchGlobs` overrides `--pool` per file, so forked workers could still lose their coverage.
+        if self.flavor == Flavor::Vitest && self.config_mentions(abs_root, "poolMatchGlobs") {
+            eprintln!("trimtest: warning: {} sets poolMatchGlobs, which overrides the pool trimtest needs for measuring; using the static graph", self.name());
             return None;
         }
         let dir = scratch.join("v8");
