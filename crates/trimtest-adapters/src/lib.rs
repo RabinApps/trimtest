@@ -14,7 +14,6 @@ use ignore::WalkBuilder;
 use std::collections::BTreeMap;
 use std::path::Path;
 use trimtest_core::adapter::{join, normalize, under_root};
-use trimtest_core::select::SKIP_DIRS;
 use trimtest_core::Adapter;
 
 pub use js::Flavor;
@@ -35,10 +34,8 @@ pub fn detect(root: &Path) -> Vec<Box<dyn Adapter>> {
         .hidden(false)
         .require_git(false)
         .max_depth(Some(6))
-        .filter_entry(|e| {
-            let n = e.file_name().to_string_lossy();
-            !(e.file_type().map(|t| t.is_dir()).unwrap_or(false) && SKIP_DIRS.contains(&n.as_ref()))
-        })
+        .follow_links(true)
+        .filter_entry(|e| !trimtest_core::select::skip_entry(e))
         .build();
     for e in walker.flatten() {
         if !e.file_type().map(|t| t.is_file()).unwrap_or(false) {

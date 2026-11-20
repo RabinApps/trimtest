@@ -10,13 +10,86 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::Path;
 use std::process::Command as Proc;
 
-const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
-pub const SKIP_DIRS: &[&str] = &["node_modules", "target", ".git", ".trimtest", "__pycache__", ".venv", "venv", ".dart_tool", ".build", "build", "dist", ".gradle", "Pods", "zig-cache", ".zig-cache", "zig-out"];
-/// Changed files with these extensions cannot affect test results.
+/// Files up to this size are parsed; larger ones are still hashed (streamed) so edits are seen.
+const MAX_PARSE_BYTES: u64 = 32 * 1024 * 1024;
+
+/// Directories that are never source, wherever they appear.
+const ALWAYS_SKIP: &[&str] = &["node_modules", ".git", ".trimtest", "__pycache__", ".venv", ".dart_tool", ".gradle", ".build", "zig-cache", ".zig-cache", "zig-out"];
+
+/// Changed files with these extensions cannot affect test results, unless they sit in a
+/// test-data directory (see `is_inert`).
 const INERT_EXT: &[&str] = &["md", "markdown", "txt", "png", "jpg", "jpeg", "gif", "svg", "ico", "rst", "license"];
+
+/// Is `path` a directory trimtest should not descend into? `build`, `dist`, `target`, `venv` and
+/// `Pods` are build output only next to the file that produces them: a real source package can be
+/// called `build`, so those are skipped only when a marker confirms it.
+pub fn is_skipped_dir(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else { return false };
+    if ALWAYS_SKIP.contains(&name) {
+        return true;
+    }
+    let parent = path.parent().unwrap_or(path);
+    let has = |files: &[&str]| files.iter().any(|f| parent.join(f).exists());
+    match name {
+        "target" => has(&["Cargo.toml", "pom.xml", "build.sbt"]),
+        "build" => has(&["build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts", "CMakeLists.txt", "Makefile", "pubspec.yaml", "package.json", "build.xml", "setup.py", "pyproject.toml"]),
+        "dist" => has(&["package.json", "setup.py", "pyproject.toml", "setup.cfg"]),
+        "venv" => path.join("pyvenv.cfg").exists(),
+        "Pods" => has(&["Podfile"]),
+        _ => false,
+    }
+}
+
+/// Is any directory above `rel` one we never descend into (`node_modules`, `.trimtest`, build output)?
+fn under_skipped_dir(root: &Path, rel: &str) -> bool {
+    let mut cur = root.to_path_buf();
+    let parts: Vec<&str> = rel.split('/').collect();
+    for part in &parts[..parts.len().saturating_sub(1)] {
+        cur.push(part);
+        if is_skipped_dir(&cur) {
+            return true;
+        }
+    }
+    false
+}
+
+/// `filter_entry` predicate shared by every directory walk.
+pub fn skip_entry(e: &ignore::DirEntry) -> bool {
+    e.file_type().map(|t| t.is_dir()).unwrap_or(false) && is_skipped_dir(e.path())
+}
+
+/// Inert = documentation or media that no test can depend on. Anything under a test-data style
+/// directory is never inert (image fixtures, golden files, snapshot text).
+fn is_inert(path: &str) -> bool {
+    let ext = path.rsplit('.').next().unwrap_or("");
+    if !INERT_EXT.contains(&ext) {
+        return false;
+    }
+    !path.split('/').any(|c| matches!(c.to_ascii_lowercase().as_str(), "test" | "tests" | "testdata" | "fixtures" | "__fixtures__" | "__snapshots__" | "snapshots" | "goldens" | "golden" | "spec"))
+}
+
+/// `__snapshots__/Foo.test.ts.snap` belongs to the test `Foo.test.ts` next to that directory.
+fn snapshot_owner(path: &str) -> Option<String> {
+    let stem = path.strip_suffix(".snap")?;
+    let (dir, name) = stem.rsplit_once('/')?;
+    let base = dir.strip_suffix("/__snapshots__").or_else(|| (dir == "__snapshots__").then_some(""))?;
+    Some(if base.is_empty() { name.to_string() } else { format!("{base}/{name}") })
+}
+
+/// A fingerprint that can never equal an earlier one: unreadable files always count as changed.
+fn unreadable_fp() -> String {
+    format!("unreadable:{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0))
+}
+
+fn hash_file_streaming(path: &Path) -> std::io::Result<String> {
+    let mut h = blake3::Hasher::new();
+    h.update_reader(std::fs::File::open(path)?)?;
+    Ok(h.finalize().to_hex()[..16].to_string())
+}
 
 /// The current state of the working tree, parsed once and shared by all adapters.
 pub struct Scan {
+    pub root: std::path::PathBuf,
     pub snap: BTreeMap<String, String>,
     /// adapter index -> path -> extraction cache entry (edges resolved against the current tree).
     pub graphs: Vec<BTreeMap<String, CacheEntry>>,
@@ -29,42 +102,70 @@ pub fn scan(root: &Path, adapters: &[Box<dyn Adapter>], cfg: &Config, old: Optio
     let mut snap = BTreeMap::new();
     let mut sources = BTreeMap::new();
     let mut paths: Vec<String> = Vec::new();
+    let mut skipped: Vec<String> = Vec::new();
 
+    let gi = cfg.respect_gitignore;
     let walker = WalkBuilder::new(root)
         .hidden(false)
         .require_git(false)
-        .filter_entry(|e| {
-            let name = e.file_name().to_string_lossy();
-            !(e.file_type().map(|t| t.is_dir()).unwrap_or(false) && SKIP_DIRS.contains(&name.as_ref()))
-        })
+        .follow_links(true)
+        .git_ignore(gi)
+        .git_global(gi)
+        .git_exclude(gi)
+        .ignore(gi)
+        .filter_entry(|e| !skip_entry(e))
         .build();
     for entry in walker {
-        let entry = entry?;
+        let entry = match entry {
+            Ok(e) => e,
+            Err(err) => {
+                skipped.push(err.to_string());
+                continue;
+            }
+        };
         if !entry.file_type().map(|t| t.is_file()).unwrap_or(false) {
             continue;
         }
-        let rel = entry.path().strip_prefix(root)?.to_string_lossy().replace('\\', "/");
+        let Ok(rel) = entry.path().strip_prefix(root) else { continue };
+        let Some(rel) = rel.to_str() else {
+            skipped.push(format!("{} (name is not valid UTF-8)", rel.to_string_lossy()));
+            continue;
+        };
+        let rel = rel.replace('\\', "/");
         if cfg.ignore.iter().any(|g| glob::matches(g, &rel)) {
             continue;
         }
         paths.push(rel);
     }
+    if !skipped.is_empty() {
+        eprintln!("trimtest: warning: {} path(s) could not be read and are not tracked, e.g. {}", skipped.len(), skipped.iter().take(3).cloned().collect::<Vec<_>>().join("; "));
+    }
 
     for rel in &paths {
         let abs = root.join(rel);
-        let too_big = std::fs::metadata(&abs).map(|m| m.len() > MAX_FILE_BYTES).unwrap_or(true);
-        let bytes = if too_big { Vec::new() } else { std::fs::read(&abs).unwrap_or_default() };
         let owner = adapters.iter().find(|a| a.owns(rel));
-        let fp = match (owner, std::str::from_utf8(&bytes)) {
-            (Some(a), Ok(src)) if !too_big => {
-                sources.insert(rel.clone(), src.to_string());
-                a.fingerprint(rel, src)
-            }
-            _ => hash_bytes(&bytes),
+        let (fp, src) = match std::fs::metadata(&abs).map(|m| m.len()) {
+            Err(_) => (unreadable_fp(), None),
+            // Too large to parse: hash the real bytes so an edit (a big lockfile) is still seen.
+            Ok(n) if n > MAX_PARSE_BYTES => (hash_file_streaming(&abs).unwrap_or_else(|_| unreadable_fp()), None),
+            Ok(_) => match std::fs::read(&abs) {
+                Err(_) => (unreadable_fp(), None),
+                Ok(bytes) => match (owner, std::str::from_utf8(&bytes)) {
+                    (Some(a), Ok(text)) => (a.fingerprint(rel, text), Some(text.to_string())),
+                    // Not UTF-8: keep it in the graph (lossy text) but fingerprint the exact bytes.
+                    (Some(_), Err(_)) => (hash_bytes(&bytes), Some(String::from_utf8_lossy(&bytes).into_owned())),
+                    (None, _) => (hash_bytes(&bytes), None),
+                },
+            },
         };
+        if let Some(text) = src {
+            sources.insert(rel.clone(), text);
+        }
         snap.insert(rel.clone(), fp);
     }
 
+    // Cached extractions are only trusted when the same trimtest version wrote them.
+    let old = old.filter(|m| m.tool == crate::map::TOOL_VERSION);
     let mut graphs = Vec::new();
     for a in adapters {
         let old_cache = old.and_then(|m| m.cache.get(&a.name()));
@@ -99,7 +200,7 @@ pub fn scan(root: &Path, adapters: &[Box<dyn Adapter>], cfg: &Config, old: Optio
         graphs.push(entries);
     }
 
-    Ok(Scan { snap, graphs, sources, commit: git_head(root) })
+    Ok(Scan { root: root.to_path_buf(), snap, graphs, sources, commit: git_head(root) })
 }
 
 impl Scan {
@@ -110,6 +211,7 @@ impl Scan {
         }
         Map {
             version: crate::map::MAP_VERSION,
+            tool: crate::map::TOOL_VERSION.to_string(),
             created: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0),
             commit: self.commit.clone(),
             snap: self.snap.clone(),
@@ -149,7 +251,7 @@ pub enum Baseline<'a> {
     /// Compare against the recorded map by fingerprint (works on uncommitted edits).
     Map(&'a Map),
     /// Compare against a git ref; no map is needed.
-    Git { changed: Vec<String>, deleted: Vec<String>, label: String },
+    Git { changed: Vec<String>, deleted: Vec<String>, label: String, merge_base: String },
 }
 
 /// Which evidence selection may use.
@@ -162,6 +264,7 @@ pub enum Tier {
 }
 
 pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline: &Baseline, failed: &[String], recorded: Option<&Map>, tier: Tier) -> Result<Selection> {
+    let mut force_full: Option<String> = None;
     let (changed, deleted, old_map, label): (Vec<String>, Vec<String>, Option<&Map>, String) = match baseline {
         Baseline::Map(m) => {
             let mut changed = Vec::new();
@@ -178,12 +281,19 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
             }
             (changed, deleted, Some(*m), format!("map {}", short(&m.commit)))
         }
-        Baseline::Git { changed, deleted, label } => (
-            changed.iter().filter(|p| scan.snap.contains_key(*p)).cloned().collect(),
-            deleted.clone(),
-            None,
-            label.clone(),
-        ),
+        Baseline::Git { changed, deleted, label, .. } => {
+            let mut known = Vec::new();
+            for p in changed {
+                if scan.snap.contains_key(p) {
+                    known.push(p.clone());
+                } else if !cfg.ignore.iter().any(|g| glob::matches(g, p)) && !under_skipped_dir(&scan.root, p) && scan.root.join(p).exists() {
+                    // A path git reports but we do not track (a submodule bump, a tracked file that
+                    // is gitignored): we cannot tell what it affects.
+                    force_full.get_or_insert_with(|| format!("{p} changed but is not a tracked source file (submodule or ignored path)"));
+                }
+            }
+            (known, deleted.clone(), None, label.clone())
+        }
     };
     let all_changed: Vec<String> = changed.iter().chain(deleted.iter()).cloned().collect();
 
@@ -199,9 +309,12 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
         // 1. Full-run triggers.
         let triggers = a.full_run_triggers();
         let extra = cfg.full_run.extra.clone();
-        let mut full_reason = None;
+        let mut full_reason = force_full.clone();
         for c in &all_changed {
-            let t_hit = under_root(a.root(), c) && triggers.iter().any(|g| glob::matches(g, c));
+            if full_reason.is_some() {
+                break;
+            }
+            let t_hit = trigger_applies(a.root(), c) && triggers.iter().any(|g| glob::matches(g, c));
             if t_hit || extra.iter().any(|g| glob::matches(g, c)) {
                 full_reason = Some(format!("{c} is a full-run trigger"));
                 handled.insert(c.clone());
@@ -368,16 +481,22 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
         }
 
         // 6. Non-code files (fixtures, snapshots, data): tests whose source mentions the file name.
-        for c in changed.iter().filter(|c| !adapters.iter().any(|x| x.owns(c))) {
+        for c in all_changed.iter().filter(|c| !adapters.iter().any(|x| x.owns(c))) {
             if handled.contains(c) {
                 continue;
             }
-            if INERT_EXT.contains(&c.rsplit('.').next().unwrap_or("")) {
+            if is_inert(c) {
                 handled.insert(c.clone());
                 continue;
             }
             let base = c.rsplit('/').next().unwrap_or(c);
             let mut hit = false;
+            if let Some(owner) = snapshot_owner(c) {
+                if tests.iter().any(|t| **t == owner) {
+                    add(&owner, format!("snapshot {base} changed"), 2);
+                    hit = true;
+                }
+            }
             for t in &tests {
                 if scan.sources.get(*t).map(|s| s.contains(base)).unwrap_or(false) {
                     add(t, format!("mentions {base}"), 2);
@@ -402,8 +521,8 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
         out.push(sel);
     }
 
-    for c in &changed {
-        if !handled.contains(c) && !INERT_EXT.contains(&c.rsplit('.').next().unwrap_or("")) {
+    for c in &all_changed {
+        if !handled.contains(c) && !is_inert(c) {
             unobserved.insert(c.clone());
         }
     }
@@ -419,34 +538,42 @@ pub fn git_head(root: &Path) -> String {
     Proc::new("git").args(["rev-parse", "HEAD"]).current_dir(root).output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default()
 }
 
+/// Does a changed file apply to an adapter rooted at `root`? Anything inside the project, or a
+/// file in one of its ancestor directories (a root lockfile or shared tsconfig).
+fn trigger_applies(root: &str, changed: &str) -> bool {
+    under_root(root, changed) || under_root(crate::adapter::parent(changed), root)
+}
+
 /// Files changed relative to `base` (merge-base when available), including untracked files.
+/// Paths are read NUL-separated so names with spaces, quotes or non-ASCII characters survive.
 pub fn git_changes(root: &Path, base: &str) -> Result<Baseline<'static>> {
-    let git = |args: &[&str]| -> Result<String> {
+    let git = |args: &[&str]| -> Result<Vec<u8>> {
         let o = Proc::new("git").args(args).current_dir(root).output()?;
         if !o.status.success() {
             bail!("git {} failed: {}", args.join(" "), String::from_utf8_lossy(&o.stderr).trim());
         }
-        Ok(String::from_utf8_lossy(&o.stdout).to_string())
+        Ok(o.stdout)
     };
-    let from = git(&["merge-base", base, "HEAD"]).map(|s| s.trim().to_string()).unwrap_or_else(|_| base.to_string());
+    let text = |b: Vec<u8>| String::from_utf8_lossy(&b).to_string();
+    if git(&["rev-parse", "--is-shallow-repository"]).map(|b| text(b).trim() == "true").unwrap_or(false) {
+        eprintln!("trimtest: warning: shallow clone; the merge-base with `{base}` may be missing, so the diff can include more files than the branch changed (use fetch-depth: 0)");
+    }
+    let from = git(&["merge-base", base, "HEAD"]).map(|b| text(b).trim().to_string()).unwrap_or_else(|_| base.to_string());
     let mut changed = BTreeSet::new();
     let mut deleted = BTreeSet::new();
-    for line in git(&["diff", "--name-status", "--no-renames", &from])?.lines() {
-        let mut it = line.splitn(2, '\t');
-        let (st, path) = (it.next().unwrap_or(""), it.next().unwrap_or(""));
-        if path.is_empty() {
-            continue;
-        }
-        if st.starts_with('D') {
+    let diff = text(git(&["diff", "--name-status", "-z", "--no-renames", &from])?);
+    let mut toks = diff.split('\0').filter(|t| !t.is_empty());
+    while let (Some(status), Some(path)) = (toks.next(), toks.next()) {
+        if status.starts_with('D') {
             deleted.insert(path.to_string());
         } else {
             changed.insert(path.to_string());
         }
     }
-    for p in git(&["ls-files", "--others", "--exclude-standard"])?.lines() {
+    for p in text(git(&["ls-files", "-z", "--others", "--exclude-standard"])?).split('\0').filter(|t| !t.is_empty()) {
         changed.insert(p.to_string());
     }
-    Ok(Baseline::Git { changed: changed.into_iter().collect(), deleted: deleted.into_iter().collect(), label: format!("git {}", short(&from)) })
+    Ok(Baseline::Git { changed: changed.into_iter().collect(), deleted: deleted.into_iter().collect(), label: format!("git {}", short(&from)), merge_base: from })
 }
 
 /// Selection that runs every test (no baseline available, or user asked for `--full`).

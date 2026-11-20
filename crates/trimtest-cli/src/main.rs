@@ -149,7 +149,17 @@ fn compute(root: &Path, base: Option<String>, full: bool, tier: Tier) -> Result<
         full_selection(&sc, &adapters, "--full requested")
     } else if let Some(b) = base {
         let baseline = git_changes(root, &b)?;
-        select(&sc, &adapters, &cfg, &baseline, &failed, map.as_ref(), tier)?
+        // A recording describes execution at the commit it was made; against another base it can
+        // miss dependencies added since. Use it only when the base is exactly that commit.
+        let recorded = match (&baseline, map.as_ref()) {
+            (Baseline::Git { merge_base, .. }, Some(m)) if m.commit == *merge_base => Some(m),
+            (Baseline::Git { merge_base, .. }, Some(m)) if !m.rec.is_empty() => {
+                eprintln!("trimtest: warning: recordings were made at {} but the base is {}; using the static graph", m.commit.chars().take(10).collect::<String>(), merge_base.chars().take(10).collect::<String>());
+                None
+            }
+            _ => None,
+        };
+        select(&sc, &adapters, &cfg, &baseline, &failed, recorded, tier)?
     } else if let Some(m) = &map {
         select(&sc, &adapters, &cfg, &Baseline::Map(m), &failed, map.as_ref(), tier)?
     } else {

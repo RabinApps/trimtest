@@ -650,6 +650,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "blake3",
+ "globset",
  "ignore",
  "serde",
  "serde_json",

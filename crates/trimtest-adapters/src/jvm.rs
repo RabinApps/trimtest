@@ -73,7 +73,7 @@ impl Jvm {
                 let walker = ignore::WalkBuilder::new(abs_root)
                     .hidden(false)
                     .require_git(false)
-                    .filter_entry(|e| !(e.file_type().map(|t| t.is_dir()).unwrap_or(false) && trimtest_core::select::SKIP_DIRS.contains(&e.file_name().to_string_lossy().as_ref())))
+                    .filter_entry(|e| !trimtest_core::select::skip_entry(e))
                     .build();
                 for e in walker.flatten() {
                     if let Ok(rel) = e.path().strip_prefix(abs_root) {

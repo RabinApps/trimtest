@@ -4,7 +4,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-pub const MAP_VERSION: u32 = 2;
+pub const MAP_VERSION: u32 = 3;
+/// Written into every map; extractions cached by another trimtest version are not reused.
+pub const TOOL_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct CacheEntry {
@@ -32,6 +34,9 @@ pub struct RecEntry {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Map {
     pub version: u32,
+    /// trimtest version that wrote this map; cached extractions from other versions are ignored.
+    #[serde(default)]
+    pub tool: String,
     pub created: u64,
     pub commit: String,
     /// repo-relative path -> fingerprint (semantic where an adapter owns the file, raw otherwise).
