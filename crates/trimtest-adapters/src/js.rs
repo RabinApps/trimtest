@@ -1,8 +1,8 @@
 use crate::util::*;
 use trimtest_core::adapter::{join, normalize, parent, strip_root, under_root};
 use std::path::Path;
-use trimtest_core::{hash_str, Adapter, Command, Covered, CoverageRun, Extracted, Index};
-use trimtest_graph::{js_imports, token_stream, Lang};
+use trimtest_core::{hash_str, Adapter, Command, Covered, CoverageRun, Extracted, FuncNames, Index, Unit, UnitKind};
+use trimtest_graph::{js_imports, js_units, token_stream, Lang, RawKind};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Flavor {
@@ -92,6 +92,28 @@ impl Adapter for Js {
         };
         Extracted { imports, provides: vec![], is_test }
     }
+    fn units(&self, rel: &str, src: &str) -> Option<Vec<Unit>> {
+        if self.flavor == Flavor::Playwright {
+            return None;
+        }
+        Some(
+            js_units(Lang::from_path(rel)?, src)?
+                .into_iter()
+                .map(|u| Unit {
+                    key: u.key,
+                    kind: match u.kind {
+                        RawKind::Func => UnitKind::Func,
+                        RawKind::Class => UnitKind::Class,
+                        RawKind::Stmt => UnitKind::Stmt,
+                    },
+                    hash: hash_str(&u.tokens),
+                    names: u.names,
+                    refs: u.refs,
+                    lines: u.body,
+                })
+                .collect(),
+        )
+    }
     fn resolve(&self, from: &str, spec: &str, idx: &Index) -> Vec<String> {
         let mut out = Vec::new();
         if spec.starts_with('.') {
@@ -161,7 +183,18 @@ impl Adapter for Js {
                 let _ = std::fs::create_dir_all(&d1);
             }),
             steps,
-            parse: Box::new(move || Ok(Covered { files: crate::cov::v8_files(&d2)?.iter().filter_map(|u| crate::cov::to_repo_rel(&root, &root, u)).collect(), lines: Default::default(), opaque: Default::default() })),
+            parse: Box::new(move || {
+                let mut cov = Covered::default();
+                for (url, names) in crate::cov::v8_scripts(&d2)? {
+                    if let Some(rel) = crate::cov::to_repo_rel(&root, &root, &url) {
+                        cov.files.insert(rel.clone());
+                        let e: &mut FuncNames = cov.funcs.entry(rel).or_default();
+                        e.ran.extend(names.ran);
+                        e.all.extend(names.all);
+                    }
+                }
+                Ok(cov)
+            }),
         })
     }
 }

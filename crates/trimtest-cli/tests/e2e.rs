@@ -365,3 +365,44 @@ impl TempDirRef<'_> {
         String::from_utf8_lossy(&out.stdout).lines().map(String::from).collect()
     }
 }
+
+fn inject_rec_for(d: &TempDir, adapter: &str, test: &str, files: &[&str], exec: serde_json::Value) {
+    let p = d.path().join(".trimtest/map.json");
+    let mut m: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
+    let fp = m["cache"][adapter][test]["fp"].as_str().unwrap().to_string();
+    m["rec"] = serde_json::json!({ adapter: { test: { "fp": fp, "files": files, "exec": exec } } });
+    std::fs::write(p, serde_json::to_string(&m).unwrap()).unwrap();
+}
+
+const LIB_TS: &str = "export const LIMIT = 5;\nexport function used(x: number): number { return x + LIMIT; }\nexport function unused(x: number): number { return x * 2; }\nexport const arrow = (x: number) => x + 1;\nexport class Svc {\n  static LABEL = 'a';\n  run() { return 1; }\n  stop() { return 2; }\n}\n";
+
+#[test]
+fn js_function_level_selection() {
+    let files: &[(&str, &str)] = &[
+        ("package.json", r#"{"devDependencies":{"vitest":"1"}}"#),
+        ("src/lib.ts", LIB_TS),
+        ("src/barrel.ts", "export * from './lib';\n"),
+        ("src/a.test.ts", "import { used } from './lib';\nimport { test } from 'vitest';\ntest('a', () => used(1));\n"),
+    ];
+    let d = repo(files);
+    inject_rec_for(&d, "vitest", "src/a.test.ts", &["src/lib.ts", "src/a.test.ts"], serde_json::json!({ "src/lib.ts": ["used"] }));
+    let edit = |from: &str, to: &str| write(d.path(), "src/lib.ts", &LIB_TS.replacen(from, to, 1));
+
+    edit("x * 2", "x * 3");
+    assert_eq!(selected(&d), set(&[]), "unexecuted function");
+    edit("x + 1", "x + 2");
+    assert_eq!(selected(&d), set(&[]), "unexecuted arrow function");
+    edit("return 2;", "return 22;");
+    assert_eq!(selected(&d), set(&[]), "unexecuted method");
+    edit("static LABEL = 'a'", "static LABEL = 'b'");
+    assert_eq!(selected(&d), set(&[]), "class header changed, no method ran");
+    edit("x + LIMIT", "x + LIMIT + 0");
+    assert_eq!(selected(&d), set(&["src/a.test.ts"]), "executed function");
+    edit("LIMIT = 5", "LIMIT = 6");
+    assert_eq!(selected(&d), set(&["src/a.test.ts"]), "`used` ran and reads LIMIT");
+
+    // `export *` re-exports names invisibly: a recorded barrel makes every changed name relevant.
+    inject_rec_for(&d, "vitest", "src/a.test.ts", &["src/barrel.ts", "src/lib.ts", "src/a.test.ts"], serde_json::json!({ "src/lib.ts": ["arrow"] }));
+    edit("LIMIT = 5", "LIMIT = 7");
+    assert_eq!(selected(&d), set(&["src/a.test.ts"]), "barrel re-exports everything");
+}

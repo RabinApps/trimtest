@@ -43,9 +43,11 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).to_string()
 }
 
-/// Raw V8 coverage (`NODE_V8_COVERAGE` directory of `coverage-*.json`): scripts that ran.
-pub fn v8_files(dir: &Path) -> Result<BTreeSet<String>> {
-    let mut out = BTreeSet::new();
+/// Raw V8 coverage (`NODE_V8_COVERAGE` directory of `coverage-*.json`): for every script that ran,
+/// the names of its functions (called or not). Several processes may report the same script, so
+/// names that ran in any of them count as ran.
+pub fn v8_scripts(dir: &Path) -> Result<BTreeMap<String, trimtest_core::FuncNames>> {
+    let mut out: BTreeMap<String, trimtest_core::FuncNames> = BTreeMap::new();
     let Ok(rd) = std::fs::read_dir(dir) else { return Ok(out) };
     for e in rd.flatten() {
         let path = e.path();
@@ -58,9 +60,21 @@ pub fn v8_files(dir: &Path) -> Result<BTreeSet<String>> {
             if !url.starts_with("file://") && !url.starts_with('/') {
                 continue;
             }
-            let ran = script["functions"].as_array().into_iter().flatten().any(|f| f["ranges"].as_array().into_iter().flatten().any(|r| r["count"].as_u64().unwrap_or(0) > 0));
-            if ran {
-                out.insert(url.split('?').next().unwrap_or(url).to_string());
+            let funcs = script["functions"].as_array().cloned().unwrap_or_default();
+            let ran = funcs.iter().any(|f| f["ranges"].as_array().into_iter().flatten().any(|r| r["count"].as_u64().unwrap_or(0) > 0));
+            if !ran {
+                continue;
+            }
+            let entry = out.entry(url.split('?').next().unwrap_or(url).to_string()).or_default();
+            for f in &funcs {
+                let name = f["functionName"].as_str().unwrap_or("");
+                if name.is_empty() {
+                    continue;
+                }
+                entry.all.insert(name.to_string());
+                if f["ranges"][0]["count"].as_u64().unwrap_or(0) > 0 {
+                    entry.ran.insert(name.to_string());
+                }
             }
         }
     }
@@ -187,10 +201,13 @@ mod tests {
     fn v8_scripts_that_ran() {
         let d = std::env::temp_dir().join(format!("trimtest-v8-{}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
-        let j = r#"{"result":[{"url":"file:///r/a.js","functions":[{"ranges":[{"count":1}]}]},{"url":"file:///r/b.js","functions":[{"ranges":[{"count":0}]}]},{"url":"node:fs","functions":[]}]}"#;
+        let j = r#"{"result":[{"url":"file:///r/a.js","functions":[{"functionName":"","ranges":[{"count":1}]},{"functionName":"used","ranges":[{"count":2}]},{"functionName":"idle","ranges":[{"count":0}]}]},{"url":"file:///r/b.js","functions":[{"functionName":"x","ranges":[{"count":0}]}]},{"url":"node:fs","functions":[]}]}"#;
         std::fs::write(d.join("coverage-1.json"), j).unwrap();
-        let got = v8_files(&d).unwrap();
+        let got = v8_scripts(&d).unwrap();
         std::fs::remove_dir_all(&d).ok();
-        assert_eq!(got.into_iter().collect::<Vec<_>>(), vec!["file:///r/a.js".to_string()]);
+        assert_eq!(got.keys().collect::<Vec<_>>(), vec!["file:///r/a.js"]);
+        let a = &got["file:///r/a.js"];
+        assert_eq!(a.ran.iter().collect::<Vec<_>>(), vec!["used"]);
+        assert_eq!(a.all.iter().collect::<Vec<_>>(), vec!["idle", "used"]);
     }
 }

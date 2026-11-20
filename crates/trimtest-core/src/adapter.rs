@@ -82,9 +82,54 @@ pub fn executed_units(units: &[Unit], lines: &std::collections::BTreeSet<u32>) -
 
 pub type EnvVars = Vec<(String, String)>;
 
+/// Function names a runtime reported for one file (for tools without line data, like V8).
+#[derive(Default, Clone, Debug)]
+pub struct FuncNames {
+    /// Names of functions that were called.
+    pub ran: BTreeSet<String>,
+    /// Names of every function the runtime listed (called or not).
+    pub all: BTreeSet<String>,
+}
+
+/// Names a function unit may appear under in a runtime's function list (`Cls.m` -> `m`;
+/// a constructor is reported under the class name).
+fn unit_names(key: &str) -> Vec<&str> {
+    match key.rsplit_once('.') {
+        Some((cls, "constructor")) => vec!["constructor", cls.rsplit('.').next().unwrap_or(cls)],
+        Some((_, m)) => vec![m],
+        None => vec![key],
+    }
+}
+
+/// Function units that ran, judged by name. Conservative: a unit the runtime never listed under
+/// any of its names counts as executed, and when no unit is recognised at all (names were mangled
+/// by a transform) the result is `None` so the caller keeps file-level tracking.
+pub fn executed_by_name(units: &[Unit], names: &FuncNames) -> Option<Vec<String>> {
+    let funcs: Vec<&Unit> = units.iter().filter(|u| u.kind == UnitKind::Func).collect();
+    if funcs.is_empty() {
+        return Some(vec![]);
+    }
+    let recognised = funcs.iter().any(|u| unit_names(&u.key).iter().any(|n| names.all.contains(*n)));
+    if !recognised {
+        return None;
+    }
+    Some(
+        funcs
+            .iter()
+            .filter(|u| {
+                let n = unit_names(&u.key);
+                n.iter().any(|x| names.ran.contains(*x)) || !n.iter().any(|x| names.all.contains(*x))
+            })
+            .map(|u| u.key.clone())
+            .collect(),
+    )
+}
+
 /// What a measured test run executed.
 #[derive(Default)]
 pub struct Covered {
+    /// Function names per file, when the tool reports names rather than lines.
+    pub funcs: BTreeMap<String, FuncNames>,
     pub files: BTreeSet<String>,
     /// Executed lines per file, when the tool reports them (enables function-level tracking).
     pub lines: BTreeMap<String, BTreeSet<u32>>,

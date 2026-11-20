@@ -205,7 +205,14 @@ pub struct RawUnit {
     pub body: (u32, u32),
 }
 
+const PY_REFS: &[&str] = &["identifier"];
+const JS_REFS: &[&str] = &["identifier", "property_identifier", "shorthand_property_identifier", "shorthand_property_identifier_pattern", "type_identifier", "private_property_identifier"];
+
 fn collect(node: Node, src: &[u8], skip: &dyn Fn(Node) -> bool, tokens: &mut String, refs: &mut std::collections::BTreeSet<String>) {
+    collect_k(node, src, skip, tokens, refs, PY_REFS)
+}
+
+fn collect_k(node: Node, src: &[u8], skip: &dyn Fn(Node) -> bool, tokens: &mut String, refs: &mut std::collections::BTreeSet<String>, kinds: &[&str]) {
     if node.kind() == "comment" || skip(node) {
         return;
     }
@@ -216,13 +223,13 @@ fn collect(node: Node, src: &[u8], skip: &dyn Fn(Node) -> bool, tokens: &mut Str
         let t = node.utf8_text(src).unwrap_or("");
         tokens.push_str(t);
         tokens.push('\u{1}');
-        if node.kind() == "identifier" {
+        if kinds.contains(&node.kind()) {
             refs.insert(t.to_string());
         }
     } else {
         let mut c = node.walk();
         for ch in node.children(&mut c) {
-            collect(ch, src, skip, tokens, refs);
+            collect_k(ch, src, skip, tokens, refs, kinds);
         }
     }
 }
@@ -335,6 +342,140 @@ fn python_def(node: Node, outer: Node, prefix: &str, src: &[u8], units: &mut Vec
     }
 }
 
+/// Split a JS/TS module into units, like `python_units`: top-level functions (declarations and
+/// `const f = () => ..`), class methods (`Cls.m`), class headers (`class:Cls`) and everything else as
+/// statements (`n:NAME` for simple declarations, `x:#i` otherwise, including imports and re-exports).
+/// Default exports are anonymous to importers, so they carry no names (any change counts).
+/// `None` when the file does not parse cleanly.
+pub fn js_units(lang: Lang, src: &str) -> Option<Vec<RawUnit>> {
+    let tree = parse(lang, src)?;
+    if tree.root_node().has_error() {
+        return None;
+    }
+    let bytes = src.as_bytes();
+    let mut units: Vec<RawUnit> = Vec::new();
+    let mut positional = 0usize;
+    let mut used: std::collections::BTreeMap<String, usize> = Default::default();
+    let mut c = tree.root_node().walk();
+    let children: Vec<Node> = tree.root_node().named_children(&mut c).collect();
+    for child in children {
+        if child.kind() == "comment" {
+            continue;
+        }
+        let is_export = child.kind() == "export_statement";
+        let is_default = is_export && {
+            let mut cc = child.walk();
+            let d = child.children(&mut cc).any(|n| n.kind() == "default");
+            d
+        };
+        let decl = if is_export { child.child_by_field_name("declaration") } else { Some(child) };
+        let done = decl.map(|d| js_decl(d, child, is_default, bytes, &mut units, &mut positional, &mut used)).unwrap_or(false);
+        if !done {
+            let mut tokens = String::new();
+            let mut refs: std::collections::BTreeSet<String> = Default::default();
+            collect_k(child, bytes, &|_| false, &mut tokens, &mut refs, JS_REFS);
+            if is_export && text(child, bytes).trim_start().starts_with("export *") {
+                refs.insert("*".to_string()); // `export * from` re-exports names we cannot see
+            }
+            positional += 1;
+            units.push(RawUnit { key: format!("x:#{positional}"), kind: RawKind::Stmt, tokens, names: vec![], refs: refs.into_iter().collect(), body: (0, 0) });
+        }
+    }
+    Some(units)
+}
+
+fn js_stmt_key(names: &[String], positional: &mut usize, used: &mut std::collections::BTreeMap<String, usize>) -> String {
+    if names.is_empty() {
+        *positional += 1;
+        return format!("x:#{positional}");
+    }
+    let mut sorted = names.to_vec();
+    sorted.sort();
+    let base = format!("n:{}", sorted.join(","));
+    let n = used.entry(base.clone()).or_insert(0);
+    *n += 1;
+    if *n == 1 { base } else { format!("{base}#{n}") }
+}
+
+/// Handle one declaration. Returns false when it should be treated as a generic positional statement.
+fn js_decl(decl: Node, outer: Node, is_default: bool, src: &[u8], units: &mut Vec<RawUnit>, positional: &mut usize, used: &mut std::collections::BTreeMap<String, usize>) -> bool {
+    let name_of = |n: Node| n.child_by_field_name("name").map(|x| text(x, src).to_string());
+    let mut tokens = String::new();
+    let mut refs: std::collections::BTreeSet<String> = Default::default();
+    match decl.kind() {
+        "function_declaration" | "generator_function_declaration" => {
+            let Some(name) = name_of(decl) else { return false };
+            collect_k(outer, src, &|_| false, &mut tokens, &mut refs, JS_REFS);
+            let body = decl.child_by_field_name("body").map(|b| (b.start_position().row as u32 + 1, b.end_position().row as u32 + 1)).unwrap_or((0, 0));
+            units.push(RawUnit { key: name, kind: RawKind::Func, tokens, names: vec![], refs: refs.into_iter().collect(), body });
+            true
+        }
+        "lexical_declaration" | "variable_declaration" => {
+            let mut c = decl.walk();
+            let decls: Vec<Node> = decl.named_children(&mut c).filter(|n| n.kind() == "variable_declarator").collect();
+            collect_k(outer, src, &|_| false, &mut tokens, &mut refs, JS_REFS);
+            let refs: Vec<String> = refs.into_iter().collect();
+            let names: Vec<String> = decls.iter().filter_map(|d| d.child_by_field_name("name").filter(|n| n.kind() == "identifier").map(|n| text(n, src).to_string())).collect();
+            let all_simple = !decls.is_empty() && names.len() == decls.len();
+            if decls.len() == 1 && all_simple {
+                let value = decls[0].child_by_field_name("value");
+                if matches!(value.map(|v| v.kind()), Some("arrow_function") | Some("function_expression") | Some("function") | Some("generator_function")) {
+                    let body = value.and_then(|v| v.child_by_field_name("body")).map(|b| (b.start_position().row as u32 + 1, b.end_position().row as u32 + 1)).unwrap_or((0, 0));
+                    units.push(RawUnit { key: names[0].clone(), kind: RawKind::Func, tokens, names: vec![], refs, body });
+                    return true;
+                }
+            }
+            let names = if all_simple { names } else { vec![] };
+            let key = js_stmt_key(&names, positional, used);
+            units.push(RawUnit { key, kind: RawKind::Stmt, tokens, names, refs, body: (0, 0) });
+            true
+        }
+        "class_declaration" | "abstract_class_declaration" => {
+            let Some(name) = name_of(decl) else { return false };
+            let mut methods: Vec<Node> = Vec::new();
+            if let Some(body) = decl.child_by_field_name("body") {
+                let mut c = body.walk();
+                for m in body.named_children(&mut c) {
+                    // Plain methods become units; accessors, fields and static blocks stay in the header.
+                    if m.kind() == "method_definition" && m.child_by_field_name("name").map(|n| matches!(n.kind(), "property_identifier" | "private_property_identifier")).unwrap_or(false) {
+                        let mut cc = m.walk();
+                        let accessor = m.children(&mut cc).any(|k| matches!(k.kind(), "get" | "set"));
+                        if !accessor {
+                            methods.push(m);
+                        }
+                    }
+                }
+            }
+            let skip_ids: Vec<usize> = methods.iter().map(|m| m.id()).collect();
+            collect_k(outer, src, &|n| skip_ids.contains(&n.id()), &mut tokens, &mut refs, JS_REFS);
+            // `export default class C`: importers may bind any name, so no names (any change counts).
+            let names = if is_default { vec![] } else { vec![name.clone()] };
+            let key = if names.is_empty() { js_stmt_key(&[], positional, used) } else { format!("class:{name}") };
+            let kind = if names.is_empty() { RawKind::Stmt } else { RawKind::Class };
+            units.push(RawUnit { key, kind, tokens, names, refs: refs.into_iter().collect(), body: (0, 0) });
+            for m in methods {
+                let mname = m.child_by_field_name("name").map(|n| text(n, src).to_string()).unwrap_or_default();
+                let mut t = String::new();
+                let mut r: std::collections::BTreeSet<String> = Default::default();
+                collect_k(m, src, &|_| false, &mut t, &mut r, JS_REFS);
+                let body = m.child_by_field_name("body").map(|b| (b.start_position().row as u32 + 1, b.end_position().row as u32 + 1)).unwrap_or((0, 0));
+                units.push(RawUnit { key: format!("{name}.{mname}"), kind: RawKind::Func, tokens: t, names: vec![], refs: r.into_iter().collect(), body });
+            }
+            true
+        }
+        "interface_declaration" | "type_alias_declaration" | "enum_declaration" => {
+            let Some(name) = name_of(decl) else { return false };
+            collect_k(outer, src, &|_| false, &mut tokens, &mut refs, JS_REFS);
+            let names = vec![name];
+            let key = js_stmt_key(&names, positional, used);
+            units.push(RawUnit { key, kind: RawKind::Stmt, tokens, names, refs: refs.into_iter().collect(), body: (0, 0) });
+            true
+        }
+        // Everything else (imports, expressions, control flow, namespaces) is a generic statement.
+        _ => false,
+    }
+}
+
 fn walk(node: Node, f: &mut dyn FnMut(Node)) {
     f(node);
     let mut cursor = node.walk();
@@ -420,5 +561,43 @@ if __name__ == \"__main__\":
         assert_eq!(ua[0].tokens, ub[0].tokens);
         assert_ne!(ua[1].tokens, ub[1].tokens);
         assert!(python_units("def broken(:\n").is_none());
+    }
+
+    #[test]
+    fn js_unit_split() {
+        let src = "import { a } from './a';\nexport const LIMIT = 5;\nexport function used(x: number): number { return x + LIMIT; }\nexport const arrow = (x: number) => x + 1;\nexport class Svc {\n  static L = 'a';\n  run() { return used(1); }\n  get v() { return 1; }\n}\nexport default function dflt() { return 3; }\nexport * from './b';\nexport interface Opts { a: string }\n";
+        let units = js_units(Lang::TypeScript, src).unwrap();
+        let keys: Vec<(&str, RawKind)> = units.iter().map(|u| (u.key.as_str(), u.kind)).collect();
+        assert_eq!(
+            keys,
+            vec![
+                ("x:#1", RawKind::Stmt),
+                ("n:LIMIT", RawKind::Stmt),
+                ("used", RawKind::Func),
+                ("arrow", RawKind::Func),
+                ("class:Svc", RawKind::Class),
+                ("Svc.run", RawKind::Func),
+                ("dflt", RawKind::Func),
+                ("x:#2", RawKind::Stmt),
+                ("n:Opts", RawKind::Stmt),
+            ]
+        );
+        let star = units.iter().find(|u| u.key == "x:#2").unwrap();
+        assert!(star.refs.contains(&"*".to_string()));
+        let used = units.iter().find(|u| u.key == "used").unwrap();
+        assert!(used.refs.contains(&"LIMIT".to_string()));
+        let hdr = units.iter().find(|u| u.key == "class:Svc").unwrap();
+        assert!(hdr.refs.contains(&"v".to_string()) && !hdr.refs.contains(&"used".to_string()), "getter stays in the header, method body does not");
+    }
+
+    #[test]
+    fn js_units_detect_edits_precisely() {
+        let a = "export function f() { return 1; }\nexport function g() { return 2; } // note\n";
+        let b = "export function f() { return 1; }\nexport function g() { return 3; }\n";
+        let ua = js_units(Lang::JavaScript, a).unwrap();
+        let ub = js_units(Lang::JavaScript, b).unwrap();
+        assert_eq!(ua[0].tokens, ub[0].tokens);
+        assert_ne!(ua[1].tokens, ub[1].tokens);
+        assert!(js_units(Lang::JavaScript, "function (").is_none());
     }
 }

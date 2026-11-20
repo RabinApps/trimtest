@@ -247,7 +247,7 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
             for (t, e) in r {
                 if valid_rec(t).is_some() {
                     for c in &all_changed {
-                        if e.files.binary_search(c).is_ok() {
+                        if e.files.contains(c) {
                             rec_hit.insert(c.as_str());
                         }
                     }
@@ -325,12 +325,12 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
                 if valid_rec(t).is_none() {
                     continue;
                 }
-                for f in all_changed.iter().filter(|c| e.files.binary_search(c).is_ok()) {
+                for f in all_changed.iter().filter(|c| e.files.contains(c)) {
                     let new_units = graph.get(f.as_str()).and_then(|g| g.units.as_ref());
                     let old_units = old_cache.and_then(|c| c.get(f.as_str())).and_then(|c| c.units.as_ref());
                     let reason = match (new_units, old_units, e.exec.get(f)) {
                         (Some(n), Some(o), Some(exec)) => {
-                            let importers: Vec<&str> = rev.get(f.as_str()).map(|v| v.iter().copied().filter(|g| e.files.binary_search(&g.to_string()).is_ok()).collect()).unwrap_or_default();
+                            let importers: Vec<&str> = rev.get(f.as_str()).map(|v| v.iter().copied().filter(|g| e.files.iter().any(|x| x == g)).collect()).unwrap_or_default();
                             unit_decision(f, o, n, exec, e, &importers, old_cache)
                         }
                         // No line-level data or no parse: the whole file counts.

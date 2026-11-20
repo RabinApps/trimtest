@@ -272,6 +272,7 @@ fn record_coverage(root: &Path, adapters: &[Box<dyn Adapter>], sc: &trimtest_cor
                 println!("  {test} starts other processes; recording it as depending on every project file");
                 covered.files = graph.keys().cloned().collect();
                 covered.lines.clear();
+                covered.funcs.clear();
             }
             let mut files = covered.files;
             // Opaque files (constants, inline code, test helpers) can't be proven by coverage, so
@@ -295,6 +296,14 @@ fn record_coverage(root: &Path, adapters: &[Box<dyn Adapter>], sc: &trimtest_cor
             for (f, lines) in &covered.lines {
                 if let Some(units) = graph.get(f).and_then(|g| g.units.as_ref()) {
                     exec.insert(f.clone(), trimtest_core::executed_units(units, lines));
+                }
+            }
+            // JS: no line data, but function names tell which units ran.
+            for (f, names) in &covered.funcs {
+                if let Some(units) = graph.get(f).and_then(|g| g.units.as_ref()) {
+                    if let Some(keys) = trimtest_core::executed_by_name(units, names) {
+                        exec.insert(f.clone(), keys);
+                    }
                 }
             }
             if files.is_empty() {
