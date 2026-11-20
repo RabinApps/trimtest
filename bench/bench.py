@@ -95,12 +95,60 @@ def run(cmd, cwd, env, timeout=900, check=False):
     return rc, out, time.time() - t
 
 
+CONFIG_FILES = {  # file -> text appended to break the project (full suite must fail)
+    "go.mod": "\nthis is not valid go.mod syntax\n",
+    "Cargo.toml": "\n[this-table\n",
+    "package.json": "\n}garbage",
+    "pyproject.toml": "\n[this-table\n",
+    "pubspec.yaml": "\n  : : bad\n\t- yaml\n",
+    "pom.xml": "\n<unclosed",
+    "Package.swift": "\nthis is not swift ((\n",
+}
+BUILD_DIRS = ("build", "dist", "venv", "target")
+
+
+def structural_faults(kinds, files, repo, lang, rng):
+    """Yield (kind, description, apply(), restore()) for non-operator faults."""
+    tracked = set(subprocess.run(["git", "ls-files"], cwd=repo, capture_output=True, text=True).stdout.splitlines())
+    rel = lambda p: str(p.relative_to(repo))
+    tracked_src = [f for f in files if rel(f) in tracked]
+    if "delete" in kinds and tracked_src:
+        f = rng.choice(tracked_src)
+        yield "delete", f"delete {rel(f)}", (lambda f=f: f.unlink()), (lambda f=f: subprocess.run(["git", "checkout", "-q", "--", rel(f)], cwd=repo))
+    if "rename" in kinds and tracked_src:
+        f = rng.choice(tracked_src)
+        g = f.with_name("renamed_" + f.name)
+        yield "rename", f"rename {rel(f)} -> {rel(g)}", (lambda f=f, g=g: f.rename(g)), (lambda f=f, g=g: (g.unlink(missing_ok=True), subprocess.run(["git", "checkout", "-q", "--", rel(f)], cwd=repo)))
+    if "config" in kinds:
+        cands = [repo / n for n in CONFIG_FILES if (repo / n).exists() and n in tracked]
+        if cands:
+            c = rng.choice(cands)
+            yield "config", f"break {rel(c)}", (lambda c=c: c.write_text(c.read_text() + CONFIG_FILES[c.name])), (lambda c=c: subprocess.run(["git", "checkout", "-q", "--", rel(c)], cwd=repo))
+    if "builddir" in kinds:
+        inside = [f for f in files if rel(f) in tracked and any(part in BUILD_DIRS for part in f.relative_to(repo).parts[:-1]) and "node_modules" not in rel(f)]
+        if inside:
+            f = rng.choice(inside)
+            lines, cands = candidates(f, lang)
+            if cands:
+                i, rx, rep = rng.choice(cands)
+                def apply(f=f, lines=lines, i=i, rx=rx, rep=rep):
+                    ls = list(lines)
+                    ls[i] = re.sub(rx, rep, ls[i], count=1)
+                    f.write_text("\n".join(ls) + "\n")
+                yield "builddir", f"mutate {rel(f)}:{i+1} (source under a build-like directory)", apply, (lambda f=f: subprocess.run(["git", "checkout", "-q", "--", rel(f)], cwd=repo))
+            else:
+                print(f"   builddir: no mutable line in {rel(f)}")
+        else:
+            print("   builddir: n/a (no tracked source under build/dist/venv/target)")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("repos", nargs="+")
     ap.add_argument("--mutations", type=int, default=12)
     ap.add_argument("--tier", default="auto", choices=["auto", "static"])
     ap.add_argument("--coverage", action="store_true")
+    ap.add_argument("--faults", default="operator", help="comma list of: operator, delete, rename, config, builddir, or `all`")
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--workdir", default=str(HERE / "work"))
     ap.add_argument("--out", default=str(HERE / "results.json"))
@@ -120,8 +168,16 @@ def main():
             run(["git", "clone", "-q", "--depth", "1", cfg["url"], str(clone)], work, env, check=True)
         marker = work / f".{key}.setup-done"
         if not marker.exists():
+            failed_setup = None
             for step in cfg["setup"]:
-                run(step, repo, env, timeout=1800, check=True)
+                rc, out, _ = run(step, repo, env, timeout=1800)
+                if rc != 0:
+                    failed_setup = out[-600:]
+                    break
+            if failed_setup is not None:
+                print(f"   setup failed, skipping {key}:\n{failed_setup}")
+                results.append(dict(repo=key, skipped="setup failed"))
+                continue
             marker.write_text("ok")
         if (repo / ".venv").exists():
             env["PATH"] = f"{repo / '.venv' / 'bin'}:{env['PATH']}"
@@ -209,6 +265,44 @@ def main():
             else:
                 stats["survived"] += 1
             print(f"   [{stats['mutations']:>2}] {rel}:{i+1} `{original.strip()[:50]}` -> {verdict} (selected {n_sel}/{total}{', FULL' if full_trigger else ''})")
+        kinds = set(a.faults.split(",")) if a.faults != "all" else {"operator", "delete", "rename", "config", "builddir"}
+        if kinds - {"operator"}:
+            for kind, desc, apply, restore in structural_faults(kinds, files, repo, cfg["lang"], rng):
+                (repo / ".trimtest" / "lastfailed.json").unlink(missing_ok=True)
+                try:
+                    apply()
+                    rc, sel, _ = run(tt("select", "--json", "--tier", a.tier), repo, env)
+                    if rc != 0:
+                        # An unreadable config makes trimtest itself fail loudly: never a silent miss.
+                        n_sel, full_trigger, selected_tests = -1, True, []
+                    else:
+                        s = json.loads(sel)
+                        n_sel = sum(len(x["selected"]) for x in s["adapters"])
+                        full_trigger = any(x["full"] for x in s["adapters"])
+                        selected_tests = [t["test"] for x in s["adapters"] for t in x["selected"]]
+                    rc_full, out_full, _ = run(tt("run", "--full"), repo, env, timeout=1800)
+                    (repo / ".trimtest" / "lastfailed.json").unlink(missing_ok=True)
+                    if rc != 0:
+                        rc_sub = 2
+                    elif n_sel:
+                        rc_sub, out_sub, _ = run(tt("run", "--tier", a.tier), repo, env, timeout=1800)
+                    else:
+                        rc_sub, out_sub = 0, ""
+                    (repo / ".trimtest" / "lastfailed.json").unlink(missing_ok=True)
+                finally:
+                    restore()
+                st = stats.setdefault("structural", dict(total=0, caught=0, survived=0, misses=[]))
+                st["total"] += 1
+                if rc_full != 0 and rc_sub == 0:
+                    verdict = "MISS"
+                    st["misses"].append(dict(kind=kind, fault=desc, selected=n_sel, selected_tests=selected_tests, full_tail=out_full[-800:]))
+                elif rc_full != 0:
+                    verdict = "caught"
+                    st["caught"] += 1
+                else:
+                    verdict = "survived"
+                    st["survived"] += 1
+                print(f"   [{kind}] {desc} -> {verdict} (selected {n_sel}/{total}{', FULL' if full_trigger else ''})")
         fr = stats["selected_frac"]
         stats["mean_selected_pct"] = round(100 * sum(fr) / max(len(fr), 1), 1)
         del stats["selected_frac"]

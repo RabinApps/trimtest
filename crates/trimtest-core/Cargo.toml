@@ -12,3 +12,6 @@ ignore.workspace = true
 blake3.workspace = true
 toml.workspace = true
 globset.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

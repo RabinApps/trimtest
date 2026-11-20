@@ -36,8 +36,12 @@ pub fn fp_clike(src: &str, st: &Style) -> String {
     let mut out = String::with_capacity(src.len());
     let mut i = 0;
     let n = b.len();
-    let push_space = |out: &mut String| {
+    // Positions of the separator spaces we emitted (never inside a string), so spaces next to
+    // brackets and separators can be dropped afterwards: `( x )` and `(x)` are the same program.
+    let mut sp: Vec<usize> = Vec::new();
+    let push_space = |out: &mut String, sp: &mut Vec<usize>| {
         if !out.ends_with(' ') && !out.is_empty() {
+            sp.push(out.len());
             out.push(' ');
         }
     };
@@ -47,7 +51,7 @@ pub fn fp_clike(src: &str, st: &Style) -> String {
         let c = b[i];
         // whitespace
         if c.is_ascii_whitespace() {
-            push_space(&mut out);
+            push_space(&mut out, &mut sp);
             i += 1;
             continue;
         }
@@ -55,11 +59,11 @@ pub fn fp_clike(src: &str, st: &Style) -> String {
         if src[i..].starts_with(st.line_comment) {
             let end = src[i..].find('\n').map(|e| i + e).unwrap_or(n);
             if (st.keep_comment)(&src[i..end]) {
-                push_space(&mut out);
+                push_space(&mut out, &mut sp);
                 copy(&mut out, i, end);
                 out.push('\n');
             } else {
-                push_space(&mut out);
+                push_space(&mut out, &mut sp);
             }
             i = end;
             continue;
@@ -80,11 +84,11 @@ pub fn fp_clike(src: &str, st: &Style) -> String {
                 }
             }
             if (st.keep_comment)(&src[i..j.min(n)]) {
-                push_space(&mut out);
+                push_space(&mut out, &mut sp);
                 copy(&mut out, i, j.min(n));
                 out.push(' ');
             } else {
-                push_space(&mut out);
+                push_space(&mut out, &mut sp);
             }
             i = j.min(n);
             continue;
@@ -157,6 +161,18 @@ pub fn fp_clike(src: &str, st: &Style) -> String {
         copy(&mut out, i, i + len);
         i += len;
     }
+    // Drop separator spaces that touch a bracket or separator (right to left keeps indices valid).
+    let mut bytes = out.into_bytes();
+    // (Zig multi-line strings end at a newline, so their last character can be a bracket: leave those alone.)
+    for &pos in sp.iter().rev().filter(|_| !st.zig_multiline) {
+        let before = pos.checked_sub(1).map(|i| bytes[i]);
+        let after = bytes.get(pos + 1).copied();
+        let drop = before.map(|c| b"([{,;".contains(&c)).unwrap_or(false) || after.map(|c| b")]},;".contains(&c)).unwrap_or(false);
+        if drop && bytes[pos] == b' ' {
+            bytes.remove(pos);
+        }
+    }
+    let out = String::from_utf8(bytes).unwrap_or_default();
     hash_str(out.trim())
 }
 

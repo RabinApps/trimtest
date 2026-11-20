@@ -119,3 +119,27 @@ pub fn save_failed(root: &Path, base: &str, failed: &[String]) -> Result<()> {
     let f = Failed { base: base.to_string(), tests: failed.to_vec() };
     write_atomic(&Map::dir(root).join("lastfailed.json"), serde_json::to_string(&f)?.as_bytes())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn corrupt_and_missing_maps_are_no_map() {
+        let d = tempfile::tempdir().unwrap();
+        assert!(Map::load(d.path()).unwrap().is_none());
+        std::fs::create_dir_all(Map::dir(d.path())).unwrap();
+        std::fs::write(Map::path(d.path()), "{ not json").unwrap();
+        assert!(Map::load(d.path()).unwrap().is_none());
+    }
+
+    #[test]
+    fn failed_tests_are_scoped_to_a_baseline_and_writes_leave_no_temp_files() {
+        let d = tempfile::tempdir().unwrap();
+        save_failed(d.path(), "abc", &["t1".to_string(), "t2".to_string()]).unwrap();
+        assert_eq!(load_failed(d.path(), "abc"), vec!["t1".to_string(), "t2".to_string()]);
+        assert!(load_failed(d.path(), "other").is_empty());
+        let leftovers: Vec<_> = std::fs::read_dir(Map::dir(d.path())).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().ends_with(".tmp")).collect();
+        assert!(leftovers.is_empty());
+    }
+}

@@ -693,3 +693,69 @@ fn unit_decision(file: &str, old: &[Unit], new: &[Unit], exec: &[String], rec: &
     }
     None
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::adapter::UnitKind;
+
+    fn func(key: &str, hash: &str) -> Unit {
+        Unit { key: key.into(), kind: UnitKind::Func, hash: hash.into(), names: vec![], refs: vec![], lines: (1, 2) }
+    }
+
+    fn rec(exec: &[&str]) -> RecEntry {
+        RecEntry { fp: "x".into(), files: vec!["m.py".into()], exec: BTreeMap::from([("m.py".to_string(), exec.iter().map(|s| s.to_string()).collect())]), tool: String::new() }
+    }
+
+    #[test]
+    fn unit_decision_only_fires_for_executed_changed_functions() {
+        let old = vec![func("f", "1"), func("g", "1")];
+        let new = vec![func("f", "1"), func("g", "2")];
+        let ran_g = vec!["g".to_string()];
+        let ran_f = vec!["f".to_string()];
+        assert!(unit_decision("m.py", &old, &new, &ran_g, &rec(&["g"]), &[], None).is_some());
+        assert!(unit_decision("m.py", &old, &new, &ran_f, &rec(&["f"]), &[], None).is_none(), "g changed but only f ran");
+        assert!(unit_decision("m.py", &old, &old, &ran_g, &rec(&["g"]), &[], None).is_none(), "nothing changed");
+        // A brand-new function cannot have run before.
+        let added = vec![func("f", "1"), func("g", "1"), func("h", "1")];
+        assert!(unit_decision("m.py", &old, &added, &["h".to_string()], &rec(&["h"]), &[], None).is_none());
+    }
+
+    fn git(d: &Path, args: &[&str]) {
+        let ok = std::process::Command::new("git").arg("-C").arg(d).args(["-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false"]).args(args).output().unwrap().status.success();
+        assert!(ok, "git {args:?}");
+    }
+
+    #[test]
+    fn git_changes_sees_edits_untracked_deletions_renames_and_odd_names() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path();
+        git(p, &["init", "-q"]);
+        for (f, c) in [("a.py", "1"), ("b.py", "1"), ("c.py", "1"), ("sp ace/ü.py", "1")] {
+            let path = p.join(f);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, c).unwrap();
+        }
+        git(p, &["add", "-A"]);
+        git(p, &["commit", "-qm", "base"]);
+        std::fs::write(p.join("a.py"), "2").unwrap();
+        std::fs::remove_file(p.join("b.py")).unwrap();
+        std::fs::rename(p.join("c.py"), p.join("c2.py")).unwrap();
+        std::fs::write(p.join("sp ace/ü.py"), "2").unwrap();
+        std::fs::write(p.join("new.py"), "1").unwrap();
+        let Baseline::Git { changed, deleted, .. } = git_changes(p, "HEAD").unwrap() else { panic!("git baseline") };
+        for want in ["a.py", "sp ace/ü.py", "new.py", "c2.py"] {
+            assert!(changed.iter().any(|c| c == want), "{want} in {changed:?}");
+        }
+        for want in ["b.py", "c.py"] {
+            assert!(deleted.iter().any(|c| c == want), "{want} deleted in {deleted:?}");
+        }
+    }
+
+    #[test]
+    fn inert_and_skipped_paths() {
+        assert!(!is_inert("tests/data/golden.md"), "docs under test dirs are test data");
+        assert!(is_inert("docs/guide.md"));
+        assert!(!is_inert("src/lib.rs"));
+    }
+}

@@ -92,3 +92,38 @@ impl Config {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn load(text: &str) -> anyhow::Result<Config> {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("trimtest.toml"), text).unwrap();
+        Config::load(d.path())
+    }
+
+    #[test]
+    fn missing_file_means_defaults() {
+        let d = tempfile::tempdir().unwrap();
+        let c = Config::load(d.path()).unwrap();
+        assert!(c.respect_gitignore && c.ignore.is_empty() && c.on_unobserved == OnUnobserved::Warn);
+    }
+
+    #[test]
+    fn unknown_keys_and_bad_globs_name_the_file() {
+        let e = load("bogus = 1\n").unwrap_err().to_string();
+        assert!(e.contains("trimtest.toml") && e.contains("bogus"), "{e}");
+        let e = load("ignore = [\"a[\"]\n").unwrap_err().to_string();
+        assert!(e.contains("trimtest.toml"), "{e}");
+        assert!(load("[full_run]\nextras = []\n").is_err());
+    }
+
+    #[test]
+    fn full_config_parses() {
+        let c = load("ignore = [\"vendor/**\"]\non_unobserved = \"full\"\nmax_depth = 9\n[runner]\npython = \"uv run\"\n[[project]]\nkind = \"go\"\ndir = \"svc\"\n[map]\n\"api/**\" = [\"e2e/**\"]\n").unwrap();
+        assert_eq!((c.max_depth, c.on_unobserved, c.project.len()), (Some(9), OnUnobserved::Full, 1));
+        assert_eq!(c.runner["python"], "uv run");
+        assert_eq!(c.map["api/**"], vec!["e2e/**".to_string()]);
+    }
+}
