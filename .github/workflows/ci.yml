@@ -60,3 +60,15 @@ jobs:
           echo "TRIMTEST_JEST_DIR=$RUNNER_TEMP/jest" >> "$GITHUB_ENV"
           echo "TRIMTEST_PLAYWRIGHT_DIR=$RUNNER_TEMP/pw" >> "$GITHUB_ENV"
       - run: cargo test --workspace -- --nocapture
+
+  # macOS on the kinhin Xcode pool: the same suite, so Darwin-only differences (paths, process
+  # groups, sed/BSD tools in the fixtures) show up here. Real-tool tests skip when a tool is missing.
+  test-macos:
+    runs-on: kinhin-xcode
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - run: cargo clippy --workspace
+      - run: cargo test --workspace

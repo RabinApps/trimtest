@@ -7,6 +7,10 @@ version = "0.1.0"
 edition = "2021"
 license = "Apache-2.0"
 repository = "https://github.com/RabinApps/trimtest"
+homepage = "https://github.com/RabinApps/trimtest"
+readme = "README.md"
+keywords = ["testing", "test-selection", "ci", "monorepo", "coverage"]
+categories = ["development-tools", "development-tools::testing", "command-line-utilities"]
 
 [workspace.dependencies]
 anyhow = "1"

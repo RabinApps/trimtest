@@ -1,0 +1,16 @@
+# Changelog
+
+## 0.1.0
+
+First release.
+
+- Static selection for Python (pytest), JS/TS (Jest, Vitest, Playwright), Rust, Go, Dart/Flutter,
+  Java/Kotlin (Gradle, Maven), Swift (SwiftPM) and Zig, from a semantic-fingerprint baseline or `--base <ref>`.
+- Recorded tier (`record --coverage`) for Python (function-level), Jest/Vitest (function-level), Rust
+  (`cargo llvm-cov`) and Java/Kotlin (JaCoCo).
+- Safety rules: full runs for lockfile/build-config changes, untraceable changes, deleted files nothing
+  depends on, and `--strict`; failed tests always rerun.
+- `run --timeout` and `--total-timeout` (kills the runner and everything it started), `--shard`,
+  `--project`, `--format github`, `explain`, `check`, exit codes 0/1/2/3.
+- Soundness bench over real projects: zero misses on both tiers (`bench/RESULTS.md`).
+- Linux and macOS only.

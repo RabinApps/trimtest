@@ -95,10 +95,53 @@ Deliberately not recorded: Go, Swift and Dart resolve imports at compile time, s
 already exact there (and statement-less files such as Go constants never appear in coverage output,
 which would make recordings *less* safe). Zig and Playwright are not implemented.
 
+## Quick start
+
+```bash
+cd your-repo
+trimtest init                  # writes a commented trimtest.toml
+trimtest record --coverage     # run the suite once and learn what each test executes (use --run for static only)
+# ...edit some code...
+trimtest select                # which tests that change reaches, and why
+trimtest run                   # run just those
+```
+
+`init` adds `.trimtest/` to your `.gitignore`; keep it out of git. In CI use
+`trimtest run --base origin/main`, which needs no recording. Always keep a scheduled full run as the safety net.
+
+## Install
+
+```bash
+# prebuilt binary (Linux and macOS, x86_64 and arm64): verifies the checksum, installs to ~/.local/bin
+curl -fsSL https://raw.githubusercontent.com/RabinApps/trimtest/main/install.sh | sh
+#   TRIMTEST_VERSION=v0.1.0 pins a release; TRIMTEST_INSTALL_DIR=/usr/local/bin changes the target
+
+# from crates.io (needs a stable Rust toolchain)
+cargo install trimtest
+
+# latest main, or a checkout
+cargo install --git https://github.com/RabinApps/trimtest trimtest
+cargo install --path crates/trimtest-cli
+```
+
+Binaries and checksums are also on the [releases page](https://github.com/RabinApps/trimtest/releases).
+
+trimtest drives your project's own runner and coverage tools; it installs none of them. Install what the
+projects you run it on need:
+
+| Ecosystem | Needed for selection | Needed for `record --coverage` |
+|---|---|---|
+| Python | `pytest` | `coverage` |
+| JS/TS | Node + Jest, Vitest or Playwright | same (V8 coverage, nothing extra) |
+| Rust | `cargo` | `cargo-llvm-cov` and `rustup component add llvm-tools-preview` |
+| Java/Kotlin | JDK + Gradle (or `./gradlew`) or Maven (or `./mvnw`) | same; JaCoCo is fetched by the build |
+| Go, Swift, Dart/Flutter, Zig | the language's own toolchain | no recorded tier |
+
+Linux and macOS only; Windows exits with a message (use WSL).
+
 ## Usage
 
 ```bash
-cargo install --path crates/trimtest-cli
 trimtest init
 trimtest detect            # which projects were found
 trimtest record --run      # run everything once; record baseline only if green
@@ -183,7 +226,16 @@ Recordings are tied to the coverage tool version and the commit they were made a
 
 ## Status and limits
 
-Runner invocations verified end to end against real toolchains: `go test`, `swift test`, and Vitest (via `npx`). The pytest, Jest, Playwright, cargo, Flutter/Dart, Gradle/Maven and Zig commands are covered only by `--dry-run`/unit tests so far.
+Runner invocations verified end to end against real toolchains: `go test`, `swift test`, pytest with
+coverage.py, Jest 29, Vitest, Playwright (real Chromium), `cargo test` with `cargo llvm-cov`, and
+Gradle 8 and Maven 3 with JaCoCo. The Flutter/Dart and Zig commands are covered only by
+`--dry-run`/unit tests so far. The `phase8` (Jest, Playwright) and `phase10` (Maven, Gradle) tests skip
+themselves when their tool is missing; point `TRIMTEST_JEST_DIR`, `TRIMTEST_PLAYWRIGHT_DIR` or
+`TRIMTEST_GRADLE_BIN` at an install to run them. trimtest passes `-Dorg.gradle.vfs.watch=false` to Gradle,
+because its file watcher can miss an edit made right after a build and run stale classes.
+
+The bench ([bench/RESULTS.md](bench/RESULTS.md)) mutates real open-source projects and checks that the
+selected tests catch every failure the full suite does: zero misses on both tiers so far.
 
 This is the **static tier** from [PLAN.md](PLAN.md): precise where imports are explicit (Dart, Go,
 TS/JS, Rust, Python), module-level for Swift, and conservative around dynamic features

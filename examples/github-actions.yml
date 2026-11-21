@@ -1,4 +1,6 @@
-# PRs run only affected tests; main and nightly run everything as the safety net.
+# Pull requests run only the affected tests; main and the nightly schedule run everything as the
+# safety net. Copy this to .github/workflows/tests.yml and add your own toolchain setup steps
+# (setup-python, setup-node, a JDK, ...) before the trimtest steps.
 name: tests
 on:
   pull_request:
@@ -6,16 +8,46 @@ on:
     branches: [main]
   schedule:
     - cron: "0 3 * * *"
+
 jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      # The base ref must be in the history, so fetch it all.
+      - uses: actions/checkout@v6
         with: { fetch-depth: 0 }
-      - run: cargo install --git https://github.com/RabinApps/trimtest trimtest
-      - name: Affected tests (PR)
+
+      # Installs the latest release to ~/.local/bin. Pin it with TRIMTEST_VERSION=v0.1.0.
+      - name: Install trimtest
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/RabinApps/trimtest/main/install.sh | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      # ...your toolchain setup here (actions/setup-python, actions/setup-node, ...)...
+
+      - name: Affected tests (pull request)
         if: github.event_name == 'pull_request'
-        run: trimtest run --base origin/${{ github.base_ref }}
-      - name: Full run (main / nightly)
+        run: trimtest run --base origin/${{ github.base_ref }} --timeout 900
+
+      - name: Full run (main and nightly)
         if: github.event_name != 'pull_request'
-        run: trimtest run --full
+        run: trimtest run --full --timeout 1800
+
+# For a large suite, split the affected tests across jobs. Each shard is a stable slice of the
+# selection, and a shard with nothing to run exits 0.
+#
+#   test:
+#     runs-on: ubuntu-latest
+#     strategy:
+#       fail-fast: false
+#       matrix:
+#         shard: [1, 2, 3, 4]
+#     steps:
+#       - uses: actions/checkout@v6
+#         with: { fetch-depth: 0 }
+#       - run: curl -fsSL https://raw.githubusercontent.com/RabinApps/trimtest/main/install.sh | sh
+#       - run: ~/.local/bin/trimtest run --base origin/${{ github.base_ref }} --shard ${{ matrix.shard }}/4
+#
+# To skip the whole job when nothing is affected, run `trimtest select --base origin/<base> --format github`
+# in a first job: it writes `any`, `count` and `matrix` to $GITHUB_OUTPUT, and later jobs can use
+# `if: needs.select.outputs.any == 'true'`.

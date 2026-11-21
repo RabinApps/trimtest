@@ -4,10 +4,14 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
+homepage.workspace = true
+keywords.workspace = true
+categories.workspace = true
+description = "Per-language adapters for trimtest: project detection, import graphs, runners and coverage recording."
 
 [dependencies]
-trimtest-core = { path = "../trimtest-core" }
-trimtest-graph = { path = "../trimtest-graph" }
+trimtest-core = { path = "../trimtest-core", version = "0.1.0" }
+trimtest-graph = { path = "../trimtest-graph", version = "0.1.0" }
 anyhow.workspace = true
 regex.workspace = true
 serde_json.workspace = true

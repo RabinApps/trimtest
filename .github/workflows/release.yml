@@ -1,0 +1,75 @@
+# macOS builds run on the kinhin-xcode pool, Linux on GitHub-hosted runners.
+# Build `trimtest` for the supported platforms and attach the tarballs to a GitHub Release.
+#   git tag v0.1.0 && git push origin v0.1.0     -> builds and publishes the release
+#   Actions -> release -> Run workflow            -> builds only (artifacts), publishes nothing
+name: release
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: x86_64-unknown-linux-gnu, os: ubuntu-latest }
+          - { target: aarch64-unknown-linux-gnu, os: ubuntu-24.04-arm }
+          - { target: aarch64-apple-darwin, os: kinhin-xcode }
+          - { target: x86_64-apple-darwin, os: kinhin-xcode }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - name: Tag matches the crate version
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          crate=$(cargo metadata --no-deps --format-version 1 | python3 -c 'import json,sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"]=="trimtest"))')
+          [ "v$crate" = "${GITHUB_REF_NAME%%-*}" ] || { echo "tag $GITHUB_REF_NAME does not match crate version $crate"; exit 1; }
+      - run: cargo build --release --locked -p trimtest --target ${{ matrix.target }}
+      - name: Package
+        run: |
+          name="trimtest-${{ matrix.target }}"
+          mkdir "$name"
+          cp "target/${{ matrix.target }}/release/trimtest" LICENSE README.md "$name/"
+          tar czf "$name.tar.gz" "$name"
+          shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256"
+      - name: Smoke test (native builds only)
+        if: matrix.target != 'x86_64-apple-darwin'
+        run: |
+          tar xzf "trimtest-${{ matrix.target }}.tar.gz"
+          "trimtest-${{ matrix.target }}/trimtest" --version
+      - uses: actions/upload-artifact@v4
+        with:
+          name: trimtest-${{ matrix.target }}
+          path: |
+            trimtest-${{ matrix.target }}.tar.gz
+            trimtest-${{ matrix.target }}.tar.gz.sha256
+
+  publish:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd dist
+          cat *.sha256 > SHA256SUMS
+          flags=""
+          case "$GITHUB_REF_NAME" in *-*) flags="--prerelease" ;; esac
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes $flags \
+            *.tar.gz SHA256SUMS
