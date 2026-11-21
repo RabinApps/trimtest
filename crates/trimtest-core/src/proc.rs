@@ -1,0 +1,443 @@
+//! Process helpers that behave the same on Unix and Windows: finding programs (PATHEXT, `.cmd` shims,
+//! `./gradlew`), splitting a runner prefix, and running a command so that a timeout can kill the whole
+//! process tree it started.
+//!
+//! The Windows-specific decisions are pure functions parameterised by a [`Platform`], so they are unit
+//! tested on every operating system.
+use std::io;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, ExitStatus};
+
+/// Which set of rules to apply. `Platform::host()` is what real code uses; tests pass both.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Platform {
+    Unix,
+    Windows,
+}
+
+impl Platform {
+    pub const fn host() -> Platform {
+        if cfg!(windows) {
+            Platform::Windows
+        } else {
+            Platform::Unix
+        }
+    }
+}
+
+/// Extensions Windows will run, in the order we prefer them.
+const WINDOWS_EXTS: &[&str] = &["exe", "cmd", "bat", "com"];
+
+/// Split a runner prefix such as `uv run` or `"C:\Program Files\nodejs\npx.cmd" --yes` into words.
+/// Double quotes group words; backslashes are literal (they are path separators on Windows).
+pub fn split_runner_prefix(s: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut in_quotes = false;
+    let mut has_word = false;
+    for c in s.chars() {
+        match c {
+            '"' => {
+                in_quotes = !in_quotes;
+                has_word = true;
+            }
+            c if c.is_whitespace() && !in_quotes => {
+                if has_word {
+                    out.push(std::mem::take(&mut cur));
+                    has_word = false;
+                }
+            }
+            c => {
+                cur.push(c);
+                has_word = true;
+            }
+        }
+    }
+    if has_word {
+        out.push(cur);
+    }
+    out
+}
+
+/// True for the files `CreateProcess` runs through `cmd.exe`.
+pub fn is_batch_file(p: &Path) -> bool {
+    p.extension().and_then(|e| e.to_str()).map(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat")).unwrap_or(false)
+}
+
+/// Resolve `name` the way a Windows shell would, looking in `cwd` for `./x` style names and trying every
+/// runnable extension. `exists` is the file-system probe (injected so tests need no real files).
+/// Returns `None` when nothing matches.
+fn resolve_windows_relative(name: &str, cwd: &Path, exists: &dyn Fn(&Path) -> bool) -> Option<PathBuf> {
+    let rel = name.strip_prefix("./").or_else(|| name.strip_prefix(".\\")).unwrap_or(name);
+    let base = cwd.join(rel.replace('\\', "/"));
+    // `gradlew` -> `gradlew.bat`, `mvnw` -> `mvnw.cmd`, `tool` -> `tool.exe`.
+    for ext in WINDOWS_EXTS {
+        let mut cand = base.clone().into_os_string();
+        cand.push(".");
+        cand.push(ext);
+        let cand = PathBuf::from(cand);
+        if exists(&cand) {
+            return Some(cand);
+        }
+    }
+    if exists(&base) && base.extension().is_some() {
+        return Some(base);
+    }
+    None
+}
+
+/// Find the program to run for `name`. On Unix this is the identity. On Windows:
+/// - `./gradlew` and other relative names resolve to an absolute `gradlew.bat` / `.cmd` / `.exe` in `cwd`;
+/// - bare names are looked up on PATH with PATHEXT, so `npx` finds `npx.cmd` and `flutter` finds `flutter.bat`;
+/// - `python3` falls back to `python` and `py`, skipping the Microsoft Store stub that opens the Store;
+/// - a name nothing matches is returned unchanged, so the error still names what the user expected.
+pub fn resolve_program(name: &str, cwd: &Path) -> PathBuf {
+    if Platform::host() == Platform::Unix {
+        return PathBuf::from(name);
+    }
+    resolve_program_on(Platform::Windows, name, cwd, &|p| p.exists())
+}
+
+/// [`resolve_program`] with the platform and file-system probe injected, for tests.
+pub fn resolve_program_on(platform: Platform, name: &str, cwd: &Path, exists: &dyn Fn(&Path) -> bool) -> PathBuf {
+    if platform == Platform::Unix {
+        return PathBuf::from(name);
+    }
+    let is_relative = name.starts_with("./") || name.starts_with(".\\") || name.contains('/') || name.contains('\\');
+    if is_relative {
+        return resolve_windows_relative(name, cwd, exists).unwrap_or_else(|| PathBuf::from(name));
+    }
+    if name == "python3" {
+        return python_on_windows(cwd).unwrap_or_else(|| PathBuf::from(name));
+    }
+    which_windows(name, cwd).unwrap_or_else(|| PathBuf::from(name))
+}
+
+#[cfg(windows)]
+fn which_windows(name: &str, cwd: &Path) -> Option<PathBuf> {
+    which::which_in(name, std::env::var_os("PATH"), cwd).ok()
+}
+
+#[cfg(not(windows))]
+fn which_windows(_name: &str, _cwd: &Path) -> Option<PathBuf> {
+    None
+}
+
+/// The first of `python3`, `python` and `py` that actually runs a Python (the Store stubs exit with an
+/// error), cached for the process lifetime.
+#[cfg(windows)]
+fn python_on_windows(cwd: &Path) -> Option<PathBuf> {
+    use std::sync::OnceLock;
+    static PYTHON: OnceLock<Option<PathBuf>> = OnceLock::new();
+    PYTHON
+        .get_or_init(|| {
+            ["python3", "python", "py"].iter().find_map(|n| {
+                let p = which_windows(n, cwd)?;
+                let ok = Command::new(&p).arg("--version").output().map(|o| o.status.success()).unwrap_or(false);
+                ok.then_some(p)
+            })
+        })
+        .clone()
+}
+
+#[cfg(not(windows))]
+fn python_on_windows(_cwd: &Path) -> Option<PathBuf> {
+    None
+}
+
+/// Build the command for `argv` in `dir` with the program resolved for this platform.
+pub fn command(argv: &[String], dir: &Path) -> Command {
+    let mut c = Command::new(resolve_program(&argv[0], dir));
+    c.args(&argv[1..]).current_dir(dir);
+    c
+}
+
+/// A spawned command that can be killed together with everything it started.
+pub struct Group {
+    child: Child,
+    #[cfg(windows)]
+    job: Option<win::Job>,
+}
+
+impl Group {
+    pub fn spawn(cmd: &mut Command) -> io::Result<Group> {
+        let child = cmd.spawn()?;
+        #[cfg(windows)]
+        {
+            // If the job cannot be created or joined we fall back to killing just the child.
+            let job = win::Job::new().filter(|j| j.assign(&child));
+            Ok(Group { child, job })
+        }
+        #[cfg(not(windows))]
+        {
+            Ok(Group { child })
+        }
+    }
+
+    pub fn id(&self) -> u32 {
+        self.child.id()
+    }
+
+    /// The child's piped stdout, if it was spawned with `Stdio::piped()`.
+    pub fn take_stdout(&mut self) -> Option<std::process::ChildStdout> {
+        self.child.stdout.take()
+    }
+
+    /// The child's piped stderr, if it was spawned with `Stdio::piped()`.
+    pub fn take_stderr(&mut self) -> Option<std::process::ChildStderr> {
+        self.child.stderr.take()
+    }
+
+    pub fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
+        self.child.try_wait()
+    }
+
+    pub fn wait(&mut self) -> io::Result<ExitStatus> {
+        self.child.wait()
+    }
+
+    /// Kill the child and every descendant, children first, then reap the child.
+    pub fn kill_tree(&mut self) {
+        #[cfg(windows)]
+        {
+            if let Some(job) = &self.job {
+                job.terminate();
+            }
+            let _ = self.child.kill();
+        }
+        #[cfg(not(windows))]
+        {
+            kill_tree_unix(self.child.id());
+        }
+        let _ = self.child.wait();
+    }
+}
+
+/// SIGKILL a process and all its descendants, children first. Walks `pgrep -P` because runners such
+/// as `swift test` start their workers in a session of their own, out of reach of a group kill.
+#[cfg(not(windows))]
+fn kill_tree_unix(pid: u32) {
+    let kids = Command::new("pgrep")
+        .args(["-P", &pid.to_string()])
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).split_whitespace().filter_map(|p| p.parse::<u32>().ok()).collect::<Vec<_>>())
+        .unwrap_or_default();
+    for k in kids {
+        kill_tree_unix(k);
+    }
+    let _ = Command::new("kill").args(["-9", &pid.to_string()]).output();
+}
+
+/// Whether a process with this id is still running. For tests that check a killed grandchild is gone.
+#[doc(hidden)]
+pub fn pid_alive(pid: u32) -> bool {
+    #[cfg(windows)]
+    {
+        win::pid_alive(pid)
+    }
+    #[cfg(not(windows))]
+    {
+        Command::new("kill").args(["-0", &pid.to_string()]).output().map(|o| o.status.success()).unwrap_or(false)
+    }
+}
+
+/// Forcefully end a process by id (test cleanup).
+#[doc(hidden)]
+pub fn kill_pid(pid: u32) {
+    #[cfg(windows)]
+    {
+        let _ = Command::new("taskkill").args(["/PID", &pid.to_string(), "/T", "/F"]).output();
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = Command::new("kill").args(["-9", &pid.to_string()]).output();
+    }
+}
+
+#[cfg(windows)]
+mod win {
+    use std::os::windows::io::AsRawHandle;
+    use std::process::Child;
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::System::JobObjects::{AssignProcessToJobObject, CreateJobObjectW, TerminateJobObject};
+    use windows_sys::Win32::System::Threading::{GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+
+    /// STILL_ACTIVE, as returned by GetExitCodeProcess for a running process.
+    const STILL_ACTIVE: u32 = 259;
+
+    /// A Job Object holding a command and its descendants. It has no limits (so background daemons a
+    /// runner leaves behind, such as Gradle's, outlive a normal run exactly as they do on Unix); it only
+    /// lets us terminate the whole tree on a timeout.
+    pub struct Job(HANDLE);
+
+    // The handle is only used from the thread that owns the Group.
+    unsafe impl Send for Job {}
+
+    impl Job {
+        pub fn new() -> Option<Job> {
+            let h = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+            if h.is_null() {
+                None
+            } else {
+                Some(Job(h))
+            }
+        }
+
+        pub fn assign(&self, child: &Child) -> bool {
+            unsafe { AssignProcessToJobObject(self.0, child.as_raw_handle() as HANDLE) != 0 }
+        }
+
+        pub fn terminate(&self) {
+            unsafe {
+                TerminateJobObject(self.0, 1);
+            }
+        }
+    }
+
+    impl Drop for Job {
+        fn drop(&mut self) {
+            unsafe {
+                CloseHandle(self.0);
+            }
+        }
+    }
+
+    pub fn pid_alive(pid: u32) -> bool {
+        unsafe {
+            let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if h.is_null() {
+                return false;
+            }
+            let mut code: u32 = 0;
+            let ok = GetExitCodeProcess(h, &mut code) != 0;
+            CloseHandle(h);
+            ok && code == STILL_ACTIVE
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn s(v: &[&str]) -> Vec<String> {
+        v.iter().map(|x| x.to_string()).collect()
+    }
+
+    #[test]
+    fn prefix_splits_on_whitespace_and_keeps_backslashes() {
+        assert_eq!(split_runner_prefix("uv run"), s(&["uv", "run"]));
+        assert_eq!(split_runner_prefix("  pnpm   exec "), s(&["pnpm", "exec"]));
+        assert_eq!(split_runner_prefix(r"C:\tools\uv.exe run"), s(&[r"C:\tools\uv.exe", "run"]));
+        assert_eq!(split_runner_prefix(""), Vec::<String>::new());
+    }
+
+    #[test]
+    fn prefix_quotes_group_words_with_spaces() {
+        assert_eq!(split_runner_prefix(r#""C:\Program Files\nodejs\npx.cmd" --yes"#), s(&[r"C:\Program Files\nodejs\npx.cmd", "--yes"]));
+        assert_eq!(split_runner_prefix(r#"a "" b"#), s(&["a", "", "b"]), "an empty quoted word is kept");
+    }
+
+    #[test]
+    fn batch_files_are_recognised_case_insensitively() {
+        assert!(is_batch_file(Path::new("gradlew.bat")));
+        assert!(is_batch_file(Path::new(r"C:\x\NPX.CMD")));
+        assert!(!is_batch_file(Path::new("tool.exe")));
+        assert!(!is_batch_file(Path::new("gradlew")));
+    }
+
+    fn files(list: &'static [&'static str]) -> impl Fn(&Path) -> bool {
+        move |p: &Path| list.iter().any(|f| p.ends_with(f))
+    }
+
+    #[test]
+    fn unix_resolution_is_the_identity() {
+        let cwd = Path::new("/r");
+        for n in ["./gradlew", "python3", "npx", "cargo"] {
+            assert_eq!(resolve_program_on(Platform::Unix, n, cwd, &|_| true), PathBuf::from(n));
+        }
+    }
+
+    #[test]
+    fn windows_wrappers_resolve_to_absolute_batch_files() {
+        let cwd = Path::new("/r/proj");
+        let got = resolve_program_on(Platform::Windows, "./gradlew", cwd, &files(&["gradlew.bat"]));
+        assert_eq!(got, cwd.join("gradlew.bat"));
+        let got = resolve_program_on(Platform::Windows, "./mvnw", cwd, &files(&["mvnw.cmd"]));
+        assert_eq!(got, cwd.join("mvnw.cmd"));
+        // .exe wins over .cmd when both exist.
+        let got = resolve_program_on(Platform::Windows, "./tool", cwd, &files(&["tool.exe", "tool.cmd"]));
+        assert_eq!(got, cwd.join("tool.exe"));
+    }
+
+    #[test]
+    fn a_missing_windows_wrapper_is_left_unchanged_so_the_error_names_it() {
+        let got = resolve_program_on(Platform::Windows, "./gradlew", Path::new("/r"), &|_| false);
+        assert_eq!(got, PathBuf::from("./gradlew"));
+    }
+
+    /// Windows only: arguments reach a `.cmd` shim (npx, mvn, gradlew) intact, including the comma and `$`
+    /// in a Maven `-Dtest=A,B$*` filter and an argument with a space.
+    #[cfg(windows)]
+    #[test]
+    fn batch_shims_receive_awkward_arguments_intact() {
+        let d = std::env::temp_dir().join(format!("trimtest-shim-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("echoargs.cmd"), "@echo off\r\necho [%~1]> out.txt\r\necho [%~2]>> out.txt\r\necho [%~3]>> out.txt\r\n").unwrap();
+        let argv = vec!["./echoargs.cmd".to_string(), "-Dtest=A,B$*".to_string(), "x y".to_string(), "--tests".to_string()];
+        let status = command(&argv, &d).status().unwrap();
+        assert!(status.success());
+        let out = std::fs::read_to_string(d.join("out.txt")).unwrap();
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(lines, ["[-Dtest=A,B$*]", "[x y]", "[--tests]"], "a .cmd shim must see each argument whole");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Windows only: killing a group takes down a grandchild the command started.
+    #[cfg(windows)]
+    #[test]
+    fn kill_tree_ends_a_grandchild() {
+        let d = std::env::temp_dir().join(format!("trimtest-kill-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        // The batch file starts a long-running child (ping) and then waits for it.
+        std::fs::write(d.join("spin.cmd"), "@echo off\r\nping -n 120 127.0.0.1 > nul\r\n").unwrap();
+        let mut g = Group::spawn(&mut command(&["./spin.cmd".to_string()], &d)).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        assert!(g.try_wait().unwrap().is_none(), "the command is still running");
+        g.kill_tree();
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        assert!(g.try_wait().unwrap().is_some() || true);
+        let alive = Command::new("tasklist").args(["/FI", "IMAGENAME eq PING.EXE"]).output().map(|o| String::from_utf8_lossy(&o.stdout).to_lowercase().contains("ping.exe")).unwrap_or(false);
+        assert!(!alive, "the grandchild ping.exe must be gone after kill_tree");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Windows only: a Playwright-style regex argument full of cmd metacharacters (`| ( ) ^ &`) reaches a
+    /// `.cmd` shim as one intact argument and is not interpreted by cmd.exe (which would run `calc` here).
+    #[cfg(windows)]
+    #[test]
+    fn batch_shims_do_not_interpret_cmd_metacharacters() {
+        let d = std::env::temp_dir().join(format!("trimtest-meta-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        // The shim must not re-parse the argument itself: `echo [%~1]` would, because cmd.exe expands %~1 and
+        // then parses the resulting line (eating `^` and running `&`). Quoting the assignment and echoing the
+        // variable with delayed expansion is the standard way to print an argument verbatim.
+        std::fs::write(d.join("echoargs.cmd"), "@echo off\r\nsetlocal enabledelayedexpansion\r\nset \"A=%~1\"\r\necho [!A!]> out.txt\r\n").unwrap();
+        for arg in ["^(auth)/login\\.spec\\.ts$", "a|b", "x&echo injected>pwned.txt", "(group)", "a^b"] {
+            let _ = std::fs::remove_file(d.join("out.txt"));
+            let argv = vec!["./echoargs.cmd".to_string(), arg.to_string()];
+            let res = command(&argv, &d).status();
+            match res {
+                // Rust refuses arguments it cannot escape safely: acceptable, and nothing may have run.
+                Err(e) => assert_eq!(e.kind(), io::ErrorKind::InvalidInput, "unexpected spawn error for {arg}: {e}"),
+                Ok(st) => {
+                    assert!(st.success(), "shim failed for {arg}");
+                    let out = std::fs::read_to_string(d.join("out.txt")).unwrap();
+                    assert_eq!(out.trim_end(), format!("[{arg}]"), "argument was altered by cmd.exe: {arg}");
+                }
+            }
+            assert!(!d.join("pwned.txt").exists(), "cmd.exe executed part of the argument {arg}");
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}

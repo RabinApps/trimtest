@@ -303,7 +303,7 @@ fn function_level_selection() {
 /// Full path with the real toolchain; skipped when pytest/coverage are not installed.
 #[test]
 fn function_level_with_real_coverage() {
-    let ok = |m: &str| Command::new("python3").args(["-c", &format!("import {m}")]).output().map(|o| o.status.success()).unwrap_or(false);
+    let ok = |m: &str| trimtest_core::proc::command(&["python3".to_string(), "-c".to_string(), format!("import {m}")], std::path::Path::new(".")).output().map(|o| o.status.success()).unwrap_or(false);
     if !ok("pytest") || !ok("coverage") {
         eprintln!("skipping: python3 with pytest and coverage not available");
         return;

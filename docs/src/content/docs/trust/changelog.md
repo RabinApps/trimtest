@@ -16,4 +16,7 @@ First release.
 - `run --timeout` and `--total-timeout` (kills the runner and everything it started), `--shard`,
   `--project`, `--format github`, `explain`, `check`, exit codes 0/1/2/3.
 - Soundness bench over real projects: zero misses on both tiers (`bench/RESULTS.md`).
-- Linux and macOS only.
+- Linux and macOS (x86_64, arm64) and, experimentally, Windows 10/11 (x86_64, arm64): native process-tree
+  kill, `.cmd`/`.bat` shim and `python`/`py` resolution, CRLF-insensitive fingerprints, Windows path mapping for
+  every coverage tool, a PowerShell installer, and zip releases (also via cargo-binstall; Scoop and winget manifests
+  are in `packaging/`).

@@ -8,6 +8,9 @@ description: Install a prebuilt trimtest binary, cargo install it, or build it f
 curl -fsSL https://raw.githubusercontent.com/RabinApps/trimtest/main/install.sh | sh
 #   TRIMTEST_VERSION=v0.1.0 pins a release; TRIMTEST_INSTALL_DIR=/usr/local/bin changes the target
 
+# Windows (PowerShell): verifies the checksum, installs to %LOCALAPPDATA%\trimtest\bin
+irm https://raw.githubusercontent.com/RabinApps/trimtest/main/install.ps1 | iex
+
 # from crates.io (needs a stable Rust toolchain)
 cargo install trimtest
 
@@ -37,4 +40,5 @@ trimtest drives your project's own runner and coverage tools; it installs none o
 | Java/Kotlin | JDK + Gradle (or `./gradlew`) or Maven (or `./mvnw`) | same; JaCoCo is fetched by the build |
 | Go, Swift, Dart/Flutter, Zig | the language's own toolchain | no recorded tier |
 
-Linux and macOS only. On Windows trimtest exits with a message; use WSL or a Linux or macOS runner.
+Linux, macOS and Windows. On Windows use the PowerShell installer, `cargo binstall`, Scoop or winget; see the
+[Windows guide](/guides/windows/) (Windows support is experimental).

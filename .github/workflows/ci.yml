@@ -1,8 +1,13 @@
 name: ci
 on: [push, pull_request]
+
+# This repository is public, so a pull request from a fork must never run on the self-hosted kinhin
+# pools: it could execute arbitrary code on them. Fork pull requests (and any pull request whose head
+# repository is missing) use GitHub-hosted runners; pushes and same-repo branches use the pools.
+# Also set "Require approval for all outside collaborators" under Settings -> Actions.
 jobs:
   test:
-    runs-on: kinhin-container
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || 'kinhin-container' }}
     # The kinhin container pool runs jobs side by side and they shared /root/.rustup, so two jobs
     # installing the toolchain at once corrupted each other. Give every job its own Rust home.
     env:
@@ -10,7 +15,9 @@ jobs:
       CARGO_HOME: /tmp/cargo-${{ github.job }}-${{ github.run_id }}
     steps:
       # The jobs share one container, so wait out the other job's apt lock instead of failing.
-      - run: |
+      # (GitHub-hosted runners already have a compiler and Python, and are not root.)
+      - if: runner.environment == 'self-hosted'
+        run: |
           for i in 1 2 3 4 5 6; do
             apt-get -o DPkg::Lock::Timeout=120 update && apt-get -o DPkg::Lock::Timeout=120 install -y build-essential python3 && exit 0
             sleep 20
@@ -26,7 +33,7 @@ jobs:
   # The e2e tests that drive real coverage tools skip themselves when a tool is missing, so install
   # the ones that are cheap and run them here where they can actually fail.
   real-tools:
-    runs-on: kinhin-container
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || 'kinhin-container' }}
     # The kinhin container pool runs jobs side by side and they shared /root/.rustup, so two jobs
     # installing the toolchain at once corrupted each other. Give every job its own Rust home.
     env:
@@ -34,7 +41,9 @@ jobs:
       CARGO_HOME: /tmp/cargo-${{ github.job }}-${{ github.run_id }}
     steps:
       # The jobs share one container, so wait out the other job's apt lock instead of failing.
-      - run: |
+      # (GitHub-hosted runners already have a compiler and Python, and are not root.)
+      - if: runner.environment == 'self-hosted'
+        run: |
           for i in 1 2 3 4 5 6; do
             apt-get -o DPkg::Lock::Timeout=120 update && apt-get -o DPkg::Lock::Timeout=120 install -y build-essential && exit 0
             sleep 20
@@ -64,7 +73,7 @@ jobs:
   # macOS on the kinhin Xcode pool: the same suite, so Darwin-only differences (paths, process
   # groups, sed/BSD tools in the fixtures) show up here. Real-tool tests skip when a tool is missing.
   test-macos:
-    runs-on: kinhin-xcode
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'macos-latest' || 'kinhin-xcode' }}
     steps:
       - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@stable
@@ -72,3 +81,116 @@ jobs:
           components: clippy
       - run: cargo clippy --workspace
       - run: cargo test --workspace
+
+  # Windows on GitHub-hosted runners (so fork pull requests are safe here too).
+  test-windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - run: git config --system core.longpaths true
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - run: cargo clippy --workspace
+      # Unit tests first (fast), then each integration-test binary on its own with a time limit, so one
+      # hung test is reported by name instead of stalling the whole job.
+      - name: Unit tests, then integration tests one binary at a time
+        shell: bash
+        run: |
+          failed=""
+          if ! cargo test --workspace --lib; then
+            echo "::error::unit tests failed"
+            failed="$failed unit"
+          fi
+          cargo test -p trimtest --no-run
+          for f in crates/trimtest-cli/tests/*.rs; do
+            t=$(basename "$f" .rs)
+            echo "::group::$t"
+            if ! timeout 300 cargo test -p trimtest --test "$t" -- --test-threads=1; then
+              echo "::error::integration test binary '$t' failed or timed out"
+              failed="$failed $t"
+            fi
+            echo "::endgroup::"
+          done
+          test -z "$failed" || { echo "failed:$failed"; exit 1; }
+      # The installer, end to end against a zip built here: it installs a working binary and refuses a
+      # tampered archive. (A file: base URL stands in for the GitHub release.)
+      - name: install.ps1 installs from a release-shaped zip and rejects a tampered one
+        shell: pwsh
+        run: |
+          cargo build --release -p trimtest
+          $arch = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString()
+          $target = if ($arch -eq 'Arm64') { 'aarch64-pc-windows-msvc' } else { 'x86_64-pc-windows-msvc' }
+          $name = "trimtest-$target"
+          $rel = Join-Path $env:RUNNER_TEMP 'rel'
+          New-Item -ItemType Directory -Path "$rel/$name" -Force | Out-Null
+          Copy-Item target/release/trimtest.exe, LICENSE, README.md -Destination "$rel/$name"
+          Compress-Archive -Path "$rel/$name" -DestinationPath "$rel/$name.zip"
+          $hash = (Get-FileHash "$rel/$name.zip" -Algorithm SHA256).Hash.ToLower()
+          "$hash  $name.zip" | Out-File -Encoding ascii -NoNewline "$rel/$name.zip.sha256"
+          $env:TRIMTEST_BASE_URL = ([Uri]$rel).AbsoluteUri
+          $env:TRIMTEST_INSTALL_DIR = Join-Path $env:RUNNER_TEMP 'bin'
+          ./install.ps1
+          & "$env:TRIMTEST_INSTALL_DIR/trimtest.exe" --version
+          # Tamper with the archive: the installer must refuse and leave nothing behind.
+          Remove-Item "$env:TRIMTEST_INSTALL_DIR/trimtest.exe"
+          Add-Content -Path "$rel/$name.zip" -Value 'tampered'
+          $refused = $false
+          try { ./install.ps1 } catch { $refused = $true; Write-Host "refused as expected: $($_.Exception.Message)" }
+          if (-not $refused) { throw 'install.ps1 accepted a tampered archive' }
+          if (Test-Path "$env:TRIMTEST_INSTALL_DIR/trimtest.exe") { throw 'a tampered install left a binary behind' }
+
+  # The recorded tier and the real runners on Windows: coverage.py, V8 (Jest), llvm-cov, Maven and Gradle.
+  real-tools-windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - run: git config --system core.longpaths true
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: llvm-tools-preview
+      - uses: taiki-e/install-action@cargo-llvm-cov
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: pip install pytest coverage
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 20
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: Install Jest for the real-runner tests
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/jest"
+          (cd "$RUNNER_TEMP/jest" && npm init -y >/dev/null && npm install --no-audit --no-fund jest@29)
+          echo "TRIMTEST_JEST_DIR=$RUNNER_TEMP/jest" >> "$GITHUB_ENV"
+      - name: Gradle and Maven are on the runner image
+        shell: bash
+        run: |
+          mvn -v
+          gradle -v
+          echo "TRIMTEST_GRADLE_BIN=$(dirname "$(which gradle)")" >> "$GITHUB_ENV"
+      - name: Integration tests with the real tools, one binary at a time
+        shell: bash
+        run: |
+          failed=""
+          if ! cargo test --workspace --lib; then
+            echo "::error::unit tests failed"
+            failed="$failed unit"
+          fi
+          cargo test -p trimtest --no-run
+          for f in crates/trimtest-cli/tests/*.rs; do
+            t=$(basename "$f" .rs)
+            echo "::group::$t"
+            if ! timeout 420 cargo test -p trimtest --test "$t" -- --test-threads=1 --nocapture; then
+              echo "::error::integration test binary '$t' failed or timed out"
+              failed="$failed $t"
+            fi
+            echo "::endgroup::"
+          done
+          test -z "$failed" || { echo "failed:$failed"; exit 1; }

@@ -18,9 +18,22 @@ path = "src/main.rs"
 trimtest-core = { path = "../trimtest-core", version = "0.1.0" }
 trimtest-adapters = { path = "../trimtest-adapters", version = "0.1.0" }
 anyhow.workspace = true
+dunce.workspace = true
 clap.workspace = true
 serde_json.workspace = true
 serde.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+
+# cargo-binstall downloads the release archives instead of compiling.
+[package.metadata.binstall]
+pkg-url = "{ repo }/releases/download/v{ version }/trimtest-{ target }.{ archive-format }"
+pkg-fmt = "tgz"
+bin-dir = "trimtest-{ target }/{ bin }{ binary-ext }"
+
+[package.metadata.binstall.overrides.x86_64-pc-windows-msvc]
+pkg-fmt = "zip"
+
+[package.metadata.binstall.overrides.aarch64-pc-windows-msvc]
+pkg-fmt = "zip"

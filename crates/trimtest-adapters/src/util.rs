@@ -245,9 +245,8 @@ pub fn rel_args(root: &str, tests: &[String]) -> Vec<String> {
 
 /// First line of a tool's `--version`-style output (empty when it cannot run).
 pub fn tool_output(argv: &[&str], cwd: &std::path::Path) -> String {
-    std::process::Command::new(argv[0])
-        .args(&argv[1..])
-        .current_dir(cwd)
+    let argv: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
+    trimtest_core::proc::command(&argv, cwd)
         .output()
         .ok()
         .map(|o| {

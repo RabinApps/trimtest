@@ -21,16 +21,15 @@ fn is_build_output(abs_root: &Path, rel_dir: &Path, name: &str) -> bool {
 /// Convert a path from a coverage report to a repo-relative path. Relative inputs are
 /// resolved against `base`. Returns `None` for files outside the repo or in vendored dirs.
 pub fn to_repo_rel(abs_root: &Path, base: &Path, raw: &str) -> Option<String> {
-    let raw = raw.strip_prefix("file://").unwrap_or(raw);
-    let raw = percent_decode(raw);
-    let p = Path::new(&raw);
-    let full = if p.is_absolute() { p.to_path_buf() } else { base.join(p) };
-    let rel = full
-        .strip_prefix(abs_root)
-        .map(|r| r.to_path_buf())
-        .ok()
-        .or_else(|| full.canonicalize().ok().and_then(|c| c.strip_prefix(abs_root).ok().map(|r| r.to_path_buf())))?;
-    let s = rel.to_string_lossy().replace('\\', "/");
+    let windows = cfg!(windows);
+    let (root_s, base_s) = (abs_root.to_string_lossy(), base.to_string_lossy());
+    let s = locate_in_root(&root_s, &base_s, raw, windows)
+        // A symlink or an 8.3 short name (`RUNNER~1`) spells the same file differently: let the OS resolve it.
+        .or_else(|| {
+            let full = absolute_form(&base_s, raw, windows);
+            let c = dunce::canonicalize(&full).ok()?;
+            strip_root(&normalize_path(&root_s, windows), &normalize_path(&c.to_string_lossy(), windows), windows)
+        })?;
     if s.is_empty() || s.split('/').any(|c| EXCLUDED.contains(&c)) {
         return None;
     }
@@ -41,6 +40,105 @@ pub fn to_repo_rel(abs_root: &Path, base: &Path, raw: &str) -> Option<String> {
         }
     }
     Some(s)
+}
+
+/// The repo-relative form of a reported path, from strings alone (no file system), under the path rules
+/// of the given platform. `None` when it is not under `root`. Exposed so Windows inputs are testable on
+/// every host.
+pub fn locate_in_root(root: &str, base: &str, raw: &str, windows: bool) -> Option<String> {
+    strip_root(&normalize_path(root, windows), &absolute_form(base, raw, windows), windows)
+}
+
+/// `file://` URLs, percent escapes, drive letters, UNC and verbatim (`\\?\`) prefixes reduced to one
+/// absolute, `/`-separated path. Relative inputs are joined onto `base`.
+fn absolute_form(base: &str, raw: &str, windows: bool) -> String {
+    let had_scheme = raw.starts_with("file://");
+    let rest = raw.strip_prefix("file://").unwrap_or(raw);
+    let mut p = percent_decode(rest);
+    if windows {
+        // file:///C:/x -> /C:/x -> C:/x ; file://server/share/x -> //server/share/x
+        if had_scheme {
+            let b = p.as_bytes();
+            if b.len() >= 3 && b[0] == b'/' && b[1].is_ascii_alphabetic() && b[2] == b':' {
+                p.remove(0);
+            } else if !p.starts_with('/') {
+                p = format!("//{p}");
+            }
+        }
+    }
+    let p = normalize_path(&p, windows);
+    if is_absolute(&p, windows) {
+        lexical(&p)
+    } else {
+        lexical(&format!("{}/{}", normalize_path(base, windows).trim_end_matches('/'), p))
+    }
+}
+
+/// Separators to `/` and verbatim prefixes removed (Windows only; on Unix a backslash is a filename character).
+fn normalize_path(s: &str, windows: bool) -> String {
+    if !windows {
+        return s.to_string();
+    }
+    let s = s.replace('\\', "/");
+    if let Some(unc) = s.strip_prefix("//?/UNC/") {
+        format!("//{unc}")
+    } else if let Some(rest) = s.strip_prefix("//?/") {
+        rest.to_string()
+    } else {
+        s
+    }
+}
+
+fn has_drive(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'/'
+}
+
+fn is_absolute(s: &str, windows: bool) -> bool {
+    s.starts_with('/') || (windows && has_drive(s))
+}
+
+/// Resolve `.` and `..` without touching the file system, keeping the drive or UNC prefix.
+fn lexical(s: &str) -> String {
+    let (prefix, rest) = if let Some(r) = s.strip_prefix("//") {
+        ("//", r)
+    } else if has_drive(s) {
+        (&s[..3], &s[3..])
+    } else if let Some(r) = s.strip_prefix('/') {
+        ("/", r)
+    } else {
+        ("", s)
+    };
+    let mut parts: Vec<&str> = Vec::new();
+    for c in rest.split('/') {
+        match c {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            other => parts.push(other),
+        }
+    }
+    format!("{prefix}{}", parts.join("/"))
+}
+
+/// The part of `full` below `root` (both normalised). Windows paths compare case-insensitively, because
+/// drive letters and directory names often differ in case between a tool's report and the real path.
+fn strip_root(root: &str, full: &str, windows: bool) -> Option<String> {
+    let root = root.trim_end_matches('/');
+    let (r, f) = if windows { (root.to_ascii_lowercase(), full.to_ascii_lowercase()) } else { (root.to_string(), full.to_string()) };
+    if f == r {
+        return Some(String::new());
+    }
+    if f.starts_with(&r) && f.as_bytes().get(r.len()) == Some(&b'/') {
+        return Some(full[r.len() + 1..].to_string());
+    }
+    None
+}
+
+/// A V8 script URL or report path that names a file on disk (not `node:internal/...`).
+fn names_a_file(url: &str) -> bool {
+    url.starts_with("file://") || url.starts_with('/') || (url.len() >= 3 && url.as_bytes()[0].is_ascii_alphabetic() && url.as_bytes()[1] == b':' && matches!(url.as_bytes()[2], b'/' | b'\\'))
 }
 
 fn percent_decode(s: &str) -> String {
@@ -75,7 +173,7 @@ pub fn v8_scripts(dir: &Path) -> Result<BTreeMap<String, trimtest_core::FuncName
         let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path)?).with_context(|| format!("parsing {}", path.display()))?;
         for script in v["result"].as_array().into_iter().flatten() {
             let Some(url) = script["url"].as_str() else { continue };
-            if !url.starts_with("file://") && !url.starts_with('/') {
+            if !names_a_file(url) {
                 continue;
             }
             let funcs = script["functions"].as_array().cloned().unwrap_or_default();
@@ -249,5 +347,48 @@ mod tests {
         assert_eq!(to_repo_rel(root, root, &format!("{}/target/debug/x.rs", root.display())), None);
         touch("env/venv/pyvenv.cfg");
         assert_eq!(to_repo_rel(root, root, &format!("{}/env/venv/lib/a.py", root.display())), None);
+    }
+
+    #[test]
+    fn windows_paths_from_every_tool_map_to_the_same_repo_relative_key() {
+        let root = "C:/Repo";
+        // V8: file URLs with a drive letter, percent escapes and differing case.
+        assert_eq!(locate_in_root(root, root, "file:///C:/Repo/src/a%20b.ts", true).as_deref(), Some("src/a b.ts"));
+        assert_eq!(locate_in_root(root, root, "file:///c:/repo/SRC/a.ts", true).as_deref(), Some("SRC/a.ts"), "drive and directory case differ");
+        // coverage.py / llvm-cov: backslashes, either slash style.
+        assert_eq!(locate_in_root(root, root, r"C:\Repo\pkg\m.py", true).as_deref(), Some("pkg/m.py"));
+        assert_eq!(locate_in_root(root, root, "C:/Repo/src/lib.rs", true).as_deref(), Some("src/lib.rs"));
+        // A verbatim root (what canonicalize returns) still matches plain tool paths.
+        assert_eq!(locate_in_root(r"\\?\C:\Repo", root, r"C:\Repo\a.js", true).as_deref(), Some("a.js"));
+        assert_eq!(locate_in_root(root, root, r"\\?\C:\Repo\a.js", true).as_deref(), Some("a.js"));
+        // UNC.
+        assert_eq!(locate_in_root("//server/share/repo", "//server/share/repo", "file://server/share/repo/a.js", true).as_deref(), Some("a.js"));
+        assert_eq!(locate_in_root(r"\\?\UNC\server\share\repo", "x", r"\\server\share\repo\b.js", true).as_deref(), Some("b.js"));
+        // Relative to a base directory, with `..`.
+        assert_eq!(locate_in_root(root, r"C:\Repo\pkg", "m.py", true).as_deref(), Some("pkg/m.py"));
+        assert_eq!(locate_in_root(root, r"C:\Repo\pkg", r"..\lib\x.py", true).as_deref(), Some("lib/x.py"));
+        // Outside the repo, another drive, or a sibling that merely shares a prefix.
+        assert_eq!(locate_in_root(root, root, "D:/Repo/a.js", true), None);
+        assert_eq!(locate_in_root(root, root, "C:/Repo2/a.js", true), None);
+        assert_eq!(locate_in_root(root, root, "file:///C:/other/a.js", true), None);
+    }
+
+    #[test]
+    fn unix_paths_are_untouched_by_the_windows_rules() {
+        // A backslash is a legal filename character on Unix and must not become a separator.
+        assert_eq!(locate_in_root("/r", "/r", r"/r/a\b.py", false).as_deref(), Some(r"a\b.py"));
+        assert_eq!(locate_in_root("/r", "/r", "file:///r/src/a%20b.ts", false).as_deref(), Some("src/a b.ts"));
+        assert_eq!(locate_in_root("/r", "/r", "/R/a.py", false), None, "Unix paths are case-sensitive");
+        assert_eq!(locate_in_root("/r", "/r/pkg", "../lib/x.py", false).as_deref(), Some("lib/x.py"));
+    }
+
+    #[test]
+    fn script_urls_that_name_files_include_windows_drive_paths() {
+        assert!(names_a_file("file:///C:/x/a.js"));
+        assert!(names_a_file(r"C:\x\a.js"));
+        assert!(names_a_file("C:/x/a.js"));
+        assert!(names_a_file("/x/a.js"));
+        assert!(!names_a_file("node:internal/modules/cjs/loader"));
+        assert!(!names_a_file("evalmachine.<anonymous>"));
     }
 }

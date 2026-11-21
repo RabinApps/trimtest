@@ -131,7 +131,7 @@ pub fn scan(root: &Path, adapters: &[Box<dyn Adapter>], cfg: &Config, old: Optio
             skipped.push(format!("{} (name is not valid UTF-8)", rel.to_string_lossy()));
             continue;
         };
-        let rel = rel.replace('\\', "/");
+        let rel = crate::adapter::norm_slashes(rel);
         if cfg.ignore.iter().any(|g| glob::matches(g, &rel)) {
             continue;
         }
@@ -150,11 +150,17 @@ pub fn scan(root: &Path, adapters: &[Box<dyn Adapter>], cfg: &Config, old: Optio
             Ok(n) if n > MAX_PARSE_BYTES => (hash_file_streaming(&abs).unwrap_or_else(|_| unreadable_fp()), None),
             Ok(_) => match std::fs::read(&abs) {
                 Err(_) => (unreadable_fp(), None),
+                // Line endings are not content: a CRLF checkout (core.autocrlf on Windows) must select
+                // exactly what an LF checkout does, so text is normalised before it is hashed or parsed.
                 Ok(bytes) => match (owner, std::str::from_utf8(&bytes)) {
-                    (Some(a), Ok(text)) => (a.fingerprint(rel, text), Some(text.to_string())),
+                    (Some(a), Ok(text)) => {
+                        let text = crate::adapter::normalize_eol(text);
+                        (a.fingerprint(rel, &text), Some(text.into_owned()))
+                    }
                     // Not UTF-8: keep it in the graph (lossy text) but fingerprint the exact bytes.
                     (Some(_), Err(_)) => (hash_bytes(&bytes), Some(String::from_utf8_lossy(&bytes).into_owned())),
-                    (None, _) => (hash_bytes(&bytes), None),
+                    (None, Ok(text)) => (hash_bytes(crate::adapter::normalize_eol(text).as_bytes()), None),
+                    (None, Err(_)) => (hash_bytes(&bytes), None),
                 },
             },
         };

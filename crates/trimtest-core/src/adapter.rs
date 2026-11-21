@@ -220,9 +220,11 @@ pub fn strip_root<'a>(root: &str, rel: &'a str) -> &'a str {
 }
 
 /// Normalize `a/b/../c` style paths (no filesystem access). Returns None if it escapes the root.
+/// Backslashes count as separators: config files and source written on Windows use them, and a scanned
+/// repo key never contains one (the scan converts them), so no real name is split by this.
 pub fn normalize(path: &str) -> Option<String> {
     let mut parts: Vec<&str> = Vec::new();
-    for p in path.split('/') {
+    for p in path.split(['/', '\\']) {
         match p {
             "" | "." => {}
             ".." => {
@@ -243,5 +245,56 @@ pub fn join(dir: &str, rest: &str) -> String {
         rest.to_string()
     } else {
         format!("{dir}/{rest}")
+    }
+}
+
+/// Backslashes to forward slashes. Repo-relative keys are always `/`-separated, whatever the OS.
+pub fn norm_slashes(s: &str) -> String {
+    s.replace('\\', "/")
+}
+
+/// The repo-relative key for `p` under `root`: the path below the root with `/` separators, or `None`
+/// when `p` is not under `root` or is not valid UTF-8.
+pub fn to_key(root: &std::path::Path, p: &std::path::Path) -> Option<String> {
+    p.strip_prefix(root).ok()?.to_str().map(norm_slashes)
+}
+
+/// CRLF to LF, so a file checked out with `core.autocrlf` on Windows fingerprints and parses the same as
+/// on Linux. Borrows when there is nothing to change.
+pub fn normalize_eol(s: &str) -> std::borrow::Cow<'_, str> {
+    if s.contains("\r\n") {
+        std::borrow::Cow::Owned(s.replace("\r\n", "\n"))
+    } else {
+        std::borrow::Cow::Borrowed(s)
+    }
+}
+
+#[cfg(test)]
+mod key_tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn keys_use_forward_slashes_and_stay_under_the_root() {
+        assert_eq!(to_key(Path::new("/r"), Path::new("/r/a/b.py")).as_deref(), Some("a/b.py"));
+        assert_eq!(to_key(Path::new("/r"), Path::new("/other/a.py")), None);
+        assert_eq!(norm_slashes(r"a\b\c.rs"), "a/b/c.rs");
+        assert_eq!(norm_slashes("a/b"), "a/b");
+    }
+
+    #[test]
+    fn normalize_accepts_windows_separators() {
+        assert_eq!(normalize(r"src\lib\..\util").as_deref(), Some("src/util"));
+        assert_eq!(normalize(r".\a/b\c").as_deref(), Some("a/b/c"));
+        assert_eq!(normalize(r"..\x"), None, "escaping the root is still refused");
+        assert_eq!(normalize("a/b/../c").as_deref(), Some("a/c"));
+    }
+
+    #[test]
+    fn eol_normalisation_only_touches_crlf() {
+        assert_eq!(normalize_eol("a\r\nb\r\n"), "a\nb\n");
+        assert_eq!(normalize_eol("a\nb\n"), "a\nb\n");
+        assert_eq!(normalize_eol("lone\rcr"), "lone\rcr", "a lone CR is data, not a line ending");
+        assert!(matches!(normalize_eol("plain"), std::borrow::Cow::Borrowed(_)));
     }
 }
