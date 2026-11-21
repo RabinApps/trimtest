@@ -108,3 +108,31 @@ fn coveragerc_source_does_not_narrow_the_recording() {
     let files = m["rec"]["pytest"]["tests/test_x.py"]["files"].to_string();
     assert!(files.contains("helper/h.py") && files.contains("pkg/a.py"), "recording must include files outside `source`: {files}");
 }
+
+#[test]
+fn conftest_scope_rule_defers_to_a_valid_recording() {
+    let d = tempfile::tempdir().unwrap();
+    for (p, c) in [
+        ("pyproject.toml", "[project]\nname='x'\n"),
+        ("pkg/__init__.py", ""),
+        ("pkg/util.py", "def f():\n    return 1\n"),
+        ("pkg/core.py", "def g():\n    return 2\n"),
+        // conftest imports util, so a static graph must assume every test is affected by util.
+        ("tests/conftest.py", "from pkg import util  # noqa\n"),
+        ("tests/test_a.py", "from pkg.core import g\n\ndef test_a():\n    assert g() == 2\n"),
+        ("tests/test_b.py", "from pkg.core import g\n\ndef test_b():\n    assert g() == 2\n"),
+    ] {
+        write(d.path(), p, c);
+    }
+    assert!(bin().arg("--root").arg(d.path()).arg("record").output().unwrap().status.success());
+    let p = d.path().join(".trimtest/map.json");
+    let mut m: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
+    let fp = m["cache"]["pytest"]["tests/test_a.py"]["fp"].as_str().unwrap().to_string();
+    // test_a was measured and never ran util.py; test_b has no recording.
+    m["rec"] = serde_json::json!({ "pytest": { "tests/test_a.py": { "fp": fp, "files": ["pkg/core.py", "tests/test_a.py"] } } });
+    std::fs::write(&p, serde_json::to_string(&m).unwrap()).unwrap();
+    write(d.path(), "pkg/util.py", "def f():\n    return 5\n");
+    let got = selected(d.path());
+    assert!(!got.contains("tests/test_a.py"), "recorded test is decided by its measurement: {got:?}");
+    assert!(got.contains("tests/test_b.py"), "unrecorded test still falls back to the static scope rule: {got:?}");
+}

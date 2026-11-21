@@ -465,7 +465,9 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
             for &r in &seen {
                 if let Some(dir) = a.scope_dir(r) {
                     for t in &tests {
-                        if under_root(&dir, t) {
+                        // A valid recording already includes everything conftest-style files ran for
+                        // this test, so the measured set decides (see 3b).
+                        if under_root(&dir, t) && valid_rec(t).is_none() {
                             add(t, if r == seed.as_str() { format!("{seed} changed (applies to {dir}/)") } else { format!("{r} imports a changed file (applies to {dir}/)") }, 1, "static");
                         }
                     }
