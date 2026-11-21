@@ -18,9 +18,14 @@ description: Which languages and runners trimtest supports on which tier, and wh
 `cargo llvm-cov`, and Gradle 8 and Maven 3 with JaCoCo. Flutter/Dart and Zig are covered by unit tests and
 `--dry-run` so far.
 
+## Platforms
+
+Linux and macOS (x86_64 and arm64) are fully supported and measured by the bench. **Windows 10 and 11 (x86_64 and
+arm64) is experimental**: it runs natively and the test suite runs on it in CI, but the soundness bench has not been
+run there. See the [Windows guide](/guides/windows/).
+
 ## Not supported
 
-- **Windows.** trimtest exits with a clear message; use WSL or a Linux or macOS runner.
 - Xcode-only Swift projects without a `Package.swift`.
 - Android-specific test runners and Android Gradle modules (they fall back to the static graph).
 - Recorded tier for Go, Swift, Dart, Zig and Playwright.

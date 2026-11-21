@@ -34,7 +34,8 @@ module-level.
 
 ## Platform
 
-Linux and macOS only; Windows is unsupported.
+Linux and macOS are the measured platforms. Windows is supported but experimental: the test suite runs there in CI,
+but the soundness bench has not been measured on it yet. See the [Windows guide](/guides/windows/).
 
 ## Measuring it
 

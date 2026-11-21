@@ -23,6 +23,9 @@ language-agnostic core plus per-ecosystem adapters. When it cannot trace a chang
 # prebuilt binary (Linux and macOS, x86_64 and arm64): verifies the checksum, installs to ~/.local/bin
 curl -fsSL https://raw.githubusercontent.com/RabinApps/trimtest/main/install.sh | sh
 
+# Windows (PowerShell), x86_64 and arm64: verifies the checksum, installs to %LOCALAPPDATA%\trimtest\bin
+irm https://raw.githubusercontent.com/RabinApps/trimtest/main/install.ps1 | iex
+
 # from crates.io (needs a stable Rust toolchain)
 cargo install trimtest
 
@@ -31,7 +34,7 @@ cargo install --git https://github.com/RabinApps/trimtest trimtest
 cargo install --path crates/trimtest-cli
 ```
 
-Linux and macOS only (Windows exits with a message; use WSL). trimtest drives your project's own runner and
+Linux, macOS and Windows (Windows is experimental: see the [Windows guide](https://trimtest.rabinapps.com/guides/windows/)). trimtest drives your project's own runner and
 coverage tools and installs none of them: see [what each language needs](https://trimtest.rabinapps.com/start/install/#requirements-per-language).
 
 ## Quick start
