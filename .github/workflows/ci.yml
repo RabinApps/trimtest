@@ -32,4 +32,11 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 20
+      - name: Install Jest and Playwright (with Chromium) for the real-runner tests
+        run: |
+          mkdir -p "$RUNNER_TEMP/jest" "$RUNNER_TEMP/pw"
+          (cd "$RUNNER_TEMP/jest" && npm init -y >/dev/null && npm install --no-audit --no-fund jest@29)
+          (cd "$RUNNER_TEMP/pw" && npm init -y >/dev/null && npm install --no-audit --no-fund @playwright/test && npx playwright install --with-deps chromium)
+          echo "TRIMTEST_JEST_DIR=$RUNNER_TEMP/jest" >> "$GITHUB_ENV"
+          echo "TRIMTEST_PLAYWRIGHT_DIR=$RUNNER_TEMP/pw" >> "$GITHUB_ENV"
       - run: cargo test --workspace -- --nocapture
