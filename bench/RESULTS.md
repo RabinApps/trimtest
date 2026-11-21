@@ -133,3 +133,33 @@ Caveats:
 - swift-algorithms was run on its own, after the main run skipped it because I had stopped an
   earlier attempt mid-mutation and left a mutant in its work tree. It was restored before the rerun.
 - One sample per structural fault kind per repo; these are spot checks, not statistics.
+
+## Follow-up: the three repos that did not run, and a precision fix
+
+Recorded tier (`--coverage`), same faults and seed. **Misses: 0, unstable flips: 0 on every repo.**
+
+| Repo | Recorder | Operator mutations (caught by full suite) | Misses | Mean tests selected | delete | rename | break config | source under `build/` |
+|---|---|---|---|---|---|---|---|---|
+| pallets/click | coverage.py | 12 (9) | 0 | 56% | caught | caught | caught (full run) | n/a |
+| pallets/jinja | coverage.py | 12 (7) | 0 | 43% | caught | caught | caught (full run) | n/a |
+| kentcdodds/kcd-scripts | V8 (Jest) | 12 (3) | 0 | 79% | survived | caught (full run) | caught (full run) | survived (6 of 9 selected) |
+| unjs/pathe | V8 (Vitest) | 12 (12) | 0 | 67% | survived | caught (full run) | caught (full run) | n/a |
+
+What changed:
+- **click** previously did not run: its `examples/*` subprojects each got their own pytest adapter with
+  zero tests, and a full run executed pytest for them ("no tests ran" is a nonzero exit). An adapter
+  with no tests now runs no commands (`projects_without_tests_run_no_commands`).
+- **kcd-scripts** previously failed at `npm install` because of a permissions problem in the shared
+  npm cache on this machine; it was installed with a private cache. It is the first repo where the
+  build-directory fault ran: a mutation in `src/scripts/build/rollup.js` selected 6 of 9 tests, which
+  confirms that sources under a directory named `build` are no longer skipped.
+- **pathe** passed on rerun; the one earlier "not green on the clean tree" was transient.
+- **Precision fix:** click selected 100% of tests (jinja 92%) because a `conftest.py`-style scope rule
+  applied even to tests with a valid recording. The rule now defers to the recording
+  (`conftest_scope_rule_defers_to_a_valid_recording`). Rerun: click 56%, jinja 43%, still 0 misses.
+  (Earlier runs of these two selected 32% and 35%; those used different recorded tests and are not
+  directly comparable.)
+
+Still not exercised: Gradle, Maven, Playwright and Jest through their real runners (only Vitest,
+pytest, `cargo llvm-cov`, `go test`, `swift test` and Dart were run end to end), and the recorded tier
+for Java/Kotlin on a real project.
