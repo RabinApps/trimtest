@@ -96,3 +96,40 @@ Not measured in this rerun:
   there, so it was never exercised end to end; the `phase1.rs` fixtures cover that case.
 - Only the static/auto tier from `record --run` was rerun, not `record --coverage` (the recorded tier).
 - One sample per structural fault kind per repo, so the structural columns are spot checks.
+
+## Rerun with `--coverage` (recorded tier)
+
+Same faults and seed as the rerun above, but the baseline is `record --coverage --lenient`, so
+selection uses measured execution wherever a recorder exists (Python, Jest/Vitest, Rust; Go, Dart
+and Swift have none and use the static graph). **Misses: 0 on every repo; unstable flips: 0.**
+
+| Repo | Recorder | Operator mutations (caught by full suite) | Misses | Mean tests selected | delete | rename | break config |
+|---|---|---|---|---|---|---|---|
+| go-chi/chi | none (static) | 12 (8) | 0 | 73% | caught | survived | caught (full run) |
+| dtolnay/semver | cargo-llvm-cov | 12 (9) | 0 | 75% | caught (full run) | caught (full run) | caught (full run) |
+| pallets/jinja | coverage.py | 12 (7) | 0 | 92% | caught | caught | caught (full run) |
+| unjs/pathe | V8 | 12 (12) | 0 | 67% | survived | caught (full run) | caught (full run) |
+| sirupsen/logrus | none (static) | 12 (7) | 0 | 79% | caught | survived | caught (full run) |
+| BurntSushi/aho-corasick | cargo-llvm-cov | 12 (7) | 0 | 67% | caught (6 of 14 selected) | caught | caught (full run) |
+| dart-lang/core (collection) | none (static) | 12 (7) | 0 | 56% | caught | survived | caught (full run) |
+| apple/swift-algorithms | none (static) | 12 (12) | 0 | 100% | caught | survived | caught (full run) |
+| unjs/ufo | V8 | 12 (10) | 0 | 42% | survived | caught (full run) | caught (full run) |
+
+What the run found and fixed along the way:
+- **Recording abort (fixed):** `record --coverage` stopped measuring a whole adapter when its first
+  test unit had nothing to measure (a doctest-only Rust file). The Rust repos recorded nothing in
+  the first attempt. Fixed in `94038de` with `unmeasurable_units_do_not_abort_recording_of_the_rest`.
+- **Bench harness (fixed):** a mutant that makes a test loop forever could hang the run, because the
+  timeout killed only the direct child. Timeouts now kill the process group. Swift's `xctest` runs in
+  its own session, so for the one swift mutant that loops (`Permutations.swift`) the stuck `xctest`
+  processes were killed by hand; the fault counts as caught (a hang is a failed run).
+
+Caveats:
+- Baselines for jinja, pathe and ufo reused recordings from earlier runs that were still valid
+  (same test and dependency fingerprints), so those were not re-measured from scratch this time.
+- Not run: click (full suite not green on the clean tree here), kcd-scripts (setup failed),
+  commons-codec (no Maven). No repo had sources under `build/dist/venv/target`, so that fault kind
+  is still only covered by fixtures.
+- swift-algorithms was run on its own, after the main run skipped it because I had stopped an
+  earlier attempt mid-mutation and left a mutant in its work tree. It was restored before the rerun.
+- One sample per structural fault kind per repo; these are spot checks, not statistics.
