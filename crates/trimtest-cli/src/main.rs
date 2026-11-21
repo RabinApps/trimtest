@@ -131,6 +131,10 @@ enum Cmd {
         /// count as failed. Overrides `timeout` in trimtest.toml; 0 means no limit.
         #[arg(long, value_name = "SECONDS")]
         timeout: Option<u64>,
+        /// Stop the whole run after this many seconds: the command in flight is killed, the rest are
+        /// not started, and their tests count as failed. Overrides `total_timeout`; 0 means no limit.
+        #[arg(long, value_name = "SECONDS")]
+        total_timeout: Option<u64>,
         #[arg(long, value_enum, default_value = "auto")]
         tier: TierArg,
         #[command(flatten)]
@@ -194,8 +198,10 @@ fn real_main() -> Result<()> {
             }
             Ok(())
         }
-        Cmd::Run { base, full, dry_run, timeout, tier, scope } => {
-            let timeout = limit(timeout.or(Config::load(&root)?.timeout));
+        Cmd::Run { base, full, dry_run, timeout, total_timeout, tier, scope } => {
+            let cfg = Config::load(&root)?;
+            let timeout = limit(timeout.or(cfg.timeout));
+            let total = limit(total_timeout.or(cfg.total_timeout));
             let Computed { adapters, sel, base_id } = compute(&root, base, full, tier.into(), &scope)?;
             // A dry run or a narrowed run must not rewrite what `explain` and the retry list describe.
             if !dry_run {
@@ -203,7 +209,7 @@ fn real_main() -> Result<()> {
             }
             print_selection(&sel, level);
             let partial = scope.shard.is_some() || !scope.project.is_empty();
-            let code = run_selection(&root, &adapters, &sel, dry_run, &base_id, partial, level, timeout)?;
+            let code = run_selection(&root, &adapters, &sel, dry_run, &base_id, partial, level, timeout, total)?;
             std::process::exit(code);
         }
         Cmd::Explain { test } => explain(&root, &test),
@@ -442,7 +448,7 @@ fn kill_tree(pid: u32) {
 /// Exit codes: 0 all passed, 1 a runner failed, 3 something selected could not be run.
 /// (2 is reserved for trimtest's own errors.)
 #[allow(clippy::too_many_arguments)]
-fn run_selection(root: &Path, adapters: &[Box<dyn Adapter>], sel: &Selection, dry_run: bool, base_id: &str, partial: bool, level: Level, timeout: Option<std::time::Duration>) -> Result<i32> {
+fn run_selection(root: &Path, adapters: &[Box<dyn Adapter>], sel: &Selection, dry_run: bool, base_id: &str, partial: bool, level: Level, timeout: Option<std::time::Duration>, total: Option<std::time::Duration>) -> Result<i32> {
     let started = std::time::Instant::now();
     let mut timings: Vec<(String, std::time::Duration)> = Vec::new();
     let mut failed_tests: Vec<String> = Vec::new();
@@ -469,14 +475,26 @@ fn run_selection(root: &Path, adapters: &[Box<dyn Adapter>], sel: &Selection, dr
                 if dry_run {
                     continue;
                 }
-                match run_command(&c.argv, &dir, timeout) {
+                // The whole-run budget left; the command gets the smaller of it and the per-command limit.
+                let left = total.map(|t| t.saturating_sub(started.elapsed()));
+                if left == Some(std::time::Duration::ZERO) {
+                    eprintln!("trimtest: the whole-run limit of {}s is used up; `{}` was not started and its tests count as failed", total.map(|t| t.as_secs()).unwrap_or(0), c.argv.join(" "));
+                    any_fail = true;
+                    failed_tests.extend(ran.iter().cloned());
+                    continue;
+                }
+                let budget = match (timeout, left) {
+                    (Some(a), Some(b)) => Some(a.min(b)),
+                    (a, b) => a.or(b),
+                };
+                match run_command(&c.argv, &dir, budget) {
                     Ok(Outcome::Passed) => {}
                     Ok(Outcome::Failed) => {
                         any_fail = true;
                         failed_tests.extend(ran.iter().cloned());
                     }
                     Ok(Outcome::TimedOut) => {
-                        eprintln!("trimtest: `{}` ran longer than {}s and was killed (with everything it started); its tests count as failed", c.argv.join(" "), timeout.map(|t| t.as_secs()).unwrap_or(0));
+                        eprintln!("trimtest: `{}` ran longer than {}s and was killed (with everything it started); its tests count as failed", c.argv.join(" "), budget.map(|t| t.as_secs()).unwrap_or(0));
                         any_fail = true;
                         failed_tests.extend(ran.iter().cloned());
                     }
@@ -522,7 +540,7 @@ fn record(root: &Path, run_first: bool, coverage: bool, lenient: bool, remeasure
             // Only the affected tests need to pass for the new baseline to be trustworthy.
             let c = compute(root, None, false, Tier::Auto, &Scope::default())?;
             print_selection(&c.sel, level);
-            let code = run_selection(root, &c.adapters, &c.sel, false, &c.base_id, false, level, limit(cfg.timeout))?;
+            let code = run_selection(root, &c.adapters, &c.sel, false, &c.base_id, false, level, limit(cfg.timeout), limit(cfg.total_timeout))?;
             if code != 0 {
                 bail!("the affected tests did not all pass (exit {code}); baseline not updated");
             }
@@ -534,7 +552,7 @@ fn record(root: &Path, run_first: bool, coverage: bool, lenient: bool, remeasure
     // `--coverage` runs every test (under measurement), so a separate full run would be redundant.
     if run_first && !coverage {
         let sel = full_selection(&sc, &adapters, "recording baseline");
-        let code = run_selection(root, &adapters, &sel, false, "", false, level, limit(cfg.timeout))?;
+        let code = run_selection(root, &adapters, &sel, false, "", false, level, limit(cfg.timeout), limit(cfg.total_timeout))?;
         if code != 0 {
             bail!("tests failed; baseline not recorded");
         }

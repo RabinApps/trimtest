@@ -63,3 +63,15 @@ fn timeout_from_config_applies() {
     let d = hanging_repo("timeout = 2\n");
     check_killed(d.path(), &[]);
 }
+
+#[test]
+fn total_timeout_flag_ends_a_run_even_when_the_per_command_limit_is_far_off() {
+    let d = hanging_repo("timeout = 3000\n");
+    check_killed(d.path(), &["--total-timeout", "2"]);
+}
+
+#[test]
+fn total_timeout_from_config_applies() {
+    let d = hanging_repo("total_timeout = 2\n");
+    check_killed(d.path(), &[]);
+}

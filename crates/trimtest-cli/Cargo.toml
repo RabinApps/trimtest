@@ -3,6 +3,7 @@ name = "trimtest"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "Run only the tests a change can reach, across languages."
 
 [[bin]]

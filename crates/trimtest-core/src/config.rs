@@ -34,6 +34,10 @@ pub struct Config {
     /// the tests it was running count as failed. `--timeout` overrides it. Unset or 0 = no limit.
     #[serde(default)]
     pub timeout: Option<u64>,
+    /// Seconds for the whole `trimtest run`; past it the running command is killed and the rest are not
+    /// started, so their tests count as failed. `--total-timeout` overrides it. Unset or 0 = no limit.
+    #[serde(default)]
+    pub total_timeout: Option<u64>,
     /// How many directory levels deep project markers are searched for (default 6).
     #[serde(default)]
     pub max_depth: Option<usize>,
@@ -64,7 +68,7 @@ fn yes() -> bool {
 
 impl Default for Config {
     fn default() -> Config {
-        Config { timeout: None, on_unobserved: OnUnobserved::Warn, max_depth: None, project: Vec::new(), full_run: FullRun::default(), map: BTreeMap::new(), ignore: Vec::new(), respect_gitignore: true, tests: Vec::new(), runner: BTreeMap::new(), import_roots: Vec::new() }
+        Config { timeout: None, total_timeout: None, on_unobserved: OnUnobserved::Warn, max_depth: None, project: Vec::new(), full_run: FullRun::default(), map: BTreeMap::new(), ignore: Vec::new(), respect_gitignore: true, tests: Vec::new(), runner: BTreeMap::new(), import_roots: Vec::new() }
     }
 }
 
