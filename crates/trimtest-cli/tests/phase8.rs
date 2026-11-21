@@ -36,7 +36,9 @@ fn link_dir(target: &Path, link: &Path) {
     std::os::unix::fs::symlink(target, link).unwrap();
     #[cfg(windows)]
     {
-        let o = Command::new("cmd").args(["/C", "mklink", "/J"]).arg(link).arg(target).output().unwrap();
+        // mklink reads a `/` as a switch, so both paths must use backslashes (an env var may hold `D:\a\_temp/jest`).
+        let win = |p: &Path| p.to_string_lossy().replace('/', "\\");
+        let o = Command::new("cmd").args(["/C", "mklink", "/J"]).arg(win(link)).arg(win(target)).output().unwrap();
         assert!(o.status.success(), "mklink /J failed: {}", String::from_utf8_lossy(&o.stderr));
     }
 }

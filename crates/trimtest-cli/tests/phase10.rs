@@ -23,8 +23,69 @@ fn have(tool: &str) -> bool {
     Command::new(tool).arg("--version").env("PATH", path_env()).output().map(|o| o.status.success()).unwrap_or(false)
 }
 
+/// Run trimtest with a time limit, keeping whatever it printed. A real build tool can hang or leave a
+/// daemon holding the output pipe open (Gradle's does on some platforms); `Command::output` would then wait
+/// for ever and say nothing, so this reports what happened instead.
 fn tm(d: &Path, args: &[&str]) -> std::process::Output {
-    Command::new(env!("CARGO_BIN_EXE_trimtest")).env("PATH", path_env()).arg("--root").arg(d).args(args).output().unwrap()
+    use std::io::Read;
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_trimtest"));
+    cmd.env("PATH", path_env()).arg("--root").arg(d).args(args).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+    let mut g = trimtest_core::proc::Group::spawn(&mut cmd).unwrap();
+    let (tx, rx) = mpsc::channel::<(&'static str, Vec<u8>)>();
+    let mut readers = 0;
+    if let Some(mut s) = g.take_stdout() {
+        let tx = tx.clone();
+        std::thread::spawn(move || {
+            let mut b = Vec::new();
+            let _ = s.read_to_end(&mut b);
+            let _ = tx.send(("stdout", b));
+        });
+        readers += 1;
+    }
+    if let Some(mut s) = g.take_stderr() {
+        let tx = tx.clone();
+        std::thread::spawn(move || {
+            let mut b = Vec::new();
+            let _ = s.read_to_end(&mut b);
+            let _ = tx.send(("stderr", b));
+        });
+        readers += 1;
+    }
+    drop(tx);
+    let limit = Duration::from_secs(240);
+    let started = Instant::now();
+    let status = loop {
+        if let Some(st) = g.try_wait().unwrap() {
+            break Some(st);
+        }
+        if started.elapsed() > limit {
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    let timed_out = status.is_none();
+    if timed_out {
+        g.kill_tree();
+    }
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let mut missing = 0;
+    for _ in 0..readers {
+        match rx.recv_timeout(Duration::from_secs(10)) {
+            Ok(("stdout", b)) => out = b,
+            Ok((_, b)) => err = b,
+            Err(_) => missing += 1,
+        }
+    }
+    let text = |b: &[u8]| String::from_utf8_lossy(b).to_string();
+    if timed_out {
+        panic!("trimtest {args:?} did not finish in {limit:?} and was killed.\n--- stdout ---\n{}\n--- stderr ---\n{}", text(&out), text(&err));
+    }
+    if missing > 0 {
+        eprintln!("note: trimtest {args:?} exited but a background process still holds its output pipe open (a build daemon?)");
+    }
+    std::process::Output { status: status.unwrap(), stdout: out, stderr: err }
 }
 
 fn selected(d: &Path) -> BTreeSet<String> {
