@@ -132,6 +132,15 @@ trimtest explain pkg/util.py           # a test (all reasons, evidence tier) or 
 | 2 | trimtest itself failed (bad config, no project found, git error, ...) |
 | 3 | selection is uncertain: a selected test cannot be run by the runner |
 
+### When everything runs
+
+trimtest runs the whole suite (per project) instead of guessing when it cannot trace a change:
+no baseline recorded yet, a full-run trigger changed (lockfile, build config, `[full_run] extra`),
+a tracked path git reports is not a source file we parse (submodule bump, ignored path),
+`--strict` / `on_unobserved = "full"` with a change no test is known to reach, and **a tracked file
+was deleted that no test is known to depend on** (it can still break the build, for example a Cargo
+`[[bench]]` target). A project with no tests runs nothing.
+
 ### `trimtest.toml`
 
 All keys are optional; unknown keys are errors. Top-level keys must come before the first `[table]`.
