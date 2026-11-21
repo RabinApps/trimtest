@@ -85,10 +85,18 @@ def candidates(path, lang):
 
 def run(cmd, cwd, env, timeout=900, check=False):
     t = time.time()
+    # Own process group: a mutant can send a test into an infinite loop, and killing only the direct
+    # child would leave the grandchild holding the pipe open forever.
+    p = subprocess.Popen(cmd, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True)
     try:
-        p = subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True, timeout=timeout)
-        rc, out = p.returncode, (p.stdout or "") + (p.stderr or "")
+        out, _ = p.communicate(timeout=timeout)
+        rc = p.returncode
     except subprocess.TimeoutExpired:
+        try:
+            os.killpg(p.pid, 9)
+        except ProcessLookupError:
+            pass
+        p.communicate()
         rc, out = 124, "timeout"
     if check and rc != 0:
         raise SystemExit(f"command failed ({rc}): {' '.join(cmd)}\n{out[-2000:]}")

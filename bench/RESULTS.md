@@ -63,30 +63,36 @@ Run it yourself: `python3 bench/bench.py <chi|semver|click|ufo|logrus|collection
 - Not benchmarked: Zig, Playwright (verified by hand with Chromium, not by mutation), Kotlin
   (verified on a small real Gradle build, not by mutation) and multi-module Gradle on a real repo.
 
-## Structural faults (`--faults all`)
+## Rerun after the soundness work (`--faults all`)
 
-Added after the soundness work: besides operator swaps the bench now deletes a source file, renames
-one, breaks the project config (`go.mod`, `Cargo.toml`, `package.json`, `pyproject.toml`,
-`pubspec.yaml`, `Package.swift`) and mutates sources under `build/dist/venv/target` directories.
-One sample per kind per repo, seed 1, static/auto tier (`record --run` baseline).
+Full rerun on a build with all fixes (including "a deleted file no test depends on forces a full
+run"). Per repo: 12 operator mutations plus one fault each of: delete a source file, rename one,
+break the project config (`go.mod`, `Cargo.toml`, `pyproject.toml`, `pubspec.yaml`,
+`Package.swift`, `package.json`). Seed 1, auto tier, baseline from `record --run`, one machine.
+"Caught" = the full suite failed on the fault; "survived" = the full suite also passed, which says
+nothing about selection. **Misses: 0 on every repo; unstable flips: 0.**
 
-| Repo | delete | rename | break config | build-like dir |
-|---|---|---|---|---|
-| go-chi/chi | caught | survived (full suite also passes) | caught (full run) | n/a |
-| logrus | caught | survived (full suite also passes) | caught (full run) | n/a |
-| jinja | caught | caught | caught (full run) | n/a |
-| dart collection | caught | caught | caught (full run) | n/a |
-| unjs/pathe | survived (full suite also passes) | survived (full suite also passes) | caught (full run) | n/a |
-| unjs/ufo | caught | caught | caught (full run) | n/a |
-| aho-corasick | caught | caught | caught (full run) | n/a |
-| swift-algorithms | caught (full run) | survived (full suite also passes) | caught (full run) | n/a |
-| dtolnay/semver | **MISS** (`benches/parse.rs`: selected 0/6) | caught | caught (full run) | n/a |
+| Repo | Operator mutations (caught by full suite) | Misses | Mean tests selected | delete | rename | break config |
+|---|---|---|---|---|---|---|
+| go-chi/chi | 12 (8) | 0 | 73% | caught | survived | caught (full run) |
+| dtolnay/semver | 12 (9) | 0 | 83% | caught (full run) | caught (full run) | caught (full run) |
+| pallets/jinja | 12 (7) | 0 | 92% | caught | caught | caught (full run) |
+| sirupsen/logrus | 12 (7) | 0 | 79% | caught | survived | caught (full run) |
+| BurntSushi/aho-corasick | 12 (7) | 0 | 67% | caught | caught | caught (full run) |
+| dart-lang/core (collection) | 12 (7) | 0 | 56% | caught | survived | caught (full run) |
+| apple/swift-algorithms | 12 (12) | 0 | 100% | caught | survived | caught (full run) |
+| unjs/ufo | 12 (10) | 0 | 92% | survived | caught | caught (full run) |
 
-**Fixed miss:** deleting a Cargo bench target (`benches/parse.rs`) breaks `cargo test --workspace`
-because the manifest still declares it, but no test depends on that file, so nothing was selected.
-A deleted tracked file that no test is known to depend on now forces a full run for its adapter;
-re-checked on semver (selects 6/6) and by `deleting_a_file_no_test_depends_on_runs_everything`.
+The earlier semver miss (deleting the declared Cargo bench target `benches/parse.rs`) is fixed: a
+deleted tracked file that no test is known to depend on now forces a full run for its adapter, and
+semver selects 6/6. It is also covered by `deleting_a_file_no_test_depends_on_runs_everything`.
 
-Not run: click (baseline not green in this environment), kcd-scripts (`npm install` failed),
-commons-codec (no Maven installed). No repo had tracked sources under a build-like directory, so
-that fault kind was never exercised end to end (it is covered by `phase1.rs` fixtures instead).
+Not measured in this rerun:
+- **pallets/click**: baseline not green here. **unjs/pathe**: the full suite failed on the unmodified
+  tree this time (it passed in the earlier results above, so treat this as an environment problem).
+  **kcd-scripts**: `npm install` failed. **commons-codec**: no Maven installed. The earlier results
+  for these repos stand, but they were not rerun against the latest build.
+- **Build-directory fault** (source under `build/dist/venv/target`): no repo had tracked sources
+  there, so it was never exercised end to end; the `phase1.rs` fixtures cover that case.
+- Only the static/auto tier from `record --run` was rerun, not `record --coverage` (the recorded tier).
+- One sample per structural fault kind per repo, so the structural columns are spot checks.
