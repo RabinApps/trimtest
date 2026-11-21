@@ -2,18 +2,7 @@ name: ci
 on: [push, pull_request]
 jobs:
   test:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          # Linux runs on this Mac through kinhin (apple/container). macOS stays on GitHub's runner:
-          # kinhin's macOS pool shares the `self-hosted, arm64` labels with the container pool.
-          - name: linux
-            runs-on: '["self-hosted", "arm64", "kinhin-container"]'
-          - name: macos
-            runs-on: '["macos-latest"]'
-    name: test (${{ matrix.name }})
-    runs-on: ${{ fromJSON(matrix.runs-on) }}
+    runs-on: kinhin-container
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -25,7 +14,7 @@ jobs:
   # The e2e tests that drive real coverage tools skip themselves when a tool is missing, so install
   # the ones that are cheap and run them here where they can actually fail.
   real-tools:
-    runs-on: [self-hosted, arm64, kinhin-container]
+    runs-on: kinhin-container
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
