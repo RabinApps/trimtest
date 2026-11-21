@@ -3,6 +3,11 @@ on: [push, pull_request]
 jobs:
   test:
     runs-on: kinhin-container
+    # The kinhin container pool runs jobs side by side and they shared /root/.rustup, so two jobs
+    # installing the toolchain at once corrupted each other. Give every job its own Rust home.
+    env:
+      RUSTUP_HOME: /tmp/rustup-${{ github.job }}-${{ github.run_id }}
+      CARGO_HOME: /tmp/cargo-${{ github.job }}-${{ github.run_id }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -15,6 +20,11 @@ jobs:
   # the ones that are cheap and run them here where they can actually fail.
   real-tools:
     runs-on: kinhin-container
+    # The kinhin container pool runs jobs side by side and they shared /root/.rustup, so two jobs
+    # installing the toolchain at once corrupted each other. Give every job its own Rust home.
+    env:
+      RUSTUP_HOME: /tmp/rustup-${{ github.job }}-${{ github.run_id }}
+      CARGO_HOME: /tmp/cargo-${{ github.job }}-${{ github.run_id }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
