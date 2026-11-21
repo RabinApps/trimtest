@@ -409,7 +409,10 @@ mod tests {
     fn batch_shims_do_not_interpret_cmd_metacharacters() {
         let d = std::env::temp_dir().join(format!("trimtest-meta-{}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
-        std::fs::write(d.join("echoargs.cmd"), "@echo off\r\necho [%~1]> out.txt\r\n").unwrap();
+        // The shim must not re-parse the argument itself: `echo [%~1]` would, because cmd.exe expands %~1 and
+        // then parses the resulting line (eating `^` and running `&`). Quoting the assignment and echoing the
+        // variable with delayed expansion is the standard way to print an argument verbatim.
+        std::fs::write(d.join("echoargs.cmd"), "@echo off\r\nsetlocal enabledelayedexpansion\r\nset \"A=%~1\"\r\necho [!A!]> out.txt\r\n").unwrap();
         for arg in ["^(auth)/login\\.spec\\.ts$", "a|b", "x&echo injected>pwned.txt", "(group)", "a^b"] {
             let _ = std::fs::remove_file(d.join("out.txt"));
             let argv = vec!["./echoargs.cmd".to_string(), arg.to_string()];
