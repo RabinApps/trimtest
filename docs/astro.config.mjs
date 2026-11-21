@@ -1,0 +1,33 @@
+import { defineConfig } from 'astro/config';
+import starlight from '@astrojs/starlight';
+
+import { site } from './llms-meta.mjs';
+
+export default defineConfig({
+  site,
+  integrations: [
+    starlight({
+      title: 'trimtest',
+      description: 'Run only the tests a change can reach, across Python, JS/TS, Rust, Go, Java/Kotlin, Swift, Dart and Zig.',
+      logo: undefined,
+      social: [{ icon: 'github', label: 'GitHub', href: 'https://github.com/RabinApps/trimtest' }],
+      editLink: { baseUrl: 'https://github.com/RabinApps/trimtest/edit/main/docs/' },
+      lastUpdated: true,
+      routeMiddleware: './src/routeData.ts',
+      head: [
+        // Point agents at the plain-markdown index and at each page's .md twin (see src/pages/[...slug].md.ts).
+        { tag: 'link', attrs: { rel: 'alternate', type: 'text/plain', href: `${site}/llms.txt`, title: 'llms.txt' } },
+        { tag: 'meta', attrs: { name: 'robots', content: 'index, follow' } },
+      ],
+      sidebar: [
+        { label: 'Start', items: ['start/quick-start', 'start/install'] },
+        { label: 'Concepts', items: ['concepts/how-it-works', 'concepts/tiers', 'concepts/safety-rules', 'concepts/function-level'] },
+        { label: 'Languages', items: ['languages/python', 'languages/javascript', 'languages/rust', 'languages/jvm', 'languages/others'] },
+        { label: 'Guides', items: ['guides/github-actions', 'guides/sharding', 'guides/monorepos', 'guides/timeouts', 'guides/troubleshooting'] },
+        { label: 'Reference', items: ['reference/cli', 'reference/config', 'reference/exit-codes', 'reference/json-output', 'reference/support-matrix'] },
+        { label: 'For AI agents', items: ['agents/for-ai-agents'] },
+        { label: 'Trust', items: ['trust/soundness', 'trust/limits', 'trust/changelog'] },
+      ],
+    }),
+  ],
+});

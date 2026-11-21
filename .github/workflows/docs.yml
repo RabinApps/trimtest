@@ -1,0 +1,72 @@
+# Builds the docs site (docs/, Astro Starlight) and deploys it to GitHub Pages at trimtest.rabinapps.com.
+# Pull requests that touch the docs only build and check; main builds and deploys.
+name: docs
+on:
+  push:
+    branches: [main]
+    paths: ["docs/**", "README.md", "CHANGELOG.md", "bench/RESULTS.md", "examples/**", "crates/**", ".github/workflows/docs.yml"]
+  pull_request:
+    paths: ["docs/**", "CHANGELOG.md", "crates/**", ".github/workflows/docs.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One deploy at a time; never cancel a deploy that is in flight.
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+      # The CLI reference and the JSON Schema are generated from the real binary.
+      - run: cargo build --release --locked -p trimtest
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: docs/package-lock.json
+      - run: npm ci
+        working-directory: docs
+      - name: Regenerate the CLI reference and schema
+        run: npm run gen:cli
+        working-directory: docs
+        env:
+          TRIMTEST_BIN: ${{ github.workspace }}/target/release/trimtest
+      - run: npm run build
+        working-directory: docs
+      - name: Generated files are committed and up to date
+        run: |
+          git diff --exit-code -- docs/src/content/docs docs/public/schema || {
+            echo "::error::Generated docs are stale. Run 'cd docs && npm run gen:cli && npm run build' and commit the result."
+            exit 1
+          }
+      - run: npm run check:links
+        working-directory: docs
+      - name: Agent entry points exist
+        working-directory: docs
+        run: |
+          for f in llms.txt llms-full.txt schema/trimtest.schema.json skill/SKILL.md sitemap-index.xml CNAME start/quick-start.md; do
+            test -s "dist/$f" || { echo "::error::dist/$f is missing or empty"; exit 1; }
+          done
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: docs/dist
+
+  deploy:
+    needs: build
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5

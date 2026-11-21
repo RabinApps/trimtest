@@ -16,6 +16,7 @@ categories = ["development-tools", "development-tools::testing", "command-line-u
 anyhow = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+schemars = "1"
 ignore = "0.4"
 blake3 = "1"
 regex = "1"

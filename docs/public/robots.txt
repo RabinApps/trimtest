@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://trimtest.rabinapps.com/sitemap-index.xml

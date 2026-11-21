@@ -1,0 +1,25 @@
+// Shared by astro.config.mjs (the llms-full/small generators) and src/pages/llms.txt.ts (the index).
+export const site = 'https://trimtest.rabinapps.com';
+export const projectName = 'trimtest';
+export const description =
+  "trimtest is a Rust CLI that runs only the tests a code change can reach. It builds a dependency graph per language (and, optionally, per-test coverage recordings), selects the affected tests, and runs them with each project's native runner.";
+export const details = [
+  'Notes for agents:',
+  '',
+  '- Selection is conservative: when trimtest cannot trace a change it runs the whole suite instead of guessing.',
+  '- Exit codes: 0 passed or nothing selected, 1 a test failed, 2 trimtest itself failed, 3 selection is uncertain (run the full suite).',
+  '- In pull requests use `trimtest run --base origin/<base-branch>`; it needs no recorded map. Keep a scheduled full run as a safety net.',
+  '- A green subset is not a green suite: run `trimtest run --full` (or rely on the scheduled full run) before calling work finished.',
+  '- Every page is also available as plain markdown by appending `.md` to its URL.',
+  `- The trimtest.toml JSON Schema is at ${site}/schema/trimtest.schema.json.`,
+].join('\n');
+// Section order and titles for the llms.txt index (page ids are the content slugs).
+export const sections = [
+  ['Start', ['start/quick-start', 'start/install']],
+  ['For AI agents', ['agents/for-ai-agents']],
+  ['Concepts', ['concepts/how-it-works', 'concepts/tiers', 'concepts/safety-rules', 'concepts/function-level']],
+  ['Languages', ['languages/python', 'languages/javascript', 'languages/rust', 'languages/jvm', 'languages/others']],
+  ['Guides', ['guides/github-actions', 'guides/sharding', 'guides/monorepos', 'guides/timeouts', 'guides/troubleshooting']],
+  ['Reference', ['reference/cli', 'reference/config', 'reference/exit-codes', 'reference/json-output', 'reference/support-matrix']],
+  ['Trust', ['trust/soundness', 'trust/limits', 'trust/changelog']],
+];

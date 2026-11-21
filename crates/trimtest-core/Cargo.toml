@@ -13,6 +13,7 @@ description = "Selection engine for trimtest: fingerprints, change detection, th
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+schemars.workspace = true
 ignore.workspace = true
 blake3.workspace = true
 toml.workspace = true

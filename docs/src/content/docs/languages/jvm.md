@@ -1,0 +1,45 @@
+---
+title: Java and Kotlin
+description: How trimtest runs Gradle and Maven tests, records coverage with JaCoCo, and which files stay attached.
+---
+
+| | |
+|---|---|
+| Runners | Gradle (or `./gradlew`), Maven (or `./mvnw`) |
+| Static graph | `import`, wildcard imports, same-package references |
+| Recorded tier | yes, with JaCoCo (fetched by the build); file-level |
+
+## Recording
+
+Each test class runs alone under JaCoCo and the executed source files are kept.
+
+- **Gradle:** an init script (`-I`, so nothing in your build files changes) applies the `jacoco` plugin to every
+  `java` project and makes the report cover **all modules' classes**, since a test may exercise its dependencies.
+- **Maven:** the `jacoco-maven-plugin` goals are invoked directly. For multi-module builds one shared exec file
+  collects the whole reactor (`-pl <module> -am`) and a report is produced per module, so a test executing code in a
+  dependency module is still seen.
+
+This catches reflection, `Class.forName`, service loaders and DI-created classes that the import graph cannot see.
+Verified with a multi-module Gradle 8 build (Java and Kotlin) and Maven builds on JDK 17.
+
+## What stays attached
+
+JaCoCo cannot vouch for compile-time constants (`static final`, `const val`), `inline` code, statement-less classes
+(interfaces, annotations, abstract and sealed types, enums) or test helpers (only main classes are measured). Those
+files stay attached to every test that statically depends on them, as do classes a test mocks by name.
+
+Build files (`pom.xml`, `build.gradle*`, `settings.gradle*`, version catalogs, `buildSrc/`, `.mvn/`, wrapper
+properties) force a full run of the project.
+
+## Gradle file watching
+
+trimtest passes `-Dorg.gradle.vfs.watch=false` to every Gradle command it builds. Gradle's file watcher can miss an
+edit made shortly after a build, so `compileJava` comes back `UP-TO-DATE` and the selected test runs against stale
+classes and passes. Gradle before 6.5 ignores the property.
+
+## Limits
+
+- Android modules (no `java` plugin) fall back to the static graph.
+- Only the default `test` source set is recorded for Gradle; other source sets (`integrationTest`, `jvmTest`) use
+  the static graph.
+- Tests that use `ProcessBuilder` or `Runtime.exec` run on any change.

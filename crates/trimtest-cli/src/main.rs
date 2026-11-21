@@ -73,6 +73,8 @@ enum Cmd {
     Check,
     /// Create trimtest.toml and ignore .trimtest/.
     Init,
+    /// Print the JSON Schema of trimtest.toml (for editors and agents).
+    Schema,
     /// List detected test projects and how many tests each tracks.
     Detect,
     /// Record the current tree as the baseline (optionally after a full green run).
@@ -172,6 +174,10 @@ fn real_main() -> Result<()> {
     let root = root.canonicalize().with_context(|| format!("cannot open {}", root.display()))?;
     match cli.cmd {
         Cmd::Init => init(&root),
+        Cmd::Schema => {
+            println!("{}", serde_json::to_string_pretty(&trimtest_core::config::json_schema())?);
+            Ok(())
+        }
         Cmd::Check => check(&root),
         Cmd::Detect => detect(&root),
         Cmd::Record { run, coverage, lenient, remeasure, update_if_green } => record(&root, run, coverage, lenient, remeasure, update_if_green, level),
@@ -760,7 +766,7 @@ fn init(root: &Path) -> Result<()> {
     if !cfg.exists() {
         std::fs::write(
             &cfg,
-            "# trimtest configuration (all sections optional)\n# Top-level keys must come before any [table] below.\n\n# Globs of files that are never tracked\n# ignore = [\"vendor/**\"]\n\n# Run everything when a changed file affects no known test\n# on_unobserved = \"full\"\n\n[full_run]\n# Extra globs that force a full run when changed\nextra = []\n\n# Changed-file glob -> test globs, for suites with no import link to app code (e.g. Playwright)\n# [map]\n# \"api/src/**\" = [\"web/e2e/**\"]\n",
+            "#:schema https://trimtest.rabinapps.com/schema/trimtest.schema.json\n# trimtest configuration (all sections optional)\n# Top-level keys must come before any [table] below.\n\n# Globs of files that are never tracked\n# ignore = [\"vendor/**\"]\n\n# Run everything when a changed file affects no known test\n# on_unobserved = \"full\"\n\n[full_run]\n# Extra globs that force a full run when changed\nextra = []\n\n# Changed-file glob -> test globs, for suites with no import link to app code (e.g. Playwright)\n# [map]\n# \"api/src/**\" = [\"web/e2e/**\"]\n",
         )?;
         println!("wrote trimtest.toml");
     }

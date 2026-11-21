@@ -2,3 +2,8 @@
 .trimtest/
 bench/work/
 bench/results.json
+
+# docs site
+docs/node_modules/
+docs/dist/
+docs/.astro/

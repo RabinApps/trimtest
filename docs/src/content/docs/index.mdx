@@ -1,0 +1,64 @@
+---
+title: Run only the tests a change can reach
+description: Run only the tests a change can reach, across Python, JS/TS, Rust, Go, Java/Kotlin, Swift, Dart and Zig.
+template: splash
+hero:
+  title: trimtest
+  tagline: Run only the tests a change can reach. When it cannot tell, it runs everything.
+  actions:
+    - text: Quick start
+      link: /start/quick-start/
+      icon: right-arrow
+    - text: Install
+      link: /start/install/
+      variant: minimal
+    - text: For AI agents
+      link: /agents/for-ai-agents/
+      variant: minimal
+---
+
+import { Card, CardGrid } from '@astrojs/starlight/components';
+
+<CardGrid stagger>
+  <Card title="Language-agnostic" icon="puzzle">
+    One core, one adapter per ecosystem: Python (pytest), JS/TS (Jest, Vitest, Playwright), Rust, Go,
+    Java/Kotlin (Gradle, Maven), Swift, Dart/Flutter and Zig. It drives each project's own runner.
+  </Card>
+  <Card title="Conservative by design" icon="approve-check">
+    A change it cannot trace, a lockfile, a deleted file nothing depends on: trimtest runs the whole suite
+    instead of guessing. The bench has found zero misses on real open-source projects.
+  </Card>
+  <Card title="Two tiers of evidence" icon="seti:json">
+    A static import graph out of the box, plus optional per-test coverage recordings that catch reflection and
+    dynamic imports and narrow selection to the functions a test actually ran.
+  </Card>
+  <Card title="Built for CI and for agents" icon="rocket">
+    `--base origin/main` needs no recording, `--shard` splits the work, exit codes and `--json` are stable, and
+    every page of these docs is available as plain markdown.
+  </Card>
+</CardGrid>
+
+## At a glance
+
+```bash
+cd your-repo
+trimtest init                  # writes trimtest.toml and ignores .trimtest/
+trimtest record --coverage     # run the suite once and learn what each test executes
+# ...edit some code...
+trimtest select                # which tests that change reaches, and why
+trimtest run                   # run just those
+```
+
+| Ecosystem | Runner | Graph source |
+|---|---|---|
+| Python | pytest | tree-sitter imports, package `__init__` chain, `conftest.py` scoping |
+| JS/TS | Jest, Vitest, Playwright | imports, `require`, `import()`, `jest.mock`, tsconfig `paths`, barrels |
+| Rust | cargo test | `mod`/`use`/`crate::` paths, workspace crates, inline `#[cfg(test)]` tests |
+| Go | go test | package = directory, module-path imports |
+| Dart/Flutter | flutter test / dart test | `import`/`export`/`part`, `package:` URIs |
+| Java, Kotlin | Gradle / Maven | `import`, wildcard, same-package references |
+| Swift | SwiftPM (`swift test`) | SwiftPM target layout (module level) |
+| Zig | `zig build test` | `@import("x.zig")`, inline `test` blocks |
+
+trimtest is inspired by [Ar9av/testscope](https://github.com/Ar9av/testscope) (Python and pytest only),
+generalised to a language-agnostic core plus per-ecosystem adapters. Linux and macOS only.
