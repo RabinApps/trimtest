@@ -118,6 +118,7 @@ trimtest select --format github        # append any/count/matrix to $GITHUB_OUTP
 trimtest select --exit-code            # exit 1 when something is selected, 0 when nothing is
 trimtest run --project pytest@api      # only matching projects (repeatable; alias --only)
 trimtest run --shard 2/4               # a stable quarter of the selected tests (for CI matrices)
+trimtest run --timeout 600             # kill a runner command after 600s (and everything it started)
 trimtest record --update-if-green      # run the affected tests, re-record only if they pass
 trimtest --verbose|--quiet ...         # more or less output; run prints a timing summary
 trimtest explain pkg/util.py           # a test (all reasons, evidence tier) or a changed source file
@@ -152,6 +153,7 @@ All keys are optional; unknown keys are errors. Top-level keys must come before 
 | `import_roots = [dirs]` | extra Python import roots |
 | `respect_gitignore = false` | also track gitignored files |
 | `on_unobserved = "full"` | run everything when a changed file reaches no test (default `"warn"`) |
+| `timeout = secs` | kill a runner command that runs longer (and its descendants); its tests count as failed. `run --timeout` overrides; 0 = no limit |
 | `max_depth = n` | how deep project markers are searched (default 6) |
 | `[full_run] extra = [globs]` | files that force a full run |
 | `[map] "api/**" = ["web/e2e/**"]` | changed glob -> test globs (suites with no import link) |

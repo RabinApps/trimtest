@@ -30,6 +30,10 @@ pub struct Config {
     /// `full` runs everything (same as `--strict`).
     #[serde(default)]
     pub on_unobserved: OnUnobserved,
+    /// Kill a runner command that takes longer than this many seconds (and everything it started);
+    /// the tests it was running count as failed. `--timeout` overrides it. Unset or 0 = no limit.
+    #[serde(default)]
+    pub timeout: Option<u64>,
     /// How many directory levels deep project markers are searched for (default 6).
     #[serde(default)]
     pub max_depth: Option<usize>,
@@ -60,7 +64,7 @@ fn yes() -> bool {
 
 impl Default for Config {
     fn default() -> Config {
-        Config { on_unobserved: OnUnobserved::Warn, max_depth: None, project: Vec::new(), full_run: FullRun::default(), map: BTreeMap::new(), ignore: Vec::new(), respect_gitignore: true, tests: Vec::new(), runner: BTreeMap::new(), import_roots: Vec::new() }
+        Config { timeout: None, on_unobserved: OnUnobserved::Warn, max_depth: None, project: Vec::new(), full_run: FullRun::default(), map: BTreeMap::new(), ignore: Vec::new(), respect_gitignore: true, tests: Vec::new(), runner: BTreeMap::new(), import_roots: Vec::new() }
     }
 }
 

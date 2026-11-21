@@ -127,6 +127,10 @@ enum Cmd {
         /// Print the commands without running them.
         #[arg(long)]
         dry_run: bool,
+        /// Kill a runner command after this many seconds, with everything it started; its tests
+        /// count as failed. Overrides `timeout` in trimtest.toml; 0 means no limit.
+        #[arg(long, value_name = "SECONDS")]
+        timeout: Option<u64>,
         #[arg(long, value_enum, default_value = "auto")]
         tier: TierArg,
         #[command(flatten)]
@@ -190,7 +194,8 @@ fn real_main() -> Result<()> {
             }
             Ok(())
         }
-        Cmd::Run { base, full, dry_run, tier, scope } => {
+        Cmd::Run { base, full, dry_run, timeout, tier, scope } => {
+            let timeout = limit(timeout.or(Config::load(&root)?.timeout));
             let Computed { adapters, sel, base_id } = compute(&root, base, full, tier.into(), &scope)?;
             // A dry run or a narrowed run must not rewrite what `explain` and the retry list describe.
             if !dry_run {
@@ -198,7 +203,7 @@ fn real_main() -> Result<()> {
             }
             print_selection(&sel, level);
             let partial = scope.shard.is_some() || !scope.project.is_empty();
-            let code = run_selection(&root, &adapters, &sel, dry_run, &base_id, partial, level)?;
+            let code = run_selection(&root, &adapters, &sel, dry_run, &base_id, partial, level, timeout)?;
             std::process::exit(code);
         }
         Cmd::Explain { test } => explain(&root, &test),
@@ -392,9 +397,52 @@ fn print_selection(sel: &Selection, level: Level) {
     }
 }
 
+/// `0` and unset both mean "no limit".
+fn limit(secs: Option<u64>) -> Option<std::time::Duration> {
+    secs.filter(|s| *s > 0).map(std::time::Duration::from_secs)
+}
+
+enum Outcome {
+    Passed,
+    Failed,
+    TimedOut,
+}
+
+/// Run one runner command, killing it and everything it started once `timeout` passes. The child stays
+/// in our process group so Ctrl-C still reaches it.
+fn run_command(argv: &[String], dir: &Path, timeout: Option<std::time::Duration>) -> std::io::Result<Outcome> {
+    let mut child = Proc::new(&argv[0]).args(&argv[1..]).current_dir(dir).spawn()?;
+    let Some(limit) = timeout else {
+        return Ok(if child.wait()?.success() { Outcome::Passed } else { Outcome::Failed });
+    };
+    let deadline = std::time::Instant::now() + limit;
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(if status.success() { Outcome::Passed } else { Outcome::Failed });
+        }
+        if std::time::Instant::now() >= deadline {
+            kill_tree(child.id());
+            let _ = child.wait();
+            return Ok(Outcome::TimedOut);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
+/// SIGKILL a process and all its descendants, children first. Walks `pgrep -P` because runners such
+/// as `swift test` start their workers in a session of their own, out of reach of a group kill.
+fn kill_tree(pid: u32) {
+    let kids = Proc::new("pgrep").args(["-P", &pid.to_string()]).output().map(|o| String::from_utf8_lossy(&o.stdout).split_whitespace().filter_map(|p| p.parse::<u32>().ok()).collect::<Vec<_>>()).unwrap_or_default();
+    for k in kids {
+        kill_tree(k);
+    }
+    let _ = Proc::new("kill").args(["-9", &pid.to_string()]).output();
+}
+
 /// Exit codes: 0 all passed, 1 a runner failed, 3 something selected could not be run.
 /// (2 is reserved for trimtest's own errors.)
-fn run_selection(root: &Path, adapters: &[Box<dyn Adapter>], sel: &Selection, dry_run: bool, base_id: &str, partial: bool, level: Level) -> Result<i32> {
+#[allow(clippy::too_many_arguments)]
+fn run_selection(root: &Path, adapters: &[Box<dyn Adapter>], sel: &Selection, dry_run: bool, base_id: &str, partial: bool, level: Level, timeout: Option<std::time::Duration>) -> Result<i32> {
     let started = std::time::Instant::now();
     let mut timings: Vec<(String, std::time::Duration)> = Vec::new();
     let mut failed_tests: Vec<String> = Vec::new();
@@ -421,9 +469,14 @@ fn run_selection(root: &Path, adapters: &[Box<dyn Adapter>], sel: &Selection, dr
                 if dry_run {
                     continue;
                 }
-                match Proc::new(&c.argv[0]).args(&c.argv[1..]).current_dir(&dir).status() {
-                    Ok(status) if status.success() => {}
-                    Ok(_) => {
+                match run_command(&c.argv, &dir, timeout) {
+                    Ok(Outcome::Passed) => {}
+                    Ok(Outcome::Failed) => {
+                        any_fail = true;
+                        failed_tests.extend(ran.iter().cloned());
+                    }
+                    Ok(Outcome::TimedOut) => {
+                        eprintln!("trimtest: `{}` ran longer than {}s and was killed (with everything it started); its tests count as failed", c.argv.join(" "), timeout.map(|t| t.as_secs()).unwrap_or(0));
                         any_fail = true;
                         failed_tests.extend(ran.iter().cloned());
                     }
@@ -469,7 +522,7 @@ fn record(root: &Path, run_first: bool, coverage: bool, lenient: bool, remeasure
             // Only the affected tests need to pass for the new baseline to be trustworthy.
             let c = compute(root, None, false, Tier::Auto, &Scope::default())?;
             print_selection(&c.sel, level);
-            let code = run_selection(root, &c.adapters, &c.sel, false, &c.base_id, false, level)?;
+            let code = run_selection(root, &c.adapters, &c.sel, false, &c.base_id, false, level, limit(cfg.timeout))?;
             if code != 0 {
                 bail!("the affected tests did not all pass (exit {code}); baseline not updated");
             }
@@ -481,7 +534,7 @@ fn record(root: &Path, run_first: bool, coverage: bool, lenient: bool, remeasure
     // `--coverage` runs every test (under measurement), so a separate full run would be redundant.
     if run_first && !coverage {
         let sel = full_selection(&sc, &adapters, "recording baseline");
-        let code = run_selection(root, &adapters, &sel, false, "", false, level)?;
+        let code = run_selection(root, &adapters, &sel, false, "", false, level, limit(cfg.timeout))?;
         if code != 0 {
             bail!("tests failed; baseline not recorded");
         }
@@ -756,4 +809,16 @@ fn explain(root: &Path, path: &str) -> Result<()> {
         println!("{path}: no tests are tracked");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zero_or_unset_timeout_means_no_limit() {
+        assert_eq!(limit(None), None);
+        assert_eq!(limit(Some(0)), None);
+        assert_eq!(limit(Some(30)), Some(std::time::Duration::from_secs(30)));
+    }
 }
