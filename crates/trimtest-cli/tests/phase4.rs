@@ -80,3 +80,31 @@ fn unmeasurable_units_do_not_abort_recording_of_the_rest() {
     let m: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(d.path().join(".trimtest/map.json")).unwrap()).unwrap();
     assert!(m["rec"]["cargo"].get("src/b.rs").is_some(), "src/b.rs must be measured: {}", m["rec"]);
 }
+
+/// coverage.py ignores `--include` when the project's config sets `source`, which would drop files
+/// outside it from the recording. Needs python3 with pytest and coverage; skipped otherwise.
+#[test]
+fn coveragerc_source_does_not_narrow_the_recording() {
+    let has = |m: &str| Command::new("python3").args(["-c", &format!("import {m}")]).output().map(|o| o.status.success()).unwrap_or(false);
+    if !has("pytest") || !has("coverage") {
+        eprintln!("skipping: python3 with pytest and coverage not available");
+        return;
+    }
+    let d = tempfile::tempdir().unwrap();
+    for (p, c) in [
+        ("pyproject.toml", "[project]\nname='x'\n"),
+        (".coveragerc", "[run]\nsource = pkg\n"),
+        ("pkg/__init__.py", ""),
+        ("pkg/a.py", "def f():\n    return 1\n"),
+        ("helper/__init__.py", ""),
+        ("helper/h.py", "def g():\n    return 2\n"),
+        ("tests/test_x.py", "import sys, os\nsys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))\nfrom pkg.a import f\nfrom helper.h import g\n\ndef test_x():\n    assert f() + g() == 3\n"),
+    ] {
+        write(d.path(), p, c);
+    }
+    let o = bin().arg("--root").arg(d.path()).args(["record", "--coverage"]).output().unwrap();
+    assert!(o.status.success(), "{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+    let m: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(d.path().join(".trimtest/map.json")).unwrap()).unwrap();
+    let files = m["rec"]["pytest"]["tests/test_x.py"]["files"].to_string();
+    assert!(files.contains("helper/h.py") && files.contains("pkg/a.py"), "recording must include files outside `source`: {files}");
+}

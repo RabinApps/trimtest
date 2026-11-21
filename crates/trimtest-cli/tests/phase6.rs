@@ -160,3 +160,22 @@ fn deleting_a_file_no_test_depends_on_runs_everything() {
     let (tests, _) = selected(d.path(), &[]);
     assert!(tests.contains("tests/t.rs"), "deleting the bench target breaks the build, so the tests must run: {tests:?}");
 }
+
+#[test]
+fn projects_without_tests_run_no_commands() {
+    let d = tempfile::tempdir().unwrap();
+    for (p, c) in [
+        ("pyproject.toml", "[project]\nname='x'\n"),
+        ("pkg/__init__.py", ""),
+        ("tests/test_a.py", "def test_a(): pass\n"),
+        // A nested example package with its own project file but no tests.
+        ("examples/demo/pyproject.toml", "[project]\nname='demo'\n"),
+        ("examples/demo/app.py", "print('hi')\n"),
+    ] {
+        write(d.path(), p, c);
+    }
+    let o = bin().arg("--root").arg(d.path()).args(["run", "--full", "--dry-run"]).output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let text = String::from_utf8_lossy(&o.stdout);
+    assert_eq!(text.lines().filter(|l| l.starts_with("$ ")).count(), 1, "{text}");
+}

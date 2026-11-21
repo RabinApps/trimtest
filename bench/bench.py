@@ -83,6 +83,18 @@ def candidates(path, lang):
     return lines, cands
 
 
+def kill_tree(pid):
+    """SIGKILL a process and every descendant. Some runners (swift-test -> xctest) start children in
+    their own session, so killing the process group alone leaves them spinning."""
+    kids = subprocess.run(["pgrep", "-P", str(pid)], capture_output=True, text=True).stdout.split()
+    for k in kids:
+        kill_tree(int(k))
+    try:
+        os.kill(pid, 9)
+    except ProcessLookupError:
+        pass
+
+
 def run(cmd, cwd, env, timeout=900, check=False):
     t = time.time()
     # Own process group: a mutant can send a test into an infinite loop, and killing only the direct
@@ -92,6 +104,7 @@ def run(cmd, cwd, env, timeout=900, check=False):
         out, _ = p.communicate(timeout=timeout)
         rc = p.returncode
     except subprocess.TimeoutExpired:
+        kill_tree(p.pid)
         try:
             os.killpg(p.pid, 9)
         except ProcessLookupError:

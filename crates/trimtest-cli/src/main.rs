@@ -236,7 +236,9 @@ fn github_output(adapters: &[Box<dyn Adapter>], sel: &Selection) -> Result<()> {
     for (a, s) in adapters.iter().zip(&sel.adapters) {
         let tests: Vec<String> = s.selected.iter().map(|t| t.test.clone()).collect();
         let full = s.full.is_some();
-        if !full && tests.is_empty() {
+        // Nothing to run: a project with no tests (a nested example package) would make runners like
+        // pytest exit with "no tests ran", which is not a failure of the code under test.
+        if (!full && tests.is_empty()) || s.total_tests == 0 {
             continue;
         }
         count += if full { s.total_tests } else { tests.len() };
@@ -401,7 +403,7 @@ fn run_selection(root: &Path, adapters: &[Box<dyn Adapter>], sel: &Selection, dr
     for (a, s) in adapters.iter().zip(&sel.adapters) {
         let tests: Vec<String> = s.selected.iter().map(|t| t.test.clone()).collect();
         let full = s.full.is_some();
-        if !full && tests.is_empty() {
+        if (!full && tests.is_empty()) || s.total_tests == 0 {
             continue;
         }
         let missing = a.unrunnable(&tests);
