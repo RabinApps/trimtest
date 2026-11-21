@@ -1,0 +1,62 @@
+# Soundness bench on Windows: mutate real open-source projects and check the selected tests miss nothing.
+# Manual only (it clones and builds several projects). Results are uploaded as artifacts; copy them into
+# bench/RESULTS.md before claiming Windows is as sound as Linux and macOS.
+name: bench-windows
+on:
+  workflow_dispatch:
+    inputs:
+      repos:
+        description: "Space-separated bench repo keys"
+        default: "chi logrus semver aho click jinja pathe ufo kcd"
+      mutations:
+        description: "Mutations per repo"
+        default: "10"
+      coverage:
+        description: "Also run the recorded tier (--coverage)"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  bench:
+    runs-on: windows-latest
+    timeout-minutes: 240
+    steps:
+      - run: git config --system core.longpaths true
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: llvm-tools-preview
+      - uses: taiki-e/install-action@cargo-llvm-cov
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 20
+      - uses: actions/setup-go@v7
+        with:
+          go-version: stable
+      - run: cargo build --release -p trimtest
+      - name: The harness itself works on Windows
+        run: python bench/test_harness.py
+      - name: Run the bench
+        shell: bash
+        env:
+          TRIMTEST: ${{ github.workspace }}/target/release/trimtest.exe
+        run: |
+          flags=""
+          if [ "${{ inputs.coverage }}" = "true" ]; then flags="--coverage"; fi
+          for r in ${{ inputs.repos }}; do
+            python bench/bench.py "$r" --mutations "${{ inputs.mutations }}" $flags 2>&1 | tee "bench-$r.log" || true
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bench-windows
+          path: |
+            bench-*.log
+            bench/results.json
+          if-no-files-found: warn

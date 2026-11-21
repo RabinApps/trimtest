@@ -19,7 +19,8 @@ case "$os/$arch" in
   Darwin/x86_64) target=x86_64-apple-darwin ;;
   Linux/x86_64 | Linux/amd64) target=x86_64-unknown-linux-gnu ;;
   Linux/aarch64 | Linux/arm64) target=aarch64-unknown-linux-gnu ;;
-  *) die "no prebuilt binary for $os/$arch (Windows is unsupported; use WSL, or 'cargo install --git https://github.com/$repo trimtest')" ;;
+  MINGW*/* | MSYS*/* | CYGWIN*/*) die "this is the Unix installer; on Windows run in PowerShell:  irm https://raw.githubusercontent.com/$repo/main/install.ps1 | iex" ;;
+  *) die "no prebuilt binary for $os/$arch (try: cargo install --git https://github.com/$repo trimtest)" ;;
 esac
 
 if [ -n "${TRIMTEST_BASE_URL:-}" ]; then

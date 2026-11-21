@@ -1,0 +1,33 @@
+{
+  "version": "0.1.0",
+  "description": "Run only the tests a change can reach, across languages.",
+  "homepage": "https://trimtest.rabinapps.com",
+  "license": "Apache-2.0",
+  "architecture": {
+    "64bit": {
+      "url": "https://github.com/RabinApps/trimtest/releases/download/v0.1.0/trimtest-x86_64-pc-windows-msvc.zip",
+      "hash": "REPLACE_WITH_SHA256_OF_THE_RELEASE_ZIP",
+      "extract_dir": "trimtest-x86_64-pc-windows-msvc"
+    },
+    "arm64": {
+      "url": "https://github.com/RabinApps/trimtest/releases/download/v0.1.0/trimtest-aarch64-pc-windows-msvc.zip",
+      "hash": "REPLACE_WITH_SHA256_OF_THE_RELEASE_ZIP",
+      "extract_dir": "trimtest-aarch64-pc-windows-msvc"
+    }
+  },
+  "bin": "trimtest.exe",
+  "checkver": { "github": "https://github.com/RabinApps/trimtest" },
+  "autoupdate": {
+    "architecture": {
+      "64bit": {
+        "url": "https://github.com/RabinApps/trimtest/releases/download/v$version/trimtest-x86_64-pc-windows-msvc.zip",
+        "extract_dir": "trimtest-x86_64-pc-windows-msvc"
+      },
+      "arm64": {
+        "url": "https://github.com/RabinApps/trimtest/releases/download/v$version/trimtest-aarch64-pc-windows-msvc.zip",
+        "extract_dir": "trimtest-aarch64-pc-windows-msvc"
+      }
+    },
+    "hash": { "url": "$url.sha256" }
+  }
+}

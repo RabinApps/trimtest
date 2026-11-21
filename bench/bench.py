@@ -13,16 +13,21 @@ import argparse, json, os, random, re, shutil, subprocess, sys, time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-TRIMTEST = os.environ.get("TRIMTEST", str(HERE.parent / "target" / "release" / "trimtest"))
+TRIMTEST = os.environ.get("TRIMTEST", str(HERE.parent / "target" / "release" / ("trimtest.exe" if os.name == "nt" else "trimtest")))
+
+# Windows differences: the interpreter name, the venv script directory, and the PATH separator.
+WINDOWS = os.name == "nt"
+PYTHON = "python" if WINDOWS else "python3.12"
+VENV_BIN = ".venv/Scripts" if WINDOWS else ".venv/bin"
 
 REPOS = {
     "chi": dict(url="https://github.com/go-chi/chi", lang="go", ref=None, setup=[]),
     "semver": dict(url="https://github.com/dtolnay/semver", lang="rs", ref=None, setup=[]),
     "click": dict(url="https://github.com/pallets/click", lang="py", ref=None,
-                  setup=[["python3.12", "-m", "venv", "--clear", ".venv"], [".venv/bin/pip", "install", "-q", "-e", ".", "pytest", "coverage"]]),
+                  setup=[[PYTHON, "-m", "venv", "--clear", ".venv"], [VENV_BIN + "/pip", "install", "-q", "-e", ".", "pytest", "coverage"]]),
     "codec": dict(url="https://github.com/apache/commons-codec", lang="java", ref=None, setup=[], env="maven"),
     "jinja": dict(url="https://github.com/pallets/jinja", lang="py", ref=None,
-                  setup=[["python3.12", "-m", "venv", "--clear", ".venv"], [".venv/bin/pip", "install", "-q", "-e", ".", "pytest", "coverage", "trio"]]),
+                  setup=[[PYTHON, "-m", "venv", "--clear", ".venv"], [VENV_BIN + "/pip", "install", "-q", "-e", ".", "pytest", "coverage", "trio"]]),
     "pathe": dict(url="https://github.com/unjs/pathe", lang="ts", ref=None, setup=[["npm", "install", "--silent", "--no-audit", "--no-fund", "--legacy-peer-deps"]]),
     "logrus": dict(url="https://github.com/sirupsen/logrus", lang="go", ref=None, setup=[]),
     "aho": dict(url="https://github.com/BurntSushi/aho-corasick", lang="rs", ref=None, setup=[]),
