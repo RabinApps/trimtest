@@ -87,6 +87,7 @@ jobs:
   test-windows:
     runs-on: windows-latest
     continue-on-error: true
+    timeout-minutes: 45
     steps:
       - run: git config --system core.longpaths true
       - uses: actions/checkout@v6
@@ -94,7 +95,24 @@ jobs:
         with:
           components: clippy
       - run: cargo clippy --workspace
-      - run: cargo test --workspace
+      # Unit tests first (fast), then each integration-test binary on its own with a time limit, so one
+      # hung test is reported by name instead of stalling the whole job.
+      - run: cargo test --workspace --lib
+      - name: Integration tests, one binary at a time
+        shell: bash
+        run: |
+          cargo test -p trimtest --no-run
+          failed=""
+          for f in crates/trimtest-cli/tests/*.rs; do
+            t=$(basename "$f" .rs)
+            echo "::group::$t"
+            if ! timeout 300 cargo test -p trimtest --test "$t" -- --test-threads=1; then
+              echo "::error::integration test binary '$t' failed or timed out"
+              failed="$failed $t"
+            fi
+            echo "::endgroup::"
+          done
+          test -z "$failed" || { echo "failed:$failed"; exit 1; }
       # The installer, end to end against a zip built here: it installs a working binary and refuses a
       # tampered archive. (A file: base URL stands in for the GitHub release.)
       - name: install.ps1 installs from a release-shaped zip and rejects a tampered one
@@ -126,6 +144,7 @@ jobs:
   real-tools-windows:
     runs-on: windows-latest
     continue-on-error: true
+    timeout-minutes: 45
     steps:
       - run: git config --system core.longpaths true
       - uses: actions/checkout@v6
@@ -156,4 +175,19 @@ jobs:
           mvn -v
           gradle -v
           echo "TRIMTEST_GRADLE_BIN=$(dirname "$(which gradle)")" >> "$GITHUB_ENV"
-      - run: cargo test --workspace -- --nocapture
+      - name: Integration tests with the real tools, one binary at a time
+        shell: bash
+        run: |
+          cargo test --workspace --lib
+          cargo test -p trimtest --no-run
+          failed=""
+          for f in crates/trimtest-cli/tests/*.rs; do
+            t=$(basename "$f" .rs)
+            echo "::group::$t"
+            if ! timeout 420 cargo test -p trimtest --test "$t" -- --test-threads=1 --nocapture; then
+              echo "::error::integration test binary '$t' failed or timed out"
+              failed="$failed $t"
+            fi
+            echo "::endgroup::"
+          done
+          test -z "$failed" || { echo "failed:$failed"; exit 1; }

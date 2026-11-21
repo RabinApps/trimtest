@@ -401,4 +401,30 @@ mod tests {
         assert!(!alive, "the grandchild ping.exe must be gone after kill_tree");
         let _ = std::fs::remove_dir_all(&d);
     }
+
+    /// Windows only: a Playwright-style regex argument full of cmd metacharacters (`| ( ) ^ &`) reaches a
+    /// `.cmd` shim as one intact argument and is not interpreted by cmd.exe (which would run `calc` here).
+    #[cfg(windows)]
+    #[test]
+    fn batch_shims_do_not_interpret_cmd_metacharacters() {
+        let d = std::env::temp_dir().join(format!("trimtest-meta-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("echoargs.cmd"), "@echo off\r\necho [%~1]> out.txt\r\n").unwrap();
+        for arg in ["^(auth)/login\\.spec\\.ts$", "a|b", "x&echo injected>pwned.txt", "(group)", "a^b"] {
+            let _ = std::fs::remove_file(d.join("out.txt"));
+            let argv = vec!["./echoargs.cmd".to_string(), arg.to_string()];
+            let res = command(&argv, &d).status();
+            match res {
+                // Rust refuses arguments it cannot escape safely: acceptable, and nothing may have run.
+                Err(e) => assert_eq!(e.kind(), io::ErrorKind::InvalidInput, "unexpected spawn error for {arg}: {e}"),
+                Ok(st) => {
+                    assert!(st.success(), "shim failed for {arg}");
+                    let out = std::fs::read_to_string(d.join("out.txt")).unwrap();
+                    assert_eq!(out.trim_end(), format!("[{arg}]"), "argument was altered by cmd.exe: {arg}");
+                }
+            }
+            assert!(!d.join("pwned.txt").exists(), "cmd.exe executed part of the argument {arg}");
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
 }

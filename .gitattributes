@@ -1,0 +1,10 @@
+# Keep line endings stable across platforms. On Windows git defaults to CRLF (core.autocrlf=true), which
+# breaks shell scripts (install.sh) and makes generated files differ from what CI regenerates.
+* text=auto eol=lf
+*.cmd text eol=crlf
+*.bat text eol=crlf
+*.png binary
+*.jpg binary
+*.ico binary
+*.zip binary
+*.gz binary
