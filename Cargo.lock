@@ -205,6 +205,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a31eee39dddec8330830986fcd7625edb5a24ec90ea038215273bbc3adb08ac6"
 
 [[package]]
+name = "dunce"
+version = "1.0.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
+
+[[package]]
 name = "dyn-clone"
 version = "1.0.20"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -687,6 +693,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "dunce",
  "serde",
  "serde_json",
  "tempfile",
@@ -699,6 +706,7 @@ name = "trimtest-adapters"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "dunce",
  "ignore",
  "quick-xml",
  "regex",
@@ -715,6 +723,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "blake3",
+ "dunce",
  "globset",
  "ignore",
  "schemars",
@@ -722,6 +731,8 @@ dependencies = [
  "serde_json",
  "tempfile",
  "toml",
+ "which",
+ "windows-sys",
 ]
 
 [[package]]
@@ -755,6 +766,15 @@ checksum = "29790946404f91d9c5d06f9874efddea1dc06c5efe94541a7d6863108e3a5e4b"
 dependencies = [
  "same-file",
  "winapi-util",
+]
+
+[[package]]
+name = "which"
+version = "8.0.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bae2f2b2b816647a1cab1acc91f5bd20812d53cb344382635ec2181940c8034f"
+dependencies = [
+ "libc",
 ]
 
 [[package]]

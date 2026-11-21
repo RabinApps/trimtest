@@ -26,8 +26,19 @@ fn repo_with_tools(var: &str, files: &[(&str, &str)]) -> Option<tempfile::TempDi
     for (p, c) in files {
         write(d.path(), p, c);
     }
-    std::os::unix::fs::symlink(dir.join("node_modules"), d.path().join("node_modules")).unwrap();
+    link_dir(&dir.join("node_modules"), &d.path().join("node_modules"));
     Some(d)
+}
+
+/// A directory symlink on Unix; a junction on Windows (needs no privilege, unlike a symlink).
+fn link_dir(target: &Path, link: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).unwrap();
+    #[cfg(windows)]
+    {
+        let o = Command::new("cmd").args(["/C", "mklink", "/J"]).arg(link).arg(target).output().unwrap();
+        assert!(o.status.success(), "mklink /J failed: {}", String::from_utf8_lossy(&o.stderr));
+    }
 }
 
 fn tm(d: &Path, args: &[&str]) -> std::process::Output {

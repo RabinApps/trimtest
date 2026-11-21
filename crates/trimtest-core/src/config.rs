@@ -96,9 +96,35 @@ impl Config {
             return Ok(Config::default());
         }
         let text = std::fs::read_to_string(&p)?;
-        let cfg: Config = toml::from_str(&text).map_err(|e| anyhow::anyhow!("{}: {e}", p.display()))?;
+        let mut cfg: Config = toml::from_str(&text).map_err(|e| anyhow::anyhow!("{}: {e}", p.display()))?;
+        cfg.normalize_separators(cfg!(windows));
         cfg.validate().map_err(|e| anyhow::anyhow!("{}: {e}", p.display()))?;
         Ok(cfg)
+    }
+
+    /// Paths and globs in the config use `/` as the separator. On Windows people write `\`, which a glob
+    /// would read as an escape, so convert it there. On Unix `\` in a glob is a real escape (`\[`) and is
+    /// kept. `[[project]] dir` is a plain directory and is converted everywhere.
+    pub fn normalize_separators(&mut self, windows: bool) {
+        let fix = |s: &mut String| *s = s.replace('\\', "/");
+        for p in &mut self.project {
+            fix(&mut p.dir);
+        }
+        for d in &mut self.import_roots {
+            fix(d);
+        }
+        if windows {
+            for g in self.full_run.extra.iter_mut().chain(self.ignore.iter_mut()).chain(self.tests.iter_mut()) {
+                fix(g);
+            }
+            self.map = std::mem::take(&mut self.map)
+                .into_iter()
+                .map(|(k, mut v)| {
+                    v.iter_mut().for_each(fix);
+                    (k.replace('\\', "/"), v)
+                })
+                .collect();
+        }
     }
 
     /// Reject bad globs up front instead of silently matching nothing.
@@ -119,6 +145,24 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         std::fs::write(d.path().join("trimtest.toml"), text).unwrap();
         Config::load(d.path())
+    }
+
+    #[test]
+    fn windows_style_separators_in_the_config_are_converted_only_where_they_are_not_escapes() {
+        let text = "ignore = ['vendor\\**']\nimport_roots = ['src\\lib']\n[map]\n'api\\**' = ['web\\e2e\\**']\n[[project]]\nkind = 'python'\ndir = 'svc\\api'\n";
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("trimtest.toml"), text).unwrap();
+        let mut c: Config = toml::from_str(text).unwrap();
+        c.normalize_separators(true);
+        assert_eq!(c.ignore, ["vendor/**"]);
+        assert_eq!(c.map.get("api/**").map(|v| v.as_slice()), Some(&["web/e2e/**".to_string()][..]));
+        assert_eq!(c.project[0].dir, "svc/api");
+        assert_eq!(c.import_roots, ["src/lib"]);
+        // On Unix a backslash in a glob stays an escape, but directories are still normalised.
+        let mut u: Config = toml::from_str(text).unwrap();
+        u.normalize_separators(false);
+        assert_eq!(u.ignore, ["vendor\\**"]);
+        assert_eq!(u.project[0].dir, "svc/api");
     }
 
     #[test]

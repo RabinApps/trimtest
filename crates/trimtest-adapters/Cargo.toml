@@ -13,6 +13,7 @@ description = "Per-language adapters for trimtest: project detection, import gra
 trimtest-core = { path = "../trimtest-core", version = "0.1.0" }
 trimtest-graph = { path = "../trimtest-graph", version = "0.1.0" }
 anyhow.workspace = true
+dunce.workspace = true
 regex.workspace = true
 serde_json.workspace = true
 ignore.workspace = true

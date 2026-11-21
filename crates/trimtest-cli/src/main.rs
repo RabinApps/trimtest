@@ -162,16 +162,13 @@ enum Level {
 }
 
 fn real_main() -> Result<()> {
-    if cfg!(windows) {
-        bail!("Windows is not supported yet (trimtest relies on POSIX paths and shells); use WSL or a Linux/macOS CI runner");
-    }
     let cli = Cli::parse();
     let level = if cli.quiet { Level::Quiet } else if cli.verbose { Level::Verbose } else { Level::Normal };
     let root = match cli.root {
         Some(r) => r,
         None => std::env::current_dir()?,
     };
-    let root = root.canonicalize().with_context(|| format!("cannot open {}", root.display()))?;
+    let root = dunce::canonicalize(&root).with_context(|| format!("cannot open {}", root.display()))?;
     match cli.cmd {
         Cmd::Init => init(&root),
         Cmd::Schema => {
@@ -421,9 +418,9 @@ enum Outcome {
 }
 
 /// Run one runner command, killing it and everything it started once `timeout` passes. The child stays
-/// in our process group so Ctrl-C still reaches it.
+/// in our process group (Unix) or console (Windows) so Ctrl-C still reaches it.
 fn run_command(argv: &[String], dir: &Path, timeout: Option<std::time::Duration>) -> std::io::Result<Outcome> {
-    let mut child = Proc::new(&argv[0]).args(&argv[1..]).current_dir(dir).spawn()?;
+    let mut child = trimtest_core::proc::Group::spawn(&mut trimtest_core::proc::command(argv, dir))?;
     let Some(limit) = timeout else {
         return Ok(if child.wait()?.success() { Outcome::Passed } else { Outcome::Failed });
     };
@@ -433,22 +430,11 @@ fn run_command(argv: &[String], dir: &Path, timeout: Option<std::time::Duration>
             return Ok(if status.success() { Outcome::Passed } else { Outcome::Failed });
         }
         if std::time::Instant::now() >= deadline {
-            kill_tree(child.id());
-            let _ = child.wait();
+            child.kill_tree();
             return Ok(Outcome::TimedOut);
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
-}
-
-/// SIGKILL a process and all its descendants, children first. Walks `pgrep -P` because runners such
-/// as `swift test` start their workers in a session of their own, out of reach of a group kill.
-fn kill_tree(pid: u32) {
-    let kids = Proc::new("pgrep").args(["-P", &pid.to_string()]).output().map(|o| String::from_utf8_lossy(&o.stdout).split_whitespace().filter_map(|p| p.parse::<u32>().ok()).collect::<Vec<_>>()).unwrap_or_default();
-    for k in kids {
-        kill_tree(k);
-    }
-    let _ = Proc::new("kill").args(["-9", &pid.to_string()]).output();
 }
 
 /// Exit codes: 0 all passed, 1 a runner failed, 3 something selected could not be run.
@@ -650,7 +636,7 @@ fn record_coverage(root: &Path, adapters: &[Box<dyn Adapter>], sc: &trimtest_cor
                 println!("[{}/{}] {} {} (recording still valid)", i + 1, tests.len(), a.name(), test);
                 continue;
             }
-            let scratch = scratch_root.join(format!("{}-{}", a.name().replace(['/', '@'], "_"), i));
+            let scratch = scratch_root.join(format!("{}-{}", a.name().replace(['/', '\\', '@', ':', '*', '?', '"', '<', '>', '|'], "_"), i));
             let _ = std::fs::remove_dir_all(&scratch);
             std::fs::create_dir_all(&scratch)?;
             // A unit with nothing to measure (doctest-only file, unsupported runner) keeps the static graph;
@@ -662,7 +648,7 @@ fn record_coverage(root: &Path, adapters: &[Box<dyn Adapter>], sc: &trimtest_cor
             let mut ok = true;
             for (cmd, env) in &run.steps {
                 let dir = root.join(&cmd.cwd);
-                let status = Proc::new(&cmd.argv[0]).args(&cmd.argv[1..]).envs(env.iter().map(|(k, v)| (k, v))).current_dir(&dir).status().with_context(|| format!("failed to start `{}` (is it installed?)", cmd.argv[0]))?;
+                let status = trimtest_core::proc::command(&cmd.argv, &dir).envs(env.iter().map(|(k, v)| (k, v))).status().with_context(|| format!("failed to start `{}` (is it installed?)", cmd.argv[0]))?;
                 if !status.success() {
                     ok = false;
                     break;

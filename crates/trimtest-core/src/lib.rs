@@ -3,6 +3,7 @@ pub mod adapter;
 pub mod config;
 pub mod glob;
 pub mod map;
+pub mod proc;
 pub mod select;
 
 pub use adapter::{executed_by_name, executed_units, Adapter, Command, Covered, CoverageRun, EnvVars, Extracted, FuncNames, Index, Unit, UnitKind};

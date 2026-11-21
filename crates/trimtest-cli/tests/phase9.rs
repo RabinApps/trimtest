@@ -13,8 +13,8 @@ fn write(dir: &Path, rel: &str, content: &str) {
     std::fs::write(p, content).unwrap();
 }
 
-fn alive(pid: i32) -> bool {
-    Command::new("kill").args(["-0", &pid.to_string()]).output().map(|o| o.status.success()).unwrap_or(false)
+fn alive(pid: u32) -> bool {
+    trimtest_core::proc::pid_alive(pid)
 }
 
 /// A repo whose "pytest" is a script that starts a spinning grandchild in its own session, then hangs.
@@ -25,8 +25,9 @@ fn hanging_repo(config: &str) -> tempfile::TempDir {
     write(
         d.path(),
         "hang.py",
-        "import subprocess, sys, time\n\
-         p = subprocess.Popen([sys.executable, '-c', 'import time\\nwhile True: time.sleep(0.1)'], start_new_session=True)\n\
+        "import os, subprocess, sys, time\n\
+         kw = dict(creationflags=subprocess.CREATE_NEW_PROCESS_GROUP) if os.name == 'nt' else dict(start_new_session=True)\n\
+         p = subprocess.Popen([sys.executable, '-c', 'import time\\nwhile True: time.sleep(0.1)'], **kw)\n\
          open('grandchild.pid', 'w').write(str(p.pid))\n\
          time.sleep(600)\n",
     );
@@ -42,10 +43,10 @@ fn check_killed(d: &Path, args: &[&str]) {
     assert!(started.elapsed() < Duration::from_secs(60), "the run must end soon after the timeout, took {:?}", started.elapsed());
     assert_eq!(o.status.code(), Some(1), "a timeout is a failure: {}", String::from_utf8_lossy(&o.stderr));
     assert!(String::from_utf8_lossy(&o.stderr).contains("was killed"), "{}", String::from_utf8_lossy(&o.stderr));
-    let pid: i32 = std::fs::read_to_string(d.join("grandchild.pid")).unwrap().trim().parse().unwrap();
+    let pid: u32 = std::fs::read_to_string(d.join("grandchild.pid")).unwrap().trim().parse().unwrap();
     std::thread::sleep(Duration::from_millis(300));
     if alive(pid) {
-        let _ = Command::new("kill").args(["-9", &pid.to_string()]).output();
+        trimtest_core::proc::kill_pid(pid);
         panic!("the grandchild in its own session survived the timeout");
     }
     let failed = std::fs::read_to_string(d.join(".trimtest/lastfailed.json")).unwrap_or_default();

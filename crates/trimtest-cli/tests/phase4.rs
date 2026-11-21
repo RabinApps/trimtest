@@ -85,7 +85,7 @@ fn unmeasurable_units_do_not_abort_recording_of_the_rest() {
 /// outside it from the recording. Needs python3 with pytest and coverage; skipped otherwise.
 #[test]
 fn coveragerc_source_does_not_narrow_the_recording() {
-    let has = |m: &str| Command::new("python3").args(["-c", &format!("import {m}")]).output().map(|o| o.status.success()).unwrap_or(false);
+    let has = |m: &str| trimtest_core::proc::command(&["python3".to_string(), "-c".to_string(), format!("import {m}")], std::path::Path::new(".")).output().map(|o| o.status.success()).unwrap_or(false);
     if !has("pytest") || !has("coverage") {
         eprintln!("skipping: python3 with pytest and coverage not available");
         return;

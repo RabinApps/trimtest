@@ -27,7 +27,7 @@ fn read(abs: &Path, rel: &str, name: &str) -> String {
 fn runner_prefix(cfg: &trimtest_core::config::Config, kinds: &[&str], root: &Path, dir: &str, lockfiles: &[(&str, &[&str])]) -> Vec<String> {
     for k in kinds {
         if let Some(v) = cfg.runner.get(*k) {
-            return v.split_whitespace().map(String::from).collect();
+            return trimtest_core::proc::split_runner_prefix(v);
         }
     }
     // Lockfile in the project dir or any ancestor up to the repo root.
@@ -126,14 +126,14 @@ fn dart_local_packages(root: &Path, dir: &str, spec: &str) -> Vec<(String, Strin
 fn go_local_modules(root: &Path, dir: &str) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = Vec::new();
     let module_of = |d: &str| read(root, d, "go.mod").lines().find_map(|l| l.trim().strip_prefix("module ").map(|m| m.trim().trim_matches('"').to_string()));
-    let replace = regex::Regex::new(r"(?m)^\s*(?:replace\s+)?(\S+)(?:\s+v\S+)?\s*=>\s*(\.{1,2}/\S*)").unwrap();
+    let replace = regex::Regex::new(r"(?m)^\s*(?:replace\s+)?(\S+)(?:\s+v\S+)?\s*=>\s*(\.{1,2}[/\\]\S*)").unwrap();
     for c in replace.captures_iter(&read(root, dir, "go.mod")) {
         if let Some(d) = normalize(&join(dir, &c[2])) {
             out.push((c[1].to_string(), d));
         }
     }
     // go.work in the project dir or an ancestor
-    let item = regex::Regex::new(r"(?m)^\s*(?:use\s+)?(\.{1,2}(?:/\S*)?)\s*$").unwrap();
+    let item = regex::Regex::new(r"(?m)^\s*(?:use\s+)?(\.{1,2}(?:[/\\]\S*)?)\s*$").unwrap();
     let mut d = dir.to_string();
     loop {
         let work = read(root, &d, "go.work");
@@ -330,7 +330,8 @@ pub fn detect(root: &Path, cfg: &trimtest_core::config::Config) -> Vec<Box<dyn A
         if has(names, &["pom.xml", "build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts"]) && claim("jvm", dir) {
             // Maven wins when both exist (a pom.xml is the build; stray *.gradle files are not).
             let gradle = has(names, &["*.gradle", "*.gradle.kts"]) && !names.iter().any(|n| n == "pom.xml");
-            let wrapper = names.iter().any(|n| n == if gradle { "gradlew" } else { "mvnw" });
+            // `gradlew.bat` / `mvnw.cmd` alone is enough on Windows, where the shell script is often absent.
+            let wrapper = names.iter().any(|n| if gradle { n == "gradlew" || n == "gradlew.bat" } else { n == "mvnw" || n == "mvnw.cmd" });
             out.push(Box::new(jvm::Jvm { root: dir.clone(), gradle, wrapper, abs: root.join(dir), project_dirs: gradle_project_dirs(&read(root, dir, "settings.gradle"), &read(root, dir, "settings.gradle.kts")), files: Default::default(), opaque: Default::default() }));
         }
         // SwiftPM

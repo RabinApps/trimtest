@@ -54,7 +54,7 @@ fn shallow_clones_warn_but_still_select() {
     git(src.path(), &["commit", "-qam", "change"]);
     let clone = tempfile::tempdir().unwrap();
     let dest = clone.path().join("c");
-    let o = Command::new("git").args(["clone", "-q", "--depth", "1"]).arg(format!("file://{}", src.path().display())).arg(&dest).output().unwrap();
+    let o = Command::new("git").args(["clone", "-q", "--depth", "1"]).arg(file_url(src.path())).arg(&dest).output().unwrap();
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     let (tests, warn) = selected(&dest, &["--base", "HEAD"]);
     assert!(warn.contains("shallow") || tests.is_empty(), "shallow clone is flagged: {warn}");
@@ -178,4 +178,14 @@ fn projects_without_tests_run_no_commands() {
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     let text = String::from_utf8_lossy(&o.stdout);
     assert_eq!(text.lines().filter(|l| l.starts_with("$ ")).count(), 1, "{text}");
+}
+
+/// `file:///tmp/x` on Unix, `file:///C:/x` on Windows.
+fn file_url(p: &std::path::Path) -> String {
+    let s = p.display().to_string().replace('\\', "/");
+    if s.starts_with('/') {
+        format!("file://{s}")
+    } else {
+        format!("file:///{s}")
+    }
 }
