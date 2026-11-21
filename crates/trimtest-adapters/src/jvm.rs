@@ -23,6 +23,10 @@ pub struct Jvm {
 }
 
 const JACOCO_VERSION: &str = "0.8.12";
+/// Gradle's daemon watches the file system to skip rescanning, and that watcher misses an edit made
+/// shortly after a build (about 1 in 3 fresh projects on macOS): `compileJava` is then UP-TO-DATE, the
+/// selected test runs against stale classes and passes. Always rescan. Gradle before 6.5 ignores this.
+const NO_VFS_WATCH: &str = "-Dorg.gradle.vfs.watch=false";
 
 const INIT_SCRIPT: &str = r#"
 // Injected by trimtest: measure with JaCoCo without touching the project's build files.
@@ -282,7 +286,7 @@ impl Adapter for Jvm {
         let tool = if self.gradle { if self.wrapper { "./gradlew" } else { "gradle" } } else if self.wrapper { "./mvnw" } else { "mvn" };
         let c = |argv: Vec<String>| Command { cwd: self.root.clone(), argv };
         if all {
-            return vec![c(vec![tool.into(), "test".into()])];
+            return vec![c(if self.gradle { vec![tool.into(), NO_VFS_WATCH.into(), "test".into()] } else { vec![tool.into(), "test".into()] })];
         }
         // (module, source set) -> classes
         let mut groups: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
@@ -295,6 +299,7 @@ impl Adapter for Jvm {
         for ((module, set), classes) in groups {
             let mut argv: Vec<String> = vec![tool.into()];
             if self.gradle {
+                argv.push(NO_VFS_WATCH.into());
                 let task = Self::gradle_task(&set);
                 argv.push(if module.is_empty() { task } else { format!("{}:{task}", self.gradle_path(&module)) });
                 for cl in classes {
@@ -340,7 +345,7 @@ impl Adapter for Jvm {
             if set != "test" {
                 return None;
             }
-            let mut argv = vec![tool.to_string(), "-I".into(), init.display().to_string(), "--console=plain".into(), format!("{p}cleanTest"), format!("{p}test")];
+            let mut argv = vec![tool.to_string(), NO_VFS_WATCH.into(), "-I".into(), init.display().to_string(), "--console=plain".into(), format!("{p}cleanTest"), format!("{p}test")];
             for cl in &classes {
                 argv.push("--tests".into());
                 argv.push(format!("{cl}*"));

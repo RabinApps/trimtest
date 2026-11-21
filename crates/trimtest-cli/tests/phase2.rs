@@ -88,6 +88,9 @@ fn gradle_uses_source_set_tasks_and_project_dir_overrides() {
     let cmds = commands(d.path(), &[]);
     assert!(cmds.iter().any(|c| c.contains(":x:test --tests x.ATest*")), "{cmds:?}");
     assert!(cmds.iter().any(|c| c.contains(":x:integrationTest --tests x.AIT*")), "{cmds:?}");
+    // Gradle's file watcher can miss an edit made right after a build and run stale classes, so every
+    // Gradle command turns it off.
+    assert!(cmds.iter().all(|c| c.contains("-Dorg.gradle.vfs.watch=false")), "{cmds:?}");
 }
 
 #[test]
