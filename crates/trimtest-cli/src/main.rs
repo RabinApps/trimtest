@@ -574,7 +574,9 @@ fn record_coverage(root: &Path, adapters: &[Box<dyn Adapter>], sc: &trimtest_cor
             let scratch = scratch_root.join(format!("{}-{}", a.name().replace(['/', '@'], "_"), i));
             let _ = std::fs::remove_dir_all(&scratch);
             std::fs::create_dir_all(&scratch)?;
-            let Some(run) = a.coverage(test, root, &scratch) else { break };
+            // A unit with nothing to measure (doctest-only file, unsupported runner) keeps the static graph;
+            // the others of this adapter are still measured.
+            let Some(run) = a.coverage(test, root, &scratch) else { continue };
             supported = true;
             println!("[{}/{}] {} {}", i + 1, tests.len(), a.name(), test);
             (run.before)();

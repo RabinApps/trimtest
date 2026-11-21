@@ -55,3 +55,28 @@ fn recording_from_a_different_coverage_tool_is_ignored() {
     write(d.path(), "pkg/util.py", "def f():\n    return 2\n");
     assert_eq!(selected(d.path()), ["tests/test_core.py".to_string()].into_iter().collect());
 }
+
+/// A doctest-only file has nothing to measure; it must not stop the crate's other tests from being
+/// measured. Needs `cargo llvm-cov`; skipped when it is not installed.
+#[test]
+fn unmeasurable_units_do_not_abort_recording_of_the_rest() {
+    let ok = Command::new("cargo").args(["llvm-cov", "--version"]).output().map(|o| o.status.success()).unwrap_or(false);
+    if !ok {
+        eprintln!("skipping: cargo-llvm-cov not available");
+        return;
+    }
+    let d = tempfile::tempdir().unwrap();
+    for (p, c) in [
+        ("Cargo.toml", "[package]\nname = \"c\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
+        // `a.rs` sorts first and has only a doctest; `b.rs` has a real inline test.
+        ("src/lib.rs", "pub mod a;\npub mod b;\n"),
+        ("src/a.rs", "/// ```\n/// assert_eq!(c::a::one(), 1);\n/// ```\npub fn one() -> i32 { 1 }\n"),
+        ("src/b.rs", "pub fn two() -> i32 { 2 }\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() { assert_eq!(super::two(), 2); }\n}\n"),
+    ] {
+        write(d.path(), p, c);
+    }
+    let o = bin().arg("--root").arg(d.path()).args(["record", "--coverage"]).output().unwrap();
+    assert!(o.status.success(), "{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+    let m: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(d.path().join(".trimtest/map.json")).unwrap()).unwrap();
+    assert!(m["rec"]["cargo"].get("src/b.rs").is_some(), "src/b.rs must be measured: {}", m["rec"]);
+}
