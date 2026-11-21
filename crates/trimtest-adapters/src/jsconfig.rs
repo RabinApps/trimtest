@@ -144,6 +144,8 @@ pub struct WsPkg {
     pub dir: String,
     /// Candidate entry files (repo-relative, extension may be missing or point at build output).
     pub entries: Vec<String>,
+    /// `exports` subpath keys without the leading `./` (`util`, `features/*`) -> candidate files.
+    pub subpaths: Vec<(String, Vec<String>)>,
 }
 
 fn collect_strings(v: &serde_json::Value, out: &mut Vec<String>) {
@@ -208,19 +210,37 @@ pub fn workspace_packages(root: &Path, dir: &str) -> Vec<WsPkg> {
                 raw.push(s.to_string());
             }
         }
-        collect_strings(&v["exports"], &mut raw);
-        let mut entries = Vec::new();
-        for e in raw {
-            let Some(p) = normalize(&join(&m, &e)) else { continue };
+        // `exports` is either a subpath map (`"."`, `"./util"`) or just conditions for the root.
+        let mut subpaths: Vec<(String, Vec<String>)> = Vec::new();
+        match v["exports"].as_object() {
+            Some(o) if o.keys().any(|k| k.starts_with('.')) => {
+                for (k, val) in o {
+                    let mut strings = Vec::new();
+                    collect_strings(val, &mut strings);
+                    if k == "." {
+                        raw.extend(strings);
+                    } else if let Some(key) = k.strip_prefix("./") {
+                        subpaths.push((key.to_string(), strings));
+                    }
+                }
+            }
+            _ => collect_strings(&v["exports"], &mut raw),
+        }
+        let expand = |e: &str| -> Vec<String> {
+            let mut res = Vec::new();
+            let Some(p) = normalize(&join(&m, e)) else { return res };
             // Build output (`dist/index.js`) stands in for its source (`src/index.ts`).
             for build in ["dist/", "lib/", "build/", "out/"] {
                 if let Some(rest) = p.strip_prefix(&format!("{}/", m)).and_then(|r| r.strip_prefix(build)) {
-                    entries.push(join(&join(&m, "src"), rest));
+                    res.push(join(&join(&m, "src"), rest));
                 }
             }
-            entries.push(p);
-        }
-        out.push(WsPkg { name: name.to_string(), dir: m, entries });
+            res.push(p);
+            res
+        };
+        let entries: Vec<String> = raw.iter().flat_map(|e| expand(e)).collect();
+        let subpaths = subpaths.into_iter().map(|(k, vs)| (k, vs.iter().flat_map(|e| expand(e)).collect())).collect();
+        out.push(WsPkg { name: name.to_string(), dir: m, entries, subpaths });
     }
     out
 }

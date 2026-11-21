@@ -231,6 +231,20 @@ impl Adapter for Js {
                         Self::try_path(&join(&p.dir, guess), idx, &mut out);
                     }
                 } else if let Some(sub) = spec.strip_prefix(&format!("{}/", p.name)) {
+                    // A declared `exports` subpath names its files exactly (`*` patterns expand).
+                    for (key, files) in &p.subpaths {
+                        if key == sub {
+                            for f in files {
+                                Self::try_path(f, idx, &mut out);
+                            }
+                        } else if let Some((pre, post)) = key.split_once('*') {
+                            if let Some(star) = sub.strip_prefix(pre).and_then(|r| r.strip_suffix(post)) {
+                                for f in files {
+                                    Self::try_path(&f.replace('*', star), idx, &mut out);
+                                }
+                            }
+                        }
+                    }
                     Self::try_path(&join(&p.dir, sub), idx, &mut out);
                     Self::try_path(&join(&join(&p.dir, "src"), sub), idx, &mut out);
                 }
