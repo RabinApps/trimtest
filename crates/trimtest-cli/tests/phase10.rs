@@ -19,8 +19,9 @@ fn path_env() -> std::ffi::OsString {
     std::env::join_paths(dirs).unwrap()
 }
 
+/// Is `tool` runnable? Goes through trimtest's own program resolution, so `mvn.cmd` and `gradle.bat` count on Windows.
 fn have(tool: &str) -> bool {
-    Command::new(tool).arg("--version").env("PATH", path_env()).output().map(|o| o.status.success()).unwrap_or(false)
+    trimtest_core::proc::command(&[tool.to_string(), "--version".to_string()], Path::new(".")).env("PATH", path_env()).output().map(|o| o.status.success()).unwrap_or(false)
 }
 
 /// Run trimtest with a time limit, keeping whatever it printed. A real build tool can hang or leave a

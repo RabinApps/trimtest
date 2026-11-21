@@ -52,6 +52,11 @@ Open a new terminal after installing so the updated PATH is picked up. PowerShel
 - **Arguments through `.cmd` shims.** Windows batch files re-parse their arguments. trimtest passes test names
   through the shim unchanged, but a test path containing `%`, `^` or `"` can be rejected by Windows itself; rename
   the test file in that case.
+- **Gradle and captured output.** Gradle's background daemon inherits the pipe a program's output is captured
+  through and keeps it open after trimtest has finished. Anything that waits for the pipe to close (a script that
+  reads trimtest's output to the end, or `trimtest run | tee log`) can then appear to hang. Run `gradle --stop`
+  afterwards, or set `org.gradle.daemon=false` in `gradle.properties` for CI. Plain terminal use and GitHub
+  Actions steps are not affected.
 - **Untested toolchains.** Swift on Windows, Flutter/Dart and Zig have not been run on Windows. They use the same
   resolution rules and should work, but are not verified.
 

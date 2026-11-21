@@ -82,11 +82,9 @@ jobs:
       - run: cargo clippy --workspace
       - run: cargo test --workspace
 
-  # Windows on GitHub-hosted runners (so fork pull requests are safe here too). `continue-on-error` lets a
-  # Windows-only failure show up without blocking the Linux and macOS jobs; remove it once this is green.
+  # Windows on GitHub-hosted runners (so fork pull requests are safe here too).
   test-windows:
     runs-on: windows-latest
-    continue-on-error: true
     timeout-minutes: 45
     steps:
       - run: git config --system core.longpaths true
@@ -146,7 +144,6 @@ jobs:
   # The recorded tier and the real runners on Windows: coverage.py, V8 (Jest), llvm-cov, Maven and Gradle.
   real-tools-windows:
     runs-on: windows-latest
-    continue-on-error: true
     timeout-minutes: 45
     steps:
       - run: git config --system core.longpaths true
