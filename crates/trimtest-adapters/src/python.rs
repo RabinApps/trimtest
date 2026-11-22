@@ -61,12 +61,18 @@ impl Python {
     /// keeps that check cheap. It also avoids a `uv run` re-sync, which drops packages the runner
     /// does not know about (coverage among them).
     fn venv_python(&self, abs_root: &Path) -> Option<String> {
+        self.venv_python_with(abs_root, &|key| std::env::var(key).ok())
+    }
+
+    /// `venv_python` with the environment passed in, so the uv-only rule can be tested without
+    /// mutating the process environment that the parallel tests share.
+    fn venv_python_with(&self, abs_root: &Path, var: &dyn Fn(&str) -> Option<String>) -> Option<String> {
         if !self.uses_project_runner() {
             return None;
         }
         // `UV_PROJECT_ENVIRONMENT` is uv's override, so only uv answers to it; poetry has its own
         // location (and without `virtualenvs.in-project` it is not in the project at all).
-        let project_env = if self.runner_stem() == Some("uv") { std::env::var(UV_PROJECT_ENVIRONMENT).ok() } else { None };
+        let project_env = if self.runner_stem() == Some("uv") { var(UV_PROJECT_ENVIRONMENT) } else { None };
         project_env_interpreter(&abs_root.join(&self.root), project_env.as_deref())
     }
 
@@ -433,6 +439,27 @@ mod tests {
         std::fs::create_dir_all(repo.path().join("empty")).unwrap();
         assert_eq!(project_env_interpreter(repo.path(), Some("empty")), None);
         assert_eq!(project_env_interpreter(repo.path(), Some("does-not-exist")), None);
+    }
+
+    #[test]
+    fn poetry_run_ignores_uv_project_environment() {
+        let repo = tempfile::tempdir().unwrap();
+        let stale = venv_at(&repo.path().join(".venv"));
+        let configured = venv_at(&repo.path().join("envs").join("ci"));
+        let var = |k: &str| (k == UV_PROJECT_ENVIRONMENT).then(|| "envs/ci".to_string());
+        let py = |prefix: &[&str]| Python { root: String::new(), prefix: prefix.iter().map(|s| s.to_string()).collect(), extra_roots: vec![], doctest: false };
+
+        // uv answers to the variable ...
+        assert_eq!(py(&["uv", "run"]).venv_python_with(repo.path(), &var), Some(configured.display().to_string()));
+        // ... poetry does not: `poetry run` uses the project's `.venv`, so that is the environment
+        // the recorded tier has to measure in.
+        assert_eq!(py(&["poetry", "run"]).venv_python_with(repo.path(), &var), Some(stale.display().to_string()));
+
+        // With no `.venv` the poetry branch names no interpreter at all and leaves it to the
+        // runner; the uv variable is not a location poetry would ever use.
+        let bare = tempfile::tempdir().unwrap();
+        venv_at(&bare.path().join("envs").join("ci"));
+        assert_eq!(py(&["poetry", "run"]).venv_python_with(bare.path(), &var), None);
     }
 
     #[test]
