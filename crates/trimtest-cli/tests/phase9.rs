@@ -56,7 +56,10 @@ fn check_killed(d: &Path, args: &[&str]) {
 #[test]
 fn timeout_flag_kills_the_runner_and_its_descendants() {
     let d = hanging_repo("");
-    check_killed(d.path(), &["--timeout", "2"]);
+    // 5s, not 2: on a loaded Windows runner a cold `python` start sometimes took over 2s, so the run
+    // was killed before the script had written the pid file it is checked for. The assertion below
+    // still requires the whole run to finish well inside a minute.
+    check_killed(d.path(), &["--timeout", "5"]);
 }
 
 #[test]
