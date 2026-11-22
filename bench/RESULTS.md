@@ -256,4 +256,7 @@ shows the bench step succeeding while the guard step failed the job, and the nor
 The unintended half is exercised on demand by `--stale-recordings` (workflow input
 `stale-recordings`): it leaves every recording in the map but restamps it as another interpreter's,
 which is what the selector refuses, so a normal `--tier auto` run must end in the failure above.
+Run `45077188731` at `18e9679` is that case on Windows: 43 recordings restamped, 0 recorded-tier
+selections, the bench step succeeded with its exit status carried by the `FAIL` block and the
+`static_fallback` flag, and the guard step failed the job.
 
