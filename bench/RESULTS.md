@@ -239,3 +239,17 @@ Caveats:
   was no fault for the subset to miss (the same was true on Linux and macOS).
 - One machine, one seed, 10 faults per repo: the same small-sample caveat as the sections above.
 
+### The static-fallback guard
+
+A recorded run whose recordings exist but that reads none of them is not a zero-miss result: the
+static graph selected everything, so the misses say nothing about the recordings. Every `--coverage`
+run now counts recorded-tier selections and, when that count is zero, fails the bench (exit 1, a
+bordered `FAIL` block) and writes `"static_fallback": true`; the workflow's guard step reads those
+flags and turns the job red. Silence there means the recordings were used.
+
+`--tier static --coverage` is the exception: the static graph is the request, so the bench completes
+and the run stays red on purpose through the same flag, rather than always failing by design. The
+workflow's new `tier` input (`auto` or `static`) dispatches that path; run `45067587532` at `d5298b2`
+shows the bench step succeeding while the guard step failed the job, and the normal run
+`45068377529` at the same commit shows the guard green when the recorded tier is read.
+
