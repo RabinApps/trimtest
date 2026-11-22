@@ -253,3 +253,7 @@ workflow's new `tier` input (`auto` or `static`) dispatches that path; run `4506
 shows the bench step succeeding while the guard step failed the job, and the normal run
 `45068377529` at the same commit shows the guard green when the recorded tier is read.
 
+The unintended half is exercised on demand by `--stale-recordings` (workflow input
+`stale-recordings`): it leaves every recording in the map but restamps it as another interpreter's,
+which is what the selector refuses, so a normal `--tier auto` run must end in the failure above.
+

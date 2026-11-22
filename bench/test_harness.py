@@ -75,6 +75,18 @@ def uv_environment_checks():
     assert not bench.static_fallback([alt] * 42, 16)
     assert not bench.static_fallback([], 0), "a repo with no recorder must not be flagged"
     assert not bench.static_fallback([], 20)
+    # `--stale-recordings` is how the red path is exercised on CI: the recordings stay in the map,
+    # only the stamp naming their interpreter changes, so the guard must still see them as existing
+    # (and refuse to count the selections that consequently came from the static graph).
+    with tempfile.TemporaryDirectory() as d:
+        (Path(d) / ".trimtest").mkdir()
+        (Path(d) / ".trimtest" / "map.json").write_text(json.dumps(dict(rec=dict(pytest={"tests/a.py": dict(tool=alt, fp="f"), "tests/b.py": dict(tool=alt, fp="g"), "tests/c.py": dict(fp="h")}))))
+        assert bench.stale_recordings(Path(d) / "missing") == 0, "a repo without a map has nothing to restamp"
+        assert bench.stale_recordings(Path(d)) == 2, "every stamp that names an interpreter must be restamped"
+        restamped = bench.recorded_tools(Path(d))
+        assert len(restamped) == 2 and all(t != alt for t in restamped), restamped
+        assert bench.static_fallback(restamped, 0), "restamped recordings must still count as existing"
+        assert bench.stale_recordings(Path(d)) == 2, "restamping is idempotent, so a reused clone is fine"
     # A buried WARNING is not a failure: the run has to end non-zero and point at the repo.
     assert bench.static_fallback_repos([dict(repo="click", static_fallback=True), dict(repo="jinja")]) == ["click"]
     assert bench.static_fallback_repos([dict(repo="jinja")]) == []

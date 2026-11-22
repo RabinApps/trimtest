@@ -187,6 +187,29 @@ def wrong_environment(tools, version):
     return [t for t in tools if f"version {version}" not in t]
 
 
+def stale_recordings(repo):
+    """Restamp every recording as another interpreter's, keeping the recordings themselves.
+
+    This is the real failure the guard exists for - a recording the selector refuses because the
+    coverage that made it changed - reproduced on demand, so the guard's red path is exercised by a
+    real `select` instead of waiting for the environment to drift. Returns how many were restamped.
+    """
+    path = repo / ".trimtest" / "map.json"
+    try:
+        m = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return 0
+    n = 0
+    for recs in (m.get("rec") or {}).values():
+        for r in recs.values():
+            if isinstance(r, dict) and r.get("tool"):
+                r["tool"] = "Coverage.py, version 0.0.0 (deliberately stale)"
+                n += 1
+    if n:
+        path.write_text(json.dumps(m))
+    return n
+
+
 def static_fallback(stamps, recorded_selections):
     """Recordings exist but no selection read one: the run used the static graph throughout.
 
@@ -282,6 +305,8 @@ def main():
     ap.add_argument("--mutations", type=int, default=12)
     ap.add_argument("--tier", default="auto", choices=["auto", "static"])
     ap.add_argument("--coverage", action="store_true")
+    ap.add_argument("--stale-recordings", action="store_true",
+                    help="fault injection: restamp the baseline as another interpreter's, to exercise the fallback guard")
     ap.add_argument("--uv-env", action="store_true",
                     help="point UV_PROJECT_ENVIRONMENT at a second environment beside the clone's .venv and require the recording to come from it")
     ap.add_argument("--faults", default="operator", help="comma list of: operator, delete, rename, config, builddir, or `all`")
@@ -385,6 +410,13 @@ def main():
                 raise SystemExit(f"--uv-env: the baseline was not measured through {value}: "
                                  f"{len(stamps)} recording(s), {len(bad)} from another interpreter{': ' + bad[0] if bad else ''}")
             print(f"   uv-env: {len(stamps)} recording(s) stamped by {value} (coverage {alt_ver})")
+        if a.stale_recordings:
+            # Every recording stays where it is; only the stamp naming its interpreter changes, so the
+            # selector must refuse all of them and the run must end in the fallback failure.
+            restamped = stale_recordings(repo)
+            print(f"   stale: {restamped} recording(s) restamped by another interpreter, so selection must fall back")
+            if not restamped:
+                raise SystemExit(f"--stale-recordings: {key} has no recording to restamp; run with --coverage")
         # The unmodified tree must pass the full suite, otherwise every comparison below is
         # meaningless (--lenient recording tolerates failures, so check explicitly).
         rc, out, _ = run(tt("run", "--full"), repo, env, timeout=3600)

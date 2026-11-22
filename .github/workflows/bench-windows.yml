@@ -22,6 +22,10 @@ on:
       tier:
         description: "Test tier (--tier): auto or static"
         default: "auto"
+      stale-recordings:
+        description: "Fault injection: restamp the baseline as another interpreter's (--stale-recordings), so the run must fall back to the static graph and fail"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -63,6 +67,7 @@ jobs:
           flags=""
           if [ "${{ inputs.coverage }}" = "true" ]; then flags="--coverage"; fi
           if [ "${{ inputs.uv-env }}" = "true" ]; then flags="$flags --uv-env"; fi
+          if [ "${{ inputs.stale-recordings }}" = "true" ]; then flags="$flags --stale-recordings"; fi
           # One results file per repo: bench.py rewrites --out on every invocation, so with a single
           # path only the last repo's JSON survived in the artifact.
           for r in ${{ inputs.repos }}; do
