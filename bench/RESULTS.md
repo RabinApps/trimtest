@@ -209,6 +209,26 @@ coverage 7.6.0 beside a `.venv` carrying 7.17.4, `record --coverage` wrote 42 re
 read 14 of 43 tests from the recording; without the variable it probed `.venv` instead, found the
 recordings stale and fell back to the static graph, selecting all 43.
 
+### `--uv-env`: the same branch on Windows
+
+`bench.py --uv-env` automates that check: it builds a second environment beside the clone's `.venv`
+(`envs/uv-alt`, coverage pinned to 7.6.0 against the `.venv`'s latest), leaves `.venv` on `PATH` and
+in `VIRTUAL_ENV` so the stale environment is still there to be picked by mistake, and names the second
+one with a **relative** `UV_PROJECT_ENVIRONMENT` - the form uv resolves against the project root, whose
+Windows join is the part macOS cannot exercise. Every recording has to be stamped by that second
+environment's coverage or the run stops, so a `.venv` measurement cannot pass as success. Run
+`45045296904` at commit `8fe2397`, 10 mutations per repo:
+
+| Repo | Recordings stamped by `envs/uv-alt` | Selections from the recorded tier | Caught by full suite | **Misses** | Mean tests selected |
+|---|---|---|---|---|---|
+| pallets/click | 43 of 48 test units | 201 | 7 | 0 | 21% |
+| pallets/jinja | 21 of 83 test units | 67 | 7 | 0 | 11% |
+
+The full-suite failures were caught by the subset in both repos, and the recorded tier was consulted
+for every one of those selections rather than silently falling back to the static graph. The savings
+here are lower than the rows above - click also collects 48 test units in this run rather than 43 -
+because each run clones the current upstream head, so the two tables are not directly comparable.
+
 Caveats:
 - **kcd-scripts contributed no evidence here**: none of its 10 faults failed the full suite, so there
   was no fault for the subset to miss (the same was true on Linux and macOS).
