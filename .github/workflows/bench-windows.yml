@@ -40,8 +40,11 @@ jobs:
         with:
           go-version: stable
       # ufo, pathe and kcd are pnpm/npm workspaces; without pnpm on PATH trimtest cannot start their
-      # runner and those repos are skipped before a single mutation runs.
-      - run: npm install -g pnpm
+      # runner and those repos are skipped before a single mutation runs. click and jinja ship a
+      # uv.lock, so trimtest runs them with `uv run pytest` and skips them without uv.
+      - run: |
+          npm install -g pnpm
+          python -m pip install --quiet uv
       - run: cargo build --release -p trimtest
       - name: The harness itself works on Windows
         run: python bench/test_harness.py

@@ -34,8 +34,18 @@ def source_selection_checks():
     print("ok: Windows-style paths are excluded from mutation candidates", flush=True)
 
 
+def output_decoding_check():
+    # pnpm and vitest write UTF-8 on a cp1252 console; decoding a child's output with the locale
+    # codec raised UnicodeDecodeError inside the reader thread and killed the whole run.
+    rc, out, _ = bench.run([sys.executable, "-c", "import sys; sys.stdout.buffer.write(b'a\\x9db')"],
+                           tempfile.gettempdir(), dict(os.environ), timeout=30)
+    assert rc == 0 and "a" in out, (rc, out)
+    print("ok: undecodable runner output does not crash the harness", flush=True)
+
+
 def main():
     source_selection_checks()
+    output_decoding_check()
     # Without the fix run() blocks forever on the orphaned child; fail instead of hanging.
     def hung():
         print("FAIL: run() hung after the timeout", flush=True)

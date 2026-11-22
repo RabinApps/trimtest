@@ -119,7 +119,10 @@ def run(cmd, cwd, env, timeout=900, check=False):
     # Own process group: a mutant can send a test into an infinite loop, and killing only the direct
     # child would leave the grandchild holding the pipe open forever.
     own_group = dict(creationflags=subprocess.CREATE_NEW_PROCESS_GROUP) if WINDOWS else dict(start_new_session=True)
-    p = subprocess.Popen(cmd, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, **own_group)
+    # Decode as UTF-8 regardless of the console code page: pnpm and vitest write UTF-8 on a cp1252
+    # Windows console, and the locale codec raised UnicodeDecodeError in the reader thread, which
+    # killed the run before it printed anything.
+    p = subprocess.Popen(cmd, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace", **own_group)
     try:
         out, _ = p.communicate(timeout=timeout)
         rc = p.returncode
