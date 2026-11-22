@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Regression test for the bench harness: a timeout must kill descendants that started their own
 session (swift-test -> xctest does), not just the process group. Run: python3 bench/test_harness.py"""
-import csv, io, os, shutil, subprocess, sys, tempfile, threading, time
+import csv, io, json, os, shutil, subprocess, sys, tempfile, threading, time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -43,8 +43,29 @@ def output_decoding_check():
     print("ok: undecodable runner output does not crash the harness", flush=True)
 
 
+def uv_environment_checks():
+    # --uv-env only proves anything if the recordings can be attributed to the environment that was
+    # named: a recording made through the stale `.venv` must be reported as the wrong interpreter.
+    alt = "Coverage.py, version 7.6.0 with C extension; Python 3.12.7"
+    stale = "Coverage.py, version 7.17.4 with C extension; Python 3.12.7"
+    assert bench.wrong_environment([alt, alt], "7.6.0") == [], "recordings from the named environment must pass"
+    assert bench.wrong_environment([alt, stale], "7.6.0") == [stale], "a .venv recording must be caught"
+    assert bench.wrong_environment([], "7.6.0") == []
+    with tempfile.TemporaryDirectory() as d:
+        (Path(d) / ".trimtest").mkdir()
+        (Path(d) / ".trimtest" / "map.json").write_text(json.dumps(dict(rec=dict(pytest={"tests/t.py": dict(tool=alt)}, mypy={}))))
+        assert bench.recorded_tools(Path(d)) == [alt], "the stamps of every measured unit must be read"
+        assert bench.recorded_tools(Path(d) / "missing") == [], "a repo without a map has no stamps"
+    # The second environment lives inside the clone, so its site-packages are not product source: a
+    # mutation there is not restorable and would fail the run rather than measure anything.
+    assert bench.is_test_path("py", "\\envs\\uv-alt\\Lib\\site-packages\\coverage\\__init__.py")
+    assert not bench.is_test_path("py", "\\src\\click\\core.py")
+    print("ok: recordings are attributed to the environment that measured them", flush=True)
+
+
 def main():
     source_selection_checks()
+    uv_environment_checks()
     output_decoding_check()
     # Without the fix run() blocks forever on the orphaned child; fail instead of hanging.
     def hung():

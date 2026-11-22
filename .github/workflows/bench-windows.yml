@@ -15,6 +15,10 @@ on:
         description: "Also run the recorded tier (--coverage)"
         type: boolean
         default: true
+      uv-env:
+        description: "Point UV_PROJECT_ENVIRONMENT at a second environment beside .venv (--uv-env)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -55,6 +59,7 @@ jobs:
         run: |
           flags=""
           if [ "${{ inputs.coverage }}" = "true" ]; then flags="--coverage"; fi
+          if [ "${{ inputs.uv-env }}" = "true" ]; then flags="$flags --uv-env"; fi
           for r in ${{ inputs.repos }}; do
             python bench/bench.py "$r" --mutations "${{ inputs.mutations }}" $flags 2>&1 | tee "bench-$r.log" || true
           done

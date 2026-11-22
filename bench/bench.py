@@ -26,17 +26,27 @@ VENV_BIN = "Scripts" if WINDOWS else "bin"
 # be absolute: {venv} is filled in once the clone exists.
 PIP = "{venv}/" + VENV_BIN + ("/pip.exe" if WINDOWS else "/pip")
 NPM = "npm.cmd" if WINDOWS else "npm"
+# The `--uv-env` variant keeps a second environment beside the `.venv` and names it with a relative
+# path, exactly as uv resolves UV_PROJECT_ENVIRONMENT: joined against the project root. On Windows
+# that join has to produce a native path from a value written with "/" or "".
+UV_ENV_DIR = "envs/uv-alt"
+# The recordings are stamped with the coverage of the interpreter that measured them, so the named
+# environment gets a version the `.venv` setup (which installs the latest) is guaranteed not to have.
+# That stamp is what proves the recorded tier went through it and not through a stale `.venv`.
+UV_ENV_COVERAGE = "7.6.0"
 
 REPOS = {
     "chi": dict(url="https://github.com/go-chi/chi", lang="go", ref=None, setup=[]),
     "semver": dict(url="https://github.com/dtolnay/semver", lang="rs", ref=None, setup=[]),
     "click": dict(url="https://github.com/pallets/click", lang="py", ref=None, uv=True,
                   setup=[[PYTHON, "-m", "venv", "--clear", ".venv"], [PIP, "install", "-q", "-e", ".", "pytest", "coverage"],
-                         ["uv", "pip", "install", "-q", "pytest", "coverage"]]),
+                         ["uv", "pip", "install", "-q", "pytest", "coverage"]],
+                  py_deps=["pytest", "coverage"]),
     "codec": dict(url="https://github.com/apache/commons-codec", lang="java", ref=None, setup=[], env="maven"),
     "jinja": dict(url="https://github.com/pallets/jinja", lang="py", ref=None, uv=True,
                   setup=[[PYTHON, "-m", "venv", "--clear", ".venv"], [PIP, "install", "-q", "-e", ".", "pytest", "coverage", "trio"],
-                         ["uv", "pip", "install", "-q", "pytest", "coverage", "trio"]]),
+                         ["uv", "pip", "install", "-q", "pytest", "coverage", "trio"]],
+                  py_deps=["pytest", "coverage", "trio"]),
     "pathe": dict(url="https://github.com/unjs/pathe", lang="ts", ref=None, setup=[[NPM, "install", "--silent", "--no-audit", "--no-fund", "--legacy-peer-deps"]]),
     "logrus": dict(url="https://github.com/sirupsen/logrus", lang="go", ref=None, setup=[]),
     "aho": dict(url="https://github.com/BurntSushi/aho-corasick", lang="rs", ref=None, setup=[]),
@@ -65,7 +75,7 @@ def is_test_path(lang, p):
     # check below is separator-sensitive: without this, node_modules, target and .venv count as
     # product source, get mutated, and the "restore" fails because git never tracked them.
     s = str(p).replace("\\", "/")
-    return (any(x in s for x in ("/test/", "/tests/", "/__tests__/", "/testdata/", "/examples/", "/docs/", "/node_modules/", "/.venv/", "/target/", "/benchmarks/", "/src/test/", "/.dart_tool/", "/Tests/", "/.build/"))
+    return (any(x in s for x in ("/test/", "/tests/", "/__tests__/", "/testdata/", "/examples/", "/docs/",                  "/node_modules/", "/.venv/", "/envs/", "/target/", "/benchmarks/", "/src/test/", "/.dart_tool/", "/Tests/", "/.build/"))
             or re.search(r"(_test\.go|\.test\.|\.spec\.|/test_[^/]*\.py|_test\.py|conftest\.py|_test\.dart|Test\.java|Tests\.java)$", s) is not None)
 
 
@@ -142,6 +152,26 @@ def run(cmd, cwd, env, timeout=900, check=False):
     return rc, out, time.time() - t
 
 
+def coverage_version(python, cwd, env, timeout=300):
+    """The coverage version a given interpreter sees, or None when it cannot import coverage."""
+    rc, out, _ = run([python, "-c", "import coverage; print(coverage.__version__)"], cwd, env, timeout=timeout)
+    return out.strip() if rc == 0 else None
+
+
+def recorded_tools(repo):
+    """The tool string stamped on each recorded test unit (empty when nothing was measured)."""
+    try:
+        m = json.loads((repo / ".trimtest" / "map.json").read_text())
+    except (OSError, ValueError):
+        return []
+    return [r["tool"] for recs in (m.get("rec") or {}).values() for r in recs.values() if isinstance(r, dict) and r.get("tool")]
+
+
+def wrong_environment(tools, version):
+    """Recordings that were not measured by a coverage of `version`."""
+    return [t for t in tools if f"version {version}" not in t]
+
+
 CONFIG_FILES = {  # file -> text appended to break the project (full suite must fail)
     "go.mod": "\nthis is not valid go.mod syntax\n",
     "Cargo.toml": "\n[this-table\n",
@@ -196,6 +226,8 @@ def main():
     ap.add_argument("--mutations", type=int, default=12)
     ap.add_argument("--tier", default="auto", choices=["auto", "static"])
     ap.add_argument("--coverage", action="store_true")
+    ap.add_argument("--uv-env", action="store_true",
+                    help=f"point UV_PROJECT_ENVIRONMENT at a second environment ({UV_ENV_DIR}) beside .venv and require the recording to come from it")
     ap.add_argument("--faults", default="operator", help="comma list of: operator, delete, rename, config, builddir, or `all`")
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--workdir", default=str(HERE / "work"))
@@ -209,6 +241,7 @@ def main():
         clone = work / key
         repo = clone / cfg["subdir"] if cfg.get("subdir") else clone
         env = dict(os.environ)
+        uv_env = bool(a.uv_env and cfg.get("uv"))
         if cfg.get("uv"):
             # The runner is `uv run pytest` (these ship a uv.lock). `uv run` re-syncs the project
             # environment and drops packages it does not know about, so without this the coverage
@@ -245,6 +278,28 @@ def main():
         if venv.is_dir():
             env["PATH"] = os.pathsep.join([str(venv / VENV_BIN), env["PATH"]])
             env["VIRTUAL_ENV"] = str(venv)
+        alt_ver = None
+        if uv_env:
+            # A second, independent environment. `.venv` stays on PATH and in VIRTUAL_ENV, so the
+            # stale environment is still there to be picked by mistake: only the variable naming
+            # this one may decide which interpreter measures.
+            alt = repo / UV_ENV_DIR
+            alt_py = alt / VENV_BIN / ("python.exe" if WINDOWS else "python")
+            if not alt_py.exists():
+                rc, out, _ = run([PYTHON, "-m", "venv", "--clear", UV_ENV_DIR], repo, env, timeout=1800)
+                if rc == 0:
+                    deps = [d for d in cfg["py_deps"] if d != "coverage"]
+                    rc, out, _ = run([str(alt_py), "-m", "pip", "install", "-q", "-e", ".", f"coverage=={UV_ENV_COVERAGE}", *deps], repo, env, timeout=1800)
+                if rc != 0:
+                    raise SystemExit(f"--uv-env: could not build {UV_ENV_DIR} for {key}:\n{out[-800:]}")
+            env["UV_PROJECT_ENVIRONMENT"] = UV_ENV_DIR
+            alt_ver = coverage_version(str(alt_py), repo, env)
+            venv_ver = coverage_version(str(venv / VENV_BIN / ("python.exe" if WINDOWS else "python")), repo, env)
+            print(f"   uv-env: {UV_ENV_DIR} coverage {alt_ver or 'MISSING'}, .venv coverage {venv_ver or 'MISSING'}")
+            if not alt_ver or alt_ver == venv_ver:
+                # Without two distinct versions the stamps below cannot tell the environments apart,
+                # and a stale `.venv` measuring the tests would look exactly like success.
+                raise SystemExit(f"--uv-env: {UV_ENV_DIR} must see coverage {UV_ENV_COVERAGE} and .venv another version (got {alt_ver} and {venv_ver})")
         tt = lambda *args: [TRIMTEST, "--root", str(repo), *args]
         for f in (".trimtest/lastfailed.json",):
             (repo / f).unlink(missing_ok=True)
@@ -257,6 +312,13 @@ def main():
             results.append(dict(repo=key, skipped="baseline failed"))
             continue
         print(f"   baseline recorded in {secs:.0f}s")
+        if uv_env:
+            tools = recorded_tools(repo)
+            bad = wrong_environment(tools, alt_ver)
+            if not tools or bad:
+                raise SystemExit(f"--uv-env: the baseline was not measured through {UV_ENV_DIR}: "
+                                 f"{len(tools)} recording(s), {len(bad)} from another interpreter{': ' + bad[0] if bad else ''}")
+            print(f"   uv-env: {len(tools)} recording(s) stamped by {UV_ENV_DIR} (coverage {alt_ver})")
         # The unmodified tree must pass the full suite, otherwise every comparison below is
         # meaningless (--lenient recording tolerates failures, so check explicitly).
         rc, out, _ = run(tt("run", "--full"), repo, env, timeout=3600)
@@ -270,6 +332,9 @@ def main():
         rng = random.Random(a.seed)
         files = sources(repo, cfg["lang"])
         stats = dict(repo=key, total_tests=total, mutations=0, caught_full=0, misses=[], survived=0, selected_frac=[], full_runs=0, t_full=0.0, t_sel=0.0)
+        if uv_env:
+            stats["uv_env"] = UV_ENV_DIR
+            stats["recorded_tier_tests"] = 0
         attempts = 0
         while stats["mutations"] < a.mutations and attempts < a.mutations * 8:
             attempts += 1
@@ -292,6 +357,8 @@ def main():
                 s = json.loads(sel)
                 n_sel = sum(len(x["selected"]) for x in s["adapters"])
                 full_trigger = any(x["full"] for x in s["adapters"])
+                if uv_env:
+                    stats["recorded_tier_tests"] += sum(1 for x in s["adapters"] for t in x["selected"] if t.get("tier") == "recorded")
                 (repo / ".trimtest" / "lastfailed.json").unlink(missing_ok=True)
                 rc_full, out_full, tf = run(tt("run", "--full"), repo, env, timeout=1800)
                 (repo / ".trimtest" / "lastfailed.json").unlink(missing_ok=True)
@@ -366,6 +433,12 @@ def main():
                     verdict = "survived"
                     st["survived"] += 1
                 print(f"   [{kind}] {desc} -> {verdict} (selected {n_sel}/{total}{', FULL' if full_trigger else ''})")
+        if uv_env:
+            # Selections that read the named environment's recordings, not the static fallback: a
+            # recording nobody trusts would still give zero misses while selecting every test.
+            print(f"   uv-env: {stats['recorded_tier_tests']} selection(s) came from the recorded tier")
+            if not stats["recorded_tier_tests"]:
+                print("   uv-env: WARNING: no selection used the recorded tier; the recording was not consulted")
         fr = stats["selected_frac"]
         stats["mean_selected_pct"] = round(100 * sum(fr) / max(len(fr), 1), 1)
         del stats["selected_frac"]
