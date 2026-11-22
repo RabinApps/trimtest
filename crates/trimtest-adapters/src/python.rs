@@ -44,12 +44,41 @@ impl Python {
         roots
     }
 
-    /// The interpreter that owns the project's environment: the runner prefix plus `python` for
-    /// `uv run`/`poetry run`, and a bare `python3` otherwise. The recorded tier has to measure with
-    /// the same interpreter the runner uses. On Windows a venv has `python.exe` but no `python3.exe`,
-    /// so the `python3` fallback resolved *outside* the environment: coverage was not installed
-    /// there, every measurement failed, and the recording came out empty.
-    fn interpreter(&self) -> Vec<String> {
+    /// Does the runner prefix start a project environment manager (`uv run`, `poetry run`, ...)?
+    /// Only those put the environment in `<project>/.venv`.
+    fn uses_project_runner(&self) -> bool {
+        let stem = |p: &String| {
+            Path::new(p).file_stem().and_then(|s| s.to_str()).map(str::to_string)
+        };
+        matches!((self.prefix.first(), self.prefix.last()), (Some(first), Some(last))
+            if last == "run" && matches!(stem(first).as_deref(), Some("uv" | "poetry")))
+    }
+
+    /// The interpreter of the project's own virtualenv, when it has one. `<project>/.venv` is what
+    /// `uv run` and an in-project `poetry run` use, so this is the same interpreter without the
+    /// wrapper: `select` checks the coverage version through it, and skipping the `uv run` spawn
+    /// keeps that check cheap. It also avoids a `uv run` re-sync, which drops packages the runner
+    /// does not know about (coverage among them).
+    fn venv_python(&self, abs_root: &Path) -> Option<String> {
+        if !self.uses_project_runner() {
+            return None;
+        }
+        let env = abs_root.join(&self.root).join(".venv");
+        let dir = if cfg!(windows) { "Scripts" } else { "bin" };
+        let names: &[&str] = if cfg!(windows) { &["python.exe"] } else { &["python", "python3"] };
+        names.iter().map(|n| env.join(dir).join(n)).find(|p| p.is_file()).map(|p| p.display().to_string())
+    }
+
+    /// The interpreter that owns the project's environment: the project venv when there is one,
+    /// else the runner prefix plus `python` for `uv run`/`poetry run`, and a bare `python3`
+    /// otherwise. The recorded tier has to measure with the same interpreter the runner uses. On
+    /// Windows a venv has `python.exe` but no `python3.exe`, so the `python3` fallback resolved
+    /// *outside* the environment: coverage was not installed there, every measurement failed, and
+    /// the recording came out empty.
+    fn interpreter(&self, abs_root: &Path) -> Vec<String> {
+        if let Some(py) = self.venv_python(abs_root) {
+            return vec![py];
+        }
         if self.prefix.is_empty() {
             vec!["python3".to_string()]
         } else {
@@ -197,9 +226,9 @@ impl Adapter for Python {
         true
     }
         fn tool_version(&self, abs_root: &Path) -> String {
-        let mut cov = self.interpreter();
+        let mut cov = self.interpreter(abs_root);
         cov.extend(["-m", "coverage", "--version"].map(String::from));
-        let mut py = self.interpreter();
+        let mut py = self.interpreter(abs_root);
         py.push("--version".into());
         let cov_args: Vec<&str> = cov.iter().map(String::as_str).collect();
         let py_args: Vec<&str> = py.iter().map(String::as_str).collect();
@@ -218,7 +247,7 @@ impl Adapter for Python {
         // coverage.py ignores --include when the project's config sets `source`, which would limit the
         // recording to that package. Measure with a minimal config of our own in that case.
         let rcfile = coverage_rcfile(&proj, scratch);
-        let mut argv = self.interpreter();
+        let mut argv = self.interpreter(abs_root);
         argv.extend([s("-m"), s("coverage"), s("run")]);
         if let Some(rc) = &rcfile {
             argv.push(format!("--rcfile={}", rc.display()));
@@ -230,7 +259,7 @@ impl Adapter for Python {
             s("-m"), s("pytest"), s("-p"), s("no:xdist"), strip_root(&self.root, test).to_string(),
         ]);
         let run = cmd(argv);
-        let mut rep = self.interpreter();
+        let mut rep = self.interpreter(abs_root);
         rep.extend([s("-m"), s("coverage"), s("json")]);
         if let Some(rc) = &rcfile {
             rep.push(format!("--rcfile={}", rc.display()));
@@ -291,12 +320,16 @@ fn coverage_rcfile(proj: &Path, scratch: &Path) -> Option<std::path::PathBuf> {
 mod tests {
     use super::*;
 
-    fn steps(prefix: &[&str]) -> Vec<Vec<String>> {
-        let repo = tempfile::tempdir().unwrap();
+    fn steps_in(prefix: &[&str], repo: &Path) -> Vec<Vec<String>> {
         let scratch = tempfile::tempdir().unwrap();
         let py = Python { root: String::new(), prefix: prefix.iter().map(|s| s.to_string()).collect(), extra_roots: vec![], doctest: false };
-        let run = py.coverage("tests/test_a.py", repo.path(), scratch.path()).expect("a coverage run");
+        let run = py.coverage("tests/test_a.py", repo, scratch.path()).expect("a coverage run");
         run.steps.into_iter().map(|(c, _)| c.argv).collect()
+    }
+
+    fn steps(prefix: &[&str]) -> Vec<Vec<String>> {
+        let repo = tempfile::tempdir().unwrap();
+        steps_in(prefix, repo.path())
     }
 
     #[test]
@@ -307,5 +340,26 @@ mod tests {
 
         let st = steps(&[]);
         assert_eq!(st[0][..3], ["python3", "-m", "coverage"], "{:?}", st[0]);
+    }
+
+    #[test]
+    fn a_project_venv_is_called_directly_instead_of_through_the_runner() {
+        let repo = tempfile::tempdir().unwrap();
+        let venv = repo.path().join(".venv");
+        let exe = venv.join(if cfg!(windows) { "Scripts/python.exe" } else { "bin/python" });
+        std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        std::fs::write(&exe, "").unwrap();
+        let py = exe.display().to_string();
+
+        // Two fewer interpreter spawns per selection: neither step goes through `uv run`.
+        let st = steps_in(&["uv", "run"], repo.path());
+        assert_eq!(st[0][..3], [py.as_str(), "-m", "coverage"], "{:?}", st[0]);
+        assert_eq!(st[1][..3], [py.as_str(), "-m", "coverage"], "{:?}", st[1]);
+
+        // A prefix that is not a project runner still needs its wrapper: `.venv` is not ours.
+        let st = steps_in(&["poetry", "run"], repo.path());
+        assert_eq!(st[0][..3], [py.as_str(), "-m", "coverage"], "{:?}", st[0]);
+        let st = steps_in(&["sandbox", "run"], repo.path());
+        assert_eq!(st[0][..3], ["sandbox", "run", "python"], "{:?}", st[0]);
     }
 }

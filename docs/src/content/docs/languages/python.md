@@ -29,7 +29,8 @@ project's `.coveragerc` is honoured (only its `concurrency` setting is kept, so 
 Selection is then [function-level](/concepts/function-level/).
 
 Coverage runs in the same environment as the tests: with a `uv.lock` or `poetry.lock` the command becomes
-`uv run python -m coverage ...` / `poetry run python -m coverage ...`, so `coverage` has to be installed in
+`uv run python -m coverage ...` / `poetry run python -m coverage ...` — or, when the project keeps its
+environment in `.venv`, that interpreter directly — so `coverage` has to be installed in
 that environment rather than on the system interpreter (`uv pip install coverage`, `poetry add --group dev
 coverage`). Otherwise the recording comes out empty and trimtest falls back to selecting every test.
 
