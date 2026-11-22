@@ -62,10 +62,12 @@ def uv_environment_checks():
     # The second environment sits beside the clone, not in it: inside the tree, pytest counts its
     # installed packages as project tests (jinja 24 -> 83) and the savings are measured against a
     # baseline that includes an environment. The value stays relative, so uv's own join is exercised.
-    clone = Path("/work/click")
-    assert bench.alt_env_path(clone, "click") == Path("/work/click-uv-alt")
+    # resolve() first: on Windows an anchored path acquires the current drive, so the expectation
+    # has to be built from the resolved clone rather than written out with a leading slash.
+    clone = Path("/work/click").resolve()
+    assert bench.alt_env_path(clone, "click") == clone.parent / "click-uv-alt"
     assert bench.alt_env_value(clone, "click") == "../click-uv-alt"
-    assert not str(bench.alt_env_path(clone, "click")).startswith(str(clone) + "/")
+    assert clone not in bench.alt_env_path(clone, "click").parents, "the environment must not sit in the clone"
     assert not bench.is_test_path("py", "\\src\\click\\core.py")
     # On every recorded run, not only under --uv-env: recordings that no selection read mean the
     # static graph selected everything, so the run's zero misses say nothing about the recordings.
