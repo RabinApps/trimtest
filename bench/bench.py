@@ -197,6 +197,27 @@ def static_fallback(stamps, recorded_selections):
     return bool(stamps) and not recorded_selections
 
 
+def static_fallback_repos(results):
+    """The repos in a results list whose recorded run never read a recording."""
+    return [r["repo"] for r in results if r.get("static_fallback")]
+
+
+def announce_static_fallback(failures):
+    """Say it where a long log cannot bury it, and make the exit status carry the same verdict.
+
+    `failures` holds (repo, recordings) pairs. The stats entry keeps `static_fallback: true` so the
+    uploaded results file shows which repo it was after the log has scrolled away.
+    """
+    if not failures:
+        return
+    print("\n" + "!" * 79)
+    for key, stamps in failures:
+        print(f"FAIL {key}: {stamps} recording(s) exist but 0 selection(s) read one - the run fell back to"
+              " the static graph, which selects every test, so its zero misses say nothing about the recording")
+    print("!" * 79)
+    raise SystemExit(1)
+
+
 CONFIG_FILES = {  # file -> text appended to break the project (full suite must fail)
     "go.mod": "\nthis is not valid go.mod syntax\n",
     "Cargo.toml": "\n[this-table\n",
@@ -261,6 +282,7 @@ def main():
     work = Path(a.workdir)
     work.mkdir(parents=True, exist_ok=True)
     results = []
+    failures = []  # (repo, recordings) whose selections never read a recording
     for key in a.repos:
         cfg = REPOS[key]
         clone = work / key
@@ -279,6 +301,10 @@ def main():
                 env["PATH"] = os.pathsep.join([os.environ["MVN_BIN"], env["PATH"]])
         if not clone.exists():
             run(["git", "clone", "-q", "--depth", "1", cfg["url"], str(clone)], work, env, check=True)
+        # An older `--uv-env` layout kept the second environment inside the clone. Its installed
+        # packages are still in the tree the project's runner scans (pytest collects them as project
+        # tests), and a plain run on a reused clone is affected just as much, so drop it every time.
+        shutil.rmtree(repo / "envs" / "uv-alt", ignore_errors=True)
         marker = work / f".{key}.setup-done"
         if not marker.exists():
             failed_setup = None
@@ -310,9 +336,6 @@ def main():
             # this one may decide which interpreter measures.
             alt = alt_env_path(repo, key)
             value = alt_env_value(repo, key)
-            # An older layout kept the environment inside the clone; its files are still in the tree
-            # the project's runner scans, so a clone reused from that run has to lose it first.
-            shutil.rmtree(repo / "envs" / "uv-alt", ignore_errors=True)
             alt_py = alt / VENV_BIN / ("python.exe" if WINDOWS else "python")
             if not alt_py.exists():
                 rc, out, _ = run([PYTHON, "-m", "venv", "--clear", str(alt)], repo, env, timeout=1800)
@@ -474,8 +497,7 @@ def main():
             print(f"   recorded tier: {n} selection(s)")
             if static_fallback(stamps, n):
                 stats["static_fallback"] = True
-                print(f"   recorded tier: WARNING: {len(stamps)} recording(s) present but no selection used them; "
-                      "the run fell back to the static graph and its zero misses do not test the recording")
+                failures.append((key, len(stamps)))
         fr = stats["selected_frac"]
         stats["mean_selected_pct"] = round(100 * sum(fr) / max(len(fr), 1), 1)
         del stats["selected_frac"]
@@ -483,6 +505,7 @@ def main():
     out = Path(a.out)
     out.write_text(json.dumps(results, indent=2))
     print(json.dumps(results, indent=2))
+    announce_static_fallback(failures)
 
 
 if __name__ == "__main__":

@@ -66,6 +66,17 @@ jobs:
             python bench/bench.py "$r" --mutations "${{ inputs.mutations }}" $flags \
               --out "bench/results-$r.json" 2>&1 | tee "bench-$r.log" || true
           done
+      # The bench exits non-zero and prints a FAIL block, but `|| true` above lets the other repos
+      # run; this makes the job red too, so a static fallback cannot pass as a green run.
+      - name: A recorded run that read no recording fails the job
+        if: always()
+        shell: bash
+        run: |
+          if grep -l '"static_fallback": true' bench/results*.json; then
+            echo "::error::a recorded run selected every test from the static graph; see the FAIL block in its log"
+            exit 1
+          fi
+
       - uses: actions/upload-artifact@v4
         if: always()
         with:

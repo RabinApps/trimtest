@@ -75,6 +75,17 @@ def uv_environment_checks():
     assert not bench.static_fallback([alt] * 42, 16)
     assert not bench.static_fallback([], 0), "a repo with no recorder must not be flagged"
     assert not bench.static_fallback([], 20)
+    # A buried WARNING is not a failure: the run has to end non-zero and point at the repo.
+    assert bench.static_fallback_repos([dict(repo="click", static_fallback=True), dict(repo="jinja")]) == ["click"]
+    assert bench.static_fallback_repos([dict(repo="jinja")]) == []
+    assert bench.static_fallback_repos([]) == []
+    try:
+        bench.announce_static_fallback([("click", 42)])
+    except SystemExit as e:
+        assert e.code == 1, f"expected a failing exit status, got {e.code}"
+    else:
+        raise AssertionError("a run that never read a recording must exit non-zero")
+    bench.announce_static_fallback([])  # nothing to report: no output, no exit
     print("ok: recordings are attributed to the environment that measured them", flush=True)
 
 
