@@ -19,22 +19,26 @@ TRIMTEST = os.environ.get("TRIMTEST", str(HERE.parent / "target" / "release" / (
 WINDOWS = os.name == "nt"
 PYTHON = "python" if WINDOWS else "python3.12"
 VENV_BIN = ".venv/Scripts" if WINDOWS else ".venv/bin"
+# CreateProcess does no PATHEXT lookup and does not run a batch file by its bare name, so the
+# Windows shims have to be named in full (`npm` only exists as `npm.cmd`, `pip` as `pip.exe`).
+PIP = VENV_BIN + ("/pip.exe" if WINDOWS else "/pip")
+NPM = "npm.cmd" if WINDOWS else "npm"
 
 REPOS = {
     "chi": dict(url="https://github.com/go-chi/chi", lang="go", ref=None, setup=[]),
     "semver": dict(url="https://github.com/dtolnay/semver", lang="rs", ref=None, setup=[]),
     "click": dict(url="https://github.com/pallets/click", lang="py", ref=None,
-                  setup=[[PYTHON, "-m", "venv", "--clear", ".venv"], [VENV_BIN + "/pip", "install", "-q", "-e", ".", "pytest", "coverage"]]),
+                  setup=[[PYTHON, "-m", "venv", "--clear", ".venv"], [PIP, "install", "-q", "-e", ".", "pytest", "coverage"]]),
     "codec": dict(url="https://github.com/apache/commons-codec", lang="java", ref=None, setup=[], env="maven"),
     "jinja": dict(url="https://github.com/pallets/jinja", lang="py", ref=None,
-                  setup=[[PYTHON, "-m", "venv", "--clear", ".venv"], [VENV_BIN + "/pip", "install", "-q", "-e", ".", "pytest", "coverage", "trio"]]),
-    "pathe": dict(url="https://github.com/unjs/pathe", lang="ts", ref=None, setup=[["npm", "install", "--silent", "--no-audit", "--no-fund", "--legacy-peer-deps"]]),
+                  setup=[[PYTHON, "-m", "venv", "--clear", ".venv"], [PIP, "install", "-q", "-e", ".", "pytest", "coverage", "trio"]]),
+    "pathe": dict(url="https://github.com/unjs/pathe", lang="ts", ref=None, setup=[[NPM, "install", "--silent", "--no-audit", "--no-fund", "--legacy-peer-deps"]]),
     "logrus": dict(url="https://github.com/sirupsen/logrus", lang="go", ref=None, setup=[]),
     "aho": dict(url="https://github.com/BurntSushi/aho-corasick", lang="rs", ref=None, setup=[]),
     "collection": dict(url="https://github.com/dart-lang/core", lang="dart", ref=None, subdir="pkgs/collection", setup=[["dart", "pub", "get"]]),
-    "kcd": dict(url="https://github.com/kentcdodds/kcd-scripts", lang="ts", ref=None, setup=[["npm", "install", "--silent", "--no-audit", "--no-fund", "--legacy-peer-deps"]]),
+    "kcd": dict(url="https://github.com/kentcdodds/kcd-scripts", lang="ts", ref=None, setup=[[NPM, "install", "--silent", "--no-audit", "--no-fund", "--legacy-peer-deps"]]),
     "argparser": dict(url="https://github.com/apple/swift-algorithms", lang="swift", ref=None, setup=[]),
-    "ufo": dict(url="https://github.com/unjs/ufo", lang="ts", ref=None, setup=[["npm", "install", "--silent", "--no-audit", "--no-fund", "--legacy-peer-deps"]]),
+    "ufo": dict(url="https://github.com/unjs/ufo", lang="ts", ref=None, setup=[[NPM, "install", "--silent", "--no-audit", "--no-fund", "--legacy-peer-deps"]]),
 }
 
 # (regex, replacement) applied to the first match on a line.
