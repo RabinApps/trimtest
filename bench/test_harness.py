@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Regression test for the bench harness: a timeout must kill descendants that started their own
 session (swift-test -> xctest does), not just the process group. Run: python3 bench/test_harness.py"""
-import os, subprocess, sys, tempfile, threading, time
+import csv, io, os, shutil, subprocess, sys, tempfile, threading, time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -10,8 +10,11 @@ import bench
 
 def alive(pid):
     if bench.WINDOWS:
-        out = subprocess.run(["tasklist", "/FI", f"PID eq {pid}"], capture_output=True, text=True).stdout
-        return str(pid) in out
+        # Parse the PID column instead of searching the text: a substring match is true for 11234 when
+        # asked about 1234, which would turn a survivor into a pass.
+        out = subprocess.run(["tasklist", "/FO", "CSV", "/NH", "/FI", f"PID eq {pid}"], capture_output=True, text=True).stdout
+        rows = list(csv.reader(io.StringIO(out)))
+        return any(len(r) > 1 and r[1].strip() == str(pid) for r in rows)
     try:
         os.kill(pid, 0)
         return True
@@ -28,7 +31,10 @@ def main():
     watchdog = threading.Timer(30, hung)  # SIGALRM does not exist on Windows
     watchdog.daemon = True
     watchdog.start()
-    with tempfile.TemporaryDirectory() as d:
+    # mkdtemp plus an error-tolerant cleanup: Windows cannot always delete the directory while the
+    # killed descendant is still exiting, and that must not fail the harness.
+    d = tempfile.mkdtemp()
+    try:
         pidfile = Path(d) / "grandchild.pid"
         # The child starts a grandchild in a NEW session that spins forever, then waits on it.
         script = (
@@ -44,10 +50,15 @@ def main():
         assert rc == 124, f"expected the timeout code, got {rc}"
         assert elapsed < 15, f"run() should return soon after the timeout, took {elapsed:.0f}s"
         pid = int(pidfile.read_text())
-        time.sleep(0.5)
+        # Give the kill a moment to land before deciding it did not.
+        deadline = time.time() + 10
+        while alive(pid) and time.time() < deadline:
+            time.sleep(0.2)
         if alive(pid):
             bench.kill_tree(pid)
             raise SystemExit("FAIL: the grandchild in its own session survived the timeout")
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
     print("ok: timeout kills grandchildren that started their own session")
 
 
