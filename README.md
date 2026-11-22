@@ -34,7 +34,7 @@ cargo install --git https://github.com/RabinApps/trimtest trimtest
 cargo install --path crates/trimtest-cli
 ```
 
-Linux, macOS and Windows (Windows is experimental: see the [Windows guide](https://trimtest.rabinapps.com/guides/windows/)). trimtest drives your project's own runner and
+Linux, macOS and Windows (see the [Windows guide](https://trimtest.rabinapps.com/guides/windows/)). trimtest drives your project's own runner and
 coverage tools and installs none of them: see [what each language needs](https://trimtest.rabinapps.com/start/install/#requirements-per-language).
 
 ## Quick start

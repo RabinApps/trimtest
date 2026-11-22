@@ -20,9 +20,9 @@ description: Which languages and runners trimtest supports on which tier, and wh
 
 ## Platforms
 
-Linux and macOS (x86_64 and arm64) are fully supported and measured by the bench. **Windows 10 and 11 (x86_64 and
-arm64) is experimental**: it runs natively and the test suite runs on it in CI, but the soundness bench has not been
-run there. See the [Windows guide](/guides/windows/).
+Linux, macOS and Windows 10/11 (x86_64 and arm64) are supported. The test suite runs on all three in CI on every
+push, and the soundness bench reports zero misses on each, over a smaller set of repositories on Windows. See the
+[Windows guide](/guides/windows/).
 
 ## Not supported
 

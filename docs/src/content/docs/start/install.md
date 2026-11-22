@@ -41,4 +41,4 @@ trimtest drives your project's own runner and coverage tools; it installs none o
 | Go, Swift, Dart/Flutter, Zig | the language's own toolchain | no recorded tier |
 
 Linux, macOS and Windows. On Windows use the PowerShell installer, `cargo binstall`, Scoop or winget; see the
-[Windows guide](/guides/windows/) (Windows support is experimental).
+[Windows guide](/guides/windows/).

@@ -3,9 +3,9 @@ title: Windows
 description: Installing and running trimtest natively on Windows 10 and 11 (x64 and arm64), what it handles, and what to know about shims, line endings and long paths.
 ---
 
-trimtest runs natively on Windows 10 and 11, x86_64 and arm64. **Windows support is experimental**: the test suite
-runs on Windows in CI, but the [soundness bench](/trust/soundness/) has not yet been measured there, so the
-zero-miss result is only claimed for Linux and macOS. WSL also works and behaves exactly like Linux.
+trimtest runs natively on Windows 10 and 11, x86_64 and arm64. Windows is supported alongside Linux and macOS: the
+test suite runs on Windows in CI on every push, and the [soundness bench](/trust/soundness/) has been run there with
+zero misses (`bench/RESULTS.md` in the repository). WSL also works and behaves exactly like Linux.
 
 ## Install
 

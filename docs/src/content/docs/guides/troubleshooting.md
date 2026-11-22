@@ -55,6 +55,6 @@ when they should fail, that is Gradle's file watcher; see [Java and Kotlin](/lan
 
 ## Windows
 
-Experimental but supported natively; see the [Windows guide](/guides/windows/). Common problems: a `.cmd` shim rejecting
+Supported natively; see the [Windows guide](/guides/windows/). Common problems: a `.cmd` shim rejecting
 an argument, paths over 260 characters (`git config --system core.longpaths true`), or antivirus locking
 `.trimtest\map.json`. WSL also works and behaves like Linux.

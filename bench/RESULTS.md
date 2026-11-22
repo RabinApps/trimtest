@@ -163,3 +163,37 @@ What changed:
 Still not exercised: Gradle, Maven, Playwright and Jest through their real runners (only Vitest,
 pytest, `cargo llvm-cov`, `go test`, `swift test` and Dart were run end to end), and the recorded tier
 for Java/Kotlin on a real project.
+
+## Windows (`windows-latest`, x86_64)
+
+The same harness on a GitHub-hosted Windows runner (Python 3.12, Node 20, Go stable, `cargo-llvm-cov`,
+pnpm and uv on `PATH`), commit `96d0bf8`, 10 mutations per repo, recorded tier where a recorder exists.
+**Misses: 0 on every repo; unstable flips: 0.** Reproduce with `gh workflow run bench-windows.yml`.
+
+| Repo | Language / runner | Tier | Mutations | Caught by full suite | **Misses** | Mean tests selected |
+|---|---|---|---|---|---|---|
+| go-chi/chi | Go | static | 10 | 6 | 0 | 70% |
+| sirupsen/logrus | Go | static | 10 | 5 | 0 | 83% |
+| dtolnay/semver | Rust (`cargo llvm-cov`) | recorded | 10 | 7 | 0 | 70% |
+| BurntSushi/aho-corasick | Rust (`cargo llvm-cov`) | recorded | 10 | 6 | 0 | 70% |
+| unjs/pathe | TS / Vitest (V8) | recorded + function-level | 10 | 10 | 0 | 68% |
+| unjs/ufo | TS / Vitest (V8) | recorded + function-level | 10 | 9 | 0 | 92% |
+| kentcdodds/kcd-scripts | JS / Jest (V8) | recorded + function-level | 10 | 0 | 0 | 81% |
+| pallets/click | Python / pytest | static (see below) | 10 | 7 | 0 | 100% |
+| pallets/jinja | Python / pytest | static (see below) | 10 | 7 | 0 | 90% |
+
+What this run exercised that Linux and macOS do not: drive-letter and backslash paths mapped back to
+repo-relative files (from `cargo llvm-cov` and from V8), `npx`/`pnpm`/`npm` resolved through `.cmd`
+shims, a CRLF working tree (`windows-latest` configures git with `core.autocrlf=true`) fingerprinted
+as the LF one is, and deep `node_modules`/`target` trees that need `core.longpaths`.
+
+Caveats:
+- **click and jinja record nothing on Windows.** Both ship a `uv.lock`, so trimtest runs them with
+  `uv run pytest`, and `coverage` is not in that environment: the recording is empty and selection
+  falls back to the static graph, which here reaches every test. That is sound but says nothing about
+  the recorded tier; its Windows path mapping is exercised by `real-tools-windows` in CI instead
+  (coverage.py and V8 against the real runners, green on `main`).
+- **kcd-scripts contributed no evidence here**: none of its 10 faults failed the full suite, so there
+  was no fault for the subset to miss (the same was true on Linux and macOS).
+- One machine, one seed, 10 faults per repo: the same small-sample caveat as the sections above.
+
