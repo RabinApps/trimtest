@@ -19,6 +19,9 @@ on:
         description: "Point UV_PROJECT_ENVIRONMENT at a second environment beside .venv (--uv-env)"
         type: boolean
         default: false
+      tier:
+        description: "Test tier (--tier): auto or static"
+        default: "auto"
 
 permissions:
   contents: read
@@ -64,7 +67,7 @@ jobs:
           # path only the last repo's JSON survived in the artifact.
           for r in ${{ inputs.repos }}; do
             python bench/bench.py "$r" --mutations "${{ inputs.mutations }}" $flags \
-              --out "bench/results-$r.json" 2>&1 | tee "bench-$r.log" || true
+              --tier "${{ inputs.tier }}" --out "bench/results-$r.json" 2>&1 | tee "bench-$r.log" || true
           done
       # The bench exits non-zero and prints a FAIL block, but `|| true` above lets the other repos
       # run; this makes the job red too, so a static fallback cannot pass as a green run.

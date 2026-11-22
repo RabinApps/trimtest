@@ -79,6 +79,10 @@ def uv_environment_checks():
     assert bench.static_fallback_repos([dict(repo="click", static_fallback=True), dict(repo="jinja")]) == ["click"]
     assert bench.static_fallback_repos([dict(repo="jinja")]) == []
     assert bench.static_fallback_repos([]) == []
+    # `--tier static --coverage` selects the static graph on purpose, so it must not fail the run;
+    # any other tier that reads no recording is the failure worth stopping on.
+    assert bench.fallback_is_expected("static")
+    assert not bench.fallback_is_expected("auto")
     try:
         bench.announce_static_fallback([("click", 42)])
     except SystemExit as e:

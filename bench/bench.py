@@ -197,6 +197,16 @@ def static_fallback(stamps, recorded_selections):
     return bool(stamps) and not recorded_selections
 
 
+def fallback_is_expected(tier):
+    """`--tier static --coverage` asks for the static graph, so reading no recording is the request.
+
+    It must not fail the run: that combination would always fail by design. The results entry still
+    says no recording was read (`static_fallback`), which is what the workflow's guard step turns
+    red - a deliberate control run stays visible without stopping the rest of the bench.
+    """
+    return tier == "static"
+
+
 def static_fallback_repos(results):
     """The repos in a results list whose recorded run never read a recording."""
     return [r["repo"] for r in results if r.get("static_fallback")]
@@ -497,7 +507,10 @@ def main():
             print(f"   recorded tier: {n} selection(s)")
             if static_fallback(stamps, n):
                 stats["static_fallback"] = True
-                failures.append((key, len(stamps)))
+                if fallback_is_expected(a.tier):
+                    print("   recorded tier: static tier requested, so the recordings were deliberately not used")
+                else:
+                    failures.append((key, len(stamps)))
         fr = stats["selected_frac"]
         stats["mean_selected_pct"] = round(100 * sum(fr) / max(len(fr), 1), 1)
         del stats["selected_frac"]
