@@ -91,6 +91,10 @@ def candidates(path, lang):
 def kill_tree(pid):
     """SIGKILL a process and every descendant. Some runners (swift-test -> xctest) start children in
     their own session, so killing the process group alone leaves them spinning."""
+    if WINDOWS:
+        # /T walks the tree and /F forces it, so a child that left the process group still dies.
+        subprocess.run(["taskkill", "/T", "/F", "/PID", str(pid)], capture_output=True)
+        return
     kids = subprocess.run(["pgrep", "-P", str(pid)], capture_output=True, text=True).stdout.split()
     for k in kids:
         kill_tree(int(k))
@@ -104,16 +108,18 @@ def run(cmd, cwd, env, timeout=900, check=False):
     t = time.time()
     # Own process group: a mutant can send a test into an infinite loop, and killing only the direct
     # child would leave the grandchild holding the pipe open forever.
-    p = subprocess.Popen(cmd, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True)
+    own_group = dict(creationflags=subprocess.CREATE_NEW_PROCESS_GROUP) if WINDOWS else dict(start_new_session=True)
+    p = subprocess.Popen(cmd, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, **own_group)
     try:
         out, _ = p.communicate(timeout=timeout)
         rc = p.returncode
     except subprocess.TimeoutExpired:
         kill_tree(p.pid)
-        try:
-            os.killpg(p.pid, 9)
-        except ProcessLookupError:
-            pass
+        if not WINDOWS:
+            try:
+                os.killpg(p.pid, 9)
+            except ProcessLookupError:
+                pass
         p.communicate()
         rc, out = 124, "timeout"
     if check and rc != 0:
@@ -188,8 +194,10 @@ def main():
         repo = clone / cfg["subdir"] if cfg.get("subdir") else clone
         env = dict(os.environ)
         if cfg.get("env") == "maven":
-            env["JAVA_HOME"] = subprocess.run(["/usr/libexec/java_home", "-v", "17"], capture_output=True, text=True).stdout.strip()
-            env["PATH"] = f"{os.environ['MVN_BIN']}:{env['PATH']}"
+            if not WINDOWS:  # java_home is macOS only; Windows already points JAVA_HOME at the runner JDK
+                env["JAVA_HOME"] = subprocess.run(["/usr/libexec/java_home", "-v", "17"], capture_output=True, text=True).stdout.strip()
+            if os.environ.get("MVN_BIN"):
+                env["PATH"] = os.pathsep.join([os.environ["MVN_BIN"], env["PATH"]])
         if not clone.exists():
             run(["git", "clone", "-q", "--depth", "1", cfg["url"], str(clone)], work, env, check=True)
         marker = work / f".{key}.setup-done"
