@@ -22,7 +22,20 @@ def alive(pid):
         return False
 
 
+def source_selection_checks():
+    # A Windows path arrives with "\": the directory exclusions must still apply, or the bench
+    # mutates node_modules/target/.venv and then cannot restore what it changed.
+    for p in ("\\node_modules\\date-fns\\index.js", "\\target\\debug\\x.rs", "\\.venv\\site.py", "\\tests\\test_a.py"):
+        assert bench.is_test_path("ts", p), f"{p} should not be a mutation candidate"
+    assert not bench.is_test_path("ts", "\\src\\index.js"), "product source must stay a candidate"
+    # The venv pip has to be an absolute path: CreateProcess resolves a relative program against
+    # bench.py's directory, not the clone's cwd, so it would not find the shim.
+    assert os.path.isabs(bench.PIP.replace("{venv}", os.path.abspath("clone"))), bench.PIP
+    print("ok: Windows-style paths are excluded from mutation candidates", flush=True)
+
+
 def main():
+    source_selection_checks()
     # Without the fix run() blocks forever on the orphaned child; fail instead of hanging.
     def hung():
         print("FAIL: run() hung after the timeout", flush=True)

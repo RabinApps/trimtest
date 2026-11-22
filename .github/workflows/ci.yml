@@ -65,15 +65,27 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/jest" "$RUNNER_TEMP/pw"
           (cd "$RUNNER_TEMP/jest" && npm init -y >/dev/null && npm install --no-audit --no-fund jest@29)
-          (cd "$RUNNER_TEMP/pw" && npm init -y >/dev/null && npm install --no-audit --no-fund @playwright/test && npx playwright install --with-deps chromium)
+          (cd "$RUNNER_TEMP/pw" && npm init -y >/dev/null && npm install --no-audit --no-fund @playwright/test)
+          # --with-deps shells out to apt-get, and this container runs jobs side by side, so it
+          # collides with the other job's apt call ("Unable to acquire the dpkg frontend lock").
+          # Retry until the other job has finished its install; it takes seconds.
+          installed=""
+          for i in 1 2 3 4 5; do
+            if (cd "$RUNNER_TEMP/pw" && npx playwright install --with-deps chromium); then installed=1; break; fi
+            echo "playwright install failed (attempt $i); waiting for the other job's apt lock"
+            sleep 30
+          done
+          test -n "$installed" || { echo "::error::could not install Playwright Chromium"; exit 1; }
           echo "TRIMTEST_JEST_DIR=$RUNNER_TEMP/jest" >> "$GITHUB_ENV"
           echo "TRIMTEST_PLAYWRIGHT_DIR=$RUNNER_TEMP/pw" >> "$GITHUB_ENV"
       - run: cargo test --workspace -- --nocapture
 
-  # macOS on the kinhin Xcode pool: the same suite, so Darwin-only differences (paths, process
-  # groups, sed/BSD tools in the fixtures) show up here. Real-tool tests skip when a tool is missing.
+  # macOS: the same suite, so Darwin-only differences (paths, process groups, sed/BSD tools in the
+  # fixtures) show up here. Real-tool tests skip when a tool is missing. GitHub-hosted, because the
+  # kinhin-xcode pool has no runner that picks up the label: jobs queued there for hours while the
+  # kinhin-container jobs started, and a job that never starts cannot gate a merge.
   test-macos:
-    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'macos-latest' || 'kinhin-xcode' }}
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@stable

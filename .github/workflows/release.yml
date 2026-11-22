@@ -1,4 +1,6 @@
-# macOS builds run on the kinhin-xcode pool; Linux and Windows on GitHub-hosted runners.
+# All release builds run on GitHub-hosted runners. (macOS used to run on the kinhin-xcode pool,
+# which has no runner picking up that label: those jobs queued forever and no macOS archive was ever
+# produced.)
 # Build `trimtest` for the supported platforms and attach the tarballs to a GitHub Release.
 #   git tag v0.1.0 && git push origin v0.1.0     -> builds and publishes the release
 #   Actions -> release -> Run workflow            -> builds only (artifacts), publishes nothing
@@ -19,8 +21,8 @@ jobs:
         include:
           - { target: x86_64-unknown-linux-gnu, os: ubuntu-latest }
           - { target: aarch64-unknown-linux-gnu, os: ubuntu-24.04-arm }
-          - { target: aarch64-apple-darwin, os: kinhin-xcode }
-          - { target: x86_64-apple-darwin, os: kinhin-xcode }
+          - { target: aarch64-apple-darwin, os: macos-latest }
+          - { target: x86_64-apple-darwin, os: macos-latest }
           - { target: x86_64-pc-windows-msvc, os: windows-latest }
           - { target: aarch64-pc-windows-msvc, os: windows-11-arm }
     runs-on: ${{ matrix.os }}

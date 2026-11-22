@@ -18,10 +18,13 @@ TRIMTEST = os.environ.get("TRIMTEST", str(HERE.parent / "target" / "release" / (
 # Windows differences: the interpreter name, the venv script directory, and the PATH separator.
 WINDOWS = os.name == "nt"
 PYTHON = "python" if WINDOWS else "python3.12"
-VENV_BIN = ".venv/Scripts" if WINDOWS else ".venv/bin"
+VENV_BIN = "Scripts" if WINDOWS else "bin"
 # CreateProcess does no PATHEXT lookup and does not run a batch file by its bare name, so the
 # Windows shims have to be named in full (`npm` only exists as `npm.cmd`, `pip` as `pip.exe`).
-PIP = VENV_BIN + ("/pip.exe" if WINDOWS else "/pip")
+# A relative executable is also resolved against bench.py's directory, not the child's cwd (cwd is
+# applied to the child after CreateProcess has already found the program), so the venv pip has to
+# be absolute: {venv} is filled in once the clone exists.
+PIP = "{venv}/" + VENV_BIN + ("/pip.exe" if WINDOWS else "/pip")
 NPM = "npm.cmd" if WINDOWS else "npm"
 
 REPOS = {
@@ -56,7 +59,10 @@ COMMENT = ("//", "#", "*", "/*", "import ", "from ", "use ", "package ", "assert
 
 
 def is_test_path(lang, p):
-    s = str(p)
+    # sources() builds paths with "/", but a Windows path arrives with "\" separators and every
+    # check below is separator-sensitive: without this, node_modules, target and .venv count as
+    # product source, get mutated, and the "restore" fails because git never tracked them.
+    s = str(p).replace("\\", "/")
     return (any(x in s for x in ("/test/", "/tests/", "/__tests__/", "/testdata/", "/examples/", "/docs/", "/node_modules/", "/.venv/", "/target/", "/benchmarks/", "/src/test/", "/.dart_tool/", "/Tests/", "/.build/"))
             or re.search(r"(_test\.go|\.test\.|\.spec\.|/test_[^/]*\.py|_test\.py|conftest\.py|_test\.dart|Test\.java|Tests\.java)$", s) is not None)
 
@@ -146,7 +152,8 @@ BUILD_DIRS = ("build", "dist", "venv", "target")
 def structural_faults(kinds, files, repo, lang, rng):
     """Yield (kind, description, apply(), restore()) for non-operator faults."""
     tracked = set(subprocess.run(["git", "ls-files"], cwd=repo, capture_output=True, text=True).stdout.splitlines())
-    rel = lambda p: str(p.relative_to(repo))
+    # git wants "/" on every platform, including Windows.
+    rel = lambda p: p.relative_to(repo).as_posix()
     tracked_src = [f for f in files if rel(f) in tracked]
     if "delete" in kinds and tracked_src:
         f = rng.choice(tracked_src)
@@ -208,6 +215,7 @@ def main():
         if not marker.exists():
             failed_setup = None
             for step in cfg["setup"]:
+                step = [s.replace("{venv}", str(repo / ".venv")) for s in step]
                 rc, out, _ = run(step, repo, env, timeout=1800)
                 if rc != 0:
                     failed_setup = out[-600:]
@@ -217,9 +225,10 @@ def main():
                 results.append(dict(repo=key, skipped="setup failed"))
                 continue
             marker.write_text("ok")
-        if (repo / ".venv").exists():
-            env["PATH"] = f"{repo / '.venv' / 'bin'}:{env['PATH']}"
-            env["VIRTUAL_ENV"] = str(repo / ".venv")
+        venv = repo / ".venv"
+        if venv.is_dir():
+            env["PATH"] = os.pathsep.join([str(venv / VENV_BIN), env["PATH"]])
+            env["VIRTUAL_ENV"] = str(venv)
         tt = lambda *args: [TRIMTEST, "--root", str(repo), *args]
         for f in (".trimtest/lastfailed.json",):
             (repo / f).unlink(missing_ok=True)
@@ -257,7 +266,7 @@ def main():
             lines[i] = re.sub(rx, rep, original, count=1)
             trailing = "\n" if f.read_text(errors="ignore").endswith("\n") else ""
             f.write_text("\n".join(lines) + trailing)
-            rel = str(f.relative_to(repo))
+            rel = f.relative_to(repo).as_posix()
             try:
                 (repo / ".trimtest" / "lastfailed.json").unlink(missing_ok=True)
                 rc, sel, ts = run(tt("select", "--json", "--tier", a.tier), repo, env)

@@ -39,6 +39,9 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version: stable
+      # ufo, pathe and kcd are pnpm/npm workspaces; without pnpm on PATH trimtest cannot start their
+      # runner and those repos are skipped before a single mutation runs.
+      - run: npm install -g pnpm
       - run: cargo build --release -p trimtest
       - name: The harness itself works on Windows
         run: python bench/test_harness.py
