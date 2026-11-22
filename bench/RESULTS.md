@@ -167,8 +167,10 @@ for Java/Kotlin on a real project.
 ## Windows (`windows-latest`, x86_64)
 
 The same harness on a GitHub-hosted Windows runner (Python 3.12, Node 20, Go stable, `cargo-llvm-cov`,
-pnpm and uv on `PATH`), commit `a6fabba`, 10 mutations per repo, recorded tier where a recorder
-exists. **Misses: 0 on every repo; unstable flips: 0.** Reproduce with
+pnpm and uv on `PATH`), 10 mutations per repo, recorded tier where a recorder exists. Nine repos in
+one run, `44984071733` at commit `a6fabba`; the two Python rows were re-confirmed by run
+`45024165105` at commit `97906e4`, which records through the project's own `.venv` interpreter (see
+below). **Misses: 0 on every repo; unstable flips: 0.** Reproduce with
 `gh workflow run bench-windows.yml`.
 
 | Repo | Language / runner | Tier | Mutations | Caught by full suite | **Misses** | Mean tests selected |
@@ -196,6 +198,16 @@ go through the runner prefix (`uv run python -m coverage ...`), the bench instal
 same uv environment and sets `UV_NO_SYNC` so `uv run` does not re-sync it away, and the log prints
 whether each interpreter can see coverage. With the fix the two repos select 47% and 39% of their
 tests with the same zero misses.
+
+That fix still paid for two `uv run` wrapper spawns per measured test unit. A project that keeps its
+environment in `.venv` is now measured through that interpreter directly - or through the environment
+`UV_PROJECT_ENVIRONMENT` names, since uv prefers it over a possibly stale `.venv`; a configured
+environment with no interpreter falls back to `uv run python`, never to `.venv`. Checked by hand on
+`bench/work/click`: with `UV_PROJECT_ENVIRONMENT` pointing at a second environment carrying
+coverage 7.6.0 beside a `.venv` carrying 7.17.4, `record --coverage` wrote 42 recordings stamped
+`Coverage.py, version 7.6.0` with every coverage command going through that interpreter, and `select`
+read 14 of 43 tests from the recording; without the variable it probed `.venv` instead, found the
+recordings stale and fell back to the static graph, selecting all 43.
 
 Caveats:
 - **kcd-scripts contributed no evidence here**: none of its 10 faults failed the full suite, so there
