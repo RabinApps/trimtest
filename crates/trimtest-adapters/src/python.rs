@@ -346,7 +346,7 @@ mod tests {
     fn a_project_venv_is_called_directly_instead_of_through_the_runner() {
         let repo = tempfile::tempdir().unwrap();
         let venv = repo.path().join(".venv");
-        let exe = venv.join(if cfg!(windows) { "Scripts/python.exe" } else { "bin/python" });
+        let exe = if cfg!(windows) { venv.join("Scripts").join("python.exe") } else { venv.join("bin").join("python") };
         std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
         std::fs::write(&exe, "").unwrap();
         let py = exe.display().to_string();
