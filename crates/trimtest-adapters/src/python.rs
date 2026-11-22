@@ -306,7 +306,13 @@ fn project_env_interpreter(proj: &Path, project_env: Option<&str>) -> Option<Str
     let env = match project_env.map(str::trim).filter(|v| !v.is_empty()) {
         Some(v) => {
             let p = Path::new(v);
-            if p.is_absolute() { p.to_path_buf() } else { proj.join(p) }
+            if p.is_absolute() {
+                p.to_path_buf()
+            } else {
+                // Join by component: the variable may be written either way on either platform
+                // (`envs/ci`), and the interpreter path must come out in the native form.
+                v.split(['/', '\\']).filter(|s| !s.is_empty() && *s != ".").fold(proj.to_path_buf(), |acc, s| acc.join(s))
+            }
         }
         None => proj.join(".venv"),
     };
