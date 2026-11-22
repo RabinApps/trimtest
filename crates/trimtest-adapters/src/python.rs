@@ -44,18 +44,19 @@ impl Python {
         roots
     }
 
-    /// Does the runner prefix start a project environment manager (`uv run`, `poetry run`, ...)?
-    /// Only those put the environment in `<project>/.venv`.
-    fn uses_project_runner(&self) -> bool {
-        let stem = |p: &String| {
-            Path::new(p).file_stem().and_then(|s| s.to_str()).map(str::to_string)
-        };
-        matches!((self.prefix.first(), self.prefix.last()), (Some(first), Some(last))
-            if last == "run" && matches!(stem(first).as_deref(), Some("uv" | "poetry")))
+    /// The program that starts the runner (`uv` in `C:\tools\uv.exe run`).
+    fn runner_stem(&self) -> Option<&str> {
+        Path::new(self.prefix.first()?).file_stem().and_then(|s| s.to_str())
     }
 
-    /// The interpreter of the project's own virtualenv, when it has one. `<project>/.venv` is what
-    /// `uv run` and an in-project `poetry run` use, so this is the same interpreter without the
+    /// Does the runner prefix start a project environment manager (`uv run`, `poetry run`, ...)?
+    /// Only those put the environment in the project rather than somewhere global.
+    fn uses_project_runner(&self) -> bool {
+        matches!((self.runner_stem(), self.prefix.last().map(String::as_str)), (Some("uv" | "poetry"), Some("run")))
+    }
+
+    /// The interpreter of the project's environment, when it can be named. `uv run` and an
+    /// in-project `poetry run` use `<project>/.venv`, so this is the same interpreter without the
     /// wrapper: `select` checks the coverage version through it, and skipping the `uv run` spawn
     /// keeps that check cheap. It also avoids a `uv run` re-sync, which drops packages the runner
     /// does not know about (coverage among them).
@@ -63,10 +64,10 @@ impl Python {
         if !self.uses_project_runner() {
             return None;
         }
-        let env = abs_root.join(&self.root).join(".venv");
-        let dir = if cfg!(windows) { "Scripts" } else { "bin" };
-        let names: &[&str] = if cfg!(windows) { &["python.exe"] } else { &["python", "python3"] };
-        names.iter().map(|n| env.join(dir).join(n)).find(|p| p.is_file()).map(|p| p.display().to_string())
+        // `UV_PROJECT_ENVIRONMENT` is uv's override, so only uv answers to it; poetry has its own
+        // location (and without `virtualenvs.in-project` it is not in the project at all).
+        let project_env = if self.runner_stem() == Some("uv") { std::env::var(UV_PROJECT_ENVIRONMENT).ok() } else { None };
+        project_env_interpreter(&abs_root.join(&self.root), project_env.as_deref())
     }
 
     /// The interpreter that owns the project's environment: the project venv when there is one,
@@ -285,6 +286,33 @@ impl Adapter for Python {
     }
 }
 
+/// uv's override for where the project environment lives (relative to the project root or
+/// absolute). It outranks `.venv`, so the recorded tier has to read it before assuming `.venv`: a
+/// project carrying a stale `.venv` next to a configured environment would otherwise be measured in
+/// the wrong interpreter.
+const UV_PROJECT_ENVIRONMENT: &str = "UV_PROJECT_ENVIRONMENT";
+
+/// Interpreter of a virtualenv directory, by the layout of this platform.
+fn interpreter_in(env: &Path) -> Option<String> {
+    let dir = if cfg!(windows) { "Scripts" } else { "bin" };
+    let names: &[&str] = if cfg!(windows) { &["python.exe"] } else { &["python", "python3"] };
+    names.iter().map(|n| env.join(dir).join(n)).find(|p| p.is_file()).map(|p| p.display().to_string())
+}
+
+/// The project's interpreter: the configured `UV_PROJECT_ENVIRONMENT` when there is one, else
+/// `<project>/.venv`. A configured environment that has no interpreter yields `None` — the runner
+/// decides then, and a stale `.venv` is never used in its place.
+fn project_env_interpreter(proj: &Path, project_env: Option<&str>) -> Option<String> {
+    let env = match project_env.map(str::trim).filter(|v| !v.is_empty()) {
+        Some(v) => {
+            let p = Path::new(v);
+            if p.is_absolute() { p.to_path_buf() } else { proj.join(p) }
+        }
+        None => proj.join(".venv"),
+    };
+    interpreter_in(&env)
+}
+
 /// When the project's coverage config sets `source`/`source_pkgs`, return a minimal replacement
 /// config (keeping only `concurrency`) written under `scratch`; `--include` is ignored otherwise.
 fn coverage_rcfile(proj: &Path, scratch: &Path) -> Option<std::path::PathBuf> {
@@ -361,5 +389,55 @@ mod tests {
         assert_eq!(st[0][..3], [py.as_str(), "-m", "coverage"], "{:?}", st[0]);
         let st = steps_in(&["sandbox", "run"], repo.path());
         assert_eq!(st[0][..3], ["sandbox", "run", "python"], "{:?}", st[0]);
+    }
+
+    /// Create `<env>/bin/python` (or `Scripts/python.exe`) and return it.
+    fn venv_at(env: &Path) -> std::path::PathBuf {
+        let exe = if cfg!(windows) { env.join("Scripts").join("python.exe") } else { env.join("bin").join("python") };
+        std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        std::fs::write(&exe, "").unwrap();
+        exe
+    }
+
+    #[test]
+    fn uv_project_environment_outranks_a_stale_dot_venv() {
+        let repo = tempfile::tempdir().unwrap();
+        let stale = venv_at(&repo.path().join(".venv"));
+        let ci = repo.path().join("envs").join("ci");
+        let configured = venv_at(&ci);
+
+        // Relative, as uv resolves it against the project root.
+        let got = project_env_interpreter(repo.path(), Some("envs/ci")).expect("the configured env");
+        assert_eq!(got, configured.display().to_string());
+        assert_ne!(got, stale.display().to_string());
+
+        // Absolute, as a CI job usually sets it.
+        let got = project_env_interpreter(repo.path(), Some(&ci.display().to_string())).expect("the configured env");
+        assert_eq!(got, configured.display().to_string());
+
+        // Unset (or blank) falls back to the project's own environment.
+        assert_eq!(project_env_interpreter(repo.path(), None), Some(stale.display().to_string()));
+        assert_eq!(project_env_interpreter(repo.path(), Some("  ")), Some(stale.display().to_string()));
+    }
+
+    #[test]
+    fn a_configured_environment_without_an_interpreter_is_not_replaced_by_dot_venv() {
+        let repo = tempfile::tempdir().unwrap();
+        venv_at(&repo.path().join(".venv"));
+        std::fs::create_dir_all(repo.path().join("empty")).unwrap();
+        assert_eq!(project_env_interpreter(repo.path(), Some("empty")), None);
+        assert_eq!(project_env_interpreter(repo.path(), Some("does-not-exist")), None);
+    }
+
+    #[test]
+    fn the_runner_program_is_recognised_by_its_name() {
+        let py = |prefix: &[&str]| Python { root: String::new(), prefix: prefix.iter().map(|s| s.to_string()).collect(), extra_roots: vec![], doctest: false };
+        assert_eq!(py(&["uv", "run"]).runner_stem(), Some("uv"));
+        assert_eq!(py(&["poetry", "run"]).runner_stem(), Some("poetry"));
+        assert_eq!(py(&["sandbox", "run"]).runner_stem(), Some("sandbox"));
+        assert_eq!(py(&[]).runner_stem(), None);
+        // `uv` behind a full path is still uv, so it still answers to its environment override.
+        #[cfg(windows)]
+        assert_eq!(py(&[r"C:\tools\uv.exe", "run"]).runner_stem(), Some("uv"));
     }
 }
