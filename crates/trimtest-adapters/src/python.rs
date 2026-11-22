@@ -44,6 +44,19 @@ impl Python {
         roots
     }
 
+    /// The interpreter that owns the project's environment: the runner prefix plus `python` for
+    /// `uv run`/`poetry run`, and a bare `python3` otherwise. The recorded tier has to measure with
+    /// the same interpreter the runner uses. On Windows a venv has `python.exe` but no `python3.exe`,
+    /// so the `python3` fallback resolved *outside* the environment: coverage was not installed
+    /// there, every measurement failed, and the recording came out empty.
+    fn interpreter(&self) -> Vec<String> {
+        if self.prefix.is_empty() {
+            vec!["python3".to_string()]
+        } else {
+            self.prefix.iter().cloned().chain(std::iter::once("python".to_string())).collect()
+        }
+    }
+
     fn module_candidates(base: &str, module: &str, idx: &Index, out: &mut Vec<String>) -> bool {
         let m = module.replace('.', "/");
         let mut found = false;
@@ -183,8 +196,18 @@ impl Adapter for Python {
     fn records_test_file(&self) -> bool {
         true
     }
-    fn tool_version(&self, abs_root: &Path) -> String {
-        format!("{}; {}", crate::util::tool_output(&["python3", "-m", "coverage", "--version"], &abs_root.join(&self.root)), crate::util::tool_output(&["python3", "--version"], abs_root))
+        fn tool_version(&self, abs_root: &Path) -> String {
+        let mut cov = self.interpreter();
+        cov.extend(["-m", "coverage", "--version"].map(String::from));
+        let mut py = self.interpreter();
+        py.push("--version".into());
+        let cov_args: Vec<&str> = cov.iter().map(String::as_str).collect();
+        let py_args: Vec<&str> = py.iter().map(String::as_str).collect();
+        format!(
+            "{}; {}",
+            crate::util::tool_output(&cov_args, &abs_root.join(&self.root)),
+            crate::util::tool_output(&py_args, abs_root)
+        )
     }
     fn coverage(&self, test: &str, abs_root: &Path, scratch: &Path) -> Option<CoverageRun> {
         let proj = abs_root.join(&self.root);
@@ -195,7 +218,8 @@ impl Adapter for Python {
         // coverage.py ignores --include when the project's config sets `source`, which would limit the
         // recording to that package. Measure with a minimal config of our own in that case.
         let rcfile = coverage_rcfile(&proj, scratch);
-        let mut argv = vec![s("python3"), s("-m"), s("coverage"), s("run")];
+        let mut argv = self.interpreter();
+        argv.extend([s("-m"), s("coverage"), s("run")]);
         if let Some(rc) = &rcfile {
             argv.push(format!("--rcfile={}", rc.display()));
         }
@@ -206,7 +230,8 @@ impl Adapter for Python {
             s("-m"), s("pytest"), s("-p"), s("no:xdist"), strip_root(&self.root, test).to_string(),
         ]);
         let run = cmd(argv);
-        let mut rep = vec![s("python3"), s("-m"), s("coverage"), s("json")];
+        let mut rep = self.interpreter();
+        rep.extend([s("-m"), s("coverage"), s("json")]);
         if let Some(rc) = &rcfile {
             rep.push(format!("--rcfile={}", rc.display()));
         }
@@ -260,4 +285,27 @@ fn coverage_rcfile(proj: &Path, scratch: &Path) -> Option<std::path::PathBuf> {
     }
     std::fs::write(&rc, body).ok()?;
     Some(rc)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn steps(prefix: &[&str]) -> Vec<Vec<String>> {
+        let repo = tempfile::tempdir().unwrap();
+        let scratch = tempfile::tempdir().unwrap();
+        let py = Python { root: String::new(), prefix: prefix.iter().map(|s| s.to_string()).collect(), extra_roots: vec![], doctest: false };
+        let run = py.coverage("tests/test_a.py", repo.path(), scratch.path()).expect("a coverage run");
+        run.steps.into_iter().map(|(c, _)| c.argv).collect()
+    }
+
+    #[test]
+    fn the_recorded_tier_measures_in_the_projects_environment() {
+        let st = steps(&["uv", "run"]);
+        assert_eq!(st[0][..5], ["uv", "run", "python", "-m", "coverage"], "{:?}", st[0]);
+        assert_eq!(st[1][..5], ["uv", "run", "python", "-m", "coverage"], "{:?}", st[1]);
+
+        let st = steps(&[]);
+        assert_eq!(st[0][..3], ["python3", "-m", "coverage"], "{:?}", st[0]);
+    }
 }

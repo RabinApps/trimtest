@@ -1,5 +1,7 @@
-# Builds the docs site (docs/, Astro Starlight) and deploys it to GitHub Pages at trimtest.rabinapps.com.
-# Pull requests that touch the docs only build and check; main builds and deploys.
+# Builds the docs site (docs/, Astro Starlight) and checks it: generated pages up to date, links resolve,
+# agent entry points present. It does not publish: GitHub Pages is not available for this repository
+# (a private repository needs an Enterprise plan: the pages API answers 422), so docs/dist is uploaded
+# as a build artifact only and the site is served from it by another host.
 name: docs
 on:
   push:
@@ -11,11 +13,6 @@ on:
 
 permissions:
   contents: read
-
-# One deploy at a time; never cancel a deploy that is in flight.
-concurrency:
-  group: pages
-  cancel-in-progress: false
 
 jobs:
   build:
@@ -53,20 +50,8 @@ jobs:
           for f in llms.txt llms-full.txt schema/trimtest.schema.json skill/SKILL.md sitemap-index.xml CNAME start/quick-start.md; do
             test -s "dist/$f" || { echo "::error::dist/$f is missing or empty"; exit 1; }
           done
-      - uses: actions/upload-pages-artifact@v5
+      - uses: actions/upload-artifact@v4
         with:
+          name: docs-site
           path: docs/dist
-
-  deploy:
-    needs: build
-    if: github.event_name != 'pull_request'
-    runs-on: ubuntu-latest
-    permissions:
-      pages: write
-      id-token: write
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-    steps:
-      - id: deployment
-        uses: actions/deploy-pages@v5
+          if-no-files-found: error

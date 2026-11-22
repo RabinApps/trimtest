@@ -30,11 +30,13 @@ NPM = "npm.cmd" if WINDOWS else "npm"
 REPOS = {
     "chi": dict(url="https://github.com/go-chi/chi", lang="go", ref=None, setup=[]),
     "semver": dict(url="https://github.com/dtolnay/semver", lang="rs", ref=None, setup=[]),
-    "click": dict(url="https://github.com/pallets/click", lang="py", ref=None,
-                  setup=[[PYTHON, "-m", "venv", "--clear", ".venv"], [PIP, "install", "-q", "-e", ".", "pytest", "coverage"]]),
+    "click": dict(url="https://github.com/pallets/click", lang="py", ref=None, uv=True,
+                  setup=[[PYTHON, "-m", "venv", "--clear", ".venv"], [PIP, "install", "-q", "-e", ".", "pytest", "coverage"],
+                         ["uv", "pip", "install", "-q", "pytest", "coverage"]]),
     "codec": dict(url="https://github.com/apache/commons-codec", lang="java", ref=None, setup=[], env="maven"),
-    "jinja": dict(url="https://github.com/pallets/jinja", lang="py", ref=None,
-                  setup=[[PYTHON, "-m", "venv", "--clear", ".venv"], [PIP, "install", "-q", "-e", ".", "pytest", "coverage", "trio"]]),
+    "jinja": dict(url="https://github.com/pallets/jinja", lang="py", ref=None, uv=True,
+                  setup=[[PYTHON, "-m", "venv", "--clear", ".venv"], [PIP, "install", "-q", "-e", ".", "pytest", "coverage", "trio"],
+                         ["uv", "pip", "install", "-q", "pytest", "coverage", "trio"]]),
     "pathe": dict(url="https://github.com/unjs/pathe", lang="ts", ref=None, setup=[[NPM, "install", "--silent", "--no-audit", "--no-fund", "--legacy-peer-deps"]]),
     "logrus": dict(url="https://github.com/sirupsen/logrus", lang="go", ref=None, setup=[]),
     "aho": dict(url="https://github.com/BurntSushi/aho-corasick", lang="rs", ref=None, setup=[]),
@@ -207,6 +209,11 @@ def main():
         clone = work / key
         repo = clone / cfg["subdir"] if cfg.get("subdir") else clone
         env = dict(os.environ)
+        if cfg.get("uv"):
+            # The runner is `uv run pytest` (these ship a uv.lock). `uv run` re-syncs the project
+            # environment and drops packages it does not know about, so without this the coverage
+            # the setup just installed disappears and the recorded tier has nothing to measure.
+            env["UV_NO_SYNC"] = "1"
         if cfg.get("env") == "maven":
             if not WINDOWS:  # java_home is macOS only; Windows already points JAVA_HOME at the runner JDK
                 env["JAVA_HOME"] = subprocess.run(["/usr/libexec/java_home", "-v", "17"], capture_output=True, text=True).stdout.strip()
@@ -228,6 +235,12 @@ def main():
                 results.append(dict(repo=key, skipped="setup failed"))
                 continue
             marker.write_text("ok")
+        if cfg.get("uv"):
+            # Say so in the log: an empty recording here is an environment problem, not a selection
+            # result, and the bench should make that obvious instead of reporting 100% selected.
+            for probe in (["python3", "-c", "import coverage"], ["uv", "run", "python", "-c", "import coverage"]):
+                rc, out, _ = run(probe, repo, env, timeout=120)
+                print(f"   {' '.join(probe[:2])} sees coverage: {'yes' if rc == 0 else 'NO ' + out.strip()[:160]}")
         venv = repo / ".venv"
         if venv.is_dir():
             env["PATH"] = os.pathsep.join([str(venv / VENV_BIN), env["PATH"]])
