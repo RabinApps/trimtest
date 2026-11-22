@@ -26,10 +26,15 @@ VENV_BIN = "Scripts" if WINDOWS else "bin"
 # be absolute: {venv} is filled in once the clone exists.
 PIP = "{venv}/" + VENV_BIN + ("/pip.exe" if WINDOWS else "/pip")
 NPM = "npm.cmd" if WINDOWS else "npm"
-# The `--uv-env` variant keeps a second environment beside the `.venv` and names it with a relative
-# path, exactly as uv resolves UV_PROJECT_ENVIRONMENT: joined against the project root. On Windows
-# that join has to produce a native path from a value written with "/" or "".
-UV_ENV_DIR = "envs/uv-alt"
+# The `--uv-env` variant keeps a second environment and names it with a relative path, exactly as uv
+# resolves UV_PROJECT_ENVIRONMENT: joined against the project root. On Windows that join has to
+# produce a native path from a value written with "/" or "".
+#
+# It lives *beside* the clone, not inside it: pytest collects from whatever sits in the tree, and
+# `envs/uv-alt` inside the clone was counted as project tests (jinja went from 24 test units to 83),
+# inflating the totals this variant exists to compare against. The value still escapes upwards as
+# `../<key>-uv-alt` - still relative, still joined by the adapter, just outside the scanned tree.
+UV_ENV_DIR = "../{key}-uv-alt"
 # The recordings are stamped with the coverage of the interpreter that measured them, so the named
 # environment gets a version the `.venv` setup (which installs the latest) is guaranteed not to have.
 # That stamp is what proves the recorded tier went through it and not through a stale `.venv`.
@@ -152,6 +157,16 @@ def run(cmd, cwd, env, timeout=900, check=False):
     return rc, out, time.time() - t
 
 
+def alt_env_path(repo, key):
+    """Where the second environment lives: beside the clone, outside the scanned tree."""
+    return repo.resolve().parent / f"{key}-uv-alt"
+
+
+def alt_env_value(repo, key):
+    """The `UV_PROJECT_ENVIRONMENT` value: relative to the project root, escaping the clone."""
+    return os.path.relpath(alt_env_path(repo, key), repo.resolve()).replace(os.sep, "/")
+
+
 def coverage_version(python, cwd, env, timeout=300):
     """The coverage version a given interpreter sees, or None when it cannot import coverage."""
     rc, out, _ = run([python, "-c", "import coverage; print(coverage.__version__)"], cwd, env, timeout=timeout)
@@ -237,7 +252,7 @@ def main():
     ap.add_argument("--tier", default="auto", choices=["auto", "static"])
     ap.add_argument("--coverage", action="store_true")
     ap.add_argument("--uv-env", action="store_true",
-                    help=f"point UV_PROJECT_ENVIRONMENT at a second environment ({UV_ENV_DIR}) beside .venv and require the recording to come from it")
+                    help="point UV_PROJECT_ENVIRONMENT at a second environment beside the clone's .venv and require the recording to come from it")
     ap.add_argument("--faults", default="operator", help="comma list of: operator, delete, rename, config, builddir, or `all`")
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--workdir", default=str(HERE / "work"))
@@ -293,23 +308,27 @@ def main():
             # A second, independent environment. `.venv` stays on PATH and in VIRTUAL_ENV, so the
             # stale environment is still there to be picked by mistake: only the variable naming
             # this one may decide which interpreter measures.
-            alt = repo / UV_ENV_DIR
+            alt = alt_env_path(repo, key)
+            value = alt_env_value(repo, key)
+            # An older layout kept the environment inside the clone; its files are still in the tree
+            # the project's runner scans, so a clone reused from that run has to lose it first.
+            shutil.rmtree(repo / "envs" / "uv-alt", ignore_errors=True)
             alt_py = alt / VENV_BIN / ("python.exe" if WINDOWS else "python")
             if not alt_py.exists():
-                rc, out, _ = run([PYTHON, "-m", "venv", "--clear", UV_ENV_DIR], repo, env, timeout=1800)
+                rc, out, _ = run([PYTHON, "-m", "venv", "--clear", str(alt)], repo, env, timeout=1800)
                 if rc == 0:
                     deps = [d for d in cfg["py_deps"] if d != "coverage"]
                     rc, out, _ = run([str(alt_py), "-m", "pip", "install", "-q", "-e", ".", f"coverage=={UV_ENV_COVERAGE}", *deps], repo, env, timeout=1800)
                 if rc != 0:
-                    raise SystemExit(f"--uv-env: could not build {UV_ENV_DIR} for {key}:\n{out[-800:]}")
-            env["UV_PROJECT_ENVIRONMENT"] = UV_ENV_DIR
+                    raise SystemExit(f"--uv-env: could not build {value} for {key}:\n{out[-800:]}")
+            env["UV_PROJECT_ENVIRONMENT"] = value
             alt_ver = coverage_version(str(alt_py), repo, env)
             venv_ver = coverage_version(str(venv / VENV_BIN / ("python.exe" if WINDOWS else "python")), repo, env)
-            print(f"   uv-env: {UV_ENV_DIR} coverage {alt_ver or 'MISSING'}, .venv coverage {venv_ver or 'MISSING'}")
+            print(f"   uv-env: {value} coverage {alt_ver or 'MISSING'}, .venv coverage {venv_ver or 'MISSING'}")
             if not alt_ver or alt_ver == venv_ver:
                 # Without two distinct versions the stamps below cannot tell the environments apart,
                 # and a stale `.venv` measuring the tests would look exactly like success.
-                raise SystemExit(f"--uv-env: {UV_ENV_DIR} must see coverage {UV_ENV_COVERAGE} and .venv another version (got {alt_ver} and {venv_ver})")
+                raise SystemExit(f"--uv-env: {value} must see coverage {UV_ENV_COVERAGE} and .venv another version (got {alt_ver} and {venv_ver})")
         tt = lambda *args: [TRIMTEST, "--root", str(repo), *args]
         for f in (".trimtest/lastfailed.json",):
             (repo / f).unlink(missing_ok=True)
@@ -330,9 +349,9 @@ def main():
         if uv_env:
             bad = wrong_environment(stamps, alt_ver)
             if not stamps or bad:
-                raise SystemExit(f"--uv-env: the baseline was not measured through {UV_ENV_DIR}: "
+                raise SystemExit(f"--uv-env: the baseline was not measured through {value}: "
                                  f"{len(stamps)} recording(s), {len(bad)} from another interpreter{': ' + bad[0] if bad else ''}")
-            print(f"   uv-env: {len(stamps)} recording(s) stamped by {UV_ENV_DIR} (coverage {alt_ver})")
+            print(f"   uv-env: {len(stamps)} recording(s) stamped by {value} (coverage {alt_ver})")
         # The unmodified tree must pass the full suite, otherwise every comparison below is
         # meaningless (--lenient recording tolerates failures, so check explicitly).
         rc, out, _ = run(tt("run", "--full"), repo, env, timeout=3600)
@@ -347,7 +366,7 @@ def main():
         files = sources(repo, cfg["lang"])
         stats = dict(repo=key, total_tests=total, mutations=0, caught_full=0, misses=[], survived=0, selected_frac=[], full_runs=0, t_full=0.0, t_sel=0.0)
         if uv_env:
-            stats["uv_env"] = UV_ENV_DIR
+            stats["uv_env"] = value
         if a.coverage:
             stats["recorded_tier_tests"] = 0
         attempts = 0

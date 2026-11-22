@@ -60,8 +60,11 @@ jobs:
           flags=""
           if [ "${{ inputs.coverage }}" = "true" ]; then flags="--coverage"; fi
           if [ "${{ inputs.uv-env }}" = "true" ]; then flags="$flags --uv-env"; fi
+          # One results file per repo: bench.py rewrites --out on every invocation, so with a single
+          # path only the last repo's JSON survived in the artifact.
           for r in ${{ inputs.repos }}; do
-            python bench/bench.py "$r" --mutations "${{ inputs.mutations }}" $flags 2>&1 | tee "bench-$r.log" || true
+            python bench/bench.py "$r" --mutations "${{ inputs.mutations }}" $flags \
+              --out "bench/results-$r.json" 2>&1 | tee "bench-$r.log" || true
           done
       - uses: actions/upload-artifact@v4
         if: always()
@@ -69,5 +72,5 @@ jobs:
           name: bench-windows
           path: |
             bench-*.log
-            bench/results.json
+            bench/results*.json
           if-no-files-found: warn

@@ -59,6 +59,13 @@ def uv_environment_checks():
     # The second environment lives inside the clone, so its site-packages are not product source: a
     # mutation there is not restorable and would fail the run rather than measure anything.
     assert bench.is_test_path("py", "\\envs\\uv-alt\\Lib\\site-packages\\coverage\\__init__.py")
+    # The second environment sits beside the clone, not in it: inside the tree, pytest counts its
+    # installed packages as project tests (jinja 24 -> 83) and the savings are measured against a
+    # baseline that includes an environment. The value stays relative, so uv's own join is exercised.
+    clone = Path("/work/click")
+    assert bench.alt_env_path(clone, "click") == Path("/work/click-uv-alt")
+    assert bench.alt_env_value(clone, "click") == "../click-uv-alt"
+    assert not str(bench.alt_env_path(clone, "click")).startswith(str(clone) + "/")
     assert not bench.is_test_path("py", "\\src\\click\\core.py")
     # On every recorded run, not only under --uv-env: recordings that no selection read mean the
     # static graph selected everything, so the run's zero misses say nothing about the recordings.
