@@ -60,6 +60,12 @@ def uv_environment_checks():
     # mutation there is not restorable and would fail the run rather than measure anything.
     assert bench.is_test_path("py", "\\envs\\uv-alt\\Lib\\site-packages\\coverage\\__init__.py")
     assert not bench.is_test_path("py", "\\src\\click\\core.py")
+    # On every recorded run, not only under --uv-env: recordings that no selection read mean the
+    # static graph selected everything, so the run's zero misses say nothing about the recordings.
+    assert bench.static_fallback([alt] * 42, 0), "recordings no selection used must be flagged"
+    assert not bench.static_fallback([alt] * 42, 16)
+    assert not bench.static_fallback([], 0), "a repo with no recorder must not be flagged"
+    assert not bench.static_fallback([], 20)
     print("ok: recordings are attributed to the environment that measured them", flush=True)
 
 

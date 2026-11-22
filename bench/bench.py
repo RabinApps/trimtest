@@ -172,6 +172,16 @@ def wrong_environment(tools, version):
     return [t for t in tools if f"version {version}" not in t]
 
 
+def static_fallback(stamps, recorded_selections):
+    """Recordings exist but no selection read one: the run used the static graph throughout.
+
+    That is the failure worth flagging on every recorded run, not just `--uv-env`: a recording the
+    selector does not trust (wrong interpreter, wrong commit, stale fingerprint) still reports zero
+    misses, because the static graph selects every test.
+    """
+    return bool(stamps) and not recorded_selections
+
+
 CONFIG_FILES = {  # file -> text appended to break the project (full suite must fail)
     "go.mod": "\nthis is not valid go.mod syntax\n",
     "Cargo.toml": "\n[this-table\n",
@@ -312,13 +322,17 @@ def main():
             results.append(dict(repo=key, skipped="baseline failed"))
             continue
         print(f"   baseline recorded in {secs:.0f}s")
+        # Every recorded run prints what the recording was measured by, so an empty or foreign
+        # recording is visible in the log instead of looking like a good static-tier result.
+        stamps = recorded_tools(repo) if a.coverage else []
+        if stamps:
+            print(f"   recorded: {len(stamps)} unit(s) stamped '{stamps[0]}'")
         if uv_env:
-            tools = recorded_tools(repo)
-            bad = wrong_environment(tools, alt_ver)
-            if not tools or bad:
+            bad = wrong_environment(stamps, alt_ver)
+            if not stamps or bad:
                 raise SystemExit(f"--uv-env: the baseline was not measured through {UV_ENV_DIR}: "
-                                 f"{len(tools)} recording(s), {len(bad)} from another interpreter{': ' + bad[0] if bad else ''}")
-            print(f"   uv-env: {len(tools)} recording(s) stamped by {UV_ENV_DIR} (coverage {alt_ver})")
+                                 f"{len(stamps)} recording(s), {len(bad)} from another interpreter{': ' + bad[0] if bad else ''}")
+            print(f"   uv-env: {len(stamps)} recording(s) stamped by {UV_ENV_DIR} (coverage {alt_ver})")
         # The unmodified tree must pass the full suite, otherwise every comparison below is
         # meaningless (--lenient recording tolerates failures, so check explicitly).
         rc, out, _ = run(tt("run", "--full"), repo, env, timeout=3600)
@@ -334,6 +348,7 @@ def main():
         stats = dict(repo=key, total_tests=total, mutations=0, caught_full=0, misses=[], survived=0, selected_frac=[], full_runs=0, t_full=0.0, t_sel=0.0)
         if uv_env:
             stats["uv_env"] = UV_ENV_DIR
+        if a.coverage:
             stats["recorded_tier_tests"] = 0
         attempts = 0
         while stats["mutations"] < a.mutations and attempts < a.mutations * 8:
@@ -357,7 +372,7 @@ def main():
                 s = json.loads(sel)
                 n_sel = sum(len(x["selected"]) for x in s["adapters"])
                 full_trigger = any(x["full"] for x in s["adapters"])
-                if uv_env:
+                if a.coverage:
                     stats["recorded_tier_tests"] += sum(1 for x in s["adapters"] for t in x["selected"] if t.get("tier") == "recorded")
                 (repo / ".trimtest" / "lastfailed.json").unlink(missing_ok=True)
                 rc_full, out_full, tf = run(tt("run", "--full"), repo, env, timeout=1800)
@@ -433,12 +448,15 @@ def main():
                     verdict = "survived"
                     st["survived"] += 1
                 print(f"   [{kind}] {desc} -> {verdict} (selected {n_sel}/{total}{', FULL' if full_trigger else ''})")
-        if uv_env:
-            # Selections that read the named environment's recordings, not the static fallback: a
-            # recording nobody trusts would still give zero misses while selecting every test.
-            print(f"   uv-env: {stats['recorded_tier_tests']} selection(s) came from the recorded tier")
-            if not stats["recorded_tier_tests"]:
-                print("   uv-env: WARNING: no selection used the recorded tier; the recording was not consulted")
+        if a.coverage:
+            # Selections that read a recording, rather than the static fallback: a recording nobody
+            # trusts would still give zero misses while every test is selected.
+            n = stats["recorded_tier_tests"]
+            print(f"   recorded tier: {n} selection(s)")
+            if static_fallback(stamps, n):
+                stats["static_fallback"] = True
+                print(f"   recorded tier: WARNING: {len(stamps)} recording(s) present but no selection used them; "
+                      "the run fell back to the static graph and its zero misses do not test the recording")
         fr = stats["selected_frac"]
         stats["mean_selected_pct"] = round(100 * sum(fr) / max(len(fr), 1), 1)
         del stats["selected_frac"]
