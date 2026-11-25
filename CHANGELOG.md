@@ -5,7 +5,8 @@
 - Recorded tier for Go (`record --coverage` via `go test -coverprofile`), file-level.
 - Function-level selection for Java: an edit to a method no test ran no longer selects that test. Field,
   initializer, signature and import changes still do. Kotlin stays file-level.
-- Maven projects that already run the JaCoCo agent in their own build (commons-codec) are now measured. A
+- Maven projects that already run the JaCoCo agent in their own build, or inherit it from a parent pom
+  (commons-codec), are now measured. A
   second injected agent crashed the JVM, so every test unit silently fell back to the static graph.
 - Fixed Java fingerprints: a `/*` inside a comment (for example `'/*'` in Javadoc) was read as a nested comment
   and hid every later edit in the file, so those edits selected nothing. Kotlin still nests comments.

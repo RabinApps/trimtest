@@ -189,3 +189,28 @@ fn maven_project_with_its_own_jacoco_agent_still_records() {
     write(d.path(), "src/main/java/demo/Text.java", &TEXT.replace("toUpperCase()", "toLowerCase()"));
     assert_eq!(selected(d.path()), ["src/test/java/demo/TextTest.java".to_string()].into_iter().collect::<BTreeSet<_>>());
 }
+
+/// Same, but the agent comes from a parent pom (commons-codec inherits it from commons-parent), so the
+/// project's own `pom.xml` never mentions JaCoCo.
+#[test]
+fn maven_project_with_a_jacoco_agent_from_its_parent_pom_still_records() {
+    if !have("mvn") {
+        eprintln!("skipping: mvn not installed");
+        return;
+    }
+    let parent = POM
+        .replace("<artifactId>demo</artifactId>", "<artifactId>demo-parent</artifactId>")
+        .replace("<version>1</version>", "<version>1</version><packaging>pom</packaging>")
+        .replace(
+            "<build><plugins>",
+            "<build><plugins><plugin><groupId>org.jacoco</groupId><artifactId>jacoco-maven-plugin</artifactId><version>0.8.16</version><executions><execution><id>prepare-agent</id><goals><goal>prepare-agent</goal></goals></execution></executions></plugin>",
+        );
+    let child = r#"<project xmlns="http://maven.apache.org/POM/4.0.0"><modelVersion>4.0.0</modelVersion>
+<parent><groupId>demo</groupId><artifactId>demo-parent</artifactId><version>1</version><relativePath>parent.xml</relativePath></parent>
+<artifactId>demo</artifactId></project>
+"#;
+    let d = repo(&[("pom.xml", child), ("parent.xml", &parent)]);
+    let o = tm(d.path(), &["record", "--coverage"]);
+    let text = String::from_utf8_lossy(&o.stdout).to_string() + &String::from_utf8_lossy(&o.stderr);
+    assert!(o.status.success() && text.contains("2 measured"), "both test units must be measured:\n{text}");
+}

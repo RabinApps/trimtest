@@ -7,6 +7,23 @@ use trimtest_core::adapter::{strip_root, under_root};
 use trimtest_core::{hash_str, Adapter, Command, Covered, CoverageRun, EnvVars, Extracted, Index, Unit, UnitKind};
 use trimtest_graph::{java_units, RawKind};
 
+impl Jvm {
+    /// Does the Maven build already run the JaCoCo agent? The project's own `pom.xml` may not say so: the agent
+    /// is usually inherited from a parent pom, so ask Maven for the effective pom (once) and fall back to the
+    /// text of the project's pom when that is not possible.
+    fn maven_runs_jacoco_agent(&self, proj_abs: &Path, scratch: &Path, tool: &str) -> bool {
+        *self.own_agent.get_or_init(|| {
+            if pom_runs_jacoco_agent(&std::fs::read_to_string(proj_abs.join("pom.xml")).unwrap_or_default()) {
+                return true;
+            }
+            let out = scratch.join("effective-pom.xml");
+            let argv = vec![tool.to_string(), "-B".to_string(), "-q".to_string(), "help:effective-pom".to_string(), format!("-Doutput={}", out.display())];
+            let ok = trimtest_core::proc::command(&argv, proj_abs).output().map(|o| o.status.success()).unwrap_or(false);
+            ok && pom_runs_jacoco_agent(&std::fs::read_to_string(&out).unwrap_or_default())
+        })
+    }
+}
+
 /// Does this `pom.xml` already run the JaCoCo agent (`jacoco-maven-plugin` with a `prepare-agent` goal)?
 fn pom_runs_jacoco_agent(pom: &str) -> bool {
     pom.contains("jacoco-maven-plugin") && pom.contains("prepare-agent")
@@ -28,6 +45,8 @@ pub struct Jvm {
     pub files: OnceLock<Arc<Vec<String>>>,
     /// Lazily built: files whose use JaCoCo line coverage cannot prove.
     pub opaque: OnceLock<Arc<BTreeSet<String>>>,
+    /// Lazily probed (Maven): does the build already run the JaCoCo agent itself?
+    pub own_agent: OnceLock<bool>,
 }
 
 const JACOCO_VERSION: &str = "0.8.12";
@@ -394,7 +413,7 @@ impl Adapter for Jvm {
             }
             // A build that already runs the JaCoCo agent (commons-codec does) honours `-Djacoco.destFile`; a second
             // agent would make the JVM refuse to start ("duplicate class definition for java.lang.$JaCoCo").
-            let own_agent = pom_runs_jacoco_agent(&std::fs::read_to_string(proj_abs.join("pom.xml")).unwrap_or_default());
+            let own_agent = self.maven_runs_jacoco_agent(&proj_abs, scratch, tool);
             let mut run = vec![tool.to_string()];
             if !own_agent {
                 run.push(goal("prepare-agent"));
@@ -491,7 +510,7 @@ mod tests {
     use super::*;
 
     fn jvm() -> Jvm {
-        Jvm { root: String::new(), gradle: true, wrapper: false, abs: Default::default(), project_dirs: Default::default(), files: Default::default(), opaque: Default::default() }
+        Jvm { root: String::new(), gradle: true, wrapper: false, abs: Default::default(), project_dirs: Default::default(), files: Default::default(), opaque: Default::default(), own_agent: Default::default() }
     }
 
     /// Java block comments do not nest: a `/*` inside a Javadoc (`'/*'` in commons-codec's Rule.java) must not

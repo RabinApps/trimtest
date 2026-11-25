@@ -332,7 +332,7 @@ pub fn detect(root: &Path, cfg: &trimtest_core::config::Config) -> Vec<Box<dyn A
             let gradle = has(names, &["*.gradle", "*.gradle.kts"]) && !names.iter().any(|n| n == "pom.xml");
             // `gradlew.bat` / `mvnw.cmd` alone is enough on Windows, where the shell script is often absent.
             let wrapper = names.iter().any(|n| if gradle { n == "gradlew" || n == "gradlew.bat" } else { n == "mvnw" || n == "mvnw.cmd" });
-            out.push(Box::new(jvm::Jvm { root: dir.clone(), gradle, wrapper, abs: root.join(dir), project_dirs: gradle_project_dirs(&read(root, dir, "settings.gradle"), &read(root, dir, "settings.gradle.kts")), files: Default::default(), opaque: Default::default() }));
+            out.push(Box::new(jvm::Jvm { root: dir.clone(), gradle, wrapper, abs: root.join(dir), project_dirs: gradle_project_dirs(&read(root, dir, "settings.gradle"), &read(root, dir, "settings.gradle.kts")), files: Default::default(), opaque: Default::default(), own_agent: Default::default() }));
         }
         // SwiftPM
         if names.iter().any(|n| n == "Package.swift") && claim("swift", dir) {
