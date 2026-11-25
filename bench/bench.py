@@ -330,7 +330,7 @@ def main():
             # the setup just installed disappears and the recorded tier has nothing to measure.
             env["UV_NO_SYNC"] = "1"
         if cfg.get("env") == "maven":
-            if not WINDOWS:  # java_home is macOS only; Windows already points JAVA_HOME at the runner JDK
+            if not WINDOWS and os.path.exists("/usr/libexec/java_home"):  # macOS only; Windows and Linux already have JAVA_HOME
                 env["JAVA_HOME"] = subprocess.run(["/usr/libexec/java_home", "-v", "17"], capture_output=True, text=True).stdout.strip()
             if os.environ.get("MVN_BIN"):
                 env["PATH"] = os.pathsep.join([os.environ["MVN_BIN"], env["PATH"]])

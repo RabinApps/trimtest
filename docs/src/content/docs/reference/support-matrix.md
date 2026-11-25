@@ -9,7 +9,8 @@ description: Which languages and runners trimtest supports on which tier, and wh
 | JS/TS (Jest, Vitest) | yes | yes | yes (by function name) |
 | Playwright | yes (`[map]` for E2E) | no | no |
 | Rust | yes | yes (`cargo llvm-cov`) | no |
-| Java/Kotlin (Gradle, Maven) | yes | yes (JaCoCo) | no |
+| Java (Gradle, Maven) | yes | yes (JaCoCo) | yes (by method signature) |
+| Kotlin (Gradle, Maven) | yes | yes (JaCoCo) | no |
 | Go | yes | yes (`go test -coverprofile`) | no |
 | Swift (SwiftPM), Dart/Flutter, Zig | yes | no | no |
 

@@ -73,10 +73,11 @@ pub fn fp_clike(src: &str, st: &Style) -> String {
             let mut depth = 1;
             let mut j = i + 2;
             while j < n && depth > 0 {
-                if src[j..].starts_with("*/") {
+                // Bytes, not `src[j..]`: `j` advances one byte at a time and may sit inside a multibyte char.
+                if b[j..].starts_with(b"*/") {
                     depth -= 1;
                     j += 2;
-                } else if st.nested_blocks && src[j..].starts_with("/*") {
+                } else if st.nested_blocks && b[j..].starts_with(b"/*") {
                     depth += 1;
                     j += 2;
                 } else {
@@ -187,6 +188,16 @@ mod tests {
     const RUST: Style = Style { line_comment: "//", block_comments: true, nested_blocks: true, backtick_strings: false, triple_quotes: false, rust_raw: true, zig_multiline: false, single_quote: SingleQuote::RustChar, keep_comment: |c| c.starts_with("///") || c.starts_with("//!") };
     const GO: Style = Style { line_comment: "//", block_comments: true, nested_blocks: false, backtick_strings: true, triple_quotes: false, rust_raw: false, zig_multiline: false, single_quote: SingleQuote::Char, keep_comment: |c| c.starts_with("//go:") || c.starts_with("//export") || c.starts_with("// +build") || c.starts_with("// #cgo") };
     const KT: Style = Style { line_comment: "//", block_comments: true, nested_blocks: true, backtick_strings: false, triple_quotes: true, rust_raw: false, zig_multiline: false, single_quote: SingleQuote::Char, keep_comment: |_| false };
+
+    #[test]
+    fn multibyte_text_inside_a_block_comment_does_not_panic() {
+        let a = fp_clike("/* maps a → b */ fn f() {}\n", &RUST);
+        let b = fp_clike("/* é */ fn f() {}\n/* 日本語 /* → */ ✓ */\n", &RUST);
+        assert_eq!(a, fp_clike("fn f() {}", &RUST));
+        assert_eq!(b, fp_clike("fn f() {}", &RUST));
+        // An unterminated comment ending in a multibyte character is still fine.
+        let _ = fp_clike("fn f() {} /* →", &RUST);
+    }
 
     #[test]
     fn comments_and_whitespace_do_not_matter() {

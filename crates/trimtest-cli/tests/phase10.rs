@@ -147,3 +147,23 @@ fn gradle_recording_with_real_jacoco_selects_one_test_and_the_runner_reports_fai
     }
     record_select_and_run(repo(&[("settings.gradle", "rootProject.name = 'demo'\n"), ("build.gradle", BUILD_GRADLE)]).path());
 }
+
+/// With real JaCoCo lines, a method the test never ran can change without selecting it.
+#[test]
+fn maven_recording_is_function_level_for_java() {
+    if !have("mvn") {
+        eprintln!("skipping: mvn not installed");
+        return;
+    }
+    let calc = "package demo;\npublic class Calc {\n    public int add(int a, int b) {\n        return a + b;\n    }\n\n    public int sub(int a, int b) {\n        return a - b;\n    }\n}\n";
+    let d = repo(&[("pom.xml", POM)]);
+    write(d.path(), "src/main/java/demo/Calc.java", calc);
+    let o = tm(d.path(), &["record", "--coverage"]);
+    assert!(o.status.success(), "{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+    let calc_test = "src/test/java/demo/CalcTest.java";
+    std::thread::sleep(Duration::from_secs(1));
+    write(d.path(), "src/main/java/demo/Calc.java", &calc.replace("a - b", "a - b - 1"));
+    assert_eq!(selected(d.path()), BTreeSet::new(), "CalcTest never ran `sub`");
+    write(d.path(), "src/main/java/demo/Calc.java", &calc.replace("a + b", "a + b + 0"));
+    assert_eq!(selected(d.path()), [calc_test.to_string()].into_iter().collect::<BTreeSet<_>>(), "CalcTest ran `add`");
+}

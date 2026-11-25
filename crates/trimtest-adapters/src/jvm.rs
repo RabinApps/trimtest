@@ -4,7 +4,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 use trimtest_core::adapter::{strip_root, under_root};
-use trimtest_core::{Adapter, Command, Covered, CoverageRun, EnvVars, Extracted, Index};
+use trimtest_core::{hash_str, Adapter, Command, Covered, CoverageRun, EnvVars, Extracted, Index, Unit, UnitKind};
+use trimtest_graph::{java_units, RawKind};
 
 const JVM_STYLE: Style = Style { line_comment: "//", block_comments: true, nested_blocks: true, backtick_strings: false, triple_quotes: true, rust_raw: false, zig_multiline: false, single_quote: SingleQuote::Char, keep_comment: keep_nothing };
 
@@ -239,6 +240,28 @@ impl Adapter for Jvm {
         imports.dedup();
         let is_test = test_path_re().is_match(rel) && test.is_match(src);
         Extracted { imports, provides, is_test, reads: vec![] }
+    }
+    fn units(&self, rel: &str, src: &str) -> Option<Vec<Unit>> {
+        if ext(rel) != "java" {
+            return None;
+        }
+        Some(
+            java_units(src)?
+                .into_iter()
+                .map(|u| Unit {
+                    key: u.key,
+                    kind: match u.kind {
+                        RawKind::Func => UnitKind::Func,
+                        RawKind::Class => UnitKind::Class,
+                        RawKind::Stmt => UnitKind::Stmt,
+                    },
+                    hash: hash_str(&u.tokens),
+                    names: u.names,
+                    refs: u.refs,
+                    lines: u.body,
+                })
+                .collect(),
+        )
     }
     fn resolve(&self, _from: &str, spec: &str, idx: &Index) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();

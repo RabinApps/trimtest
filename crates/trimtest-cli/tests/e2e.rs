@@ -357,6 +357,35 @@ fn rust_recording_with_real_llvm_cov() {
     assert_eq!(rd.sel(), set(&["tests/spawns.rs", "tests/uses_a.rs"]));
 }
 
+const SVC_JAVA: &str = "package com.acme;\n\npublic class Svc {\n    static final int LIMIT = 5;\n    private int calls = 0;\n\n    public int used(int x) {\n        calls++;\n        return x + LIMIT;\n    }\n\n    public int unused(int x) {\n        return x * 2;\n    }\n\n    public int unused(String s) {\n        return s.length();\n    }\n}\n";
+
+#[test]
+fn java_function_level_selection() {
+    let test = "src/test/java/com/acme/SvcTest.java";
+    let files: &[(&str, &str)] = &[
+        ("build.gradle.kts", "plugins { java }\n"),
+        ("src/main/java/com/acme/Svc.java", SVC_JAVA),
+        (test, "package com.acme;\n\nimport org.junit.jupiter.api.Test;\n\nclass SvcTest {\n    @Test\n    void t() { new Svc().used(1); }\n}\n"),
+    ];
+    let d = repo(files);
+    let main = "src/main/java/com/acme/Svc.java";
+    inject_rec_for(&d, "gradle", test, &[main, test], serde_json::json!({ main: ["Svc.used(int)"], test: ["SvcTest.t()"] }));
+    let edit = |from: &str, to: &str| write(d.path(), main, &SVC_JAVA.replacen(from, to, 1));
+
+    edit("x * 2", "x * 3");
+    assert_eq!(selected(&d), set(&[]), "unexecuted method");
+    edit("s.length()", "s.length() + 1");
+    assert_eq!(selected(&d), set(&[]), "unexecuted overload");
+    edit("calls++;", "calls += 2;");
+    assert_eq!(selected(&d), set(&[test]), "executed method");
+    edit("private int calls = 0;", "private int calls = 1;");
+    assert_eq!(selected(&d), set(&[test]), "field initializer");
+    edit("LIMIT = 5", "LIMIT = 6");
+    assert_eq!(selected(&d), set(&[test]), "constant");
+    edit("public int unused(int x) {", "public int unused(int x, int y) {");
+    assert_eq!(selected(&d), set(&[test]), "a new overload signature is a changed method set, not a silent skip");
+}
+
 /// Real `go test -coverprofile`; skipped when `go` is not installed.
 #[test]
 fn go_recording_with_real_go() {

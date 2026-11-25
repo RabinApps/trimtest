@@ -3,6 +3,9 @@
 ## Unreleased
 
 - Recorded tier for Go (`record --coverage` via `go test -coverprofile`), file-level.
+- Function-level selection for Java: an edit to a method no test ran no longer selects that test. Field,
+  initializer, signature and import changes still do. Kotlin stays file-level.
+- Fixed a panic fingerprinting Java, Kotlin, Rust, Go or Zig files with non-ASCII text inside a block comment.
 
 ## 0.1.0
 
