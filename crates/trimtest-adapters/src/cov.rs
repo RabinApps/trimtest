@@ -223,6 +223,49 @@ pub fn llvm_cov_files(text: &str) -> Result<Vec<(String, u64, u64)>> {
     Ok(out)
 }
 
+/// lcov (`flutter test --coverage`): `(file, executed lines, instrumented lines)` per `SF:` record.
+pub fn lcov_files(text: &str) -> Vec<(String, BTreeSet<u32>, usize)> {
+    let mut out = Vec::new();
+    let mut cur: Option<(String, BTreeSet<u32>, usize)> = None;
+    for line in text.lines() {
+        if let Some(f) = line.strip_prefix("SF:") {
+            cur = Some((f.trim().to_string(), BTreeSet::new(), 0));
+        } else if let Some(da) = line.strip_prefix("DA:") {
+            if let (Some(c), Some((nr, hits))) = (cur.as_mut(), da.split_once(',')) {
+                if let Ok(nr) = nr.trim().parse::<u32>() {
+                    c.2 += 1;
+                    // `DA:line,hits[,checksum]`
+                    if hits.split(',').next().and_then(|h| h.trim().parse::<u64>().ok()).unwrap_or(0) > 0 {
+                        c.1.insert(nr);
+                    }
+                }
+            }
+        } else if line.trim() == "end_of_record" {
+            out.extend(cur.take());
+        }
+    }
+    out
+}
+
+/// Dart VM coverage JSON (`dart test --coverage=DIR`): `(source URI, executed lines, instrumented lines)`.
+/// `hits` is a flat list of `line, count` pairs.
+pub fn dart_vm_coverage(text: &str) -> Result<Vec<(String, BTreeSet<u32>, usize)>> {
+    let v: serde_json::Value = serde_json::from_str(text)?;
+    let mut out = Vec::new();
+    for e in v["coverage"].as_array().into_iter().flatten() {
+        let Some(source) = e["source"].as_str() else { continue };
+        let hits: Vec<u64> = e["hits"].as_array().into_iter().flatten().filter_map(|h| h.as_u64()).collect();
+        let mut covered = BTreeSet::new();
+        for pair in hits.chunks_exact(2) {
+            if pair[1] > 0 {
+                covered.insert(pair[0] as u32);
+            }
+        }
+        out.push((source.to_string(), covered, hits.len() / 2));
+    }
+    Ok(out)
+}
+
 /// Go cover profile (`go test -coverprofile`): `(import-path/file.go, executed)` per file, where
 /// `executed` means some block of the file ran. Files with no statements do not appear at all.
 pub fn go_cover_profile(text: &str) -> Vec<(String, bool)> {
@@ -361,6 +404,22 @@ mod tests {
         assert_eq!(to_repo_rel(root, root, &format!("{}/target/debug/x.rs", root.display())), None);
         touch("env/venv/pyvenv.cfg");
         assert_eq!(to_repo_rel(root, root, &format!("{}/env/venv/lib/a.py", root.display())), None);
+    }
+
+    #[test]
+    fn lcov_reports_executed_lines_per_file() {
+        let l = "SF:lib/a.dart\nDA:3,1\nDA:4,2\nDA:7,0\nLF:3\nLH:2\nend_of_record\nSF:lib/b.dart\nDA:1,0\nend_of_record\n";
+        let got = lcov_files(l);
+        assert_eq!(got, vec![("lib/a.dart".to_string(), [3, 4].into_iter().collect(), 3), ("lib/b.dart".to_string(), BTreeSet::new(), 1)]);
+        assert!(lcov_files("").is_empty());
+    }
+
+    #[test]
+    fn dart_vm_coverage_reports_executed_lines_per_source() {
+        let j = r#"{"type":"CodeCoverage","coverage":[{"source":"package:dpk/a.dart","script":{},"hits":[3,1,4,1,7,0,8,0]},{"source":"file:///r/test/a_test.dart","hits":[3,5]}]}"#;
+        let got = dart_vm_coverage(j).unwrap();
+        assert_eq!(got, vec![("package:dpk/a.dart".to_string(), [3, 4].into_iter().collect(), 4), ("file:///r/test/a_test.dart".to_string(), [3].into_iter().collect(), 1)]);
+        assert!(dart_vm_coverage("not json").is_err());
     }
 
     #[test]

@@ -1,8 +1,10 @@
 use crate::util::*;
 use regex::Regex;
+use std::collections::BTreeSet;
+use std::path::Path;
 use std::sync::OnceLock;
-use trimtest_core::adapter::{join, normalize, parent, under_root};
-use trimtest_core::{Adapter, Command, Extracted, Index};
+use trimtest_core::adapter::{join, normalize, parent, strip_root, under_root};
+use trimtest_core::{Adapter, Command, Covered, CoverageRun, Extracted, Index};
 
 const DART_STYLE: Style = Style { line_comment: "//", block_comments: true, nested_blocks: true, backtick_strings: false, triple_quotes: true, rust_raw: false, zig_multiline: false, single_quote: SingleQuote::Str, keep_comment: |c| c.starts_with("///") };
 
@@ -72,5 +74,101 @@ impl Adapter for Dart {
         }
         vec![Command { cwd: self.root.clone(), argv }]
     }
-
+    fn spawns_processes(&self, src: &str) -> bool {
+        static RE: OnceLock<Regex> = OnceLock::new();
+        RE.get_or_init(|| Regex::new(r"\bProcess\.(run|runSync|start)\b|\bIsolate\.spawn").unwrap()).is_match(src)
+    }
+    fn tool_version(&self, abs_root: &Path) -> String {
+        tool_output(&[if self.flutter { "flutter" } else { "dart" }, "--version"], &abs_root.join(&self.root))
+    }
+    fn coverage(&self, test: &str, abs_root: &Path, scratch: &Path) -> Option<CoverageRun> {
+        if !test.ends_with("_test.dart") {
+            return None;
+        }
+        let rel = strip_root(&self.root, test).to_string();
+        let out = scratch.join(if self.flutter { "lcov.info" } else { "vm" });
+        let argv: Vec<String> = if self.flutter {
+            vec!["flutter".into(), "test".into(), "--coverage".into(), format!("--coverage-path={}", out.display()), rel]
+        } else {
+            vec!["dart".into(), "test".into(), format!("--coverage={}", out.display()), rel]
+        };
+        let (root, package, proj, flutter) = (abs_root.to_path_buf(), self.package.clone(), self.root.clone(), self.flutter);
+        let local = self.local_packages.clone();
+        Some(CoverageRun {
+            before: Box::new(|| {}),
+            steps: vec![(Command { cwd: self.root.clone(), argv }, vec![])],
+            parse: Box::new(move || {
+                // (source, executed lines, instrumented lines) from either tool.
+                let mut reports: Vec<(String, BTreeSet<u32>, usize)> = Vec::new();
+                if flutter {
+                    reports = crate::cov::lcov_files(&std::fs::read_to_string(&out)?);
+                } else {
+                    let mut stack = vec![out.clone()];
+                    while let Some(d) = stack.pop() {
+                        for e in std::fs::read_dir(&d)?.flatten() {
+                            let p = e.path();
+                            if p.is_dir() {
+                                stack.push(p);
+                            } else if p.extension().is_some_and(|x| x == "json") {
+                                reports.extend(crate::cov::dart_vm_coverage(&std::fs::read_to_string(&p)?)?);
+                            }
+                        }
+                    }
+                }
+                let package_dir = |name: &str| -> Option<String> {
+                    if name == package {
+                        Some(proj.clone())
+                    } else {
+                        local.iter().find(|(n, _)| n == name).map(|(_, d)| d.clone())
+                    }
+                };
+                let mut cov = Covered::default();
+                let mut seen: BTreeSet<String> = BTreeSet::new();
+                for (source, covered, _total) in reports {
+                    let rel = if let Some(rest) = source.strip_prefix("package:") {
+                        let Some((pkg, path)) = rest.split_once('/') else { continue };
+                        let Some(dir) = package_dir(pkg) else { continue };
+                        join(&join(&dir, "lib"), path)
+                    } else if source.starts_with("file:") || std::path::Path::new(&source).is_absolute() {
+                        match crate::cov::to_repo_rel(&root, &root, &source) {
+                            Some(r) => r,
+                            None => continue,
+                        }
+                    } else if source.contains(':') {
+                        continue; // dart:core and friends
+                    } else {
+                        join(&proj, &source) // lcov paths are relative to the package
+                    };
+                    if !covered.is_empty() {
+                        cov.files.insert(rel.clone());
+                    }
+                    seen.insert(rel);
+                }
+                // Files the report never lists (constants and declarations only, or never loaded) are not
+                // proof of anything: count them as executed for any test that statically depends on them.
+                let mut dirs: Vec<String> = vec![proj.clone()];
+                dirs.extend(local.iter().map(|(_, d)| d.clone()));
+                for d in dirs {
+                    let lib = join(&d, "lib");
+                    let mut stack = vec![root.join(&lib)];
+                    while let Some(dir) = stack.pop() {
+                        for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+                            let p = e.path();
+                            if p.is_dir() {
+                                stack.push(p);
+                            } else if p.extension().is_some_and(|x| x == "dart") {
+                                if let Ok(r) = p.strip_prefix(&root) {
+                                    let r = r.to_string_lossy().replace('\\', "/");
+                                    if !seen.contains(&r) {
+                                        cov.opaque.insert(r);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                Ok(cov)
+            }),
+        })
+    }
 }

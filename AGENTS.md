@@ -12,7 +12,7 @@ Rust workspace: `trimtest-core` (selection, fingerprints, map, config), `trimtes
 - The docs CLI page is generated from the binary. After changing a flag or its help text run
   `cd docs && npm run gen:cli` and commit the result.
 - Tests that need real tools skip themselves when the tool is missing: `TRIMTEST_JEST_DIR`,
-  `TRIMTEST_PLAYWRIGHT_DIR`, `TRIMTEST_GRADLE_BIN`.
+  `TRIMTEST_PLAYWRIGHT_DIR`, `TRIMTEST_GRADLE_BIN`, `TRIMTEST_DART_BIN`, `TRIMTEST_FLUTTER_BIN`.
 
 ## Using trimtest in another repository
 
