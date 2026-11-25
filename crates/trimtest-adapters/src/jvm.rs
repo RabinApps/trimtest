@@ -7,6 +7,11 @@ use trimtest_core::adapter::{strip_root, under_root};
 use trimtest_core::{hash_str, Adapter, Command, Covered, CoverageRun, EnvVars, Extracted, Index, Unit, UnitKind};
 use trimtest_graph::{java_units, RawKind};
 
+/// Does this `pom.xml` already run the JaCoCo agent (`jacoco-maven-plugin` with a `prepare-agent` goal)?
+fn pom_runs_jacoco_agent(pom: &str) -> bool {
+    pom.contains("jacoco-maven-plugin") && pom.contains("prepare-agent")
+}
+
 /// Kotlin nests block comments; Java does not.
 const KOTLIN_STYLE: Style = Style { line_comment: "//", block_comments: true, nested_blocks: true, backtick_strings: false, triple_quotes: true, rust_raw: false, zig_multiline: false, single_quote: SingleQuote::Char, keep_comment: keep_nothing };
 const JAVA_STYLE: Style = Style { line_comment: "//", block_comments: true, nested_blocks: false, backtick_strings: false, triple_quotes: true, rust_raw: false, zig_multiline: false, single_quote: SingleQuote::Char, keep_comment: keep_nothing };
@@ -387,7 +392,14 @@ impl Adapter for Jvm {
             if !module.is_empty() {
                 scope.extend(["-pl".to_string(), module.clone(), "-am".to_string()]);
             }
-            let mut run = vec![tool.to_string(), goal("prepare-agent"), "test".into(), format!("-Dtest={}", classes.iter().flat_map(|cl| [cl.clone(), format!("{cl}$*")]).collect::<Vec<_>>().join(",")), "-Dsurefire.failIfNoSpecifiedTests=false".into(), format!("-Djacoco.destFile={}", exec.display())];
+            // A build that already runs the JaCoCo agent (commons-codec does) honours `-Djacoco.destFile`; a second
+            // agent would make the JVM refuse to start ("duplicate class definition for java.lang.$JaCoCo").
+            let own_agent = pom_runs_jacoco_agent(&std::fs::read_to_string(proj_abs.join("pom.xml")).unwrap_or_default());
+            let mut run = vec![tool.to_string()];
+            if !own_agent {
+                run.push(goal("prepare-agent"));
+            }
+            run.extend(["test".to_string(), format!("-Dtest={}", classes.iter().flat_map(|cl| [cl.clone(), format!("{cl}$*")]).collect::<Vec<_>>().join(",")), "-Dsurefire.failIfNoSpecifiedTests=false".into(), format!("-Djacoco.destFile={}", exec.display())]);
             run.extend(scope.clone());
             let mut report = vec![tool.to_string(), goal("report"), format!("-Djacoco.dataFile={}", exec.display())];
             report.extend(scope);
@@ -484,6 +496,14 @@ mod tests {
 
     /// Java block comments do not nest: a `/*` inside a Javadoc (`'/*'` in commons-codec's Rule.java) must not
     /// swallow the rest of the file, or every later edit looks like "no change" and selects nothing.
+    #[test]
+    fn a_pom_with_its_own_jacoco_agent_is_recognised() {
+        assert!(pom_runs_jacoco_agent("<plugin><artifactId>jacoco-maven-plugin</artifactId><goals><goal>prepare-agent</goal></goals></plugin>"));
+        assert!(!pom_runs_jacoco_agent("<plugin><artifactId>maven-surefire-plugin</artifactId></plugin>"));
+        // Naming the plugin without wiring the agent (a report-only setup) still needs ours.
+        assert!(!pom_runs_jacoco_agent("<plugin><artifactId>jacoco-maven-plugin</artifactId><goals><goal>report</goal></goals></plugin>"));
+    }
+
     #[test]
     fn a_slash_star_inside_a_java_comment_does_not_hide_later_edits() {
         let src = "/** Lines starting with '/*' start a comment. */\nclass A { int f() { return 1; } }\n";

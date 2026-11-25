@@ -167,3 +167,25 @@ fn maven_recording_is_function_level_for_java() {
     write(d.path(), "src/main/java/demo/Calc.java", &calc.replace("a + b", "a + b + 0"));
     assert_eq!(selected(d.path()), [calc_test.to_string()].into_iter().collect::<BTreeSet<_>>(), "CalcTest ran `add`");
 }
+
+/// A project that already runs the JaCoCo agent in its own build (commons-codec does): adding a second agent
+/// makes the JVM refuse to start, so trimtest must reuse the project's own instead of injecting one.
+#[test]
+fn maven_project_with_its_own_jacoco_agent_still_records() {
+    if !have("mvn") {
+        eprintln!("skipping: mvn not installed");
+        return;
+    }
+    let pom = POM.replace(
+        "<build><plugins>",
+        "<build><plugins><plugin><groupId>org.jacoco</groupId><artifactId>jacoco-maven-plugin</artifactId><version>0.8.16</version><executions><execution><id>prepare-agent</id><goals><goal>prepare-agent</goal></goals></execution></executions></plugin>",
+    );
+    let d = repo(&[("pom.xml", &pom)]);
+    let o = tm(d.path(), &["record", "--coverage"]);
+    assert!(o.status.success(), "{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+    let text = String::from_utf8_lossy(&o.stdout).to_string() + &String::from_utf8_lossy(&o.stderr);
+    assert!(text.contains("2 measured"), "both test units must be measured, not fall back to the static graph:\n{text}");
+    // Text never ran by CalcTest: only the recording can know that.
+    write(d.path(), "src/main/java/demo/Text.java", &TEXT.replace("toUpperCase()", "toLowerCase()"));
+    assert_eq!(selected(d.path()), ["src/test/java/demo/TextTest.java".to_string()].into_iter().collect::<BTreeSet<_>>());
+}
