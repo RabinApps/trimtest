@@ -287,3 +287,16 @@ Two bugs surfaced while getting this run to work, both fixed with regression tes
   that file was invisible. The first run of this bench missed a fault in `Rule.java` because of it.
 - A second JaCoCo agent made every test unit fail to record, so the recorded tier silently fell back to the
   static graph (0 recorded selections).
+
+## Dart recorded tier (`--coverage`)
+
+`dart test --coverage` recordings (file-level), Linux x86_64, Dart 3.14, dart-lang/core `pkgs/collection`,
+12 mutations:
+
+| repo | test units | caught by full suite | misses | mean selected |
+|---|---|---|---|---|
+| collection | 21 | 7 | 0 | **4.4%** (11 recorded selections) |
+
+All 21 test units were recorded and stamped with the Dart SDK version. The 5 faults the full suite did not catch
+are in `benchmark/`, which no test runs. The bench has no Flutter project; Flutter recording is covered by the
+real-tool test `flutter_recording_with_real_flutter_test` only.
