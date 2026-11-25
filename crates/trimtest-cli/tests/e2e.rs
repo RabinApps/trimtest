@@ -357,6 +357,36 @@ fn rust_recording_with_real_llvm_cov() {
     assert_eq!(rd.sel(), set(&["tests/spawns.rs", "tests/uses_a.rs"]));
 }
 
+/// Real `go test -coverprofile`; skipped when `go` is not installed.
+#[test]
+fn go_recording_with_real_go() {
+    let ok = Command::new("go").arg("version").output().map(|o| o.status.success()).unwrap_or(false);
+    if !ok {
+        eprintln!("skipping: go not available");
+        return;
+    }
+    let d = tempfile::tempdir().unwrap();
+    for (p, c) in [
+        ("go.mod", "module example.com/m\n\ngo 1.20\n"),
+        ("a/a.go", "package a\n\nimport \"example.com/m/heavy\"\n\nfunc F() int { return 1 }\n\nfunc UsesHeavy() int { return heavy.H() }\n"),
+        ("heavy/heavy.go", "package heavy\n\nfunc H() int { return 7 }\n"),
+        ("a/a_test.go", "package a\n\nimport \"testing\"\n\nfunc TestF(t *testing.T) {\n\tif F() != 1 {\n\t\tt.Fatal(\"f\")\n\t}\n}\n"),
+        ("b/b_test.go", "package b\n\nimport (\n\t\"testing\"\n\n\t\"example.com/m/heavy\"\n)\n\nfunc TestH(t *testing.T) {\n\tif heavy.H() != 7 {\n\t\tt.Fatal(\"h\")\n\t}\n}\n"),
+    ] {
+        write(d.path(), p, c);
+    }
+    let out = bin().arg("--root").arg(d.path()).args(["record", "--coverage"]).output().unwrap();
+    assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    let rd = TempDirRef(d.path());
+    // `a_test.go` never runs `heavy.H`, though its package imports it.
+    write(d.path(), "heavy/heavy.go", "package heavy\n\nfunc H() int { return 8 }\n");
+    assert_eq!(rd.sel(), set(&["b/b_test.go"]));
+    // Code a test does run is still selected.
+    write(d.path(), "heavy/heavy.go", "package heavy\n\nfunc H() int { return 7 }\n");
+    write(d.path(), "a/a.go", "package a\n\nimport \"example.com/m/heavy\"\n\nfunc F() int { return 2 }\n\nfunc UsesHeavy() int { return heavy.H() }\n");
+    assert_eq!(rd.sel(), set(&["a/a_test.go"]));
+}
+
 struct TempDirRef<'a>(&'a Path);
 impl TempDirRef<'_> {
     fn sel(&self) -> BTreeSet<String> {

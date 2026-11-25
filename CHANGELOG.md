@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Recorded tier for Go (`record --coverage` via `go test -coverprofile`), file-level.
+
 ## 0.1.0
 
 First release.

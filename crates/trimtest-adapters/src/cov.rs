@@ -223,6 +223,20 @@ pub fn llvm_cov_files(text: &str) -> Result<Vec<(String, u64, u64)>> {
     Ok(out)
 }
 
+/// Go cover profile (`go test -coverprofile`): `(import-path/file.go, executed)` per file, where
+/// `executed` means some block of the file ran. Files with no statements do not appear at all.
+pub fn go_cover_profile(text: &str) -> Vec<(String, bool)> {
+    let mut files: BTreeMap<String, bool> = BTreeMap::new();
+    for line in text.lines().filter(|l| !l.starts_with("mode:")) {
+        // `name.go:12.3,14.2 2 1` -- the name may itself contain a colon on Windows.
+        let Some((loc, rest)) = line.rsplit_once(' ').and_then(|(a, count)| a.rsplit_once(' ').map(|(loc, _)| (loc, count))) else { continue };
+        let Some((name, _)) = loc.rsplit_once(':') else { continue };
+        let hit = rest.trim().parse::<u64>().map(|c| c > 0).unwrap_or(false);
+        *files.entry(name.to_string()).or_insert(false) |= hit;
+    }
+    files.into_iter().collect()
+}
+
 /// One `<sourcefile>` of a JaCoCo XML report.
 #[derive(Debug, PartialEq)]
 pub struct JacocoFile {
@@ -347,6 +361,13 @@ mod tests {
         assert_eq!(to_repo_rel(root, root, &format!("{}/target/debug/x.rs", root.display())), None);
         touch("env/venv/pyvenv.cfg");
         assert_eq!(to_repo_rel(root, root, &format!("{}/env/venv/lib/a.py", root.display())), None);
+    }
+
+    #[test]
+    fn go_profile_reports_which_files_ran() {
+        let p = "mode: set\nex.com/m/a/a.go:5.12,7.2 1 1\nex.com/m/a/a.go:9.1,10.2 1 0\nex.com/m/h/h.go:3.1,4.2 1 0\n";
+        assert_eq!(go_cover_profile(p), vec![("ex.com/m/a/a.go".to_string(), true), ("ex.com/m/h/h.go".to_string(), false)]);
+        assert!(go_cover_profile("mode: set\n").is_empty());
     }
 
     #[test]

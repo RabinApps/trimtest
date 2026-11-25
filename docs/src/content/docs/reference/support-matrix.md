@@ -10,7 +10,8 @@ description: Which languages and runners trimtest supports on which tier, and wh
 | Playwright | yes (`[map]` for E2E) | no | no |
 | Rust | yes | yes (`cargo llvm-cov`) | no |
 | Java/Kotlin (Gradle, Maven) | yes | yes (JaCoCo) | no |
-| Go, Swift (SwiftPM), Dart/Flutter, Zig | yes | no | no |
+| Go | yes | yes (`go test -coverprofile`) | no |
+| Swift (SwiftPM), Dart/Flutter, Zig | yes | no | no |
 
 ## Verified against real tools
 
@@ -28,7 +29,7 @@ push, and the soundness bench reports zero misses on each, over a smaller set of
 
 - Xcode-only Swift projects without a `Package.swift`.
 - Android-specific test runners and Android Gradle modules (they fall back to the static graph).
-- Recorded tier for Go, Swift, Dart, Zig and Playwright.
+- Recorded tier for Swift, Dart, Zig and Playwright.
 
 Recordings are tied to the coverage tool version and the commit they were made at; against another `--base`
 they are ignored with a warning.

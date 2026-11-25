@@ -3,7 +3,8 @@ use regex::Regex;
 use std::collections::BTreeSet;
 use std::sync::OnceLock;
 use trimtest_core::adapter::{join, parent, under_root};
-use trimtest_core::{Adapter, Command, Extracted, Index};
+use trimtest_core::adapter::strip_root;
+use trimtest_core::{Adapter, Command, Covered, CoverageRun, Extracted, Index};
 
 const GO_STYLE: Style = Style {
     line_comment: "//",
@@ -142,5 +143,62 @@ impl Adapter for Go {
         }
         vec![Command { cwd: self.root.clone(), argv }]
     }
-
+    fn spawns_processes(&self, src: &str) -> bool {
+        static RE: OnceLock<Regex> = OnceLock::new();
+        RE.get_or_init(|| Regex::new(r"exec\.Command|os/exec|os\.StartProcess|syscall\.Exec").unwrap()).is_match(src)
+    }
+    fn tool_version(&self, abs_root: &std::path::Path) -> String {
+        tool_output(&["go", "version"], &abs_root.join(&self.root))
+    }
+    fn coverage(&self, test: &str, abs_root: &std::path::Path, scratch: &std::path::Path) -> Option<CoverageRun> {
+        // Sources of other local modules are outside `./...`: stay on the static graph.
+        if !self.local_modules.is_empty() || !test.ends_with("_test.go") || self.module.is_empty() {
+            return None;
+        }
+        static FUNC: OnceLock<Regex> = OnceLock::new();
+        let func = FUNC.get_or_init(|| Regex::new(r"(?m)^func\s+((?:Test|Fuzz|Example)[^\s(\[]*)\s*\(").unwrap());
+        let src = std::fs::read_to_string(abs_root.join(test)).ok()?;
+        let names: Vec<String> = func.captures_iter(&src).map(|c| c[1].to_string()).collect();
+        if names.is_empty() {
+            return None;
+        }
+        let out = scratch.join("cover.out");
+        let dir = parent(strip_root(&self.root, test));
+        let pkg = if dir.is_empty() { ".".to_string() } else { format!("./{dir}") };
+        let argv: Vec<String> = ["go", "test", "-count=1", "-coverpkg=./...", "-run"].iter().map(|s| s.to_string()).chain([format!("^({})$", names.join("|")), format!("-coverprofile={}", out.display()), pkg]).collect();
+        let (root, module, proj) = (abs_root.to_path_buf(), self.module.clone(), self.root.clone());
+        Some(CoverageRun {
+            before: Box::new(|| {}),
+            steps: vec![(Command { cwd: self.root.clone(), argv }, vec![])],
+            parse: Box::new(move || {
+                let text = std::fs::read_to_string(&out)?;
+                let mut cov = Covered::default();
+                let mut dirs: BTreeSet<String> = BTreeSet::new();
+                let mut seen: BTreeSet<String> = BTreeSet::new();
+                for (name, hit) in crate::cov::go_cover_profile(&text) {
+                    let Some(in_mod) = name.strip_prefix(&format!("{module}/")) else { continue };
+                    let rel = join(&proj, in_mod);
+                    dirs.insert(parent(&rel).to_string());
+                    if hit {
+                        cov.files.insert(rel.clone());
+                    }
+                    seen.insert(rel);
+                }
+                // Statement-less files (types, constants), test helpers (`_test.go` is never instrumented) and
+                // cgo/assembly sources never show in a profile: treat them as executed for any test whose package they belong to.
+                for d in &dirs {
+                    let Ok(rd) = std::fs::read_dir(root.join(d)) else { continue };
+                    for e in rd.flatten() {
+                        let n = e.file_name().to_string_lossy().to_string();
+                        let rel = join(d, &n);
+                        let x = ext(&n);
+                        if (x == "go" && (n.ends_with("_test.go") || !seen.contains(&rel))) || NATIVE.contains(&x) {
+                            cov.opaque.insert(rel);
+                        }
+                    }
+                }
+                Ok(cov)
+            }),
+        })
+    }
 }
