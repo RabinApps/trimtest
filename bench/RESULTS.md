@@ -260,3 +260,13 @@ Run `45077188731` at `18e9679` is that case on Windows: 43 recordings restamped,
 selections, the bench step succeeded with its exit status carried by the `FAIL` block and the
 `static_fallback` flag, and the guard step failed the job.
 
+## Go recorded tier (`--coverage`)
+
+`go test -coverprofile` recordings (file-level), Linux x86_64, Go 1.24, 12 mutations per repo:
+
+| repo | test units | mutations caught by full suite | misses | mean selected |
+|---|---|---|---|---|
+| chi | 35 | 8 | 0 | 18.3% |
+| logrus | 26 | 7 | 0 | 56.4% |
+
+Both runs used recorded-tier selections (67 for chi, 149 for logrus). Zero misses.
