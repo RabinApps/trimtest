@@ -7,7 +7,9 @@ use trimtest_core::adapter::{strip_root, under_root};
 use trimtest_core::{hash_str, Adapter, Command, Covered, CoverageRun, EnvVars, Extracted, Index, Unit, UnitKind};
 use trimtest_graph::{java_units, RawKind};
 
-const JVM_STYLE: Style = Style { line_comment: "//", block_comments: true, nested_blocks: true, backtick_strings: false, triple_quotes: true, rust_raw: false, zig_multiline: false, single_quote: SingleQuote::Char, keep_comment: keep_nothing };
+/// Kotlin nests block comments; Java does not.
+const KOTLIN_STYLE: Style = Style { line_comment: "//", block_comments: true, nested_blocks: true, backtick_strings: false, triple_quotes: true, rust_raw: false, zig_multiline: false, single_quote: SingleQuote::Char, keep_comment: keep_nothing };
+const JAVA_STYLE: Style = Style { line_comment: "//", block_comments: true, nested_blocks: false, backtick_strings: false, triple_quotes: true, rust_raw: false, zig_multiline: false, single_quote: SingleQuote::Char, keep_comment: keep_nothing };
 
 pub struct Jvm {
     pub root: String,
@@ -190,8 +192,8 @@ impl Adapter for Jvm {
     fn owns(&self, rel: &str) -> bool {
         matches!(ext(rel), "java" | "kt") && under_root(&self.root, rel)
     }
-    fn fingerprint(&self, _rel: &str, src: &str) -> String {
-        fp_clike(src, &JVM_STYLE)
+    fn fingerprint(&self, rel: &str, src: &str) -> String {
+        fp_clike(src, if ext(rel) == "kt" { &KOTLIN_STYLE } else { &JAVA_STYLE })
     }
     fn extract(&self, rel: &str, src: &str) -> Extracted {
         static PKG: OnceLock<Regex> = OnceLock::new();
@@ -470,4 +472,22 @@ fn find_reports(dir: &Path, suffix: &str) -> Vec<std::path::PathBuf> {
     let mut out = Vec::new();
     walk(dir, suffix, 0, &mut out);
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn jvm() -> Jvm {
+        Jvm { root: String::new(), gradle: true, wrapper: false, abs: Default::default(), project_dirs: Default::default(), files: Default::default(), opaque: Default::default() }
+    }
+
+    /// Java block comments do not nest: a `/*` inside a Javadoc (`'/*'` in commons-codec's Rule.java) must not
+    /// swallow the rest of the file, or every later edit looks like "no change" and selects nothing.
+    #[test]
+    fn a_slash_star_inside_a_java_comment_does_not_hide_later_edits() {
+        let src = "/** Lines starting with '/*' start a comment. */\nclass A { int f() { return 1; } }\n";
+        let j = jvm();
+        assert_ne!(j.fingerprint("A.java", src), j.fingerprint("A.java", &src.replace("return 1", "return 2")));
+    }
 }
