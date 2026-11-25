@@ -270,3 +270,20 @@ selections, the bench step succeeded with its exit status carried by the `FAIL` 
 | logrus | 26 | 7 | 0 | 56.4% |
 
 Both runs used recorded-tier selections (67 for chi, 149 for logrus). Zero misses.
+
+## Java function-level recorded tier (commons-codec, `--coverage`)
+
+Linux x86_64, JDK 21, Maven 3, 12 mutations, `--seed` default. commons-codec inherits the JaCoCo agent from
+`commons-parent`, so this run also covers trimtest reusing a build's own agent instead of injecting a second one.
+
+| tier | test units | caught by full suite | misses | mean selected |
+|---|---|---|---|---|
+| static (recordings unusable, before the agent fix) | 90 | 12 | 0 | 25.1% |
+| recorded, function-level | 90 | 12 | 0 | **19.5%** (211 recorded selections) |
+
+Two bugs surfaced while getting this run to work, both fixed with regression tests:
+
+- A `/*` inside a Javadoc comment (`'/*'` in `Rule.java`) was read as a nested comment, so every later edit in
+  that file was invisible. The first run of this bench missed a fault in `Rule.java` because of it.
+- A second JaCoCo agent made every test unit fail to record, so the recorded tier silently fell back to the
+  static graph (0 recorded selections).
