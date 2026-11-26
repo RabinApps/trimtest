@@ -61,6 +61,7 @@ REPOS = {
     "kcd": dict(url="https://github.com/kentcdodds/kcd-scripts", lang="ts", ref=None, setup=[[NPM, "install", "--silent", "--no-audit", "--no-fund", "--legacy-peer-deps"]]),
     "argparser": dict(url="https://github.com/apple/swift-algorithms", lang="swift", ref=None, setup=[]),
     "ufo": dict(url="https://github.com/unjs/ufo", lang="ts", ref=None, setup=[[NPM, "install", "--silent", "--no-audit", "--no-fund", "--legacy-peer-deps"]]),
+    "compass": dict(url="https://github.com/flutter/samples", lang="dart", ref=None, subdir="compass_app/app", setup=[["flutter", "pub", "get"]]),
     "jacksonkt": dict(url="https://github.com/FasterXML/jackson-module-kotlin", lang="kotlin", ref="jackson-module-kotlin-2.17.2", setup=[], env="maven"),
 }
 
@@ -84,7 +85,7 @@ def is_test_path(lang, p):
     # check below is separator-sensitive: without this, node_modules, target and .venv count as
     # product source, get mutated, and the "restore" fails because git never tracked them.
     s = str(p).replace("\\", "/")
-    return (any(x in s for x in ("/test/", "/tests/", "/__tests__/", "/testdata/", "/examples/", "/docs/",                  "/node_modules/", "/.venv/", "/envs/", "/target/", "/benchmarks/", "/src/test/", "/.dart_tool/", "/Tests/", "/.build/"))
+    return (any(x in s for x in ("/test/", "/tests/", "/__tests__/", "/testdata/", "/examples/", "/docs/",                  "/node_modules/", "/.venv/", "/envs/", "/target/", "/benchmarks/", "/src/test/", "/.dart_tool/", "/integration_test/", "/Tests/", "/.build/"))
             or re.search(r"(_test\.go|\.test\.|\.spec\.|/test_[^/]*\.py|_test\.py|conftest\.py|_test\.dart|Test\.java|Tests\.java|Test\.kt|Tests\.kt)$", s) is not None)
 
 

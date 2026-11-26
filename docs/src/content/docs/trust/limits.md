@@ -25,7 +25,8 @@ Playwright end-to-end links.
 
 - Access by string: `getattr(mod, "NAME")`, dynamic `require(variable)` without a recording.
 - Behaviour driven by files it does not parse (databases, remote services, environment).
-- Anything in a file type it does not track unless a test's source mentions the file name.
+- Anything in a file type it does not track unless a test's source mentions the file name. Flutter assets declared in
+  `pubspec.yaml` and `.arb` files are the exception: they run every test of the package.
 
 ## Granularity
 

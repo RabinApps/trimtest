@@ -1,6 +1,6 @@
 ---
 title: Go, Swift, Dart and Zig
-description: How trimtest selects tests for Go, SwiftPM, Dart/Flutter and Zig projects using the static graph.
+description: How trimtest selects tests for Go, SwiftPM, Dart/Flutter and Zig projects.
 ---
 
 The static tier selects tests here from the import graph, and the [safety rules](/concepts/safety-rules/) still
@@ -25,7 +25,24 @@ killed by [`--timeout`](/guides/timeouts/) along with the `xctest` it started in
 ## Dart and Flutter
 
 Runners: `flutter test` or `dart test`. Edges come from `import`, `export` and `part` directives and `package:`
-URIs. Covered by unit tests and `--dry-run` so far.
+URIs, including `package:` imports of path dependencies and pub workspace members. `integration_test/` is not
+treated as tests (it needs a device).
+
+With `record --coverage` (`flutter test --coverage`, `dart test --coverage`) selection is function-level: a
+`testWidgets` test that never builds a widget or calls a method is not selected when that code changes. Files
+with `part`/`part of` (including generated `.g.dart` and `.freezed.dart`) stay file-level.
+
+Non-Dart inputs are handled conservatively:
+
+- Assets, fonts and shaders declared under `flutter:` in `pubspec.yaml`, any `.arb` file, `pubspec.yaml`,
+  `pubspec.lock`, `build.yaml`, `l10n.yaml`, `dart_test.yaml` and `analysis_options.yaml` run every test of the
+  package when they change, because Flutter loads them by name at run time.
+- A file a Dart source names with a string literal (a golden given to `matchesGoldenFile`, a fixture opened with
+  `File('test/fixtures/in.json')`) selects the tests that import that source, and a recorded test that ran it.
+  A golden named by an expression selects the test that uses it for any change beside it.
+
+Verified end to end against real `flutter test` and `dart test` (Flutter 3.50 / Dart 3.14), and benchmarked on
+the Flutter team's `compass_app` (see [soundness](/trust/soundness/)).
 
 ## Zig
 

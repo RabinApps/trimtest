@@ -95,3 +95,36 @@ fn flutter_recording_with_real_flutter_test() {
     }
     check(d.path(), "package:flutter_test/flutter_test.dart");
 }
+
+const WIDGETS: &str = "import 'package:flutter/material.dart';\n\nclass Counter extends StatelessWidget {\n  const Counter({super.key, required this.n});\n  final int n;\n\n  @override\n  Widget build(BuildContext context) {\n    return Text('count $n', textDirection: TextDirection.ltr);\n  }\n}\n\nclass Unused extends StatelessWidget {\n  const Unused({super.key});\n\n  @override\n  Widget build(BuildContext context) {\n    return const Text('never pumped', textDirection: TextDirection.ltr);\n  }\n\n  String label() => 'unused';\n}\n";
+
+#[test]
+fn flutter_recording_with_testwidgets() {
+    if !have("flutter") {
+        eprintln!("skipping: flutter not available");
+        return;
+    }
+    let d = tempfile::tempdir().unwrap();
+    let d = d.path();
+    write(d, "pubspec.yaml", "name: wpk\nenvironment:\n  sdk: ^3.0.0\ndependencies:\n  flutter:\n    sdk: flutter\ndev_dependencies:\n  flutter_test:\n    sdk: flutter\n");
+    let o = Command::new("flutter").arg("pub").arg("get").current_dir(d).env("PATH", path_env()).env("CI", "true").output().unwrap();
+    if !o.status.success() {
+        eprintln!("skipping: flutter pub get failed (no network?): {}", String::from_utf8_lossy(&o.stderr));
+        return;
+    }
+    write(d, "lib/widgets.dart", WIDGETS);
+    write(d, "lib/other.dart", "int other() => 7;\n");
+    write(d, "test/counter_test.dart", "import 'package:flutter_test/flutter_test.dart';\nimport 'package:wpk/widgets.dart';\n\nvoid main() {\n  testWidgets('counter', (tester) async {\n    await tester.pumpWidget(const Counter(n: 3));\n    expect(find.text('count 3'), findsOneWidget);\n  });\n}\n");
+    write(d, "test/other_test.dart", "import 'package:flutter_test/flutter_test.dart';\nimport 'package:wpk/other.dart';\n\nvoid main() { test('o', () { expect(other(), 7); }); }\n");
+    let o = tm(d, &["record", "--coverage"]);
+    let text = String::from_utf8_lossy(&o.stdout).to_string() + &String::from_utf8_lossy(&o.stderr);
+    assert!(o.status.success() && text.contains("2 measured"), "both test units must be measured:\n{text}");
+    // A widget and a method the pumped tree never builds or calls.
+    write(d, "lib/widgets.dart", &WIDGETS.replace("'never pumped'", "'still never pumped'"));
+    assert_eq!(selected(d), set(&[]), "unexecuted widget build");
+    write(d, "lib/widgets.dart", &WIDGETS.replace("=> 'unused'", "=> 'unused2'"));
+    assert_eq!(selected(d), set(&[]), "unexecuted method");
+    // The widget the test pumps.
+    write(d, "lib/widgets.dart", &WIDGETS.replace("'count $n'", "'count: $n'"));
+    assert_eq!(selected(d), set(&["test/counter_test.dart"]), "pumped widget");
+}
