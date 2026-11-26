@@ -4,7 +4,8 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::OnceLock;
 use trimtest_core::adapter::{join, normalize, parent, strip_root, under_root};
-use trimtest_core::{Adapter, Command, Covered, CoverageRun, Extracted, Index};
+use trimtest_core::{hash_str, Adapter, Command, Covered, CoverageRun, Extracted, Index, Unit, UnitKind};
+use trimtest_graph::{dart_units, RawKind};
 
 const DART_STYLE: Style = Style { line_comment: "//", block_comments: true, nested_blocks: true, backtick_strings: false, triple_quotes: true, rust_raw: false, zig_multiline: false, single_quote: SingleQuote::Str, keep_comment: |c| c.starts_with("///") };
 
@@ -43,6 +44,28 @@ impl Adapter for Dart {
         // integration_test/ needs a device or emulator and cannot run under a plain `flutter test`.
         let is_test = rel.ends_with("_test.dart") && under_root(&self.root, rel) && !rel.split('/').any(|c| c == "integration_test");
         Extracted { imports, provides: vec![], is_test, reads: vec![] }
+    }
+    fn units(&self, rel: &str, src: &str) -> Option<Vec<Unit>> {
+        if ext(rel) != "dart" {
+            return None;
+        }
+        Some(
+            dart_units(src)?
+                .into_iter()
+                .map(|u| Unit {
+                    key: u.key,
+                    kind: match u.kind {
+                        RawKind::Func => UnitKind::Func,
+                        RawKind::Class => UnitKind::Class,
+                        RawKind::Stmt => UnitKind::Stmt,
+                    },
+                    hash: hash_str(&u.tokens),
+                    names: u.names,
+                    refs: u.refs,
+                    lines: u.body,
+                })
+                .collect(),
+        )
     }
     fn resolve(&self, from: &str, spec: &str, idx: &Index) -> Vec<String> {
         let target = if let Some(rest) = spec.strip_prefix("package:") {
@@ -141,6 +164,7 @@ impl Adapter for Dart {
                     };
                     if !covered.is_empty() {
                         cov.files.insert(rel.clone());
+                        cov.lines.entry(rel.clone()).or_default().extend(covered);
                     }
                     seen.insert(rel);
                 }

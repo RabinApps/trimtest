@@ -56,6 +56,8 @@ REPOS = {
     "logrus": dict(url="https://github.com/sirupsen/logrus", lang="go", ref=None, setup=[]),
     "aho": dict(url="https://github.com/BurntSushi/aho-corasick", lang="rs", ref=None, setup=[]),
     "collection": dict(url="https://github.com/dart-lang/core", lang="dart", ref=None, subdir="pkgs/collection", setup=[["dart", "pub", "get"]]),
+    "dargs": dict(url="https://github.com/dart-lang/core", lang="dart", ref=None, subdir="pkgs/args", setup=[["dart", "pub", "get"]]),
+    "dpath": dict(url="https://github.com/dart-lang/core", lang="dart", ref=None, subdir="pkgs/path", setup=[["dart", "pub", "get"]]),
     "kcd": dict(url="https://github.com/kentcdodds/kcd-scripts", lang="ts", ref=None, setup=[[NPM, "install", "--silent", "--no-audit", "--no-fund", "--legacy-peer-deps"]]),
     "argparser": dict(url="https://github.com/apple/swift-algorithms", lang="swift", ref=None, setup=[]),
     "ufo": dict(url="https://github.com/unjs/ufo", lang="ts", ref=None, setup=[[NPM, "install", "--silent", "--no-audit", "--no-fund", "--legacy-peer-deps"]]),

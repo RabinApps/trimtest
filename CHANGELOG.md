@@ -4,6 +4,8 @@
 
 - Recorded tier for Go (`record --coverage` via `go test -coverprofile`), file-level.
 - Recorded tier for Dart (`dart test --coverage`) and Flutter (`flutter test --coverage`), file-level.
+- Function-level selection for Dart and Flutter: an edit to a function or method no test ran no longer selects
+  that test. Fields, constants, imports and added or removed members still do.
 - Function-level selection for Java: an edit to a method no test ran no longer selects that test. Field,
   initializer, signature and import changes still do. Kotlin stays file-level.
 - Maven projects that already run the JaCoCo agent in their own build, or inherit it from a parent pom

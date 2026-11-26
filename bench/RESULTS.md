@@ -6,7 +6,7 @@ non-test source file, and compares `trimtest run --full` with `trimtest run` (th
 A **miss** is a fault the full suite catches and the subset does not. Faults the full suite does not
 catch say nothing about selection and are reported as "survived".
 
-Run it yourself: `python3 bench/bench.py <chi|semver|click|ufo|logrus|collection|pathe|aho|codec|jinja> [--coverage] [--mutations N] [--seed S]`
+Run it yourself: `python3 bench/bench.py <chi|semver|click|ufo|logrus|collection|dargs|dpath|pathe|aho|codec|jinja> [--coverage] [--mutations N] [--seed S]`
 (needs the toolchain for the repo; clones go to `bench/work/`, which is git-ignored).
 
 ## Results (single machine, small samples)

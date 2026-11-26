@@ -51,6 +51,9 @@ fn check(d: &Path, test_import: &str) {
     write(d, "lib/b.dart", "int other() => 8;\n");
     assert_eq!(selected(d), set(&["test/b_test.dart"]));
     write(d, "lib/b.dart", B);
+    // `viaB` is in the same file as `used` but no test calls it: function-level, not just file-level.
+    write(d, "lib/a.dart", &A.replace("return other();", "return other() + 1;"));
+    assert_eq!(selected(d), set(&[]), "a function no test ran");
     // Code a test does run is still selected.
     write(d, "lib/a.dart", &A.replace("x + limit", "x + limit + 0"));
     assert_eq!(selected(d), set(&["test/a_test.dart"]));

@@ -357,6 +357,39 @@ fn rust_recording_with_real_llvm_cov() {
     assert_eq!(rd.sel(), set(&["tests/spawns.rs", "tests/uses_a.rs"]));
 }
 
+const LIB_DART: &str = "import 'b.dart';\n\nconst limit = 5;\n\nint used(int x) {\n  return x + limit;\n}\n\nint unused(int x) {\n  return x * 2;\n}\n\nclass Svc {\n  int calls = 0;\n  int run() => calls++;\n  int stop() => 2;\n}\n";
+
+#[test]
+fn dart_function_level_selection() {
+    let (lib, test) = ("lib/a.dart", "test/a_test.dart");
+    let files: &[(&str, &str)] = &[
+        ("pubspec.yaml", "name: dpk\nenvironment:\n  sdk: ^3.0.0\n"),
+        (lib, LIB_DART),
+        ("lib/b.dart", "int other() => 7;\n"),
+        (test, "import 'package:dpk/a.dart';\nvoid main() { used(1); Svc().run(); }\n"),
+    ];
+    let d = repo(files);
+    inject_rec_for(&d, "dart", test, &[lib, test], serde_json::json!({ lib: ["used", "Svc.run"] }));
+    let edit = |from: &str, to: &str| write(d.path(), lib, &LIB_DART.replacen(from, to, 1));
+
+    edit("x * 2", "x * 3");
+    assert_eq!(selected(&d), set(&[]), "unexecuted function");
+    edit("=> 2;", "=> 3;");
+    assert_eq!(selected(&d), set(&[]), "unexecuted method");
+    edit("x + limit", "x + limit + 0");
+    assert_eq!(selected(&d), set(&[test]), "executed function");
+    edit("=> calls++;", "=> calls--;");
+    assert_eq!(selected(&d), set(&[test]), "executed method");
+    edit("int calls = 0;", "int calls = 1;");
+    assert_eq!(selected(&d), set(&[test]), "field initializer, with a method of the class executed");
+    edit("limit = 5", "limit = 6");
+    assert_eq!(selected(&d), set(&[test]), "a constant an executed function reads");
+    edit("import 'b.dart';", "import 'b.dart' as b;");
+    assert_eq!(selected(&d), set(&[test]), "an import is never skipped");
+    edit("int stop() => 2;", "int stop() => 2;\n  int extra() => 4;");
+    assert_eq!(selected(&d), set(&[test]), "a new member changes the class header");
+}
+
 const SVC_JAVA: &str = "package com.acme;\n\npublic class Svc {\n    static final int LIMIT = 5;\n    private int calls = 0;\n\n    public int used(int x) {\n        calls++;\n        return x + LIMIT;\n    }\n\n    public int unused(int x) {\n        return x * 2;\n    }\n\n    public int unused(String s) {\n        return s.length();\n    }\n}\n";
 
 #[test]

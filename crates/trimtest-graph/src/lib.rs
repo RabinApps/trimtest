@@ -9,6 +9,7 @@ pub enum Lang {
     TypeScript,
     Tsx,
     Java,
+    Dart,
 }
 
 impl Lang {
@@ -20,6 +21,7 @@ impl Lang {
             "ts" | "mts" | "cts" => Some(Lang::TypeScript),
             "tsx" => Some(Lang::Tsx),
             "java" => Some(Lang::Java),
+            "dart" => Some(Lang::Dart),
             _ => None,
         }
     }
@@ -31,6 +33,7 @@ impl Lang {
             Lang::TypeScript => tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
             Lang::Tsx => tree_sitter_typescript::LANGUAGE_TSX.into(),
             Lang::Java => tree_sitter_java::LANGUAGE.into(),
+            Lang::Dart => tree_sitter_dart::LANGUAGE.into(),
         }
     }
 }
@@ -599,6 +602,184 @@ fn java_type(node: Node, outer: &str, src: &[u8], units: &mut Vec<RawUnit>) {
     }
 }
 
+const DART_REFS: &[&str] = &["identifier", "type_identifier"];
+const DART_TYPES: &[&str] = &["class_declaration", "mixin_declaration", "enum_declaration", "extension_declaration", "extension_type_declaration"];
+
+fn dart_unique(used: &mut std::collections::BTreeMap<String, usize>, base: String) -> String {
+    let n = used.entry(base.clone()).or_insert(0);
+    *n += 1;
+    if *n == 1 { base } else { format!("{base}#{n}") }
+}
+
+/// The identifier that names a function-like signature: the last direct `identifier` child.
+fn dart_last_ident(sig: Node, src: &[u8]) -> Option<String> {
+    let mut c = sig.walk();
+    let found = sig.children(&mut c).filter(|n| n.kind() == "identifier").last().map(|n| text(n, src).to_string());
+    found
+}
+
+/// Member name inside a type, from the signature node of a `method_signature`.
+fn dart_member_name(sig: Node, src: &[u8]) -> Option<String> {
+    match sig.kind() {
+        "constructor_signature" | "factory_constructor_signature" => {
+            let mut c = sig.walk();
+            let ids: Vec<String> = sig.children(&mut c).filter(|n| n.kind() == "identifier").map(|n| text(n, src).to_string()).collect();
+            Some(if ids.len() >= 2 { ids[1].clone() } else { "new".to_string() })
+        }
+        "getter_signature" => dart_last_ident(sig, src).map(|n| format!("get:{n}")),
+        "setter_signature" => dart_last_ident(sig, src).map(|n| format!("set:{n}")),
+        "operator_signature" => {
+            let t = text(sig, src);
+            let after = t.split_once("operator")?.1;
+            Some(format!("operator {}", after.split('(').next().unwrap_or("").trim()))
+        }
+        _ => dart_last_ident(sig, src),
+    }
+}
+
+fn dart_first_ident(n: Node, src: &[u8]) -> Option<String> {
+    let mut c = n.walk();
+    let found = n.children(&mut c).find(|x| x.kind() == "identifier").map(|x| text(x, src).to_string());
+    found
+}
+
+/// Names a declaration binds: `final a = 1, b = 2;` -> a, b.
+fn dart_bound_names(node: Node, src: &[u8], out: &mut Vec<String>) {
+    if matches!(node.kind(), "initialized_identifier" | "static_final_declaration") {
+        out.extend(dart_first_ident(node, src));
+    }
+    let mut c = node.walk();
+    for ch in node.children(&mut c) {
+        dart_bound_names(ch, src, out);
+    }
+}
+
+/// Split a Dart file into units: functions, methods, constructors with a body, getters, setters and operators are
+/// `Func`s whose range is the whole declaration (an arrow body shares the signature's line); every class, mixin,
+/// enum and extension is a `Class` header (`class:Name`) with everything else (fields, constructors without a
+/// body, annotations, bodyless members, and the set of member keys); directives and top-level variables are
+/// statements. `None` when the file does not parse cleanly or has `part` directives (callers use file level).
+pub fn dart_units(src: &str) -> Option<Vec<RawUnit>> {
+    let tree = parse(Lang::Dart, src)?;
+    if tree.root_node().has_error() {
+        return None;
+    }
+    let bytes = src.as_bytes();
+    let mut units: Vec<RawUnit> = Vec::new();
+    let mut used: std::collections::BTreeMap<String, usize> = Default::default();
+    let mut positional = 0usize;
+    let mut c = tree.root_node().walk();
+    let top: Vec<Node> = tree.root_node().named_children(&mut c).filter(|n| !is_ignorable_comment(*n, bytes)).collect();
+    let mut i = 0;
+    while i < top.len() {
+        let node = top[i];
+        if node.kind().starts_with("part") || text(node, bytes).trim_start().starts_with("part ") {
+            return None;
+        }
+        let next_is_body = top.get(i + 1).map(|n| n.kind() == "function_body").unwrap_or(false);
+        if matches!(node.kind(), "function_signature" | "getter_signature") && next_is_body {
+            let name = dart_last_ident(node, bytes).unwrap_or_else(|| format!("#{i}"));
+            let setter = node.kind() == "function_signature" && node.child(0).map(|f| text(f, bytes) == "set").unwrap_or(false);
+            let key = if node.kind() == "getter_signature" { format!("get:{name}") } else if setter { format!("set:{name}") } else { name };
+            let body = top[i + 1];
+            let mut tokens = String::new();
+            let mut refs: std::collections::BTreeSet<String> = Default::default();
+            collect_k(node, bytes, &|_| false, &mut tokens, &mut refs, DART_REFS);
+            collect_k(body, bytes, &|_| false, &mut tokens, &mut refs, DART_REFS);
+            let range = (node.start_position().row as u32 + 1, body.end_position().row as u32 + 1);
+            units.push(RawUnit { key: dart_unique(&mut used, key), kind: RawKind::Func, tokens, names: vec![], refs: refs.into_iter().collect(), body: range });
+            i += 2;
+            continue;
+        }
+        if DART_TYPES.contains(&node.kind()) {
+            dart_type(node, bytes, &mut units, &mut used, &mut positional);
+        } else {
+            let mut tokens = String::new();
+            let mut refs: std::collections::BTreeSet<String> = Default::default();
+            collect_k(node, bytes, &|_| false, &mut tokens, &mut refs, DART_REFS);
+            let mut names: Vec<String> = Vec::new();
+            match node.kind() {
+                "static_final_declaration_list" | "initialized_identifier_list" => dart_bound_names(node, bytes, &mut names),
+                "type_alias" => {
+                    let mut cc = node.walk();
+                    let first = node.children(&mut cc).find(|n| n.kind() == "type_identifier").map(|n| text(n, bytes).to_string());
+                    names.extend(first);
+                }
+                _ => {}
+            }
+            names.sort();
+            let key = if names.is_empty() {
+                positional += 1;
+                format!("x:#{positional}")
+            } else {
+                dart_unique(&mut used, format!("n:{}", names.join(",")))
+            };
+            units.push(RawUnit { key, kind: RawKind::Stmt, tokens, names, refs: refs.into_iter().collect(), body: (0, 0) });
+        }
+        i += 1;
+    }
+    Some(units)
+}
+
+fn dart_type(node: Node, src: &[u8], units: &mut Vec<RawUnit>, used: &mut std::collections::BTreeMap<String, usize>, positional: &mut usize) {
+    let name = if node.kind() == "extension_type_declaration" {
+        let mut c = node.walk();
+        let n = node.children(&mut c).find(|n| n.kind() == "extension_type_name");
+        n.and_then(|n| dart_first_ident(n, src))
+    } else {
+        dart_first_ident(node, src)
+    };
+    let path = name.clone().unwrap_or_else(|| {
+        *positional += 1;
+        format!("ext#{positional}")
+    });
+    let mut names: Vec<String> = name.into_iter().collect();
+    let mut skip: Vec<usize> = Vec::new();
+    let mut funcs: Vec<(Node, String)> = Vec::new();
+    let mut c = node.walk();
+    let body = node.children(&mut c).find(|n| matches!(n.kind(), "class_body" | "enum_body" | "extension_body"));
+    if let Some(body) = body {
+        let mut bc = body.walk();
+        for m in body.named_children(&mut bc) {
+            if m.kind() == "enum_constant" {
+                names.extend(dart_first_ident(m, src));
+                continue;
+            }
+            if m.kind() != "class_member" {
+                continue;
+            }
+            let mut mc = m.walk();
+            let kids: Vec<Node> = m.named_children(&mut mc).collect();
+            let sig = kids.iter().position(|k| k.kind() == "method_signature");
+            let has_body = sig.is_some() && kids.iter().any(|k| k.kind() == "function_body");
+            if let (Some(si), true) = (sig, has_body) {
+                let member = kids[si].named_child(0).and_then(|s| dart_member_name(s, src)).unwrap_or_else(|| format!("#{}", funcs.len()));
+                skip.push(m.id());
+                funcs.push((m, dart_unique(used, format!("{path}.{member}"))));
+            } else {
+                dart_bound_names(m, src, &mut names);
+            }
+        }
+    }
+    let mut tokens = String::new();
+    let mut refs: std::collections::BTreeSet<String> = Default::default();
+    collect_k(node, src, &|n| skip.contains(&n.id()), &mut tokens, &mut refs, DART_REFS);
+    // The member set is part of the header: an added override can capture calls that ran another method.
+    for (_, key) in &funcs {
+        tokens.push('\u{2}');
+        tokens.push_str(key);
+    }
+    names.sort();
+    names.dedup();
+    units.push(RawUnit { key: format!("class:{path}"), kind: RawKind::Class, tokens, names, refs: refs.into_iter().collect(), body: (0, 0) });
+    for (m, key) in funcs {
+        let mut t = String::new();
+        let mut r: std::collections::BTreeSet<String> = Default::default();
+        collect_k(m, src, &|_| false, &mut t, &mut r, DART_REFS);
+        units.push(RawUnit { key, kind: RawKind::Func, tokens: t, names: vec![], refs: r.into_iter().collect(), body: (m.start_position().row as u32 + 1, m.end_position().row as u32 + 1) });
+    }
+}
+
 fn js_stmt_key(names: &[String], positional: &mut usize, used: &mut std::collections::BTreeMap<String, usize>) -> String {
     if names.is_empty() {
         *positional += 1;
@@ -702,6 +883,97 @@ fn walk(node: Node, f: &mut dyn FnMut(Node)) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const DART: &str = "import 'b.dart';
+
+const limit = 5;
+int other() => 7;
+Future<int> af(int x) async {
+  return x;
+}
+
+class A extends B {
+  final int n;
+  A(this.n) : x = 1;
+  A.named() : this(1);
+  factory A.f() => A(1);
+  int get g => 1;
+  set g(int v) {
+    n;
+  }
+  @override
+  int m(int x) {
+    return x + limit;
+  }
+  bool operator ==(Object o) => true;
+  static int s() => 2;
+  external int e();
+  int abs();
+}
+
+mixin M { void z() {} }
+enum E { a, b; int v() => 1; }
+extension X on int { int dbl() => this * 2; }
+";
+
+    #[test]
+    fn dart_unit_split() {
+        let units = dart_units(DART).unwrap();
+        let keys: Vec<&str> = units.iter().map(|u| u.key.as_str()).collect();
+        let get = |k: &str| units.iter().find(|u| u.key == k).unwrap_or_else(|| panic!("no unit {k} in {keys:?}"));
+        for f in ["other", "af", "A.f", "A.get:g", "A.set:g", "A.m", "A.operator ==", "A.s", "M.z", "E.v", "X.dbl"] {
+            assert_eq!(get(f).kind, RawKind::Func, "{f}");
+            assert!(get(f).body.0 > 0 && get(f).body.1 >= get(f).body.0, "{f}");
+        }
+        // Constructors without a body, fields and bodyless members stay in the class header.
+        let a = get("class:A");
+        assert_eq!(a.kind, RawKind::Class);
+        for t in ["final", "named", "external", "abs"] {
+            assert!(a.tokens.contains(t), "{t} in header");
+        }
+        assert!(!a.tokens.contains("limit"), "method bodies are not in the header");
+        assert!(a.names.contains(&"A".to_string()) && a.names.contains(&"n".to_string()), "{:?}", a.names);
+        for c in ["class:M", "class:E", "class:X"] {
+            assert_eq!(get(c).kind, RawKind::Class, "{c}");
+        }
+        assert!(get("class:E").names.contains(&"a".to_string()), "enum constants are names");
+        // The whole declaration is the range: an arrow function lives on its signature line.
+        let other = get("other");
+        assert_eq!(DART.lines().nth(other.body.0 as usize - 1).unwrap(), "int other() => 7;");
+        assert_eq!(other.body.0, other.body.1);
+        let m = get("A.m");
+        assert_eq!(DART.lines().nth(m.body.0 as usize - 1).unwrap().trim(), "@override");
+        assert_eq!(DART.lines().nth(m.body.1 as usize - 1).unwrap().trim(), "}");
+        // Imports are statements, a top-level constant is a named statement.
+        assert_eq!(get("n:limit").kind, RawKind::Stmt);
+        assert!(get("n:limit").names.contains(&"limit".to_string()));
+        assert_eq!(units.iter().filter(|u| u.kind == RawKind::Stmt).count(), 2, "{keys:?}");
+        // References come from the function itself.
+        assert!(get("A.m").refs.contains(&"limit".to_string()));
+    }
+
+    #[test]
+    fn dart_units_ignore_comments_and_formatting_but_not_code() {
+        let tokens = |s: &str| dart_units(s).unwrap().into_iter().map(|u| u.tokens).collect::<Vec<_>>();
+        let a = tokens("int f() { return 1; }\nclass A { int g() => 2; }\n");
+        let b = tokens("// note\nint f() {\n  /* x */ return 1; // y\n}\n/// doc\nclass A {\n  int g() => 2;\n}\n");
+        assert_eq!(a, b);
+        assert_ne!(a, tokens("int f() { return 2; }\nclass A { int g() => 2; }\n"));
+        assert_ne!(a, tokens("int f() { return 1; }\nclass A { int g() => 3; }\n"));
+    }
+
+    #[test]
+    fn dart_adding_a_member_changes_the_class_header() {
+        let header = |s: &str| dart_units(s).unwrap().into_iter().find(|u| u.key == "class:A").unwrap().tokens;
+        assert_ne!(header("class A { int f() => 1; }"), header("class A { int f() => 1; int g() => 2; }"));
+    }
+
+    #[test]
+    fn dart_files_the_grammar_cannot_split_have_no_units() {
+        assert!(dart_units("int f( { }").is_none(), "syntax error");
+        assert!(dart_units("part of 'x.dart';\nint f() => 1;\n").is_none(), "part files stay at file level");
+        assert!(dart_units("part 'x.g.dart';\nint f() => 1;\n").is_none(), "so do files with parts");
+    }
 
     const JAVA: &str = "package a.b;
 
