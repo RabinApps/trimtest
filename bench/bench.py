@@ -61,6 +61,7 @@ REPOS = {
     "kcd": dict(url="https://github.com/kentcdodds/kcd-scripts", lang="ts", ref=None, setup=[[NPM, "install", "--silent", "--no-audit", "--no-fund", "--legacy-peer-deps"]]),
     "argparser": dict(url="https://github.com/apple/swift-algorithms", lang="swift", ref=None, setup=[]),
     "ufo": dict(url="https://github.com/unjs/ufo", lang="ts", ref=None, setup=[[NPM, "install", "--silent", "--no-audit", "--no-fund", "--legacy-peer-deps"]]),
+    "jacksonkt": dict(url="https://github.com/FasterXML/jackson-module-kotlin", lang="kotlin", ref="jackson-module-kotlin-2.17.2", setup=[], env="maven"),
 }
 
 # (regex, replacement) applied to the first match on a line.
@@ -71,9 +72,10 @@ MUTATORS = {
     "java": [(r" == ", " != "), (r" != ", " == "), (r" < ", " >= "), (r" > ", " <= "), (r" \+ ", " - "), (r"\btrue\b", "false"), (r" && ", " || "), (r"return 0;", "return 1;")],
     "dart": [(r" == ", " != "), (r" != ", " == "), (r" < ", " >= "), (r" > ", " <= "), (r" \+ ", " - "), (r"\btrue\b", "false"), (r" && ", " || "), (r"return 0;", "return 1;")],
     "swift": [(r" == ", " != "), (r" != ", " == "), (r" < ", " >= "), (r" > ", " <= "), (r" \+ ", " - "), (r"\btrue\b", "false"), (r" && ", " || "), (r"return 0\b", "return 1")],
+    "kotlin": [(r" == ", " != "), (r" != ", " == "), (r" < ", " >= "), (r" > ", " <= "), (r" \+ ", " - "), (r"\btrue\b", "false"), (r" && ", " || "), (r"return 0\b", "return 1")],
     "ts": [(r" === ", " !== "), (r" !== ", " === "), (r" < ", " >= "), (r" > ", " <= "), (r" \+ ", " - "), (r"\btrue\b", "false"), (r" && ", " || "), (r"return 0\b", "return 1")],
 }
-EXT = {"swift": (".swift",), "java": (".java",), "dart": (".dart",), "go": (".go",), "rs": (".rs",), "py": (".py",), "ts": (".ts", ".tsx", ".js", ".mjs")}
+EXT = {"kotlin": (".kt",), "swift": (".swift",), "java": (".java",), "dart": (".dart",), "go": (".go",), "rs": (".rs",), "py": (".py",), "ts": (".ts", ".tsx", ".js", ".mjs")}
 COMMENT = ("//", "#", "*", "/*", "import ", "from ", "use ", "package ", "assert", "debug_assert")
 
 
@@ -83,7 +85,7 @@ def is_test_path(lang, p):
     # product source, get mutated, and the "restore" fails because git never tracked them.
     s = str(p).replace("\\", "/")
     return (any(x in s for x in ("/test/", "/tests/", "/__tests__/", "/testdata/", "/examples/", "/docs/",                  "/node_modules/", "/.venv/", "/envs/", "/target/", "/benchmarks/", "/src/test/", "/.dart_tool/", "/Tests/", "/.build/"))
-            or re.search(r"(_test\.go|\.test\.|\.spec\.|/test_[^/]*\.py|_test\.py|conftest\.py|_test\.dart|Test\.java|Tests\.java)$", s) is not None)
+            or re.search(r"(_test\.go|\.test\.|\.spec\.|/test_[^/]*\.py|_test\.py|conftest\.py|_test\.dart|Test\.java|Tests\.java|Test\.kt|Tests\.kt)$", s) is not None)
 
 
 def sources(repo, lang):
@@ -314,6 +316,8 @@ def main():
     ap.add_argument("--faults", default="operator", help="comma list of: operator, delete, rename, config, builddir, or `all`")
     ap.add_argument("--test-timeout", type=int, default=0,
                     help="seconds per test unit for `trimtest run`; a mutant that loops forever is killed instead of stalling the bench")
+    ap.add_argument("--baseline-timeout", type=int, default=3600,
+                    help="seconds allowed for the baseline `record` (a big Maven suite takes longer; a killed record resumes from its progress file)")
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--workdir", default=str(HERE / "work"))
     ap.add_argument("--out", default=str(HERE / "results.json"))
@@ -339,7 +343,7 @@ def main():
             if os.environ.get("MVN_BIN"):
                 env["PATH"] = os.pathsep.join([os.environ["MVN_BIN"], env["PATH"]])
         if not clone.exists():
-            run(["git", "clone", "-q", "--depth", "1", cfg["url"], str(clone)], work, env, check=True)
+            run(["git", "clone", "-q", "--depth", "1"] + (["--branch", cfg["ref"]] if cfg.get("ref") else []) + [cfg["url"], str(clone)], work, env, check=True)
         # An older `--uv-env` layout kept the second environment inside the clone. Its installed
         # packages are still in the tree the project's runner scans (pytest collects them as project
         # tests), and a plain run on a reused clone is affected just as much, so drop it every time.
@@ -398,7 +402,7 @@ def main():
         rc, out, secs = run(tt("detect"), repo, env)
         print(f"== {key}: {out.strip()}")
         base_cmd = tt("record", "--coverage", "--lenient") if a.coverage else tt("record", "--run")
-        rc, out, secs = run(base_cmd, repo, env, timeout=3600)
+        rc, out, secs = run(base_cmd, repo, env, timeout=a.baseline_timeout)
         if rc != 0:
             print(f"   baseline not green, skipping {key}:\n{out[-1500:]}")
             results.append(dict(repo=key, skipped="baseline failed"))

@@ -29,7 +29,7 @@ Playwright end-to-end links.
 
 ## Granularity
 
-File-level, except tests with a `--coverage` recording in Python, Jest/Vitest, Rust, Java, Go, Dart/Flutter and Swift
+File-level, except tests with a `--coverage` recording in Python, Jest/Vitest, Rust, Java, Kotlin, Go, Dart/Flutter and Swift
 (function-level). Files with `#if` (Swift), build constraints, `//line` directives or cgo (Go), `part` directives (Dart) and files
 that do not parse stay at file level.
 

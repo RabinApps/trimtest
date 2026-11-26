@@ -5,7 +5,7 @@ use std::path::Path;
 use std::sync::{Arc, OnceLock};
 use trimtest_core::adapter::{strip_root, under_root};
 use trimtest_core::{hash_str, Adapter, Command, Covered, CoverageRun, EnvVars, Extracted, Index, Unit, UnitKind};
-use trimtest_graph::{java_units, RawKind};
+use trimtest_graph::{java_units, kotlin_units, RawKind};
 
 impl Jvm {
     /// Does the Maven build already run the JaCoCo agent? The project's own `pom.xml` may not say so: the agent
@@ -268,11 +268,13 @@ impl Adapter for Jvm {
         Extracted { imports, provides, is_test, reads: vec![] }
     }
     fn units(&self, rel: &str, src: &str) -> Option<Vec<Unit>> {
-        if ext(rel) != "java" {
-            return None;
-        }
+        let raw = match ext(rel) {
+            "java" => java_units(src)?,
+            "kt" => kotlin_units(src)?,
+            _ => return None,
+        };
         Some(
-            java_units(src)?
+            raw
                 .into_iter()
                 .map(|u| Unit {
                     key: u.key,
@@ -521,6 +523,17 @@ mod tests {
         assert!(!pom_runs_jacoco_agent("<plugin><artifactId>maven-surefire-plugin</artifactId></plugin>"));
         // Naming the plugin without wiring the agent (a report-only setup) still needs ours.
         assert!(!pom_runs_jacoco_agent("<plugin><artifactId>jacoco-maven-plugin</artifactId><goals><goal>report</goal></goals></plugin>"));
+    }
+
+    #[test]
+    fn kotlin_files_split_into_units_and_others_do_not() {
+        let j = jvm();
+        let src = "package p\n\nclass A {\n    fun f() = 1\n}\n";
+        let units = j.units("src/main/kotlin/p/A.kt", src).expect("kotlin units");
+        assert!(units.iter().any(|u| u.key == "A.f()" && u.kind == UnitKind::Func && u.lines == (4, 4)));
+        // Edits that do not parse stay at file level.
+        assert!(j.units("A.kt", "class A { fun f( {").is_none());
+        assert!(j.units("A.scala", src).is_none());
     }
 
     #[test]

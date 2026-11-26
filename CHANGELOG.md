@@ -18,7 +18,13 @@
 - Function-level selection for Dart and Flutter: an edit to a function or method no test ran no longer selects
   that test. Fields, constants, imports and added or removed members still do.
 - Function-level selection for Java: an edit to a method no test ran no longer selects that test. Field,
-  initializer, signature and import changes still do. Kotlin stays file-level.
+  initializer, signature and import changes still do.
+- Function-level selection for Kotlin (Gradle, Maven, JaCoCo): an edit to a function, secondary constructor or
+  custom property accessor no test ran no longer selects that test, default arguments and expression bodies
+  included. Property initializers, `init` blocks, primary-constructor parameters, supertypes, enum entries,
+  imports, top-level properties, added or removed members and every `inline`/`reified` function (JaCoCo credits
+  inlined code to the caller) still do. Files that do not parse, including classes whose body starts on the
+  same line as the declaration, stay at file level.
 - Maven projects that already run the JaCoCo agent in their own build, or inherit it from a parent pom
   (commons-codec), are now measured. A
   second injected agent crashed the JVM, so every test unit silently fell back to the static graph.

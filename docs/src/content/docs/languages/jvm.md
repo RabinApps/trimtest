@@ -7,7 +7,7 @@ description: How trimtest runs Gradle and Maven tests, records coverage with JaC
 |---|---|
 | Runners | Gradle (or `./gradlew`), Maven (or `./mvnw`) |
 | Static graph | `import`, wildcard imports, same-package references |
-| Recorded tier | yes, with JaCoCo (fetched by the build); file-level |
+| Recorded tier | yes, with JaCoCo (fetched by the build); function-level (by method signature) |
 
 ## Recording
 
@@ -21,6 +21,20 @@ Each test class runs alone under JaCoCo and the executed source files are kept.
 
 This catches reflection, `Class.forName`, service loaders and DI-created classes that the import graph cannot see.
 Verified with a multi-module Gradle 8 build (Java and Kotlin) and Maven builds on JDK 17.
+
+## Function-level selection
+
+With a JaCoCo recording, an edit to a method or function that the test never ran does not select it. Units are
+keyed by signature (`Svc.used(int)`, Kotlin `Svc.used(Int)`), so overloads stay apart. Everything else in a type
+(fields and property initializers, `init` and static blocks, constructor parameters, supertypes, enum entries, and
+the set of members) is its header: a change there selects the tests that ran any method of the type or that mention
+the changed name.
+
+For Kotlin, a function's range is its whole declaration, so default-argument expressions and expression bodies
+count. Secondary constructors and custom property accessors are functions. Top-level properties, imports and every
+`inline` or `reified` function always count, because JaCoCo credits inlined code to the caller's file. A Kotlin
+file whose class body starts on the declaration line (`class A { val x = 1 }`) does not parse cleanly with the
+grammar trimtest uses and stays at file level.
 
 ## What stays attached
 

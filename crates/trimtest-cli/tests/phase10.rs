@@ -168,6 +168,56 @@ fn maven_recording_is_function_level_for_java() {
     assert_eq!(selected(d.path()), [calc_test.to_string()].into_iter().collect::<BTreeSet<_>>(), "CalcTest ran `add`");
 }
 
+const KOTLIN_POM: &str = r#"<project xmlns="http://maven.apache.org/POM/4.0.0"><modelVersion>4.0.0</modelVersion>
+<groupId>demo</groupId><artifactId>demo</artifactId><version>1</version>
+<properties><kotlin.version>2.0.21</kotlin.version><maven.compiler.source>17</maven.compiler.source><maven.compiler.target>17</maven.compiler.target><project.build.sourceEncoding>UTF-8</project.build.sourceEncoding></properties>
+<dependencies>
+<dependency><groupId>org.jetbrains.kotlin</groupId><artifactId>kotlin-stdlib</artifactId><version>${kotlin.version}</version></dependency>
+<dependency><groupId>org.junit.jupiter</groupId><artifactId>junit-jupiter</artifactId><version>5.10.2</version><scope>test</scope></dependency>
+</dependencies>
+<build><sourceDirectory>src/main/kotlin</sourceDirectory><testSourceDirectory>src/test/kotlin</testSourceDirectory>
+<plugins>
+<plugin><groupId>org.jetbrains.kotlin</groupId><artifactId>kotlin-maven-plugin</artifactId><version>${kotlin.version}</version>
+<executions><execution><id>compile</id><phase>compile</phase><goals><goal>compile</goal></goals></execution><execution><id>test-compile</id><phase>test-compile</phase><goals><goal>test-compile</goal></goals></execution></executions></plugin>
+<plugin><artifactId>maven-surefire-plugin</artifactId><version>3.2.5</version></plugin>
+</plugins></build></project>
+"#;
+
+/// Real JaCoCo lines on Kotlin: a function the test never ran can change without selecting it, an executed one,
+/// a property initializer and an inline function select it. Needs `mvn` and Maven Central (the Kotlin compiler
+/// plugin is downloaded on first use); skips when either is missing.
+#[test]
+fn maven_recording_is_function_level_for_kotlin() {
+    if !have("mvn") {
+        eprintln!("skipping: mvn not installed");
+        return;
+    }
+    let calc = "package demo\n\nclass Calc {\n    val base = 0\n\n    fun add(a: Int, b: Int): Int {\n        return a + b + base\n    }\n\n    fun sub(a: Int, b: Int): Int {\n        return a - b\n    }\n\n    inline fun twice(f: () -> Int): Int = f() + f()\n}\n";
+    let test = "package demo\n\nimport org.junit.jupiter.api.Assertions.assertEquals\nimport org.junit.jupiter.api.Test\n\nclass CalcTest {\n    @Test\n    fun adds() {\n        assertEquals(5, Calc().add(2, 3))\n    }\n}\n";
+    let d = tempfile::tempdir().unwrap();
+    write(d.path(), "pom.xml", KOTLIN_POM);
+    write(d.path(), "src/main/kotlin/demo/Calc.kt", calc);
+    write(d.path(), "src/test/kotlin/demo/CalcTest.kt", test);
+    let probe = Command::new("mvn").arg("-B").arg("-q").arg("-f").arg(d.path().join("pom.xml")).arg("dependency:resolve-plugins").output();
+    if !probe.map(|o| o.status.success()).unwrap_or(false) {
+        eprintln!("skipping: the Kotlin Maven plugin could not be resolved (no network?)");
+        return;
+    }
+    let o = tm(d.path(), &["record", "--coverage"]);
+    assert!(o.status.success(), "{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+    let calc_test = "src/test/kotlin/demo/CalcTest.kt";
+    let one = |s: &[&str]| s.iter().map(|x| x.to_string()).collect::<BTreeSet<_>>();
+    std::thread::sleep(Duration::from_secs(1));
+    write(d.path(), "src/main/kotlin/demo/Calc.kt", &calc.replace("a - b", "a - b - 1"));
+    assert_eq!(selected(d.path()), BTreeSet::new(), "CalcTest never ran `sub`");
+    write(d.path(), "src/main/kotlin/demo/Calc.kt", &calc.replace("a + b + base", "a + b + base + 0"));
+    assert_eq!(selected(d.path()), one(&[calc_test]), "CalcTest ran `add`");
+    write(d.path(), "src/main/kotlin/demo/Calc.kt", &calc.replace("val base = 0", "val base = 1"));
+    assert_eq!(selected(d.path()), one(&[calc_test]), "CalcTest built a Calc, running its property initializer");
+    write(d.path(), "src/main/kotlin/demo/Calc.kt", &calc.replace("f() + f()", "f() + f() + 1"));
+    assert_eq!(selected(d.path()), one(&[calc_test]), "inline functions always count");
+}
+
 /// A project that already runs the JaCoCo agent in its own build (commons-codec does): adding a second agent
 /// makes the JVM refuse to start, so trimtest must reuse the project's own instead of injecting one.
 #[test]

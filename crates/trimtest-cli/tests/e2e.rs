@@ -488,6 +488,78 @@ fn java_function_level_selection() {
     assert_eq!(selected(&d), set(&[test]), "a new overload signature is a changed method set, not a silent skip");
 }
 
+const SVC_KT: &str = "package com.acme
+
+val topLevel = 5
+
+class Svc(val seed: Int = 0) : Base() {
+    val label = \"svc\"
+    var calls = 0
+
+    init {
+        calls = 0
+    }
+
+    val doubled: Int
+        get() = calls * 2
+
+    fun used(x: Int): Int {
+        calls++
+        return x + seed
+    }
+
+    fun unused(x: Int): Int {
+        return x * 2
+    }
+
+    fun unused(s: String): Int = s.length
+
+    inline fun twice(f: () -> Int): Int = f() + f()
+}
+";
+
+#[test]
+fn kotlin_function_level_selection() {
+    let test = "src/test/kotlin/com/acme/SvcTest.kt";
+    let main = "src/main/kotlin/com/acme/Svc.kt";
+    let files: &[(&str, &str)] = &[
+        ("build.gradle.kts", "plugins { kotlin(\"jvm\") version \"2.0.0\" }\n"),
+        (main, SVC_KT),
+        (test, "package com.acme\n\nimport org.junit.jupiter.api.Test\n\nclass SvcTest {\n    @Test\n    fun t() {\n        Svc().used(1)\n    }\n}\n"),
+    ];
+    let d = repo(files);
+    inject_rec_for(&d, "gradle", test, &[main, test], serde_json::json!({ main: ["Svc.used(Int)"], test: ["SvcTest.t()"] }));
+    let edit = |from: &str, to: &str| {
+        assert!(SVC_KT.contains(from), "{from}");
+        write(d.path(), main, &SVC_KT.replacen(from, to, 1));
+    };
+
+    edit("x * 2", "x * 3");
+    assert_eq!(selected(&d), set(&[]), "unexecuted function");
+    edit("s.length", "s.length + 1");
+    assert_eq!(selected(&d), set(&[]), "unexecuted overload with an expression body");
+    edit("calls * 2", "calls * 3");
+    assert_eq!(selected(&d), set(&[]), "unexecuted custom getter");
+    edit("calls++", "calls += 2");
+    assert_eq!(selected(&d), set(&[test]), "executed function");
+    edit("val label = \"svc\"", "val label = \"other\"");
+    assert_eq!(selected(&d), set(&[test]), "property initializer");
+    edit("calls = 0\n    }", "calls = 1\n    }");
+    assert_eq!(selected(&d), set(&[test]), "init block");
+    edit("Base()", "Other()");
+    assert_eq!(selected(&d), set(&[test]), "supertypes");
+    edit("val seed: Int = 0", "val seed: Int = 1");
+    assert_eq!(selected(&d), set(&[test]), "primary constructor default");
+    edit("    fun unused(s: String)", "    fun extra() {}\n\n    fun unused(s: String)");
+    assert_eq!(selected(&d), set(&[test]), "a new member changes the member set");
+    edit("fun unused(x: Int): Int {", "fun unused(x: Int, y: Int): Int {");
+    assert_eq!(selected(&d), set(&[test]), "a new overload signature is a changed method set, not a silent skip");
+    edit("f() + f()", "f() + f() + 1");
+    assert_eq!(selected(&d), set(&[test]), "an inline function is credited to its callers, so it always counts");
+    edit("val topLevel = 5", "val topLevel = 6");
+    assert_eq!(selected(&d), set(&[test]), "a top-level property");
+}
+
 /// Real `go test -coverprofile`; skipped when `go` is not installed.
 #[test]
 fn go_recording_with_real_go() {
