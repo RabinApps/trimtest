@@ -300,3 +300,21 @@ Two bugs surfaced while getting this run to work, both fixed with regression tes
 All 21 test units were recorded and stamped with the Dart SDK version. The 5 faults the full suite did not catch
 are in `benchmark/`, which no test runs. The bench has no Flutter project; Flutter recording is covered by the
 real-tool test `flutter_recording_with_real_flutter_test` only.
+
+## Dart function-level recorded tier (`--coverage`)
+
+Executed lines from `dart test --coverage` are matched to function, class-header and statement units, so an edit
+to a function no test ran selects nothing. Linux x86_64, Dart 3.14, dart-lang/core packages, 12 mutations each
+(same seed for both tiers):
+
+| repo | test units | misses | static tier | file-level recorded | function-level recorded |
+|---|---|---|---|---|---|
+| collection | 21 | 0 | 55.6% | 4.4% | **3.6%** |
+| args (`dargs`) | 10 | 0 | 45.0% | not measured | **20.8%** |
+| path (`dpath`) | 9 | 0 | 75.0% | not measured | **46.3%** |
+
+Mean share of test units selected; lower is better. Every fault the full suite missed is in `benchmark/` or
+`example/`, which no test runs, so none count as a miss. The file-level figure for `collection` is from the earlier
+Dart recorded-tier run. Recordings made before this change carry no function data and stay file-level until
+re-recorded; the first function-level run of `collection` reused them and so reproduced the file-level number,
+which is why it was recorded again from scratch.
