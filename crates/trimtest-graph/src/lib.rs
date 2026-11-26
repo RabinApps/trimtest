@@ -10,6 +10,7 @@ pub enum Lang {
     Tsx,
     Java,
     Dart,
+    Rust,
 }
 
 impl Lang {
@@ -22,6 +23,7 @@ impl Lang {
             "tsx" => Some(Lang::Tsx),
             "java" => Some(Lang::Java),
             "dart" => Some(Lang::Dart),
+            "rs" => Some(Lang::Rust),
             _ => None,
         }
     }
@@ -34,6 +36,7 @@ impl Lang {
             Lang::Tsx => tree_sitter_typescript::LANGUAGE_TSX.into(),
             Lang::Java => tree_sitter_java::LANGUAGE.into(),
             Lang::Dart => tree_sitter_dart::LANGUAGE.into(),
+            Lang::Rust => tree_sitter_rust::LANGUAGE.into(),
         }
     }
 }
@@ -605,7 +608,7 @@ fn java_type(node: Node, outer: &str, src: &[u8], units: &mut Vec<RawUnit>) {
 const DART_REFS: &[&str] = &["identifier", "type_identifier"];
 const DART_TYPES: &[&str] = &["class_declaration", "mixin_declaration", "enum_declaration", "extension_declaration", "extension_type_declaration"];
 
-fn dart_unique(used: &mut std::collections::BTreeMap<String, usize>, base: String) -> String {
+fn unique_key(used: &mut std::collections::BTreeMap<String, usize>, base: String) -> String {
     let n = used.entry(base.clone()).or_insert(0);
     *n += 1;
     if *n == 1 { base } else { format!("{base}#{n}") }
@@ -687,7 +690,7 @@ pub fn dart_units(src: &str) -> Option<Vec<RawUnit>> {
             collect_k(node, bytes, &|_| false, &mut tokens, &mut refs, DART_REFS);
             collect_k(body, bytes, &|_| false, &mut tokens, &mut refs, DART_REFS);
             let range = (node.start_position().row as u32 + 1, body.end_position().row as u32 + 1);
-            units.push(RawUnit { key: dart_unique(&mut used, key), kind: RawKind::Func, tokens, names: vec![], refs: refs.into_iter().collect(), body: range });
+            units.push(RawUnit { key: unique_key(&mut used, key), kind: RawKind::Func, tokens, names: vec![], refs: refs.into_iter().collect(), body: range });
             i += 2;
             continue;
         }
@@ -712,7 +715,7 @@ pub fn dart_units(src: &str) -> Option<Vec<RawUnit>> {
                 positional += 1;
                 format!("x:#{positional}")
             } else {
-                dart_unique(&mut used, format!("n:{}", names.join(",")))
+                unique_key(&mut used, format!("n:{}", names.join(",")))
             };
             units.push(RawUnit { key, kind: RawKind::Stmt, tokens, names, refs: refs.into_iter().collect(), body: (0, 0) });
         }
@@ -755,7 +758,7 @@ fn dart_type(node: Node, src: &[u8], units: &mut Vec<RawUnit>, used: &mut std::c
             if let (Some(si), true) = (sig, has_body) {
                 let member = kids[si].named_child(0).and_then(|s| dart_member_name(s, src)).unwrap_or_else(|| format!("#{}", funcs.len()));
                 skip.push(m.id());
-                funcs.push((m, dart_unique(used, format!("{path}.{member}"))));
+                funcs.push((m, unique_key(used, format!("{path}.{member}"))));
             } else {
                 dart_bound_names(m, src, &mut names);
             }
@@ -777,6 +780,152 @@ fn dart_type(node: Node, src: &[u8], units: &mut Vec<RawUnit>, used: &mut std::c
         let mut r: std::collections::BTreeSet<String> = Default::default();
         collect_k(m, src, &|_| false, &mut t, &mut r, DART_REFS);
         units.push(RawUnit { key, kind: RawKind::Func, tokens: t, names: vec![], refs: r.into_iter().collect(), body: (m.start_position().row as u32 + 1, m.end_position().row as u32 + 1) });
+    }
+}
+
+const RUST_REFS: &[&str] = &["identifier", "type_identifier", "field_identifier"];
+
+/// Split a Rust file into units: every `fn` (free, in a `mod`, in an `impl` or a trait default) is a `Func`
+/// whose range runs from its first attribute to the closing brace; every `impl` and `trait` is a `Class` header
+/// (`class:impl Trait for Type`) with the rest of its items and the set of its functions; `struct`, `enum`,
+/// `const`, `static`, `type` and `macro_rules!` are named statements; everything else (`use`, `mod x;`, inner
+/// attributes, item macros, a `mod` header and its attributes) is a statement that always counts.
+/// `None` when the file does not parse cleanly (callers fall back to file level).
+pub fn rust_units(src: &str) -> Option<Vec<RawUnit>> {
+    let tree = parse(Lang::Rust, src)?;
+    if tree.root_node().has_error() {
+        return None;
+    }
+    let mut units: Vec<RawUnit> = Vec::new();
+    let mut used: std::collections::BTreeMap<String, usize> = Default::default();
+    let mut positional = 0usize;
+    rust_items(tree.root_node(), "", src.as_bytes(), &mut units, &mut used, &mut positional);
+    Some(units)
+}
+
+fn rust_tokens(nodes: &[Node], src: &[u8], skip: &[usize]) -> (String, std::collections::BTreeSet<String>) {
+    let mut tokens = String::new();
+    let mut refs: std::collections::BTreeSet<String> = Default::default();
+    for n in nodes {
+        collect_k(*n, src, &|x| skip.contains(&x.id()), &mut tokens, &mut refs, RUST_REFS);
+    }
+    (tokens, refs)
+}
+
+/// The items of a container (the file or a `mod` body), each paired with the attributes written before it.
+fn rust_with_attrs<'a>(container: Node<'a>, src: &[u8]) -> (Vec<(Vec<Node<'a>>, Node<'a>)>, Vec<Node<'a>>) {
+    let mut c = container.walk();
+    let kids: Vec<Node> = container.named_children(&mut c).filter(|n| !is_ignorable_comment(*n, src)).collect();
+    let mut out = Vec::new();
+    let mut attrs: Vec<Node> = Vec::new();
+    for n in kids {
+        if n.kind() == "attribute_item" {
+            attrs.push(n);
+        } else {
+            out.push((std::mem::take(&mut attrs), n));
+        }
+    }
+    (out, attrs)
+}
+
+fn rust_func(attrs: &[Node], node: Node, key: String, src: &[u8]) -> RawUnit {
+    let mut all: Vec<Node> = attrs.to_vec();
+    all.push(node);
+    let (tokens, refs) = rust_tokens(&all, src, &[]);
+    let start = attrs.first().unwrap_or(&node).start_position().row as u32 + 1;
+    RawUnit { key, kind: RawKind::Func, tokens, names: vec![], refs: refs.into_iter().collect(), body: (start, node.end_position().row as u32 + 1) }
+}
+
+fn rust_items(container: Node, prefix: &str, src: &[u8], units: &mut Vec<RawUnit>, used: &mut std::collections::BTreeMap<String, usize>, positional: &mut usize) {
+    let (items, dangling) = rust_with_attrs(container, src);
+    let stmt = |attrs: &[Node], node: Node, names: Vec<String>, skip: &[usize], units: &mut Vec<RawUnit>, used: &mut std::collections::BTreeMap<String, usize>, positional: &mut usize| {
+        let mut all: Vec<Node> = attrs.to_vec();
+        all.push(node);
+        let (tokens, refs) = rust_tokens(&all, src, skip);
+        let key = if names.is_empty() {
+            *positional += 1;
+            format!("x:#{positional}")
+        } else {
+            unique_key(used, format!("n:{}", names.join(",")))
+        };
+        units.push(RawUnit { key, kind: RawKind::Stmt, tokens, names, refs: refs.into_iter().collect(), body: (0, 0) });
+    };
+    for (attrs, node) in items {
+        let name = node.child_by_field_name("name").map(|n| text(n, src).to_string());
+        match node.kind() {
+            "function_item" => {
+                let key = unique_key(used, format!("{prefix}{}", name.clone().unwrap_or_default()));
+                units.push(rust_func(&attrs, node, key, src));
+            }
+            "impl_item" | "trait_item" => {
+                let body = node.child_by_field_name("body");
+                // `impl<T> Sh for P<T> where T: Copy` / `trait Sh`: the header text names the block.
+                let end = body.map(|b| b.start_byte()).unwrap_or(node.end_byte());
+                let header = src.get(node.start_byte()..end).map(|b| String::from_utf8_lossy(b).split_whitespace().collect::<Vec<_>>().join(" ")).unwrap_or_default();
+                let path = format!("{prefix}{header}");
+                let mut names: Vec<String> = Vec::new();
+                fn type_names(n: Node, src: &[u8], skip: Option<usize>, out: &mut Vec<String>) {
+                    if Some(n.id()) == skip {
+                        return;
+                    }
+                    if n.kind() == "type_identifier" {
+                        out.push(text(n, src).to_string());
+                    }
+                    let mut c = n.walk();
+                    for ch in n.children(&mut c) {
+                        type_names(ch, src, skip, out);
+                    }
+                }
+                type_names(node, src, body.map(|b| b.id()), &mut names);
+                let mut skip: Vec<usize> = Vec::new();
+                let mut funcs: Vec<(Vec<Node>, Node, String)> = Vec::new();
+                if let Some(body) = body {
+                    let (members, _) = rust_with_attrs(body, src);
+                    for (mattrs, m) in members {
+                        if m.kind() == "function_item" {
+                            skip.extend(mattrs.iter().map(|a| a.id()));
+                            skip.push(m.id());
+                            let mname = m.child_by_field_name("name").map(|n| text(n, src).to_string()).unwrap_or_default();
+                            funcs.push((mattrs, m, unique_key(used, format!("{path}.{mname}"))));
+                        }
+                    }
+                }
+                let mut all: Vec<Node> = attrs.clone();
+                all.push(node);
+                let (mut tokens, refs) = rust_tokens(&all, src, &skip);
+                // The function set is part of the header: an added method can change which one a call reaches.
+                for (_, _, key) in &funcs {
+                    tokens.push('\u{2}');
+                    tokens.push_str(key);
+                }
+                names.sort();
+                names.dedup();
+                units.push(RawUnit { key: format!("class:{path}"), kind: RawKind::Class, tokens, names, refs: refs.into_iter().collect(), body: (0, 0) });
+                for (mattrs, m, key) in funcs {
+                    units.push(rust_func(&mattrs, m, key, src));
+                }
+            }
+            "mod_item" => {
+                let body = node.child_by_field_name("body");
+                let skip: Vec<usize> = body.iter().map(|b| b.id()).collect();
+                stmt(&attrs, node, vec![], &skip, units, used, positional);
+                if let (Some(body), Some(name)) = (body, name) {
+                    rust_items(body, &format!("{prefix}{name}::"), src, units, used, positional);
+                }
+            }
+            "const_item" | "static_item" | "struct_item" | "enum_item" | "union_item" | "type_item" => {
+                stmt(&attrs, node, name.into_iter().collect(), &[], units, used, positional);
+            }
+            "macro_definition" => {
+                let mut c = node.walk();
+                let mname = node.children(&mut c).find(|n| n.kind() == "identifier").map(|n| text(n, src).to_string());
+                stmt(&attrs, node, mname.into_iter().collect(), &[], units, used, positional);
+            }
+            _ => stmt(&attrs, node, vec![], &[], units, used, positional),
+        }
+    }
+    for a in dangling {
+        stmt(&[], a, vec![], &[], units, used, positional);
     }
 }
 
@@ -883,6 +1032,110 @@ fn walk(node: Node, f: &mut dyn FnMut(Node)) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const RUST: &str = "#![allow(dead_code)]
+use std::fmt;
+mod a;
+pub const LIMIT: i32 = 5;
+
+macro_rules! twice {
+    ($e:expr) => { $e + $e };
+}
+
+#[derive(Debug)]
+pub struct P { x: i32 }
+
+/// Adds the limit.
+#[inline]
+pub fn used(x: i32) -> i32 {
+    x + LIMIT
+}
+
+pub fn unused(x: i32) -> i32 { x * 2 }
+
+pub fn generic<T: Into<i64>>(t: T) -> i64 { t.into() + 1 }
+
+pub trait Sh {
+    fn area(&self) -> i32;
+    fn name(&self) -> i32 { 1 }
+}
+
+impl Sh for P {
+    const N: i32 = 1;
+    fn area(&self) -> i32 { self.x }
+}
+
+impl P {
+    pub fn new() -> P { P { x: 1 } }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn t() { used(1); }
+}
+";
+
+    #[test]
+    fn rust_unit_split() {
+        let units = rust_units(RUST).unwrap();
+        let keys: Vec<&str> = units.iter().map(|u| u.key.as_str()).collect();
+        let get = |k: &str| units.iter().find(|u| u.key == k).unwrap_or_else(|| panic!("no unit {k} in {keys:?}"));
+        for f in ["used", "unused", "generic", "pub trait Sh.name", "impl Sh for P.area", "impl P.new", "tests::t"] {
+            assert_eq!(get(f).kind, RawKind::Func, "{f}");
+            assert!(get(f).body.0 > 0 && get(f).body.1 >= get(f).body.0, "{f}");
+        }
+        // The range runs from the first attribute to the closing brace, so every executed line is inside it.
+        let used = get("used");
+        assert_eq!(RUST.lines().nth(used.body.0 as usize - 1).unwrap(), "#[inline]");
+        assert_eq!(RUST.lines().nth(used.body.1 as usize - 1).unwrap(), "}");
+        assert!(used.refs.contains(&"LIMIT".to_string()));
+        // An impl, a trait and their non-function items stay in a header; bodyless trait methods too.
+        for c in ["class:pub trait Sh", "class:impl Sh for P", "class:impl P"] {
+            assert_eq!(get(c).kind, RawKind::Class, "{c}");
+        }
+        assert!(get("class:pub trait Sh").tokens.contains("area"));
+        assert!(get("class:impl Sh for P").tokens.contains("const"));
+        assert!(!get("class:impl Sh for P").tokens.contains("self"), "method bodies are not in the header");
+        assert!(get("class:impl Sh for P").names.contains(&"P".to_string()) && get("class:impl Sh for P").names.contains(&"Sh".to_string()));
+        // Named statements: the constant, the macro and the struct (with its derive).
+        for n in ["n:LIMIT", "n:twice", "n:P"] {
+            assert_eq!(get(n).kind, RawKind::Stmt, "{n}");
+        }
+        assert!(get("n:P").tokens.contains("derive"));
+        // `use` (also the one inside `mod tests`), `mod a;`, the inner attribute and the `mod tests` header are
+        // statements that always count, next to the three named ones.
+        assert_eq!(units.iter().filter(|u| u.kind == RawKind::Stmt).count(), 8, "{keys:?}");
+    }
+
+    #[test]
+    fn rust_units_ignore_comments_and_formatting_but_not_code() {
+        let tokens = |s: &str| rust_units(s).unwrap().into_iter().map(|u| u.tokens).collect::<Vec<_>>();
+        let a = tokens("fn f() -> i32 { 1 }\nstruct S;\nimpl S { fn g(&self) -> i32 { 2 } }\n");
+        let b = tokens("// note\n/// docs\nfn f() -> i32 {\n    /* x */ 1 // y\n}\nstruct S;\nimpl S {\n    fn g(&self) -> i32 {\n        2\n    }\n}\n");
+        assert_eq!(a, b);
+        assert_ne!(a, tokens("fn f() -> i32 { 2 }\nstruct S;\nimpl S { fn g(&self) -> i32 { 2 } }\n"));
+        assert_ne!(a, tokens("fn f() -> i32 { 1 }\nstruct S;\nimpl S { fn g(&self) -> i32 { 3 } }\n"));
+    }
+
+    #[test]
+    fn rust_adding_a_method_changes_the_impl_header() {
+        let header = |s: &str| rust_units(s).unwrap().into_iter().find(|u| u.key == "class:impl S").unwrap().tokens;
+        assert_ne!(header("struct S; impl S { fn f(&self) {} }"), header("struct S; impl S { fn f(&self) {} fn g(&self) {} }"));
+    }
+
+    #[test]
+    fn rust_cfg_alternatives_get_distinct_keys() {
+        let units = rust_units("#[cfg(unix)]\nfn f() -> i32 { 1 }\n#[cfg(windows)]\nfn f() -> i32 { 2 }\n").unwrap();
+        let keys: Vec<&str> = units.iter().map(|u| u.key.as_str()).collect();
+        assert_eq!(keys, vec!["f", "f#2"]);
+    }
+
+    #[test]
+    fn rust_files_with_a_syntax_error_have_no_units() {
+        assert!(rust_units("fn f( { }").is_none());
+    }
 
     const DART: &str = "import 'b.dart';
 

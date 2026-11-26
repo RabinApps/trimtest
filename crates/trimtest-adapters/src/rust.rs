@@ -4,7 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 use trimtest_core::adapter::{join, normalize, parent, strip_root, under_root};
-use trimtest_core::{Adapter, Command, Covered, CoverageRun, Extracted, Index};
+use trimtest_core::{hash_str, Adapter, Command, Covered, CoverageRun, Extracted, Index, Unit, UnitKind};
+use trimtest_graph::{rust_units, RawKind};
 
 /// What matters from one `Cargo.toml`.
 #[derive(Clone, Debug, Default)]
@@ -375,6 +376,28 @@ impl Adapter for Rust {
         let is_test = inline_tests(src) || doc_tests(src) || self.is_integration_test(rel);
         Extracted { imports, provides: vec![], is_test, reads }
     }
+    fn units(&self, rel: &str, src: &str) -> Option<Vec<Unit>> {
+        if ext(rel) != "rs" {
+            return None;
+        }
+        Some(
+            rust_units(src)?
+                .into_iter()
+                .map(|u| Unit {
+                    key: u.key,
+                    kind: match u.kind {
+                        RawKind::Func => UnitKind::Func,
+                        RawKind::Class => UnitKind::Class,
+                        RawKind::Stmt => UnitKind::Stmt,
+                    },
+                    hash: hash_str(&u.tokens),
+                    names: u.names,
+                    refs: u.refs,
+                    lines: u.body,
+                })
+                .collect(),
+        )
+    }
     fn resolve(&self, from: &str, spec: &str, idx: &Index) -> Vec<String> {
         let Some((cdir, _)) = self.crate_of(from) else { return vec![] };
         let src = Self::src_dir(cdir);
@@ -500,9 +523,12 @@ impl Adapter for Rust {
         }
         let root = abs_root.to_path_buf();
         let opaque_static = self.opaque_files(abs_root);
+        // The JSON export above has no per-line data; the same profile re-exported as lcov has.
+        let lcov = scratch.join("cov.lcov");
+        let report: Vec<String> = ["cargo", "llvm-cov", "report", "--lcov", "--output-path"].iter().map(|s| s.to_string()).chain([lcov.display().to_string()]).collect();
         Some(CoverageRun {
             before: Box::new(|| {}),
-            steps: vec![(Command { cwd: self.root.clone(), argv }, vec![])],
+            steps: vec![(Command { cwd: self.root.clone(), argv }, vec![]), (Command { cwd: self.root.clone(), argv: report }, vec![])],
             parse: Box::new(move || {
                 let text = std::fs::read_to_string(&out)?;
                 let mut cov = Covered::default();
@@ -514,6 +540,15 @@ impl Adapter for Rust {
                     }
                     if count == 0 {
                         cov.opaque.insert(rel);
+                    }
+                }
+                // Executed lines enable function-level selection. A file without them stays file-level.
+                if let Ok(text) = std::fs::read_to_string(&lcov) {
+                    for (f, covered, _) in crate::cov::lcov_files(&text) {
+                        let Some(rel) = crate::cov::to_repo_rel(&root, &root, &f) else { continue };
+                        if !covered.is_empty() {
+                            cov.lines.entry(rel).or_default().extend(covered);
+                        }
                     }
                 }
                 Ok(cov)

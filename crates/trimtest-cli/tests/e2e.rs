@@ -351,10 +351,45 @@ fn rust_recording_with_real_llvm_cov() {
     // `heavy.rs::h` never ran for uses_a (only the spawning test depends on it).
     write(d.path(), "src/heavy.rs", "pub fn h() -> i32 { 8 }\n");
     assert_eq!(rd.sel(), set(&["tests/spawns.rs"]));
-    // A constant is folded into callers: still selected for the test that uses it.
     write(d.path(), "src/heavy.rs", "pub fn h() -> i32 { 7 }\n");
+    // `uses_heavy` shares a file with `f`, but uses_a never calls it: function-level, not just file-level.
+    let a = "use crate::heavy::h;\npub fn f() -> i32 { 1 }\npub fn uses_heavy() -> i32 { h() }\n";
+    write(d.path(), "src/a.rs", &a.replace("{ h() }", "{ h() + 1 }"));
+    assert_eq!(rd.sel(), set(&["tests/spawns.rs"]));
+    write(d.path(), "src/a.rs", a);
+    // A constant is folded into callers: still selected for the test that uses it.
     write(d.path(), "src/konst.rs", "pub const K: i32 = 6;\n");
     assert_eq!(rd.sel(), set(&["tests/spawns.rs", "tests/uses_a.rs"]));
+}
+
+const LIB_RS: &str = "pub const LIMIT: i32 = 5;\n\npub fn used(x: i32) -> i32 {\n    x + LIMIT\n}\n\npub fn unused(x: i32) -> i32 {\n    x * 2\n}\n\npub struct Svc {\n    pub calls: i32,\n}\n\nimpl Svc {\n    pub fn run(&mut self) -> i32 {\n        self.calls += 1;\n        self.calls\n    }\n\n    pub fn stop(&self) -> i32 {\n        2\n    }\n}\n";
+
+#[test]
+fn rust_function_level_selection() {
+    let (lib, test) = ("src/lib.rs", "tests/t.rs");
+    let files: &[(&str, &str)] = &[
+        ("Cargo.toml", "[package]\nname = \"rk\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
+        (lib, LIB_RS),
+        (test, "use rk::*;\n#[test]\nfn t() {\n    let mut s = Svc { calls: 0 };\n    used(1);\n    s.run();\n}\n"),
+    ];
+    let d = repo(files);
+    inject_rec_for(&d, "cargo", test, &[lib, test], serde_json::json!({ lib: ["used", "impl Svc.run"] }));
+    let edit = |from: &str, to: &str| write(d.path(), lib, &LIB_RS.replacen(from, to, 1));
+
+    edit("x * 2", "x * 3");
+    assert_eq!(selected(&d), set(&[]), "unexecuted function");
+    edit("        2\n", "        3\n");
+    assert_eq!(selected(&d), set(&[]), "unexecuted method");
+    edit("x + LIMIT", "x + LIMIT + 0");
+    assert_eq!(selected(&d), set(&[test]), "executed function");
+    edit("self.calls += 1;", "self.calls += 2;");
+    assert_eq!(selected(&d), set(&[test]), "executed method");
+    edit("LIMIT: i32 = 5", "LIMIT: i32 = 6");
+    assert_eq!(selected(&d), set(&[test]), "a constant an executed function reads");
+    edit("pub calls: i32,", "pub calls: i64,");
+    assert_eq!(selected(&d), set(&[test]), "a struct the test builds");
+    edit("pub fn stop(&self)", "pub fn halt(&self)");
+    assert_eq!(selected(&d), set(&[test]), "a renamed method changes the impl header");
 }
 
 const LIB_DART: &str = "import 'b.dart';\n\nconst limit = 5;\n\nint used(int x) {\n  return x + limit;\n}\n\nint unused(int x) {\n  return x * 2;\n}\n\nclass Svc {\n  int calls = 0;\n  int run() => calls++;\n  int stop() => 2;\n}\n";
