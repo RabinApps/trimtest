@@ -27,6 +27,7 @@ Run it yourself: `python3 bench/bench.py <chi|semver|click|ufo|logrus|collection
 | pallets/jinja | Python / pytest | recorded + function-level | 15 | 10 | 0 | 35% |
 | kentcdodds/kcd-scripts | JS / Jest | recorded + function-level | 12 | 3 | 0 | 33% |
 | apple/swift-algorithms | Swift (SwiftPM) | static | 8 | 8 | 0 | 100% (module-level granularity) |
+| FasterXML/jackson-module-kotlin | Kotlin / Maven | recorded (JaCoCo) + function-level | 12 | 7 | 0 | **36%** (133 test classes; static 99%) |
 
 ## What this shows
 
@@ -60,7 +61,7 @@ Run it yourself: `python3 bench/bench.py <chi|semver|click|ufo|logrus|collection
   (tests look for a built `generate-manual` executable at a path the new SwiftPM layout does not
   produce), so the bench refused to start.
 - Jest was benchmarked only on kcd-scripts (9 test files; 3 of 12 faults were caught by the suite).
-- Not benchmarked: Zig, Playwright (verified by hand with Chromium, not by mutation), Kotlin
+- Not benchmarked (at the time): Zig, Playwright (verified by hand with Chromium, not by mutation), Kotlin
   (verified on a small real Gradle build, not by mutation) and multi-module Gradle on a real repo.
 
 ## Rerun after the soundness work (`--faults all`)
@@ -343,3 +344,23 @@ Per-line coverage comes from the codecov segments `swift test --enable-code-cove
 caught, zero misses, mean 21.3% -> 13.0% of tests selected (`Rotate.swift` mutation 27/27 -> 1/27, `Intersperse`
 3 -> 2). Baseline recording 54s, 27 test units. The `Permutations.swift` mutation still selects 27/27: the edited
 line is reached by every test.
+
+## Kotlin function-level recorded tier (jackson-module-kotlin 2.17.2, Maven, `--coverage`)
+
+Linux x86_64, JDK 21, Maven 3.9, Kotlin 1.7.22 (the project's own `kotlin-maven-plugin`), 12 mutations, `--seed` 1,
+`--test-timeout 300`. 133 test units (one per test class), 23 main Kotlin files. Only the Java/Kotlin line is new:
+the repo is `jacksonkt` in `bench/bench.py`, pinned to the `jackson-module-kotlin-2.17.2` tag. The unmodified suite
+passes (406 tests, 23 skipped). The baseline recording took 51 minutes (it exceeded the bench's old fixed one-hour
+limit once, resumed from its progress file; the bench gained `--baseline-timeout SECONDS`).
+
+| tier | test units | caught by full suite | misses | mean selected |
+|---|---|---|---|---|
+| static | 133 | 7 | 0 | 99.2% |
+| recorded, function-level | 133 | 7 | 0 | **36.0%** (562 recorded selections) |
+
+The static graph is close to useless here: Kotlin top-level declarations are package-wide, so almost every file
+is a dependency of almost every test. The recordings narrow single edits to 1-25 tests (`ArgumentBucket.kt`
+`containsKey` 25/133, `KotlinBeanDeserializerModifier.kt` 3/133, `KotlinModule.kt` 7/133). The five faults the
+full suite did not catch are not misses. Not measured: a recorded file-level Kotlin baseline (it would need a
+second 50 minute recording with the previous build), so the function-level gain over file-level recording is not
+quantified here.

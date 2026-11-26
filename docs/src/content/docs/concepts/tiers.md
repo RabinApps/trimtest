@@ -35,7 +35,7 @@ Re-recording keeps every recording whose test file and executed files are unchan
 | Playwright | yes (`[map]` for E2E) | no | no |
 | Rust | yes | yes (`cargo llvm-cov`) | yes |
 | Java (Gradle, Maven) | yes | yes (JaCoCo) | yes (by method signature) |
-| Kotlin (Gradle, Maven) | yes | yes (JaCoCo) | no |
+| Kotlin (Gradle, Maven) | yes | yes (JaCoCo) | yes (by function signature) |
 | Go | yes | yes (`go test -coverprofile`) | no |
 | Dart, Flutter | yes | yes (`dart test --coverage`, `flutter test --coverage`) | yes |
 | Swift (SwiftPM) | yes | yes (`swift test --enable-code-coverage`) | yes |

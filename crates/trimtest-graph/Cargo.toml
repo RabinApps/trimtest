@@ -19,3 +19,4 @@ tree-sitter-java.workspace = true
 tree-sitter-dart.workspace = true
 tree-sitter-rust.workspace = true
 tree-sitter-swift.workspace = true
+tree-sitter-kotlin-ng.workspace = true
