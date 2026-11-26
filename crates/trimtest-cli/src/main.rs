@@ -668,8 +668,14 @@ fn record_coverage(root: &Path, adapters: &[Box<dyn Adapter>], sc: &trimtest_cor
             }
             let mut files = covered.files;
             // Opaque files (constants, inline code, test helpers) can't be proven by coverage, so
-            // keep the ones the test statically depends on.
-            if !covered.opaque.is_empty() {
+            // keep the ones the test statically depends on. A measurement that can only add to the
+            // static graph (browser coverage) keeps all of them.
+            if covered.unmapped {
+                println!("  {test} ran code that coverage cannot trace; recording it as depending on every project file");
+                files = graph.keys().cloned().collect();
+                covered.lines.clear();
+                covered.funcs.clear();
+            } else if !covered.opaque.is_empty() || (covered.extends_static && !files.is_empty()) {
                 let mut seen: std::collections::BTreeSet<&str> = Default::default();
                 let mut stack: Vec<&str> = vec![test.as_str()];
                 while let Some(n) = stack.pop() {
@@ -681,7 +687,8 @@ fn record_coverage(root: &Path, adapters: &[Box<dyn Adapter>], sc: &trimtest_cor
                         }
                     }
                 }
-                files.extend(seen.into_iter().filter(|f| covered.opaque.contains(*f)).map(String::from));
+                let keep_all = covered.extends_static;
+                files.extend(seen.into_iter().filter(|f| keep_all || covered.opaque.contains(*f)).map(String::from));
             }
             // Function-level: which function bodies ran, using this snapshot's unit line ranges.
             let mut exec: std::collections::BTreeMap<String, Vec<String>> = Default::default();

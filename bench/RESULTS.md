@@ -374,3 +374,26 @@ is a dependency of almost every test. The recordings narrow single edits to 1-25
 full suite did not catch are not misses. Not measured: a recorded file-level Kotlin baseline (it would need a
 second 50 minute recording with the previous build), so the function-level gain over file-level recording is not
 quantified here.
+
+## Playwright browser-coverage recorded tier (Justified-Gallery 4.0.2, `--coverage`)
+
+Linux x86_64, Node 22.23, `@playwright/test` 1.62.1 driving a Chromium 1243 build (symlinked into the
+Playwright browsers directory under the revision name 1234 that 1.62.1 asks for), Vite dev server as the
+`webServer` (its root is `test/browser`, so pages are `/html/x.html` and the library is served as `/@fs/<abs>/src/x.ts`
+with inline source maps), `CI=1`, 12 mutations, `--seed` 1, `--test-timeout 300`. 31 test units: 19 Playwright
+specs and 12 Vitest files. Repo is `jgallery` in `bench/bench.py`. The unmodified suite passes.
+
+| tier | test units | caught by full suite | misses | mean selected |
+|---|---|---|---|---|
+| recorded (Playwright browser coverage + Vitest V8) | 31 | 8 | **0** | 53.2% (167 recorded selections) |
+
+Baseline recording took 101s. All 8 mutants the full suite caught were in `src/*.ts` and were caught by the selected
+subset (20-21 of 31 units; the library is one import tree that every page loads, so every Playwright spec executes
+it). The four it did not catch are not misses: two in `scripts/*.mjs` (selected 0), a default option in
+`src/defaults.ts` that no test observes (selected 0), and `vitest.config.ts` (a config change, which correctly ran
+all 31).
+
+Not measured: a static-only run of the same mutations, so the gain over the static graph is not quantified. The
+Playwright specs have no import edge to `src/`, so the static graph alone would only have selected them through `[map]`.
+This is the first run with the hook, and it needed two mapper fixes found on this app (Vite maps with bare relative
+`sources`, pages served from a sub-root) plus the `vite.config.ts` `optimizeDeps.include` fix.

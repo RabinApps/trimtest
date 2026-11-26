@@ -764,3 +764,84 @@ fn rebaselining_keeps_recordings_that_are_still_valid() {
     record(&d);
     assert!(rec_tests(&d).is_empty(), "recording dropped once an executed file changed");
 }
+
+// ---- Playwright recorded tier, with a stand-in runner that writes what the browser hook would ----
+
+/// A stand-in for `npx playwright test <spec>`: for each spec it writes the files the real hook writes into
+/// `$TRIMTEST_PW_COV_DIR`, as if the page had executed `public/used.js`. `c.spec` runs a bundle nobody can trace,
+/// `b.spec` never opens a page.
+const FAKE_PW: &str = r#"
+const fs = require('fs'), path = require('path'), { pathToFileURL } = require('url');
+const dir = process.env.TRIMTEST_PW_COV_DIR;
+const spec = process.argv.slice(2).join(' ');
+fs.mkdirSync(dir, { recursive: true });
+const root = process.cwd();
+const url = (p) => pathToFileURL(path.join(root, p)).href;
+let page = null;
+if (spec.includes('a\\.spec')) page = { pageUrls: [url('public/index.html')], scripts: [{ url: url('public/used.js') }] };
+if (spec.includes('c\\.spec')) page = { pageUrls: ['http://localhost:9/'], scripts: [{ url: 'http://localhost:9/assets/index-9f8e7d.js' }] };
+if (page) fs.writeFileSync(path.join(dir, 'page-1-0.json'), JSON.stringify(page));
+"#;
+
+fn playwright_repo(extra: &[(&str, &str)]) -> Option<TempDir> {
+    if Command::new("node").arg("--version").output().map(|o| !o.status.success()).unwrap_or(true) {
+        eprintln!("skipping: node is not installed");
+        return None;
+    }
+    let d = tempfile::tempdir().unwrap();
+    let mut files: Vec<(&str, &str)> = vec![
+        ("package.json", r#"{"devDependencies":{"@playwright/test":"1"}}"#),
+        ("playwright.config.ts", "export default { testDir: './e2e' };\n"),
+        ("trimtest.toml", "[runner]\nplaywright = \"node fake-pw.js\"\n[map]\n\"api/**\" = [\"e2e/b.spec.ts\"]\n"),
+        ("fake-pw.js", FAKE_PW),
+        ("public/index.html", "<script src=\"used.js\"></script>\n"),
+        ("public/used.js", "window.used = 1;\n"),
+        ("public/unused.js", "window.unused = 1;\n"),
+        ("api/handler.ts", "export const handler = () => 1;\n"),
+        ("e2e/helpers/page.ts", "export const open = () => '/';\n"),
+        ("e2e/a.spec.ts", "import { test } from '@playwright/test';\nimport { open } from './helpers/page';\ntest('a', async ({ page }) => { await page.goto(open()); });\n"),
+        ("e2e/b.spec.ts", "import { test } from '@playwright/test';\ntest('b', async ({ request }) => { await request.get('/api'); });\n"),
+    ];
+    files.extend_from_slice(extra);
+    for (p, c) in &files {
+        write(d.path(), p, c);
+    }
+    let o = bin().arg("--root").arg(d.path()).args(["record", "--coverage"]).output().unwrap();
+    assert!(o.status.success(), "record failed: {}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+    Some(d)
+}
+
+#[test]
+fn playwright_recording_adds_browser_execution_to_the_static_graph() {
+    let Some(d) = playwright_repo(&[]) else { return };
+    let rec: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(d.path().join(".trimtest/map.json")).unwrap()).unwrap();
+    let a = &rec["rec"]["playwright"]["e2e/a.spec.ts"];
+    assert!(a["files"].as_array().is_some_and(|f| f.iter().any(|x| x == "public/used.js")), "{a}");
+    assert!(rec["rec"]["playwright"].get("e2e/b.spec.ts").is_none(), "a spec that never opened a page keeps the static graph");
+
+    // The page never loaded this script: nothing to run.
+    write(d.path(), "public/unused.js", "window.unused = 2;\n");
+    assert_eq!(selected(&d), set(&[]));
+    write(d.path(), "public/unused.js", "window.unused = 1;\n");
+
+    // The page executed this one.
+    write(d.path(), "public/used.js", "window.used = 2;\n");
+    assert_eq!(selected(&d), set(&["e2e/a.spec.ts"]));
+    write(d.path(), "public/used.js", "window.used = 1;\n");
+
+    // Node-side code the spec imports is invisible to browser coverage: the static edge stays.
+    write(d.path(), "e2e/helpers/page.ts", "export const open = () => '/home';\n");
+    assert_eq!(selected(&d), set(&["e2e/a.spec.ts"]));
+    write(d.path(), "e2e/helpers/page.ts", "export const open = () => '/';\n");
+
+    // Backend code never runs in the browser: the [map] rule still applies.
+    write(d.path(), "api/handler.ts", "export const handler = () => 2;\n");
+    assert_eq!(selected(&d), set(&["e2e/b.spec.ts"]));
+}
+
+#[test]
+fn playwright_scripts_that_cannot_be_traced_make_the_spec_depend_on_everything() {
+    let Some(d) = playwright_repo(&[("e2e/c.spec.ts", "import { test } from '@playwright/test';\ntest('c', async ({ page }) => { await page.goto('http://localhost:9/'); });\n")]) else { return };
+    write(d.path(), "public/unused.js", "window.unused = 2;\n");
+    assert_eq!(selected(&d), set(&["e2e/c.spec.ts"]), "an untraceable bundle ran, so any project file may be part of it");
+}

@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Recorded tier for Playwright (`record --coverage`, Chromium), file-level. A hook loaded into the Playwright worker
+  collects Chromium JS coverage for every page, and trimtest maps the scripts to repository files through source
+  maps (inline, `.map` files, `webpack://`, `/@fs/`, `?t=` URLs). It only adds to the static graph and `[map]`:
+  editing a script the page never loaded selects nothing, editing one it ran selects the spec, and backend, CSS,
+  HTML, config and spec-imported code keep their static edges. Untraceable first-party scripts and web/service
+  workers make the spec depend on every project file; non-Chromium specs and specs that never open a page stay on
+  the static graph.
+- Fix: `include` globs under `optimizeDeps`, `coverage` and similar keys of `vite.config.*` / `vitest.config.*` were
+  read as Vitest test files, so every source file became a "test" and failed when run alone under `record --coverage`.
 - Recorded tier for Go (`record --coverage` via `go test -coverprofile`), file-level.
 - Recorded tier for Dart (`dart test --coverage`) and Flutter (`flutter test --coverage`), file-level.
 - Recorded tier for Swift (`record --coverage` via `swift test --enable-code-coverage`), file-level.

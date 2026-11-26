@@ -364,6 +364,450 @@ pub fn jacoco_xml(text: &str) -> Result<Vec<JacocoFile>> {
     Ok(out)
 }
 
+// ---- Browser (Playwright) coverage -------------------------------------------------------------
+
+/// One executed script as the Playwright hook reports it.
+#[derive(Debug, Default, Clone)]
+pub struct PwScript {
+    pub url: String,
+    pub source_mapping_url: Option<String>,
+    /// The source map's text, when the hook could fetch it from a dev server.
+    pub source_map_text: Option<String>,
+}
+
+/// What one page executed.
+#[derive(Debug, Default, Clone)]
+pub struct PwPage {
+    pub page_urls: Vec<String>,
+    pub scripts: Vec<PwScript>,
+}
+
+/// Everything the hook wrote for one spec file.
+#[derive(Debug, Default)]
+pub struct PwOutput {
+    pub pages: Vec<PwPage>,
+    /// A page could not be measured (not Chromium, coverage already in use, hook not installed).
+    pub unsupported: bool,
+    /// A page was still being measured when the worker went away.
+    pub incomplete: bool,
+    /// The app started a web or service worker, whose scripts the page measurement does not see.
+    pub worker: bool,
+}
+
+pub fn playwright_output(dir: &Path) -> Result<PwOutput> {
+    let mut out = PwOutput::default();
+    let Ok(rd) = std::fs::read_dir(dir) else { return Ok(out) };
+    let mut paths: Vec<_> = rd.flatten().map(|e| e.path()).filter(|p| p.extension().and_then(|x| x.to_str()) == Some("json")).collect();
+    paths.sort();
+    for path in paths {
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
+        let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path)?).with_context(|| format!("parsing {}", path.display()))?;
+        let text = |x: &serde_json::Value| x.as_str().map(String::from);
+        if name.starts_with("mark-") {
+            match v["mark"].as_str() {
+                Some("unsupported") => out.unsupported = true,
+                Some("incomplete") => out.incomplete = true,
+                Some("worker") => out.worker = true,
+                _ => {}
+            }
+        } else if name.starts_with("page-") {
+            out.pages.push(PwPage {
+                page_urls: v["pageUrls"].as_array().into_iter().flatten().filter_map(text).collect(),
+                scripts: v["scripts"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|s| Some(PwScript { url: text(&s["url"])?, source_mapping_url: text(&s["sourceMappingURL"]), source_map_text: text(&s["sourceMapText"]) }))
+                    .collect(),
+            });
+        }
+    }
+    Ok(out)
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct BrowserFiles {
+    pub files: BTreeSet<String>,
+    /// First-party scripts ran that cannot be traced to repository files: the result is incomplete.
+    pub unmapped: bool,
+    /// The URLs that made it so (for the log).
+    pub untraced: Vec<String>,
+}
+
+/// Where a script URL or source-map `sources` entry points.
+enum Source {
+    File(String),
+    /// A relative path that several repository files end with: all of them count.
+    Many(Vec<String>),
+    /// A dependency or a file outside the repository.
+    Vendor,
+    /// Bundler runtime, dev-server client, virtual module.
+    Virtual,
+    Missing,
+}
+
+/// Output directories: a script found only there says nothing about the sources it was built from.
+const BUILD_DIRS: &[&str] = &["dist", "build", "out", ".next", ".output", ".nuxt", ".svelte-kit", "coverage", "storybook-static"];
+/// Folders a static server commonly serves from.
+const STATIC_DIRS: &[&str] = &["public", "static", "assets", "www", "src"];
+
+fn has_scheme(s: &str) -> bool {
+    s.find("://").map(|i| i > 0 && s[..i].bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))).unwrap_or(false)
+}
+
+/// `/a/./b/../c` to `/a/c`, keeping a leading `/`.
+fn norm_url_path(p: &str) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    for c in p.split('/') {
+        match c {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            c => parts.push(c),
+        }
+    }
+    let j = parts.join("/");
+    if p.starts_with('/') { format!("/{j}") } else { j }
+}
+
+/// Resolve one script URL or source-map source to a repository file. `base` is the URL of the script the
+/// source belongs to (relative sources resolve against it). `probe_static` also tries the folders a
+/// static server serves from (for the script URL itself).
+fn resolve_source(abs_root: &Path, project: &Path, finder: &Finder, base: &str, src: &str, probe_static: bool) -> Source {
+    let mut s = src.to_string();
+    if let Some(i) = s.rfind('!') {
+        s = s[i + 1..].to_string();
+    }
+    if let Some(i) = s.find('?') {
+        s.truncate(i);
+    }
+    if has_scheme(&s) {
+        let i = s.find("://").unwrap_or(0);
+        let (scheme, rest) = (s[..i].to_ascii_lowercase(), s[i + 3..].to_string());
+        s = match scheme.as_str() {
+            "file" => rest,
+            "http" | "https" => rest.find('/').map(|j| rest[j..].to_string()).unwrap_or_default(),
+            "chrome-extension" | "chrome" | "devtools" | "about" | "extensions" | "node" => return Source::Virtual,
+            // webpack://namespace/./src/a.ts, webpack:///./src/a.ts, turbopack:///[project]/src/a.ts
+            _ => match rest.strip_prefix('/') {
+                Some(r) => r.to_string(),
+                None => rest.find('/').map(|j| rest[j + 1..].to_string()).unwrap_or_default(),
+            },
+        };
+    }
+    s = percent_decode(&s);
+    if let Some(r) = s.strip_prefix("/@fs/") {
+        s = format!("/{r}");
+    }
+    if s.starts_with("/@") || s.starts_with("@vite/") || s.starts_with("/__vite") || s.starts_with("/__webpack") {
+        return Source::Virtual;
+    }
+    while s.starts_with('(') {
+        match s.find(")/") {
+            Some(i) => s = s[i + 2..].to_string(),
+            None => break,
+        }
+    }
+    if let Some(r) = s.strip_prefix("[project]/") {
+        s = r.to_string();
+    }
+    if s.is_empty()
+        || s.contains('\0')
+        || s.contains("<anonymous>")
+        || s.starts_with("webpack/")
+        || s.contains("/webpack/runtime")
+        || s.contains("webpack/bootstrap")
+        || s.contains("(webpack)")
+        || s.starts_with("external ")
+        || s.starts_with("virtual:")
+        || s.starts_with("vite/")
+        || s.contains("browser-external")
+    {
+        return Source::Virtual;
+    }
+    let windows_abs = s.len() >= 3 && s.as_bytes()[0].is_ascii_alphabetic() && s.as_bytes()[1] == b':' && matches!(s.as_bytes()[2], b'/' | b'\\');
+    let stripped = {
+        let mut t = s.trim_start_matches('/');
+        loop {
+            if let Some(r) = t.strip_prefix("./") {
+                t = r;
+            } else if let Some(r) = t.strip_prefix("../") {
+                t = r;
+            } else {
+                break;
+            }
+        }
+        t.to_string()
+    };
+    let mut cands: Vec<std::path::PathBuf> = Vec::new();
+    // A path relative to a server root the repository layout does not reveal (Vite's `root: 'test/browser'`).
+    let mut suffix = stripped.clone();
+    if s.starts_with('/') || windows_abs {
+        cands.push(std::path::PathBuf::from(&s));
+    } else if let Some(bi) = base.find("://") {
+        // Relative to the script that carries the map.
+        let (scheme, rest) = (&base[..bi], &base[bi + 3..]);
+        let bpath = if scheme == "file" { rest.split('?').next().unwrap_or("").to_string() } else { rest.find('/').map(|j| rest[j..].split('?').next().unwrap_or("").to_string()).unwrap_or_default() };
+        let dir = bpath.rsplit_once('/').map(|x| x.0.to_string()).unwrap_or_default();
+        let joined = norm_url_path(&format!("{}/{}", percent_decode(&dir), s));
+        if scheme == "file" {
+            cands.push(std::path::PathBuf::from(&joined));
+        } else if let Some(r) = joined.strip_prefix("/@fs/") {
+            cands.push(std::path::PathBuf::from(if r.as_bytes().get(1) == Some(&b':') { r.to_string() } else { format!("/{r}") }));
+        } else {
+            cands.push(project.join(joined.trim_start_matches('/')));
+            cands.push(abs_root.join(joined.trim_start_matches('/')));
+            suffix = joined.trim_start_matches('/').to_string();
+        }
+    }
+    if !stripped.is_empty() {
+        cands.push(project.join(&stripped));
+        cands.push(abs_root.join(&stripped));
+        if probe_static {
+            for d in STATIC_DIRS {
+                cands.push(project.join(d).join(&stripped));
+            }
+        }
+    }
+    for c in cands {
+        let c = std::path::PathBuf::from(lexical(&c.to_string_lossy().replace('\\', "/")));
+        if !c.is_file() {
+            continue;
+        }
+        let rel = match to_repo_rel(abs_root, abs_root, &c.to_string_lossy()) {
+            Some(r) => Some(r),
+            // A workspace package is linked into node_modules: follow the link to the real file.
+            None => dunce::canonicalize(&c).ok().and_then(|real| to_repo_rel(abs_root, abs_root, &real.to_string_lossy())),
+        };
+        match rel {
+            Some(r) if probe_static && BUILD_DIRS.contains(&r.split('/').next().unwrap_or("")) => continue,
+            Some(r) => return Source::File(r),
+            None => return Source::Vendor,
+        }
+    }
+    if s.contains("node_modules/") {
+        return Source::Vendor;
+    }
+    // Only a path that names a file (has an extension) is searched for. Matching too many files only
+    // selects more tests.
+    let named = suffix.rsplit('/').next().map(|n| n.contains('.')).unwrap_or(false);
+    if named {
+        let hits = finder.ending_with(&suffix);
+        if hits.len() == 1 {
+            return Source::File(hits[0].clone());
+        } else if !hits.is_empty() {
+            return Source::Many(hits);
+        }
+    }
+    Source::Missing
+}
+
+/// Lazily lists the repository's files, for suffix lookups.
+struct Finder<'a> {
+    root: &'a Path,
+    files: std::cell::OnceCell<Vec<String>>,
+}
+
+impl<'a> Finder<'a> {
+    fn new(root: &'a Path) -> Self {
+        Finder { root, files: std::cell::OnceCell::new() }
+    }
+
+    fn ending_with(&self, suffix: &str) -> Vec<String> {
+        let files = self.files.get_or_init(|| {
+            let mut out = Vec::new();
+            let walk = ignore::WalkBuilder::new(self.root).hidden(false).filter_entry(|e| !EXCLUDED.contains(&e.file_name().to_string_lossy().as_ref())).build();
+            for e in walk.flatten().filter(|e| e.file_type().map(|t| t.is_file()).unwrap_or(false)) {
+                if let Ok(rel) = e.path().strip_prefix(self.root) {
+                    let rel = rel.to_string_lossy().replace('\\', "/");
+                    if !BUILD_DIRS.contains(&rel.split('/').next().unwrap_or("")) {
+                        out.push(rel);
+                    }
+                }
+                if out.len() >= 200_000 {
+                    break;
+                }
+            }
+            out
+        });
+        let tail = format!("/{suffix}");
+        files.iter().filter(|f| f.as_str() == suffix || f.ends_with(&tail)).cloned().collect()
+    }
+}
+
+fn url_host(url: &str) -> Option<String> {
+    let rest = url.strip_prefix("blob:").unwrap_or(url);
+    let rest = rest.strip_prefix("http://").or_else(|| rest.strip_prefix("https://"))?;
+    let auth = rest.split(['/', '?', '#']).next()?;
+    let host = auth.rsplit('@').next()?;
+    let host = if let Some(v6) = host.strip_prefix('[') { v6.split(']').next()?.to_string() } else { host.split(':').next()?.to_string() };
+    Some(host.to_ascii_lowercase())
+}
+
+fn flag(out: &mut BrowserFiles, url: &str) {
+    out.unmapped = true;
+    if out.untraced.len() < 5 {
+        out.untraced.push(url.chars().take(160).collect());
+    }
+}
+
+fn first_party(host: &str, page_hosts: &BTreeSet<String>) -> bool {
+    matches!(host, "localhost" | "127.0.0.1" | "::1" | "0.0.0.0") || page_hosts.contains(host)
+}
+
+/// Repository files behind the scripts the browser executed. Scripts that are not ours (CDN libraries,
+/// browser internals, `node_modules`) are ignored. A first-party script that cannot be traced sets
+/// `unmapped` instead of vanishing: the caller then treats the test as depending on everything.
+pub fn browser_files(abs_root: &Path, project: &Path, pages: &[PwPage]) -> BrowserFiles {
+    let mut out = BrowserFiles::default();
+    let hosts: BTreeSet<String> = pages.iter().flat_map(|p| p.page_urls.iter()).filter_map(|u| url_host(u)).collect();
+    let finder = Finder::new(abs_root);
+    for page in pages {
+        // A document loaded from disk is a repo file too (inline scripts, markup).
+        for u in page.page_urls.iter().filter(|u| u.starts_with("file://")) {
+            if let Some(rel) = to_repo_rel(abs_root, abs_root, u) {
+                if abs_root.join(&rel).is_file() {
+                    out.files.insert(rel);
+                }
+            }
+        }
+        // A document served over http is a repository file too, when it can be found (inline scripts, markup).
+        for u in page.page_urls.iter().filter(|u| url_host(u).is_some() && !u.starts_with("blob:")) {
+            let path = u.split(['?', '#']).next().unwrap_or(u);
+            if !path.ends_with('/') && path.rsplit('/').next().map(|n| n.contains('.')).unwrap_or(false) {
+                match resolve_source(abs_root, project, &finder, u, u, true) {
+                    Source::File(f) => {
+                        out.files.insert(f);
+                    }
+                    Source::Many(fs) => out.files.extend(fs),
+                    _ => {}
+                }
+            }
+        }
+        for sc in &page.scripts {
+            let lower = sc.url.to_ascii_lowercase();
+            let scheme = lower.split(':').next().unwrap_or("");
+            match scheme {
+                "chrome-extension" | "chrome" | "devtools" | "about" | "extensions" | "moz-extension" | "chrome-untrusted" => continue,
+                "http" | "https" => {
+                    if !url_host(&sc.url).map(|h| first_party(&h, &hosts)).unwrap_or(false) {
+                        continue;
+                    }
+                }
+                "blob" => {
+                    if url_host(&sc.url).map(|h| first_party(&h, &hosts)).unwrap_or(true) {
+                        flag(&mut out, &sc.url);
+                    }
+                    continue;
+                }
+                "data" => {
+                    flag(&mut out, &sc.url);
+                    continue;
+                }
+                _ => {}
+            }
+            match trace_script(abs_root, project, &finder, sc) {
+                Some(files) => out.files.extend(files),
+                // An inline script of a document: the document's markup is not code we could trace anyway
+                // (a server rendered it), and its own files were added above.
+                None if page.page_urls.iter().any(|u| u.split(['?', '#']).next() == sc.url.split(['?', '#']).next()) => {}
+                None => flag(&mut out, &sc.url),
+            }
+        }
+    }
+    out
+}
+
+/// The repository files one script was built from, or `None` when that cannot be told.
+fn trace_script(abs_root: &Path, project: &Path, finder: &Finder, sc: &PwScript) -> Option<Vec<String>> {
+    // A dev server's own scripts (`/@vite/client`, `/@react-refresh`) say nothing about the project, and
+    // their maps list bare names that point nowhere.
+    if matches!(resolve_source(abs_root, project, finder, "", &sc.url, true), Source::Virtual) {
+        return Some(vec![]);
+    }
+    let map_text = sc.source_map_text.clone().or_else(|| {
+        let smu = sc.source_mapping_url.as_deref()?;
+        if smu.starts_with("data:") {
+            return decode_data_uri(smu);
+        }
+        let local = sc.url.strip_prefix("file://")?;
+        let dir = percent_decode(local.split('?').next().unwrap_or("")).rsplit_once('/').map(|x| x.0.to_string())?;
+        std::fs::read_to_string(format!("{}/{}", dir, percent_decode(smu.split('?').next().unwrap_or("")))).ok()
+    });
+    if let Some(sources) = map_text.as_deref().and_then(source_map_sources) {
+        let mut files = Vec::new();
+        for src in &sources {
+            match resolve_source(abs_root, project, finder, &sc.url, src, false) {
+                Source::File(f) => files.push(f),
+                Source::Many(fs) => files.extend(fs),
+                Source::Vendor | Source::Virtual => {}
+                Source::Missing => return None,
+            }
+        }
+        return Some(files);
+    }
+    match resolve_source(abs_root, project, finder, &sc.url, &sc.url, true) {
+        Source::File(f) => Some(vec![f]),
+        Source::Many(fs) => Some(fs),
+        Source::Vendor | Source::Virtual => Some(vec![]),
+        Source::Missing => None,
+    }
+}
+
+/// The `sources` of a source map (index maps included), with `sourceRoot` applied.
+pub fn source_map_sources(text: &str) -> Option<Vec<String>> {
+    let v: serde_json::Value = serde_json::from_str(text).ok()?;
+    fn walk(v: &serde_json::Value, out: &mut Vec<String>) -> bool {
+        if let Some(sections) = v["sections"].as_array() {
+            return sections.iter().fold(false, |any, s| walk(&s["map"], out) | any);
+        }
+        let Some(sources) = v["sources"].as_array() else { return false };
+        let root = v["sourceRoot"].as_str().unwrap_or("");
+        for s in sources.iter().filter_map(|s| s.as_str()) {
+            let rooted = !root.is_empty() && !s.starts_with('/') && !s.contains("://");
+            out.push(if rooted { format!("{}/{}", root.trim_end_matches('/'), s) } else { s.to_string() });
+        }
+        true
+    }
+    let mut out = Vec::new();
+    walk(&v, &mut out).then_some(out)
+}
+
+fn base64_decode(s: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(s.len() * 3 / 4);
+    let (mut acc, mut bits) = (0u32, 0u32);
+    for b in s.bytes().filter(|b| !b.is_ascii_whitespace() && *b != b'=') {
+        let v = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
+            _ => return None,
+        };
+        acc = (acc << 6) | v as u32;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+            acc &= (1 << bits) - 1;
+        }
+    }
+    Some(out)
+}
+
+/// The payload of a `data:` URI (base64 or percent-encoded).
+pub fn decode_data_uri(uri: &str) -> Option<String> {
+    let rest = uri.strip_prefix("data:")?;
+    let (head, body) = rest.split_once(',')?;
+    if head.split(';').any(|p| p.eq_ignore_ascii_case("base64")) {
+        String::from_utf8(base64_decode(body)?).ok()
+    } else {
+        Some(percent_decode(body))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -521,5 +965,196 @@ mod tests {
         assert!(names_a_file("/x/a.js"));
         assert!(!names_a_file("node:internal/modules/cjs/loader"));
         assert!(!names_a_file("evalmachine.<anonymous>"));
+    }
+
+    // ---- browser coverage ----
+
+    fn repo_with(files: &[&str]) -> tempfile::TempDir {
+        let d = tempfile::tempdir().unwrap();
+        for f in files {
+            let p = d.path().join(f);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, "x").unwrap();
+        }
+        d
+    }
+
+    fn page(urls: &[&str], scripts: Vec<PwScript>) -> PwPage {
+        PwPage { page_urls: urls.iter().map(|s| s.to_string()).collect(), scripts }
+    }
+
+    fn script(url: &str) -> PwScript {
+        PwScript { url: url.to_string(), ..Default::default() }
+    }
+
+    fn with_map(url: &str, map: &str) -> PwScript {
+        // The hook reports an inline map as a data URI.
+        let uri = format!("data:application/json;charset=utf-8,{}", map.replace('%', "%25").replace('#', "%23"));
+        PwScript { url: url.to_string(), source_mapping_url: Some(uri), source_map_text: None }
+    }
+
+    fn set(items: &[&str]) -> BTreeSet<String> {
+        items.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn data_uris_decode_base64_and_percent_encoding() {
+        assert_eq!(decode_data_uri("data:application/json;base64,eyJhIjoxfQ==").as_deref(), Some("{\"a\":1}"));
+        assert_eq!(decode_data_uri("data:application/json;charset=utf-8;base64,eyJhIjoxfQ").as_deref(), Some("{\"a\":1}"));
+        assert_eq!(decode_data_uri("data:application/json,%7B%22a%22%3A1%7D").as_deref(), Some("{\"a\":1}"));
+        assert_eq!(decode_data_uri("app.js.map"), None);
+        assert_eq!(decode_data_uri("data:application/json;base64,@@@"), None);
+    }
+
+    #[test]
+    fn source_maps_list_their_sources_with_source_root_and_sections() {
+        let plain = r#"{"version":3,"sourceRoot":"webpack://app/","sources":["./src/a.ts","./src/b.ts"],"mappings":""}"#;
+        assert_eq!(source_map_sources(plain).unwrap(), ["webpack://app/./src/a.ts", "webpack://app/./src/b.ts"]);
+        let index = r#"{"version":3,"sections":[{"offset":{"line":0,"column":0},"map":{"version":3,"sources":["x.ts"],"mappings":""}},{"offset":{"line":9,"column":0},"map":{"version":3,"sources":["y.ts"],"mappings":""}}]}"#;
+        assert_eq!(source_map_sources(index).unwrap(), ["x.ts", "y.ts"]);
+        assert_eq!(source_map_sources("not json"), None);
+        assert_eq!(source_map_sources(r#"{"version":3}"#), None, "a map without sources says nothing");
+    }
+
+    #[test]
+    fn a_script_loaded_from_a_file_url_is_that_file() {
+        let d = repo_with(&["public/used.js", "public/unused.js", "public/index.html"]);
+        let root = d.path();
+        let url = format!("file://{}/public/used.js", root.display());
+        let doc = format!("file://{}/public/index.html", root.display());
+        let got = browser_files(root, root, &[page(&[&doc], vec![script(&url)])]);
+        assert_eq!(got, BrowserFiles { files: set(&["public/used.js", "public/index.html"]), unmapped: false, ..Default::default() });
+    }
+
+    #[test]
+    fn dev_server_urls_map_to_repo_files() {
+        let d = repo_with(&["web/src/main.ts", "web/src/App.tsx", "web/node_modules/.vite/deps/react.js", "web/public/legacy.js"]);
+        let root = d.path();
+        let project = root.join("web");
+        let page = page(
+            &["http://localhost:5173/"],
+            vec![
+                script("http://localhost:5173/src/main.ts?t=1712345"),
+                script("http://localhost:5173/src/App.tsx"),
+                script("http://localhost:5173/node_modules/.vite/deps/react.js?v=abc"),
+                script("http://localhost:5173/@vite/client"),
+                script("http://localhost:5173/legacy.js"),
+            ],
+        );
+        let got = browser_files(root, &project, &[page]);
+        assert_eq!(got.files, set(&["web/src/main.ts", "web/src/App.tsx", "web/public/legacy.js"]));
+        assert!(!got.unmapped, "dependencies and the dev client are not first-party code");
+    }
+
+    #[test]
+    fn inline_source_maps_rewrite_bundler_urls_to_repo_paths() {
+        let d = repo_with(&["src/a.ts", "src/b.ts", "src/c.ts", "src/d.ts", "packages/shared/src/s.ts", "node_modules/@acme/shared"]);
+        // A workspace package is symlinked into node_modules.
+        let _ = std::fs::remove_file(d.path().join("node_modules/@acme/shared"));
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(d.path().join("packages/shared"), d.path().join("node_modules/@acme/shared")).unwrap();
+        let root = d.path();
+        let map = format!(
+            r#"{{"version":3,"sources":["webpack://app/./src/a.ts","webpack-internal:///(app-pages-browser)/./src/b.ts","/@fs{}/src/c.ts","turbopack:///[project]/src/d.ts","webpack://app/./node_modules/react/index.js","webpack://app/webpack/runtime/hot","webpack://app/../../node_modules/@acme/shared/src/s.ts"],"mappings":""}}"#,
+            root.display()
+        );
+        let got = browser_files(root, root, &[page(&["http://localhost:3000/"], vec![with_map("http://localhost:3000/static/js/bundle.js", &map)])]);
+        let mut want = vec!["src/a.ts", "src/b.ts", "src/c.ts", "src/d.ts"];
+        if cfg!(unix) {
+            want.push("packages/shared/src/s.ts");
+        }
+        assert_eq!(got.files, set(&want));
+        assert!(!got.unmapped, "{got:?}");
+    }
+
+    #[test]
+    fn vite_serving_from_a_subfolder_is_traced_by_path_suffix_and_fs_urls() {
+        // Vite's root is `test/browser`, not the project: pages are served as `/html/x.html`, library code as
+        // `/@fs/<abs>/src/x.ts` whose inline map lists just `x.ts`.
+        let d = repo_with(&["src/events.ts", "src/style/lib.scss", "test/browser/html/margins.html", "test/browser/html/other.html"]);
+        let root = d.path();
+        let fs_url = |p: &str| format!("http://localhost:3000/@fs{}/{p}", root.display());
+        let page = page(
+            &["http://localhost:3000/html/margins.html"],
+            vec![
+                script("http://localhost:3000/html/margins.html"),
+                with_map("http://localhost:3000/html/margins.html?html-proxy&index=0.js", r#"{"version":3,"sources":["margins.html"],"mappings":""}"#),
+                with_map(&fs_url("src/events.ts"), r#"{"version":3,"sources":["events.ts"],"mappings":""}"#),
+                script(&fs_url("src/style/lib.scss")),
+                script(&fs_url("node_modules/vite/dist/client/env.mjs")),
+                // The dev client and the refresh runtime carry maps too, whose sources are bare names.
+                with_map("http://localhost:3000/@vite/client", r#"{"version":3,"sources":["client"],"mappings":""}"#),
+                with_map("http://localhost:3000/@react-refresh", r#"{"version":3,"sources":["@react-refresh"],"mappings":""}"#),
+            ],
+        );
+        let got = browser_files(root, root, &[page]);
+        assert_eq!(got.files, set(&["src/events.ts", "src/style/lib.scss", "test/browser/html/margins.html"]));
+        assert!(!got.unmapped, "{got:?}");
+    }
+
+    #[test]
+    fn a_sibling_map_file_next_to_a_file_script_is_read() {
+        let d = repo_with(&["src/x.ts", "dist/app.js"]);
+        std::fs::write(d.path().join("dist/app.js.map"), r#"{"version":3,"sources":["../src/x.ts"],"mappings":""}"#).unwrap();
+        let root = d.path();
+        let s = PwScript { url: format!("file://{}/dist/app.js", root.display()), source_mapping_url: Some("app.js.map".into()), source_map_text: None };
+        let got = browser_files(root, root, &[page(&[], vec![s])]);
+        assert_eq!(got, BrowserFiles { files: set(&["src/x.ts"]), unmapped: false, ..Default::default() });
+    }
+
+    #[test]
+    fn a_map_the_hook_fetched_over_http_is_used() {
+        let d = repo_with(&["src/x.ts"]);
+        let s = PwScript {
+            url: "http://localhost:4000/assets/index-abc123.js".into(),
+            source_mapping_url: Some("index-abc123.js.map".into()),
+            source_map_text: Some(r#"{"version":3,"sources":["../../src/x.ts"],"mappings":""}"#.into()),
+        };
+        let got = browser_files(d.path(), d.path(), &[page(&["http://localhost:4000/"], vec![s])]);
+        assert_eq!(got, BrowserFiles { files: set(&["src/x.ts"]), unmapped: false, ..Default::default() });
+    }
+
+    #[test]
+    fn scripts_that_cannot_be_traced_are_never_dropped() {
+        let d = repo_with(&["src/x.ts", "dist/index-abc.js"]);
+        let root = d.path();
+        // A first-party bundle without a source map: only the bundle itself is known, so the result is "unknown".
+        let got = browser_files(root, root, &[page(&["http://localhost:4000/"], vec![script("http://localhost:4000/assets/index-abc.js")])]);
+        assert!(got.unmapped, "{got:?}");
+        // A source the map names that is not in the repo: unknown as well.
+        let got = browser_files(root, root, &[page(&["http://localhost:4000/"], vec![with_map("http://localhost:4000/a.js", r#"{"version":3,"sources":["webpack://app/./src/gone.ts"],"mappings":""}"#)])]);
+        assert!(got.unmapped, "{got:?}");
+        // blob: and data: scripts are generated at run time.
+        let got = browser_files(root, root, &[page(&["http://localhost:4000/"], vec![script("blob:http://localhost:4000/9f1c")])]);
+        assert!(got.unmapped);
+        // Third-party and browser-internal scripts are not ours: ignored.
+        let got = browser_files(root, root, &[page(&["http://localhost:4000/"], vec![script("https://cdn.example.com/lib.js"), script("chrome-extension://abc/x.js")])]);
+        assert_eq!(got, BrowserFiles::default());
+    }
+
+    #[test]
+    fn the_hooks_output_files_are_parsed_and_markers_set_flags() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(
+            d.path().join("page-1-0.json"),
+            r#"{"pageUrls":["http://localhost:3000/"],"scripts":[{"url":"http://localhost:3000/src/a.ts"},{"url":"http://localhost:3000/b.js","sourceMappingURL":"b.js.map","sourceMapText":"{}"}]}"#,
+        )
+        .unwrap();
+        let out = playwright_output(d.path()).unwrap();
+        assert_eq!((out.pages.len(), out.unsupported, out.incomplete, out.worker), (1, false, false, false));
+        assert_eq!(out.pages[0].page_urls, ["http://localhost:3000/"]);
+        assert_eq!(out.pages[0].scripts[1].source_mapping_url.as_deref(), Some("b.js.map"));
+        assert_eq!(out.pages[0].scripts[1].source_map_text.as_deref(), Some("{}"));
+        std::fs::write(d.path().join("mark-1-1.json"), r#"{"mark":"unsupported","detail":"Coverage is only supported for Chromium"}"#).unwrap();
+        std::fs::write(d.path().join("mark-1-2.json"), r#"{"mark":"worker"}"#).unwrap();
+        std::fs::write(d.path().join("mark-1-3.json"), r#"{"mark":"incomplete"}"#).unwrap();
+        let out = playwright_output(d.path()).unwrap();
+        assert_eq!((out.unsupported, out.incomplete, out.worker), (true, true, true));
+        // No directory at all: nothing was measured.
+        let none = playwright_output(&d.path().join("missing")).unwrap();
+        assert!(none.pages.is_empty() && !none.unsupported);
+        // Unreadable output is an error, never a silent "nothing ran".
+        std::fs::write(d.path().join("page-1-9.json"), "{ nope").unwrap();
+        assert!(playwright_output(d.path()).is_err());
     }
 }

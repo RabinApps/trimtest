@@ -128,6 +128,63 @@ impl Js {
     }
 }
 
+/// The Playwright worker hook (see its header): records the scripts Chromium executes.
+const PW_HOOK: &str = include_str!("pw_cov.cjs");
+
+impl Js {
+    /// Browser coverage for one spec file. The hook is loaded into the Playwright worker through
+    /// `NODE_OPTIONS`, not through a wrapper config: Playwright resolves `testDir`, `outputDir`,
+    /// `webServer.cwd` and friends against the config file's own directory, so a config generated
+    /// elsewhere would change what the user's suite does.
+    fn playwright_coverage(&self, test: &str, abs_root: &Path, scratch: &Path) -> Option<CoverageRun> {
+        // A spec that runs its own JS coverage would collide with ours.
+        if std::fs::read_to_string(abs_root.join(test)).map(|t| t.contains("startJSCoverage")).unwrap_or(false) {
+            return None;
+        }
+        let dir = scratch.join("pw");
+        let hook = scratch.join("pw-hook.cjs");
+        let quoted = hook.to_string_lossy().replace('\\', "\\\\").replace('"', "\\\"");
+        let mut node_options = format!("--require \"{quoted}\"");
+        if let Ok(existing) = std::env::var("NODE_OPTIONS") {
+            node_options = format!("{existing} {node_options}");
+        }
+        let env = vec![("NODE_OPTIONS".to_string(), node_options), ("TRIMTEST_PW_COV_DIR".to_string(), dir.to_string_lossy().to_string())];
+        let steps = self
+            .run_commands(&[test.to_string()], false)
+            .into_iter()
+            .map(|mut c| {
+                // One worker: every page the run opens belongs to this spec file.
+                c.argv.push("--workers=1".into());
+                (c, env.clone())
+            })
+            .collect();
+        let (d1, d2) = (dir.clone(), dir);
+        let (root, project, spec) = (abs_root.to_path_buf(), abs_root.join(&self.root), test.to_string());
+        Some(CoverageRun {
+            before: Box::new(move || {
+                let _ = std::fs::remove_dir_all(&d1);
+                let _ = std::fs::create_dir_all(&d1);
+                let _ = std::fs::write(&hook, PW_HOOK);
+            }),
+            steps,
+            parse: Box::new(move || {
+                let out = crate::cov::playwright_output(&d2)?;
+                // Not measured (no page, not Chromium, page lost): the spec keeps its static graph.
+                if out.pages.is_empty() || out.unsupported || out.incomplete {
+                    return Ok(Covered::default());
+                }
+                let seen = crate::cov::browser_files(&root, &project, &out.pages);
+                if seen.unmapped {
+                    eprintln!("  {spec}: could not trace {} to a repository file (use a dev server or build with source maps)", seen.untraced.join(", "));
+                }
+                let mut cov = Covered { extends_static: true, unmapped: seen.unmapped || out.worker, files: seen.files, ..Default::default() };
+                cov.files.insert(spec.clone());
+                Ok(cov)
+            }),
+        })
+    }
+}
+
 impl Adapter for Js {
     fn name(&self) -> String {
         let f = match self.flavor {
@@ -290,9 +347,8 @@ impl Adapter for Js {
         vec![Command { cwd: self.root.clone(), argv }]
     }
     fn coverage(&self, test: &str, abs_root: &Path, scratch: &Path) -> Option<CoverageRun> {
-        // Playwright drives a browser; node-side coverage would only restate the static graph.
         if self.flavor == Flavor::Playwright {
-            return None;
+            return self.playwright_coverage(test, abs_root, scratch);
         }
         // `poolMatchGlobs` overrides `--pool` per file, so forked workers could still lose their coverage.
         if self.flavor == Flavor::Vitest && self.config_mentions(abs_root, "poolMatchGlobs") {
@@ -332,5 +388,108 @@ impl Adapter for Js {
                 Ok(cov)
             }),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn playwright(root: &str) -> Js {
+        Js {
+            root: root.into(),
+            flavor: Flavor::Playwright,
+            e2e_dirs: vec![if root.is_empty() { "e2e".into() } else { format!("{root}/e2e") }],
+            aliases: vec![],
+            peer_unit_runner: false,
+            prefix: vec![],
+            base_url: None,
+            workspace: vec![],
+            extra_dirs: vec![],
+            test_globs: vec![],
+            setup_files: vec![],
+        }
+    }
+
+    fn repo() -> tempfile::TempDir {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d.path().join("web/e2e")).unwrap();
+        std::fs::create_dir_all(d.path().join("web/public")).unwrap();
+        std::fs::write(d.path().join("web/e2e/a.spec.ts"), "import { test } from '@playwright/test';\ntest('a', async ({ page }) => { await page.goto('/'); });\n").unwrap();
+        std::fs::write(d.path().join("web/public/used.js"), "window.x = 1;\n").unwrap();
+        d
+    }
+
+    #[test]
+    fn the_playwright_recorded_tier_runs_one_spec_on_one_worker_with_the_hook_loaded() {
+        let (d, scratch) = (repo(), tempfile::tempdir().unwrap());
+        let run = playwright("web").coverage("web/e2e/a.spec.ts", d.path(), scratch.path()).expect("a Chromium-capable spec is measured");
+        (run.before)();
+        assert_eq!(run.steps.len(), 1);
+        let (cmd, env) = &run.steps[0];
+        assert_eq!(cmd.cwd, "web");
+        assert_eq!(cmd.argv[..3], ["npx", "playwright", "test"], "{:?}", cmd.argv);
+        assert!(cmd.argv.contains(&"e2e/a\\.spec\\.ts".to_string()) && cmd.argv.contains(&"--workers=1".to_string()), "{:?}", cmd.argv);
+        let get = |k: &str| env.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone()).unwrap_or_default();
+        assert!(get("NODE_OPTIONS").contains("--require"), "{env:?}");
+        assert!(!get("TRIMTEST_PW_COV_DIR").is_empty());
+        let hook = scratch.path().join("pw-hook.cjs");
+        assert!(hook.is_file(), "the hook is generated into the scratch directory");
+        assert!(get("NODE_OPTIONS").contains(&*hook.to_string_lossy()), "{env:?}");
+    }
+
+    fn record(d: &tempfile::TempDir, scratch: &Path, pages: &[(&str, &[&str])], marks: &[&str]) -> Covered {
+        let run = playwright("web").coverage("web/e2e/a.spec.ts", d.path(), scratch).unwrap();
+        (run.before)();
+        let out = scratch.join("pw");
+        std::fs::create_dir_all(&out).unwrap();
+        for (i, (page, scripts)) in pages.iter().enumerate() {
+            let sc: Vec<String> = scripts.iter().map(|u| format!("{{\"url\":\"{u}\"}}")).collect();
+            std::fs::write(out.join(format!("page-1-{i}.json")), format!("{{\"pageUrls\":[\"{page}\"],\"scripts\":[{}]}}", sc.join(","))).unwrap();
+        }
+        for (i, m) in marks.iter().enumerate() {
+            std::fs::write(out.join(format!("mark-1-{i}.json")), format!("{{\"mark\":\"{m}\"}}")).unwrap();
+        }
+        (run.parse)().unwrap()
+    }
+
+    #[test]
+    fn browser_execution_adds_to_the_static_graph_and_includes_the_spec() {
+        let (d, scratch) = (repo(), tempfile::tempdir().unwrap());
+        let cov = record(&d, scratch.path(), &[("http://localhost:5173/", &["http://localhost:5173/used.js"])], &[]);
+        assert_eq!(cov.files.iter().cloned().collect::<Vec<_>>(), ["web/e2e/a.spec.ts", "web/public/used.js"]);
+        assert!(cov.extends_static, "the recording must never drop a static edge");
+        assert!(!cov.unmapped);
+    }
+
+    #[test]
+    fn an_untraceable_script_means_depend_on_everything() {
+        let (d, scratch) = (repo(), tempfile::tempdir().unwrap());
+        let cov = record(&d, scratch.path(), &[("http://localhost:5173/", &["http://localhost:5173/assets/index-9a8b7c.js"])], &[]);
+        assert!(cov.unmapped);
+        assert!(cov.extends_static);
+    }
+
+    #[test]
+    fn specs_that_were_not_measured_keep_the_static_graph() {
+        let (d, scratch) = (repo(), tempfile::tempdir().unwrap());
+        let page: &[(&str, &[&str])] = &[("http://localhost:5173/", &["http://localhost:5173/used.js"])];
+        // Never opened a page.
+        assert!(record(&d, scratch.path(), &[], &[]).files.is_empty());
+        // A non-Chromium project, a page that was still open at exit.
+        for mark in ["unsupported", "incomplete"] {
+            let cov = record(&d, scratch.path(), page, &[mark]);
+            assert!(cov.files.is_empty(), "{mark}: {:?}", cov.files);
+        }
+        // A web worker the page measurement did not see: the spec may depend on anything.
+        let cov = record(&d, scratch.path(), page, &["worker"]);
+        assert!(cov.unmapped);
+    }
+
+    #[test]
+    fn a_spec_that_collects_its_own_coverage_is_left_alone() {
+        let (d, scratch) = (repo(), tempfile::tempdir().unwrap());
+        std::fs::write(d.path().join("web/e2e/a.spec.ts"), "test('a', async ({ page }) => { await page.coverage.startJSCoverage(); });\n").unwrap();
+        assert!(playwright("web").coverage("web/e2e/a.spec.ts", d.path(), scratch.path()).is_none());
     }
 }

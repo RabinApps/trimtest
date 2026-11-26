@@ -7,7 +7,7 @@ description: Which languages and runners trimtest supports on which tier, and wh
 |---|---|---|---|
 | Python (pytest) | yes | yes | yes |
 | JS/TS (Jest, Vitest) | yes | yes | yes (by function name) |
-| Playwright | yes (`[map]` for E2E) | no | no |
+| Playwright | yes (`[map]` for E2E) | yes (Chromium JS coverage; only adds to the static graph) | no |
 | Rust | yes | yes (`cargo llvm-cov`) | yes |
 | Java (Gradle, Maven) | yes | yes (JaCoCo) | yes (by method signature) |
 | Kotlin (Gradle, Maven) | yes | yes (JaCoCo) | yes (by function signature) |
@@ -32,7 +32,7 @@ push, and the soundness bench reports zero misses on each, over a smaller set of
 
 - Xcode-only Swift projects without a `Package.swift`.
 - Android-specific test runners and Android Gradle modules (they fall back to the static graph).
-- Recorded tier for Zig and Playwright.
+- Recorded tier for Zig, and for Playwright projects that run Firefox or WebKit (Chromium only).
 
 Recordings are tied to the coverage tool version and the commit they were made at; against another `--base`
 they are ignored with a warning.

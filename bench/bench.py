@@ -61,6 +61,9 @@ REPOS = {
     "kcd": dict(url="https://github.com/kentcdodds/kcd-scripts", lang="ts", ref=None, setup=[[NPM, "install", "--silent", "--no-audit", "--no-fund", "--legacy-peer-deps"]]),
     "argparser": dict(url="https://github.com/apple/swift-algorithms", lang="swift", ref=None, setup=[]),
     "ufo": dict(url="https://github.com/unjs/ufo", lang="ts", ref=None, setup=[[NPM, "install", "--silent", "--no-audit", "--no-fund", "--legacy-peer-deps"]]),
+    # Vite dev server (root `test/browser`) + 19 Playwright specs + 12 Vitest files. Needs a Chromium that
+    # Playwright finds (PLAYWRIGHT_BROWSERS_PATH); CI=1 makes it headless and starts its own web server.
+    "jgallery": dict(url="https://github.com/miromannino/Justified-Gallery", lang="ts", ref=None, extra_env={"CI": "1"}, setup=[[NPM, "install", "--silent", "--no-audit", "--no-fund", "--legacy-peer-deps"]]),
     "jacksonkt": dict(url="https://github.com/FasterXML/jackson-module-kotlin", lang="kotlin", ref="jackson-module-kotlin-2.17.2", setup=[], env="maven"),
 }
 
@@ -337,6 +340,7 @@ def main():
             # environment and drops packages it does not know about, so without this the coverage
             # the setup just installed disappears and the recorded tier has nothing to measure.
             env["UV_NO_SYNC"] = "1"
+        env.update(cfg.get("extra_env", {}))
         if cfg.get("env") == "maven":
             if not WINDOWS and os.path.exists("/usr/libexec/java_home"):  # macOS only; Windows and Linux already have JAVA_HOME
                 env["JAVA_HOME"] = subprocess.run(["/usr/libexec/java_home", "-v", "17"], capture_output=True, text=True).stdout.strip()

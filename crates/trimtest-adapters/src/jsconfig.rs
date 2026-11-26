@@ -280,8 +280,23 @@ pub fn runner_config(root: &Path, dir: &str, names: &[String]) -> RunnerConfig {
     };
     let clean = |p: &str| p.replace("<rootDir>/", "").trim_start_matches("./").to_string();
     let mut cfg = RunnerConfig::default();
+    // `include` also names source globs in `optimizeDeps`, `coverage` and friends: only the one that belongs
+    // to the `test` block (or to no block) lists test files.
+    let test_include = || -> Vec<String> {
+        let re = regex::Regex::new(r#"["']?include["']?\s*:\s*(\[[^\]]*\]|['"`][^'"`]+['"`])"#).unwrap();
+        let opener = regex::Regex::new(r#"\b(\w+)\s*:\s*[\{\[]"#).unwrap();
+        const OTHER: &[&str] = &["optimizeDeps", "coverage", "ssr", "deps", "server", "build", "css", "worker", "resolve", "plugins", "preview", "esbuild", "json", "benchmark", "typecheck", "watch"];
+        re.captures_iter(&text)
+            .filter(|c| {
+                let at = c.get(0).map(|m| m.start()).unwrap_or(0);
+                let owner = opener.captures_iter(&text[..at]).last().map(|o| o[1].to_string());
+                !owner.map(|o| OTHER.contains(&o.as_str())).unwrap_or(false)
+            })
+            .flat_map(|c| quoted(&c[1]))
+            .collect()
+    };
     for key in ["testMatch", "include"] {
-        for g in array_or_str(key) {
+        for g in if key == "include" { test_include() } else { array_or_str(key) } {
             let g = clean(&g);
             if g.starts_with('!') {
                 continue;
@@ -322,5 +337,18 @@ mod tests {
         std::fs::remove_dir_all(&d).ok();
         assert_eq!(c.test_globs, vec!["src/**/*.e2e-spec.ts"]);
         assert_eq!(c.setup_files, vec!["test/global.ts", "test/setup.ts"]);
+    }
+
+    #[test]
+    fn only_the_vitest_include_names_test_files() {
+        // `optimizeDeps.include` and `coverage.include` are source globs: reading them as test files made
+        // every source file a "test" (Justified-Gallery's vite.config.ts) and every run of one failed.
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("vite.config.ts"), "export default defineConfig({\n  optimizeDeps: {\n    include: ['src/**/*'],\n  },\n  test: { include: ['test/unit/**/*.test.ts'] },\n  coverage: { include: ['lib/**'] },\n});\n").unwrap();
+        let c = runner_config(d.path(), "", &["vite.config.ts".to_string()]);
+        assert_eq!(c.test_globs, vec!["test/unit/**/*.test.ts"]);
+        std::fs::write(d.path().join("vitest.config.ts"), "export default { test: { coverage: { include: ['src/**'] }, include: ['spec/**/*.ts'] } };").unwrap();
+        let c = runner_config(d.path(), "", &["vitest.config.ts".to_string()]);
+        assert_eq!(c.test_globs, vec!["spec/**/*.ts"]);
     }
 }

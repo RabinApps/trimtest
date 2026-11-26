@@ -7,7 +7,7 @@ description: How trimtest handles Jest, Vitest and Playwright, tsconfig paths, w
 |---|---|
 | Runners | Jest, Vitest, Playwright |
 | Static graph | `import`, `require`, `import()`, `jest.mock`, tsconfig `paths`, barrel files |
-| Recorded tier | Jest and Vitest, function-level by name; none for Playwright |
+| Recorded tier | Jest and Vitest, function-level by name; Playwright (Chromium), file-level, adds to the static graph |
 | Runner prefix | `[runner] js`, `jest`, `vitest` or `playwright` (detected from lockfiles otherwise) |
 
 ## Static graph
@@ -37,7 +37,32 @@ in [`trimtest.toml`](/reference/config/):
 "api/**" = ["web/e2e/**"]
 ```
 
-There is no recorded tier for Playwright.
+### Recorded tier (Chromium)
+
+`record --coverage` runs each spec file alone (`--workers=1`) with a small trimtest hook loaded into the
+Playwright worker (through `NODE_OPTIONS`, so your config is never replaced). The hook starts Chromium's
+`page.coverage.startJSCoverage({ resetOnNavigation: false })` on every page of every context, and when the page
+or context closes it writes the scripts that ran. trimtest maps those scripts to repository files: inline and
+`.map` source maps are read, and `webpack://`, `webpack-internal://`, `turbopack://`, `/@fs/` and
+`/src/x.ts?t=...` style URLs are rewritten to repo-relative paths. Selection is file-level.
+
+Browser coverage only ever **adds** to what the static graph and `[map]` already say. The recording of a spec
+is the files its pages executed plus everything the spec statically depends on, so:
+
+- A script the page never loaded does not select the spec (editing `public/unused.js`), while one it ran does.
+- Node-side code the spec imports (page objects, fixtures, helpers), backend and SSR code, CSS, HTML and
+  environment or `webServer` config are invisible to browser coverage. Their static edges and your `[map]`
+  rules keep selecting the spec exactly as before. A loaded HTML document is recorded as a file the spec used.
+- A first-party script that cannot be traced to a repository file (a bundle with no source map, a `blob:` or
+  `data:` script) makes the spec depend on every file of the project, and so do web or service workers the
+  page started (their scripts are not part of the page's measurement).
+- A spec is left on the static graph when it never opens a page, when any of its projects is not Chromium (the
+  coverage API is Chromium-only), when it calls `page.coverage.startJSCoverage` itself, or when collecting
+  fails, including a popup the app closes by itself (`window.close()`) before the spec ends.
+
+Source maps are only as good as your dev server or build: use the dev server (Vite, webpack, Next) or build with
+`sourcemap: true`. If a source map's `sources` name a file that is not in the repository, the script counts as
+untraceable. `sourceMappingURL`s that point at an http server are fetched while the web server is still up.
 
 ## Things to know
 

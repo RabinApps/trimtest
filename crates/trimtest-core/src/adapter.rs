@@ -141,6 +141,11 @@ pub struct Covered {
     /// helpers outside the measured classes). Selection treats the ones a test statically
     /// depends on as executed.
     pub opaque: BTreeSet<String>,
+    /// The measurement can only add to what the static graph already says (browser coverage cannot see
+    /// backend code, markup, styles or config): the test keeps every file it statically depends on.
+    pub extends_static: bool,
+    /// Something ran that coverage cannot trace to files: the test depends on every project file.
+    pub unmapped: bool,
 }
 
 /// A measured execution of one test unit: run the steps, then `parse` yields the
