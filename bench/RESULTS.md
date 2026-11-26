@@ -318,3 +318,22 @@ Mean share of test units selected; lower is better. Every fault the full suite m
 Dart recorded-tier run. Recordings made before this change carry no function data and stay file-level until
 re-recorded; the first function-level run of `collection` reused them and so reproduced the file-level number,
 which is why it was recorded again from scratch.
+
+## Rust function-level recorded tier (`--coverage`, `cargo llvm-cov`)
+
+Zero misses on both repos. Only the test units coverage can measure are narrowed; the rest stay on the static graph.
+
+| repo | file-level recorded | function-level recorded |
+|---|---|---|
+| semver | 75.0% selected | 63.9% |
+| aho-corasick | 66.7% | 64.9% |
+
+## Swift recorded tier (`--coverage`, swift-algorithms, Swift 6.4.3 on Linux)
+
+Baseline recording took 44s and stamped all 27 test units. Eleven mutations were run, all caught, zero misses
+(typically 1/27 tests selected; Suffix 4/27, Intersperse 3/27). Mutation 10 (`while true` in `Rotate.swift`)
+selected 27/27, as expected for a loop mutation reached by every test.
+
+Not completed: the run was stopped after mutation 11. A later mutation produced an infinite loop in the library
+and the bench's `run --full` step has no per-test timeout, so it hung for 30 minutes. That is a bench harness
+limit, not a selection result. The sample is 11 mutations, not the full set.
