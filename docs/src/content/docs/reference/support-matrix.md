@@ -11,7 +11,7 @@ description: Which languages and runners trimtest supports on which tier, and wh
 | Rust | yes | yes (`cargo llvm-cov`) | yes |
 | Java (Gradle, Maven) | yes | yes (JaCoCo) | yes (by method signature) |
 | Kotlin (Gradle, Maven) | yes | yes (JaCoCo) | no |
-| Go | yes | yes (`go test -coverprofile`) | no |
+| Go | yes | yes (`go test -coverprofile`) | yes |
 | Dart, Flutter | yes | yes (`dart test --coverage`, `flutter test --coverage`) | yes |
 | Swift (SwiftPM) | yes | yes (`swift test --enable-code-coverage`) | yes |
 | Zig | yes | no | no |

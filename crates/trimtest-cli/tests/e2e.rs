@@ -499,7 +499,7 @@ fn go_recording_with_real_go() {
     let d = tempfile::tempdir().unwrap();
     for (p, c) in [
         ("go.mod", "module example.com/m\n\ngo 1.20\n"),
-        ("a/a.go", "package a\n\nimport \"example.com/m/heavy\"\n\nfunc F() int { return 1 }\n\nfunc UsesHeavy() int { return heavy.H() }\n"),
+        ("a/a.go", "package a\n\nimport \"example.com/m/heavy\"\n\nfunc F() int { return 1 }\n\nfunc Unused() int {\n\treturn 3\n}\n\nfunc UsesHeavy() int { return heavy.H() }\n"),
         ("heavy/heavy.go", "package heavy\n\nfunc H() int { return 7 }\n"),
         ("a/a_test.go", "package a\n\nimport \"testing\"\n\nfunc TestF(t *testing.T) {\n\tif F() != 1 {\n\t\tt.Fatal(\"f\")\n\t}\n}\n"),
         ("b/b_test.go", "package b\n\nimport (\n\t\"testing\"\n\n\t\"example.com/m/heavy\"\n)\n\nfunc TestH(t *testing.T) {\n\tif heavy.H() != 7 {\n\t\tt.Fatal(\"h\")\n\t}\n}\n"),
@@ -512,10 +512,50 @@ fn go_recording_with_real_go() {
     // `a_test.go` never runs `heavy.H`, though its package imports it.
     write(d.path(), "heavy/heavy.go", "package heavy\n\nfunc H() int { return 8 }\n");
     assert_eq!(rd.sel(), set(&["b/b_test.go"]));
-    // Code a test does run is still selected.
     write(d.path(), "heavy/heavy.go", "package heavy\n\nfunc H() int { return 7 }\n");
-    write(d.path(), "a/a.go", "package a\n\nimport \"example.com/m/heavy\"\n\nfunc F() int { return 2 }\n\nfunc UsesHeavy() int { return heavy.H() }\n");
+    // A function in the same file that the test never calls: editing it selects nothing.
+    write(d.path(), "a/a.go", "package a\n\nimport \"example.com/m/heavy\"\n\nfunc F() int { return 1 }\n\nfunc Unused() int {\n\treturn 4\n}\n\nfunc UsesHeavy() int { return heavy.H() }\n");
+    assert_eq!(rd.sel(), set(&[]), "unexecuted function in a file the test executed");
+    // Code a test does run is still selected.
+    write(d.path(), "a/a.go", "package a\n\nimport \"example.com/m/heavy\"\n\nfunc F() int { return 2 }\n\nfunc Unused() int {\n\treturn 3\n}\n\nfunc UsesHeavy() int { return heavy.H() }\n");
     assert_eq!(rd.sel(), set(&["a/a_test.go"]));
+}
+
+const LIB_GO: &str = "package svc\n\nimport \"fmt\"\n\nconst Limit = 5\n\ntype Svc struct {\n\tCalls int\n}\n\nfunc Used(x int) int {\n\treturn x + Limit\n}\n\nfunc Unused(x int) int {\n\treturn x * 2\n}\n\nfunc (s *Svc) Run() int {\n\ts.Calls++\n\treturn s.Calls\n}\n\nfunc (s *Svc) Stop() int {\n\treturn 2\n}\n\nfunc Show() {\n\tfmt.Println(1)\n}\n\nfunc Noop() {}\n";
+
+#[test]
+fn go_function_level_selection() {
+    let (lib, test) = ("svc/svc.go", "svc/svc_test.go");
+    let files: &[(&str, &str)] = &[
+        ("go.mod", "module example.com/m\n\ngo 1.20\n"),
+        (lib, LIB_GO),
+        (test, "package svc\n\nimport \"testing\"\n\nfunc TestIt(t *testing.T) {\n\tUsed(1)\n\ts := &Svc{}\n\ts.Run()\n}\n"),
+    ];
+    let d = repo(files);
+    inject_rec_for(&d, "go", test, &[lib, test], serde_json::json!({ lib: ["Used", "(*Svc).Run"] }));
+    let edit = |from: &str, to: &str| write(d.path(), lib, &LIB_GO.replacen(from, to, 1));
+
+    edit("x * 2", "x * 3");
+    assert_eq!(selected(&d), set(&[]), "unexecuted function");
+    edit("return 2\n", "return 3\n");
+    assert_eq!(selected(&d), set(&[]), "unexecuted method");
+    edit("x + Limit", "x + Limit + 0");
+    assert_eq!(selected(&d), set(&[test]), "executed function");
+    edit("s.Calls++", "s.Calls += 2");
+    assert_eq!(selected(&d), set(&[test]), "executed method");
+    edit("Limit = 5", "Limit = 6");
+    assert_eq!(selected(&d), set(&[test]), "a constant an executed function reads");
+    edit("import \"fmt\"", "import f \"fmt\"");
+    assert_eq!(selected(&d), set(&[test]), "an import is never skipped");
+    edit("Calls int", "Calls int64");
+    assert_eq!(selected(&d), set(&[test]), "a struct field an executed method reads");
+    edit("func Show()", "func (s *Svc) Extra() int {\n\treturn 4\n}\n\nfunc Show()");
+    assert_eq!(selected(&d), set(&[test]), "a new method changes the type");
+    edit("func (s *Svc) Stop()", "func (s *Svc) Halt()");
+    assert_eq!(selected(&d), set(&[test]), "a renamed method changes the type");
+    // A function with no statements never shows in a coverage profile, so an edit to it is never skipped.
+    edit("func Noop() {}", "func Noop() { Used(1) }");
+    assert_eq!(selected(&d), set(&[test]), "a statement-less function that gained a body");
 }
 
 struct TempDirRef<'a>(&'a Path);

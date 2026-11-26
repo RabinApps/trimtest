@@ -271,6 +271,16 @@ selections, the bench step succeeded with its exit status carried by the `FAIL` 
 
 Both runs used recorded-tier selections (67 for chi, 149 for logrus). Zero misses.
 
+## Go function-level recorded tier (`--coverage`)
+
+Per-line coverage comes from the blocks of the `go test -coverprofile` profile (every line of a block that ran counts
+as executed). Linux x86_64, Go 1.24, 12 mutations per repo, `--test-timeout 120`. Zero misses on both.
+
+| repo | caught by full suite | file-level recorded | function-level recorded |
+|---|---|---|---|
+| chi | 8 | 18.3% selected | **6.9%** (19 recorded selections) |
+| logrus | 7 | 56.4% | **43.3%** (108 recorded selections) |
+
 ## Java function-level recorded tier (commons-codec, `--coverage`)
 
 Linux x86_64, JDK 21, Maven 3, 12 mutations, `--seed` default. commons-codec inherits the JaCoCo agent from

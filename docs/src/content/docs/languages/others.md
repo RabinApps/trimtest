@@ -10,6 +10,8 @@ apply. Go, Swift and Dart/Flutter also have a recorded tier (`record --coverage`
 
 Runner: `go test`. A package is its directory, and imports are resolved against the module path, including
 `go.work` workspaces and `replace` directives. Go resolves imports at compile time, so the static graph is exact.
+With `record --coverage` (`go test -coverprofile`), selection is function-level: an edit to a function or method
+the test never ran selects nothing. Types, `var`/`const`/`import`, `init` and added or removed methods always count.
 Verified end to end against real `go test`.
 
 ## Swift

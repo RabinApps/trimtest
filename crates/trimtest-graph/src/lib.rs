@@ -12,6 +12,7 @@ pub enum Lang {
     Dart,
     Rust,
     Swift,
+    Go,
 }
 
 impl Lang {
@@ -26,6 +27,7 @@ impl Lang {
             "dart" => Some(Lang::Dart),
             "rs" => Some(Lang::Rust),
             "swift" => Some(Lang::Swift),
+            "go" => Some(Lang::Go),
             _ => None,
         }
     }
@@ -40,6 +42,7 @@ impl Lang {
             Lang::Dart => tree_sitter_dart::LANGUAGE.into(),
             Lang::Rust => tree_sitter_rust::LANGUAGE.into(),
             Lang::Swift => tree_sitter_swift::LANGUAGE.into(),
+            Lang::Go => tree_sitter_go::LANGUAGE.into(),
         }
     }
 }
@@ -963,6 +966,207 @@ fn swift_type(node: Node, prefix: &str, src: &[u8], units: &mut Vec<RawUnit>, us
     }
 }
 
+const GO_REFS: &[&str] = &["identifier", "type_identifier", "field_identifier"];
+
+/// Comments that change what gets compiled: build constraints, `//line` directives and cgo exports. A file with
+/// any of them is not split (the caller stays at file level).
+fn go_forces_file_level(c: &str) -> bool {
+    c.starts_with("//line ") || c.starts_with("/*line ") || c.starts_with("//go:build") || c.starts_with("// +build") || c.starts_with("//+build") || c.starts_with("//export ")
+}
+
+/// `(pointer, base type name)` of a method receiver, generic parameters stripped.
+fn go_receiver(node: Node, src: &[u8]) -> (bool, String) {
+    let mut ty = node.child_by_field_name("receiver").and_then(|r| r.named_child(0)).and_then(|p| p.child_by_field_name("type"));
+    let mut ptr = false;
+    while let Some(t) = ty {
+        match t.kind() {
+            "pointer_type" => {
+                ptr = true;
+                ty = t.named_child(0);
+            }
+            "generic_type" => ty = t.child_by_field_name("type"),
+            "parenthesized_type" => ty = t.named_child(0),
+            _ => return (ptr, text(t, src).to_string()),
+        }
+    }
+    (ptr, "?".to_string())
+}
+
+fn go_method_key(node: Node, src: &[u8]) -> String {
+    let (ptr, ty) = go_receiver(node, src);
+    let name = node.child_by_field_name("name").map(|n| text(n, src)).unwrap_or("");
+    if ptr { format!("(*{ty}).{name}") } else { format!("({ty}).{name}") }
+}
+
+/// Does a function body contain at least one statement? Statement-less functions never show in a coverage
+/// profile, so a test that called one would look as if it had not: they are kept as always-counting statements.
+fn go_has_statements(node: Node) -> bool {
+    node.child_by_field_name("body").and_then(|b| b.named_children(&mut b.walk()).find(|c| c.kind() == "statement_list").map(|l| l.named_children(&mut l.walk()).any(|s| s.kind() != "comment"))).unwrap_or(false)
+}
+
+fn go_names(node: Node, src: &[u8], out: &mut Vec<String>) {
+    match node.kind() {
+        "field_identifier" => out.push(text(node, src).to_string()),
+        "field_declaration" if node.child_by_field_name("name").is_none() => {
+            // Embedded type: `B`, `*B` or `pkg.B`.
+            fn last_type(n: Node, src: &[u8], out: &mut Vec<String>) {
+                if n.kind() == "type_identifier" {
+                    out.push(text(n, src).to_string());
+                }
+                let mut c = n.walk();
+                for ch in n.children(&mut c) {
+                    last_type(ch, src, out);
+                }
+            }
+            last_type(node, src, out);
+        }
+        _ => {}
+    }
+    let mut c = node.walk();
+    for ch in node.children(&mut c) {
+        go_names(ch, src, out);
+    }
+}
+
+/// Split a Go file into function-level units: every function and method (`Name`, `(*T).Name`, `(T).Name`) is a
+/// function unit spanning its doc comment and directives to the end of the declaration; type declarations are
+/// headers (fields, embedded types and the set of methods the file declares for them); `var`, `const`, `import`,
+/// `package`, every `init`, functions without statements and anything else are statements that always count.
+/// `None` when the file does not parse cleanly or uses build constraints, `//line` directives or cgo (file level).
+pub fn go_units(src: &str) -> Option<Vec<RawUnit>> {
+    let tree = parse(Lang::Go, src)?;
+    let root = tree.root_node();
+    if root.has_error() {
+        return None;
+    }
+    let bytes = src.as_bytes();
+    let mut forced = false;
+    walk_all(root, &mut |n| {
+        if n.kind() == "comment" && go_forces_file_level(text(n, bytes)) {
+            forced = true;
+        }
+        if n.kind() == "import_spec" && n.child_by_field_name("path").map(|p| text(p, bytes) == "\"C\"").unwrap_or(false) {
+            forced = true;
+        }
+    });
+    if forced {
+        return None;
+    }
+    let mut c = root.walk();
+    let kids: Vec<Node> = root.named_children(&mut c).collect();
+    // The set of methods per receiver type, for headers and the always-counting method-set unit.
+    let mut methods: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+    for n in kids.iter().filter(|n| n.kind() == "method_declaration") {
+        methods.entry(go_receiver(*n, bytes).1).or_default().push(go_method_key(*n, bytes));
+    }
+    for v in methods.values_mut() {
+        v.sort();
+    }
+    let mut units: Vec<RawUnit> = Vec::new();
+    let mut used: std::collections::BTreeMap<String, usize> = Default::default();
+    let mut positional = 0usize;
+    let mut stmt = |tokens: String, refs: std::collections::BTreeSet<String>, units: &mut Vec<RawUnit>| {
+        positional += 1;
+        units.push(RawUnit { key: format!("x:#{positional}"), kind: RawKind::Stmt, tokens, names: vec![], refs: refs.into_iter().collect(), body: (0, 0) });
+    };
+    // Comments directly above an item are its doc comment and directives.
+    let mut group: Vec<Node> = Vec::new();
+    let mut prev_end: Option<usize> = None;
+    let flush_detached = |group: &mut Vec<Node>, stmt: &mut dyn FnMut(String, std::collections::BTreeSet<String>, &mut Vec<RawUnit>), units: &mut Vec<RawUnit>| {
+        for g in group.drain(..) {
+            let t = text(g, bytes);
+            if t.starts_with("//go:") || t.starts_with("//export") {
+                stmt(t.trim_end().to_string(), Default::default(), units);
+            }
+        }
+    };
+    for node in kids {
+        if node.kind() == "comment" {
+            let start = node.start_position().row;
+            if prev_end == Some(start) {
+                continue; // trailing comment of the previous item
+            }
+            if group.last().map(|l| l.end_position().row + 1 < start).unwrap_or(false) {
+                flush_detached(&mut group, &mut stmt, &mut units);
+            }
+            group.push(node);
+            continue;
+        }
+        if group.last().map(|l| l.end_position().row + 1 < node.start_position().row).unwrap_or(false) {
+            flush_detached(&mut group, &mut stmt, &mut units);
+        }
+        let attached: Vec<Node> = std::mem::take(&mut group);
+        prev_end = Some(node.end_position().row);
+        let first_row = attached.first().map(|g| g.start_position().row).unwrap_or(node.start_position().row);
+        let mut tokens = String::new();
+        for g in &attached {
+            let t = text(*g, bytes);
+            if t.starts_with("//go:") || t.starts_with("//export") {
+                tokens.push_str(t.trim_end());
+                tokens.push('\u{1}');
+            }
+        }
+        let mut refs: std::collections::BTreeSet<String> = Default::default();
+        collect_k(node, bytes, &|_| false, &mut tokens, &mut refs, GO_REFS);
+        let range = (first_row as u32 + 1, node.end_position().row as u32 + 1);
+        let name = node.child_by_field_name("name").map(|n| text(n, bytes).to_string());
+        match node.kind() {
+            "function_declaration" | "method_declaration" => {
+                let is_method = node.kind() == "method_declaration";
+                if is_method || name.as_deref() != Some("init") {
+                    if go_has_statements(node) {
+                        let key = if is_method { go_method_key(node, bytes) } else { name.unwrap_or_default() };
+                        units.push(RawUnit { key: unique_key(&mut used, key), kind: RawKind::Func, tokens, names: vec![], refs: refs.into_iter().collect(), body: range });
+                        continue;
+                    }
+                }
+                stmt(tokens, refs, &mut units);
+            }
+            "type_declaration" => {
+                let mut tnames: Vec<String> = Vec::new();
+                let mut specs = node.walk();
+                for sp in node.named_children(&mut specs).filter(|x| matches!(x.kind(), "type_spec" | "type_alias")) {
+                    tnames.extend(sp.child_by_field_name("name").map(|n| text(n, bytes).to_string()));
+                }
+                let mut names = tnames.clone();
+                go_names(node, bytes, &mut names);
+                // The methods declared for these types are part of the header: adding one can change which
+                // method a call reaches or which interface a value satisfies.
+                for t in &tnames {
+                    for m in methods.get(t).into_iter().flatten() {
+                        tokens.push('\u{2}');
+                        tokens.push_str(m);
+                    }
+                }
+                names.sort();
+                names.dedup();
+                let key = unique_key(&mut used, format!("class:{}", tnames.join(",")));
+                units.push(RawUnit { key, kind: RawKind::Class, tokens, names, refs: refs.into_iter().collect(), body: (0, 0) });
+            }
+            _ => stmt(tokens, refs, &mut units),
+        }
+    }
+    flush_detached(&mut group, &mut stmt, &mut units);
+    // Methods change the method set of their receiver type even when the type is declared in another file.
+    for (ty, keys) in &methods {
+        let mut tokens = format!("methods:{ty}");
+        for k in keys {
+            tokens.push('\u{2}');
+            tokens.push_str(k);
+        }
+        stmt(tokens, Default::default(), &mut units);
+    }
+    Some(units)
+}
+
+fn walk_all(node: Node, f: &mut dyn FnMut(Node)) {
+    f(node);
+    let mut c = node.walk();
+    for ch in node.children(&mut c) {
+        walk_all(ch, f);
+    }
+}
+
 const RUST_REFS: &[&str] = &["identifier", "type_identifier", "field_identifier"];
 
 /// Split a Rust file into units: every `fn` (free, in a `mod`, in an `impl` or a trait default) is a `Func`
@@ -1689,5 +1893,122 @@ if __name__ == \"__main__\":
         let sb = b.iter().find(|u| u.key == "sig:f").unwrap();
         assert_ne!(sa.tokens, sb.tokens);
         assert!(python_units("def g(x):\n    return x\n").unwrap().iter().all(|u| u.key != "sig:g"));
+    }
+
+
+    const GO: &str = "package svc
+
+import (
+	\"fmt\"
+)
+
+const Limit = 5
+
+// Svc runs things.
+type Svc struct {
+	Base
+	n int
+}
+
+type Stack[T any] struct{ items []T }
+
+// Used does work.
+//go:noinline
+func Used(x int) int {
+	return x + Limit
+}
+
+func Empty() {}
+
+func init() { fmt.Println(1) }
+
+func (s *Svc) Run() int {
+	return s.n
+}
+
+func (s Svc) Name() string { return \"n\" }
+
+func (s *Stack[T]) Push(x T) {
+	s.items = append(s.items, x)
+}
+";
+
+    #[test]
+    fn go_units_split_functions_methods_types_and_statements() {
+        let units = go_units(GO).unwrap();
+        let keys: Vec<(&str, RawKind)> = units.iter().map(|u| (u.key.as_str(), u.kind)).collect();
+        let get = |k: &str| units.iter().find(|u| u.key == k).unwrap_or_else(|| panic!("{k} in {keys:?}"));
+        for f in ["Used", "(*Svc).Run", "(Svc).Name", "(*Stack).Push"] {
+            assert_eq!(get(f).kind, RawKind::Func, "{f}");
+        }
+        // The doc comment and directive are part of the range: lines 17 to 21.
+        assert_eq!(get("Used").body, (17, 21));
+        assert_eq!(GO.lines().nth(16).unwrap(), "// Used does work.");
+        assert_eq!(get("(*Svc).Run").body, (27, 29));
+        assert_eq!(get("(Svc).Name").body, (31, 31));
+        assert!(get("Used").tokens.contains("//go:noinline"), "directives are code");
+        assert!(get("Used").refs.contains(&"Limit".to_string()));
+        // Types are headers: fields, embedded types and the declared method set.
+        let svc = get("class:Svc");
+        assert_eq!(svc.kind, RawKind::Class);
+        for n in ["Svc", "Base", "n"] {
+            assert!(svc.names.contains(&n.to_string()), "{n} in {:?}", svc.names);
+        }
+        assert!(svc.tokens.contains("(*Svc).Run") && svc.tokens.contains("(Svc).Name"));
+        assert_eq!(get("class:Stack").kind, RawKind::Class);
+        assert!(!svc.tokens.contains("return"), "bodies are not in the header");
+        // Everything else always counts: imports, package, const, init, a function with no statements.
+        let stmts: Vec<&RawUnit> = units.iter().filter(|u| u.kind == RawKind::Stmt).collect();
+        assert!(stmts.iter().all(|u| u.names.is_empty()));
+        for t in ["package", "fmt", "Limit", "Empty", "Println"] {
+            assert!(stmts.iter().any(|u| u.tokens.contains(t)), "{t} in a statement unit");
+        }
+        assert!(units.iter().all(|u| u.key != "init" && u.key != "Empty"));
+    }
+
+    #[test]
+    fn go_units_ignore_comments_and_formatting_but_not_code() {
+        let tokens = |s: &str| go_units(s).unwrap().into_iter().map(|u| u.tokens).collect::<Vec<_>>();
+        let a = tokens("package p\nfunc f() int { return 1 }\ntype S struct{}\nfunc (S) g() int { return 2 }\n");
+        let b = tokens("package p\n// note\n// docs\nfunc f() int {\n\t/* x */ return 1 // y\n}\ntype S struct{}\nfunc (S) g() int {\n\treturn 2\n}\n");
+        assert_eq!(a, b);
+        assert_ne!(a, tokens("package p\nfunc f() int { return 2 }\ntype S struct{}\nfunc (S) g() int { return 2 }\n"));
+        assert_ne!(a, tokens("package p\nfunc f() int { return 1 }\ntype S struct{}\nfunc (S) g() int { return 3 }\n"));
+        // A directive is code.
+        assert_ne!(a, tokens("package p\n//go:noinline\nfunc f() int { return 1 }\ntype S struct{}\nfunc (S) g() int { return 2 }\n"));
+    }
+
+    #[test]
+    fn go_adding_a_method_changes_the_type_header() {
+        let header = |s: &str| go_units(s).unwrap().into_iter().find(|u| u.key == "class:S").unwrap().tokens;
+        assert_ne!(header("package p\ntype S struct{}\nfunc (S) f() { g() }\n"), header("package p\ntype S struct{}\nfunc (S) f() { g() }\nfunc (S) h() { g() }\n"));
+        // A method declared in another file changes the method-set statement of that file.
+        let sets = |s: &str| go_units(s).unwrap().into_iter().filter(|u| u.kind == RawKind::Stmt && u.tokens.starts_with("methods:")).map(|u| u.tokens).collect::<Vec<_>>();
+        assert_ne!(sets("package p\nfunc (S) f() { g() }\n"), sets("package p\nfunc (S) f() { g() }\nfunc (S) h() { g() }\n"));
+    }
+
+    #[test]
+    fn go_files_the_grammar_cannot_split_have_no_units() {
+        assert!(go_units("package p\nfunc f( {").is_none(), "syntax error");
+        assert!(go_units("//go:build linux\n\npackage p\nfunc f() { g() }\n").is_none(), "build tag");
+        assert!(go_units("// +build linux\n\npackage p\nfunc f() { g() }\n").is_none(), "old build tag");
+        assert!(go_units("package p\nimport \"C\"\nfunc f() { g() }\n").is_none(), "cgo");
+        assert!(go_units("package p\n//export F\nfunc F() { g() }\n").is_none(), "cgo export");
+        assert!(go_units("package p\n//line foo.go:10\nfunc f() { g() }\n").is_none(), "line directive");
+        assert!(go_units("package p\nfunc f() {\n\t/*line x.go:1*/ g()\n}\n").is_none(), "line directive in a body");
+        assert!(go_units("package p\nfunc f() { g() }\n").is_some());
+    }
+
+    #[test]
+    fn go_duplicate_keys_and_statement_less_functions() {
+        let units = go_units("package p\nfunc f() { a() }\nfunc f() { b() }\nfunc e() {\n\t// nothing\n}\nfunc d()\n").unwrap();
+        let funcs: Vec<&str> = units.iter().filter(|u| u.kind == RawKind::Func).map(|u| u.key.as_str()).collect();
+        assert_eq!(funcs, vec!["f", "f#2"], "functions with no statements are statements, never skippable");
+    }
+
+    #[test]
+    fn go_detached_directives_count() {
+        let units = go_units("package p\n\n//go:linkname f runtime.f\n\nfunc g() { h() }\n").unwrap();
+        assert!(units.iter().any(|u| u.kind == RawKind::Stmt && u.tokens.contains("linkname")));
     }
 }

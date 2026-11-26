@@ -299,18 +299,19 @@ pub fn dart_vm_coverage(text: &str) -> Result<Vec<(String, BTreeSet<u32>, usize)
     Ok(out)
 }
 
-/// Go cover profile (`go test -coverprofile`): `(import-path/file.go, executed)` per file, where
-/// `executed` means some block of the file ran. Files with no statements do not appear at all.
-pub fn go_cover_profile(text: &str) -> Vec<(String, bool)> {
-    let mut files: BTreeMap<String, bool> = BTreeMap::new();
+/// Blocks of a Go cover profile per file: `(start line, end line, count)` from `name.go:L1.C1,L2.C2 numStmt count`.
+pub fn go_cover_blocks(text: &str) -> BTreeMap<String, Vec<(u32, u32, u64)>> {
+    let mut files: BTreeMap<String, Vec<(u32, u32, u64)>> = BTreeMap::new();
     for line in text.lines().filter(|l| !l.starts_with("mode:")) {
-        // `name.go:12.3,14.2 2 1` -- the name may itself contain a colon on Windows.
-        let Some((loc, rest)) = line.rsplit_once(' ').and_then(|(a, count)| a.rsplit_once(' ').map(|(loc, _)| (loc, count))) else { continue };
-        let Some((name, _)) = loc.rsplit_once(':') else { continue };
-        let hit = rest.trim().parse::<u64>().map(|c| c > 0).unwrap_or(false);
-        *files.entry(name.to_string()).or_insert(false) |= hit;
+        let mut parts = line.rsplitn(3, ' ');
+        let (Some(count), Some(_stmts), Some(loc)) = (parts.next(), parts.next(), parts.next()) else { continue };
+        let Some((name, range)) = loc.rsplit_once(':') else { continue };
+        let Some((from, to)) = range.split_once(',') else { continue };
+        let row = |p: &str| p.split('.').next().and_then(|r| r.parse::<u32>().ok());
+        let (Some(l1), Some(l2), Ok(count)) = (row(from), row(to), count.trim().parse::<u64>()) else { continue };
+        files.entry(name.to_string()).or_default().push((l1, l2.max(l1), count));
     }
-    files.into_iter().collect()
+    files
 }
 
 /// One `<sourcefile>` of a JaCoCo XML report.
@@ -381,6 +382,17 @@ mod tests {
         let m = coveragepy_lines(r#"{"files":{"a.py":{"executed_lines":[1,3]},"b/c.py":{"executed_lines":[]}}}"#).unwrap();
         assert_eq!(m["a.py"].iter().copied().collect::<Vec<_>>(), vec![1, 3]);
         assert!(m["b/c.py"].is_empty() && m.contains_key("b/c.py"));
+    }
+
+    #[test]
+    fn go_cover_blocks_give_line_ranges_and_counts() {
+        let p = "mode: set\nex.com/m/a/a.go:5.20,7.2 1 1\nex.com/m/a/a.go:9.2,9.15 1 0\nex.com/m/h/h.go:3.1,4.2 2 0\nbad line\n";
+        let b = go_cover_blocks(p);
+        assert_eq!(b["ex.com/m/a/a.go"], vec![(5, 7, 1), (9, 9, 0)]);
+        assert_eq!(b["ex.com/m/h/h.go"], vec![(3, 4, 0)]);
+        assert_eq!(b.len(), 2);
+        assert!(go_cover_blocks("mode: set\n").is_empty());
+        assert_eq!(go_cover_blocks("mode: count\nC:/x/a.go:1.1,2.2 1 3\n")["C:/x/a.go"], vec![(1, 2, 3)]);
     }
 
     #[test]
@@ -466,13 +478,6 @@ mod tests {
         let got = dart_vm_coverage(j).unwrap();
         assert_eq!(got, vec![("package:dpk/a.dart".to_string(), [3, 4].into_iter().collect(), 4), ("file:///r/test/a_test.dart".to_string(), [3].into_iter().collect(), 1)]);
         assert!(dart_vm_coverage("not json").is_err());
-    }
-
-    #[test]
-    fn go_profile_reports_which_files_ran() {
-        let p = "mode: set\nex.com/m/a/a.go:5.12,7.2 1 1\nex.com/m/a/a.go:9.1,10.2 1 0\nex.com/m/h/h.go:3.1,4.2 1 0\n";
-        assert_eq!(go_cover_profile(p), vec![("ex.com/m/a/a.go".to_string(), true), ("ex.com/m/h/h.go".to_string(), false)]);
-        assert!(go_cover_profile("mode: set\n").is_empty());
     }
 
     #[test]

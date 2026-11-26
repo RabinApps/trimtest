@@ -4,6 +4,8 @@ use std::collections::BTreeSet;
 use std::sync::OnceLock;
 use trimtest_core::adapter::{join, parent, under_root};
 use trimtest_core::adapter::strip_root;
+use trimtest_core::{hash_str, Unit, UnitKind};
+use trimtest_graph::{go_units, RawKind};
 use trimtest_core::{Adapter, Command, Covered, CoverageRun, Extracted, Index};
 
 const GO_STYLE: Style = Style {
@@ -143,6 +145,28 @@ impl Adapter for Go {
         }
         vec![Command { cwd: self.root.clone(), argv }]
     }
+    fn units(&self, rel: &str, src: &str) -> Option<Vec<Unit>> {
+        if ext(rel) != "go" {
+            return None;
+        }
+        Some(
+            go_units(src)?
+                .into_iter()
+                .map(|u| Unit {
+                    key: u.key,
+                    kind: match u.kind {
+                        RawKind::Func => UnitKind::Func,
+                        RawKind::Class => UnitKind::Class,
+                        RawKind::Stmt => UnitKind::Stmt,
+                    },
+                    hash: hash_str(&u.tokens),
+                    names: u.names,
+                    refs: u.refs,
+                    lines: u.body,
+                })
+                .collect(),
+        )
+    }
     fn spawns_processes(&self, src: &str) -> bool {
         static RE: OnceLock<Regex> = OnceLock::new();
         RE.get_or_init(|| Regex::new(r"exec\.Command|os/exec|os\.StartProcess|syscall\.Exec").unwrap()).is_match(src)
@@ -175,12 +199,15 @@ impl Adapter for Go {
                 let mut cov = Covered::default();
                 let mut dirs: BTreeSet<String> = BTreeSet::new();
                 let mut seen: BTreeSet<String> = BTreeSet::new();
-                for (name, hit) in crate::cov::go_cover_profile(&text) {
+                // A block that ran marks every line it spans as executed: over-approximating is the safe side.
+                for (name, blocks) in crate::cov::go_cover_blocks(&text) {
                     let Some(in_mod) = name.strip_prefix(&format!("{module}/")) else { continue };
                     let rel = join(&proj, in_mod);
                     dirs.insert(parent(&rel).to_string());
-                    if hit {
+                    let lines: BTreeSet<u32> = blocks.iter().filter(|b| b.2 > 0).flat_map(|b| b.0..=b.1).collect();
+                    if !lines.is_empty() {
                         cov.files.insert(rel.clone());
+                        cov.lines.insert(rel.clone(), lines);
                     }
                     seen.insert(rel);
                 }
