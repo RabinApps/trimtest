@@ -223,6 +223,39 @@ pub fn llvm_cov_files(text: &str) -> Result<Vec<(String, u64, u64)>> {
     Ok(out)
 }
 
+/// `(filename, executed lines, covered, instrumentable)`.
+pub type LineCoverage = (String, BTreeSet<u32>, u64, u64);
+
+/// llvm-cov export JSON with line detail: `(filename, executed lines, covered, instrumentable)`. A segment
+/// `[line, col, count, hasCount, isRegionEntry, isGapRegion]` holds from its line to the next segment's line;
+/// that next line is counted too, because the next region may start mid-line. Over-counting executed lines only
+/// ever selects more tests.
+pub fn llvm_cov_segments(text: &str) -> Result<Vec<LineCoverage>> {
+    let v: serde_json::Value = serde_json::from_str(text)?;
+    let mut out = Vec::new();
+    for d in v["data"].as_array().into_iter().flatten() {
+        for f in d["files"].as_array().into_iter().flatten() {
+            let Some(name) = f["filename"].as_str() else { continue };
+            let lines = &f["summary"]["lines"];
+            let segs: Vec<&Vec<serde_json::Value>> = f["segments"].as_array().into_iter().flatten().filter_map(|s| s.as_array()).collect();
+            let mut executed = BTreeSet::new();
+            for (i, s) in segs.iter().enumerate() {
+                let line = s.first().and_then(|x| x.as_u64()).unwrap_or(0) as u32;
+                let count = s.get(2).and_then(|x| x.as_u64()).unwrap_or(0);
+                let has_count = s.get(3).and_then(|x| x.as_bool()).unwrap_or(false);
+                let gap = s.get(5).and_then(|x| x.as_bool()).unwrap_or(false);
+                if line == 0 || count == 0 || !has_count || gap {
+                    continue;
+                }
+                let end = segs.get(i + 1).and_then(|n| n.first()).and_then(|x| x.as_u64()).map(|x| x as u32).unwrap_or(line).max(line);
+                executed.extend(line..=end);
+            }
+            out.push((name.to_string(), executed, lines["covered"].as_u64().unwrap_or(0), lines["count"].as_u64().unwrap_or(0)));
+        }
+    }
+    Ok(out)
+}
+
 /// lcov (`flutter test --coverage`): `(file, executed lines, instrumented lines)` per `SF:` record.
 pub fn lcov_files(text: &str) -> Vec<(String, BTreeSet<u32>, usize)> {
     let mut out = Vec::new();
@@ -348,6 +381,19 @@ mod tests {
         let m = coveragepy_lines(r#"{"files":{"a.py":{"executed_lines":[1,3]},"b/c.py":{"executed_lines":[]}}}"#).unwrap();
         assert_eq!(m["a.py"].iter().copied().collect::<Vec<_>>(), vec![1, 3]);
         assert!(m["b/c.py"].is_empty() && m.contains_key("b/c.py"));
+    }
+
+    #[test]
+    fn llvm_cov_segments_give_executed_lines() {
+        // segments: [line, col, count, hasCount, isRegionEntry, isGapRegion]
+        let j = r#"{"data":[{"files":[{"filename":"/r/a.swift","segments":[[2,1,3,true,true,false],[4,2,0,true,true,false],[6,1,0,false,false,false],[8,1,5,true,true,true],[9,1,1,true,true,false],[10,1,0,false,false,false]],"summary":{"lines":{"count":6,"covered":3}}}]}]}"#;
+        let got = llvm_cov_segments(j).unwrap();
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].0, "/r/a.swift");
+        // The run from line 2 reaches the next segment's line (4) and is counted there too (sound over-approximation);
+        // line 4's region is never hit; a gap region counts for nothing; line 9 runs up to 10.
+        assert_eq!(got[0].1.iter().copied().collect::<Vec<_>>(), vec![2, 3, 4, 9, 10]);
+        assert_eq!((got[0].2, got[0].3), (3, 6));
     }
 
     #[test]

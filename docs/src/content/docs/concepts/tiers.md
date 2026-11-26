@@ -33,15 +33,19 @@ Re-recording keeps every recording whose test file and executed files are unchan
 | Python (pytest) | yes | yes | yes |
 | JS/TS (Jest, Vitest) | yes | yes | yes (by function name) |
 | Playwright | yes (`[map]` for E2E) | no | no |
-| Rust | yes | yes (`cargo llvm-cov`) | no |
-| Java/Kotlin (Gradle, Maven) | yes | yes (JaCoCo) | no |
-| Go, Swift (SwiftPM), Dart/Flutter, Zig | yes | no | no |
+| Rust | yes | yes (`cargo llvm-cov`) | yes |
+| Java (Gradle, Maven) | yes | yes (JaCoCo) | yes (by method signature) |
+| Kotlin (Gradle, Maven) | yes | yes (JaCoCo) | no |
+| Go | yes | yes (`go test -coverprofile`) | no |
+| Dart, Flutter | yes | yes (`dart test --coverage`, `flutter test --coverage`) | yes |
+| Swift (SwiftPM) | yes | yes (`swift test --enable-code-coverage`) | yes |
+| Zig | yes | no | no |
 
 ## What "falls back to the static graph" means
 
-Go, Swift, Dart and Zig have no recorded tier, so they use the static graph. They do **not** run every test: the
+Zig has no recorded tier, so it uses the static graph; so does any other language where `record --coverage` has no support. They do **not** run every test: the
 graph decides, and the safety rules still apply. Go, Swift and Dart resolve imports at compile time, so the
-static graph is already exact there. Statement-less files such as Go constants never appear in coverage output,
+static graph is already exact there, before any recording. Statement-less files such as Go constants never appear in coverage output,
 which would make recordings *less* safe, so they are deliberately not recorded.
 
 ## Tests that start other processes

@@ -336,3 +336,10 @@ Zero misses on both repos. Only the test units coverage can measure are narrowed
 
 Two of the mutants loop forever. The first attempt stalled on one until the bench's 30-minute limit, so the bench
 gained `--test-timeout SECONDS` (passed to `trimtest run --timeout`); this run used `--test-timeout 120`.
+
+## Swift function-level recorded tier (`--coverage`, swift-algorithms)
+
+Per-line coverage comes from the codecov segments `swift test --enable-code-coverage` writes. All 12 mutations
+caught, zero misses, mean 21.3% -> 13.0% of tests selected (`Rotate.swift` mutation 27/27 -> 1/27, `Intersperse`
+3 -> 2). Baseline recording 54s, 27 test units. The `Permutations.swift` mutation still selects 27/27: the edited
+line is reached by every test.

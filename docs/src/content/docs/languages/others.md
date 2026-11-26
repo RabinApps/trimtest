@@ -3,8 +3,8 @@ title: Go, Swift, Dart and Zig
 description: How trimtest selects tests for Go, SwiftPM, Dart/Flutter and Zig projects using the static graph.
 ---
 
-These ecosystems use the [static tier](/concepts/tiers/) only. They do not run every test: the import graph decides,
-and the [safety rules](/concepts/safety-rules/) still apply.
+The static tier selects tests here from the import graph, and the [safety rules](/concepts/safety-rules/) still
+apply. Go, Swift and Dart/Flutter also have a recorded tier (`record --coverage`); Zig does not.
 
 ## Go
 
@@ -14,7 +14,9 @@ Verified end to end against real `go test`.
 
 ## Swift
 
-Runner: `swift test` (SwiftPM). Selection is module-level, from the SwiftPM target layout. Xcode-only projects
+Runner: `swift test` (SwiftPM). Static selection is module-level, from the SwiftPM target layout. With
+`record --coverage`, each test file runs with `swift test --enable-code-coverage` and is selected by the functions
+it executed. Xcode-only projects
 without a `Package.swift` are not supported. Verified end to end against real `swift test`; a runner that hangs is
 killed by [`--timeout`](/guides/timeouts/) along with the `xctest` it started in its own session.
 

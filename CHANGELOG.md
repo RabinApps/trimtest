@@ -5,6 +5,10 @@
 - Recorded tier for Go (`record --coverage` via `go test -coverprofile`), file-level.
 - Recorded tier for Dart (`dart test --coverage`) and Flutter (`flutter test --coverage`), file-level.
 - Recorded tier for Swift (`record --coverage` via `swift test --enable-code-coverage`), file-level.
+- Function-level selection for Swift: an edit to a function, initializer, subscript or computed property no test
+  ran no longer selects that test. Stored properties and observers, enum cases, imports, top-level declarations
+  and added or removed members still do. Files with `#if` stay at file level.
+- `bench/bench.py --test-timeout SECONDS`: kill a mutant that loops forever instead of waiting out the run.
 - Function-level selection for Rust: an edit to a function or method no test ran no longer selects that test.
   Constants, structs, macros, `use`/`mod` lines and added or removed methods still do.
 - Function-level selection for Dart and Flutter: an edit to a function or method no test ran no longer selects

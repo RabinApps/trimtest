@@ -30,7 +30,7 @@ fn set(items: &[&str]) -> BTreeSet<String> {
     items.iter().map(|s| s.to_string()).collect()
 }
 
-const A: &str = "public let limit = 5\n\npublic func used(_ x: Int) -> Int {\n    return x + limit\n}\n";
+const A: &str = "public let limit = 5\n\npublic func used(_ x: Int) -> Int {\n    return x + limit\n}\n\npublic func unused(_ x: Int) -> Int {\n    return x * 2\n}\n";
 const B: &str = "public func other() -> Int { 7 }\n";
 
 fn xctest(class: &str, body: &str) -> String {
@@ -60,4 +60,9 @@ fn swift_recording_with_real_swift_test() {
     write(root, "Sources/Lib/B.swift", B);
     write(root, "Sources/Lib/A.swift", &A.replace("x + limit", "x + limit + 0"));
     assert_eq!(selected(root), set(&["Tests/LibTests/ATests.swift"]));
+    // Function level: `unused` sits in a file the test ran, but no test calls it.
+    write(root, "Sources/Lib/A.swift", &A.replace("x * 2", "x * 3"));
+    assert_eq!(selected(root), set(&[]), "an edit to a function no test executed");
+    write(root, "Sources/Lib/A.swift", &A.replace("x + limit", "x + limit + 1"));
+    assert_eq!(selected(root), set(&["Tests/LibTests/ATests.swift"]), "an edit to the executed function");
 }

@@ -4,7 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use trimtest_core::adapter::{join, strip_root, under_root};
-use trimtest_core::{Adapter, Command, Covered, CoverageRun, Extracted, Index};
+use trimtest_core::{hash_str, Adapter, Command, Covered, CoverageRun, Extracted, Index, Unit, UnitKind};
+use trimtest_graph::{swift_units, RawKind};
 
 const SWIFT_STYLE: Style = Style { line_comment: "//", block_comments: true, nested_blocks: true, backtick_strings: false, triple_quotes: true, rust_raw: false, zig_multiline: false, single_quote: SingleQuote::Char, keep_comment: keep_nothing };
 
@@ -208,6 +209,28 @@ impl Adapter for Swift {
         }
         vec![Command { cwd: self.root.clone(), argv }]
     }
+    fn units(&self, rel: &str, src: &str) -> Option<Vec<Unit>> {
+        if ext(rel) != "swift" {
+            return None;
+        }
+        Some(
+            swift_units(src)?
+                .into_iter()
+                .map(|u| Unit {
+                    key: u.key,
+                    kind: match u.kind {
+                        RawKind::Func => UnitKind::Func,
+                        RawKind::Class => UnitKind::Class,
+                        RawKind::Stmt => UnitKind::Stmt,
+                    },
+                    hash: hash_str(&u.tokens),
+                    names: u.names,
+                    refs: u.refs,
+                    lines: u.body,
+                })
+                .collect(),
+        )
+    }
     fn spawns_processes(&self, src: &str) -> bool {
         static RE: OnceLock<Regex> = OnceLock::new();
         RE.get_or_init(|| Regex::new(r"\bProcess\(\)|\bNSTask\b|posix_spawn|\bPipe\(\)").unwrap()).is_match(src)
@@ -241,10 +264,11 @@ impl Adapter for Swift {
                         let p = e.path();
                         if p.extension().is_some_and(|x| x == "json") {
                             found = true;
-                            for (f, covered, count) in crate::cov::llvm_cov_files(&std::fs::read_to_string(&p)?)? {
+                            for (f, lines, covered, count) in crate::cov::llvm_cov_segments(&std::fs::read_to_string(&p)?)? {
                                 let Some(rel) = crate::cov::to_repo_rel(&root, &root, &f) else { continue };
                                 if covered > 0 {
                                     cov.files.insert(rel.clone());
+                                    cov.lines.entry(rel.clone()).or_default().extend(lines);
                                 }
                                 if count == 0 {
                                     cov.opaque.insert(rel);

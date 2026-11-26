@@ -29,8 +29,9 @@ Playwright end-to-end links.
 
 ## Granularity
 
-File-level, except Python and Jest/Vitest tests with a `--coverage` recording (function-level). Swift is
-module-level.
+File-level, except tests with a `--coverage` recording in Python, Jest/Vitest, Rust, Java, Dart/Flutter and Swift
+(function-level). Files with `#if` (Swift) or `part` directives (Dart) and files that do not parse stay at file
+level.
 
 ## Platform
 

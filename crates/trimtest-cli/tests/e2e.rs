@@ -425,6 +425,40 @@ fn dart_function_level_selection() {
     assert_eq!(selected(&d), set(&[test]), "a new member changes the class header");
 }
 
+const LIB_SWIFT: &str = "import Foundation\n\npublic let limit = 5\n\npublic func used(_ x: Int) -> Int {\n    return x + limit\n}\n\npublic func unused(_ x: Int) -> Int {\n    return x * 2\n}\n\npublic final class Svc {\n    var calls = 0\n    public init() {}\n    public func run() -> Int { calls += 1; return calls }\n    public func stop() -> Int { 2 }\n}\n";
+
+#[test]
+fn swift_function_level_selection() {
+    let (lib, test) = ("Sources/Lib/A.swift", "Tests/LibTests/ATests.swift");
+    let files: &[(&str, &str)] = &[
+        ("Package.swift", "// swift-tools-version:5.9\nimport PackageDescription\nlet package = Package(name: \"sk\", targets: [.target(name: \"Lib\"), .testTarget(name: \"LibTests\", dependencies: [\"Lib\"])])\n"),
+        (lib, LIB_SWIFT),
+        (test, "import XCTest\n@testable import Lib\n\nfinal class ATests: XCTestCase {\n    func testIt() { _ = used(1); _ = Svc().run() }\n}\n"),
+    ];
+    let d = repo(files);
+    inject_rec_for(&d, "swiftpm", test, &[lib, test], serde_json::json!({ lib: ["used", "Svc.init", "Svc.run"] }));
+    let edit = |from: &str, to: &str| write(d.path(), lib, &LIB_SWIFT.replacen(from, to, 1));
+
+    edit("x * 2", "x * 3");
+    assert_eq!(selected(&d), set(&[]), "unexecuted function");
+    edit("{ 2 }", "{ 3 }");
+    assert_eq!(selected(&d), set(&[]), "unexecuted method");
+    edit("x + limit", "x + limit + 0");
+    assert_eq!(selected(&d), set(&[test]), "executed function");
+    edit("calls += 1;", "calls += 2;");
+    assert_eq!(selected(&d), set(&[test]), "executed method");
+    edit("var calls = 0", "var calls = 1");
+    assert_eq!(selected(&d), set(&[test]), "stored property initializer, with a method of the type executed");
+    edit("limit = 5", "limit = 6");
+    assert_eq!(selected(&d), set(&[test]), "a constant an executed function reads");
+    edit("import Foundation", "import Foundation\nimport Dispatch");
+    assert_eq!(selected(&d), set(&[test]), "an import is never skipped");
+    edit("public func stop() -> Int { 2 }", "public func stop() -> Int { 2 }\n    public func extra() -> Int { 4 }");
+    assert_eq!(selected(&d), set(&[test]), "a new member changes the type header");
+    edit("public func stop()", "public func halt()");
+    assert_eq!(selected(&d), set(&[test]), "a renamed method changes the type header");
+}
+
 const SVC_JAVA: &str = "package com.acme;\n\npublic class Svc {\n    static final int LIMIT = 5;\n    private int calls = 0;\n\n    public int used(int x) {\n        calls++;\n        return x + LIMIT;\n    }\n\n    public int unused(int x) {\n        return x * 2;\n    }\n\n    public int unused(String s) {\n        return s.length();\n    }\n}\n";
 
 #[test]
