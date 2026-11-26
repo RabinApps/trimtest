@@ -397,3 +397,33 @@ Not measured: a static-only run of the same mutations, so the gain over the stat
 Playwright specs have no import edge to `src/`, so the static graph alone would only have selected them through `[map]`.
 This is the first run with the hook, and it needed two mapper fixes found on this app (Vite maps with bare relative
 `sources`, pages served from a sub-root) plus the `vite.config.ts` `optimizeDeps.include` fix.
+
+## Flutter app (`compass_app` from flutter/samples, `bench/bench.py compass`)
+
+Flutter 3.50.1 / Dart 3.14.0 on Linux x86_64, BSD-3-Clause, `compass_app/app`: 25 test units (11 with `testWidgets`),
+155 Dart files including committed `freezed`/`json_serializable` output (`*.freezed.dart`, `*.g.dart`), declared assets,
+a `testing/` directory of fakes outside `lib/`. The unmodified suite passes (67 tests). 20 mutations, `--seed 1`,
+`--test-timeout 300`. `integration_test/` is excluded from the mutated sources.
+
+| tier | test units | caught by full suite | misses | mean selected |
+|---|---|---|---|---|
+| static | 25 | 10 | 0 | 12.4% |
+| recorded, function-level (after the fix below) | 25 | 10 | 0 | **8.6%** |
+
+The other 10 mutations survive the full suite (tests do not assert on them) and are not misses. Baseline recording
+took 132s.
+
+The first recorded run had **1 miss** (a mutation of `testing/fakes/repositories/fake_booking_repository.dart`, 0 of 25
+selected). `flutter test --coverage` only instruments `lib/`, so a fake under `testing/` never appeared in the report
+and the Dart adapter only treated unlisted files under `lib/` as "executed by every dependent". It now scans the whole
+package. Regression test: `files_outside_lib_the_report_never_lists_are_opaque` in `dart.rs`.
+
+Also fixed (found by reading, covered by unit tests, not by the bench, which only mutates Dart files): edits to
+declared assets, fonts, shaders and `.arb` files were reported as unobserved and selected nothing; they now run every
+test of the package. A hand check on the recorded `compass_app`: appending to `assets/destinations.json` selects
+25/25; editing the committed `activity.g.dart` (a `part` file, file-level) selects 13/25.
+
+An earlier static run in this session was discarded: a first invocation of the bench had been started twice against
+the same work directory and the two runs mutated the same clone, producing spurious misses from `command_test.dart`.
+The numbers above are from runs where no other bench shared the directory.
+Not measured: goldens (`compass_app` has none), a second Flutter app, `build_runner` regeneration.

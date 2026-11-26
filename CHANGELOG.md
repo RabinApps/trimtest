@@ -11,6 +11,15 @@
   the static graph.
 - Fix: `include` globs under `optimizeDeps`, `coverage` and similar keys of `vite.config.*` / `vitest.config.*` were
   read as Vitest test files, so every source file became a "test" and failed when run alone under `record --coverage`.
+- Flutter: edits to assets, fonts and shaders declared in `pubspec.yaml`, and to any `.arb` file, now run every
+  test of the package instead of being reported as unobserved. Goldens and fixtures a Dart source names by string
+  literal select the tests that use them.
+- A test with a recording that ran a file reading a changed data file (`include_str!`, `go:embed`, a Dart
+  `File('x.csv')`) is now selected; before, the recording replaced the static edge and the edit was skipped.
+- Flutter recorded tier: files outside `lib/` that the coverage report never lists (fakes under `testing/`) now count as
+  executed by every test that depends on them; before, an edit to one selected nothing.
+- Dart/Flutter is verified against real `flutter test` with `testWidgets`, and benchmarked on `compass_app`
+  (`bench/bench.py compass`); the bench no longer mutates `integration_test/`.
 - Recorded tier for Go (`record --coverage` via `go test -coverprofile`), file-level.
 - Recorded tier for Dart (`dart test --coverage`) and Flutter (`flutter test --coverage`), file-level.
 - Recorded tier for Swift (`record --coverage` via `swift test --enable-code-coverage`), file-level.

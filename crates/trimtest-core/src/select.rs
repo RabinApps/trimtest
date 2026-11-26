@@ -440,9 +440,15 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
                 if !graph.get(r).map(|e| e.ex.is_test).unwrap_or(false) {
                     continue;
                 }
-                if r != seed.as_str() && valid_rec(r).is_some() {
-                    // Measured execution replaces the static guess for this test (see below).
-                    continue;
+                if r != seed.as_str() {
+                    if let Some(e) = valid_rec(r) {
+                        // Measured execution replaces the static guess for this test (see below). A changed data
+                        // file is not code, so it never shows up in the recording: if the test ran the file that
+                        // reads it, that is the only evidence there is and the test is selected.
+                        if via.is_none() || !e.files.iter().any(|f| f == seed) {
+                            continue;
+                        }
+                    }
                 }
                 reached_test = true;
                 if r == seed {

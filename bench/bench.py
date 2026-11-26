@@ -64,6 +64,7 @@ REPOS = {
     # Vite dev server (root `test/browser`) + 19 Playwright specs + 12 Vitest files. Needs a Chromium that
     # Playwright finds (PLAYWRIGHT_BROWSERS_PATH); CI=1 makes it headless and starts its own web server.
     "jgallery": dict(url="https://github.com/miromannino/Justified-Gallery", lang="ts", ref=None, extra_env={"CI": "1"}, setup=[[NPM, "install", "--silent", "--no-audit", "--no-fund", "--legacy-peer-deps"]]),
+    "compass": dict(url="https://github.com/flutter/samples", lang="dart", ref=None, subdir="compass_app/app", setup=[["flutter", "pub", "get"]]),
     "jacksonkt": dict(url="https://github.com/FasterXML/jackson-module-kotlin", lang="kotlin", ref="jackson-module-kotlin-2.17.2", setup=[], env="maven"),
 }
 
@@ -87,7 +88,7 @@ def is_test_path(lang, p):
     # check below is separator-sensitive: without this, node_modules, target and .venv count as
     # product source, get mutated, and the "restore" fails because git never tracked them.
     s = str(p).replace("\\", "/")
-    return (any(x in s for x in ("/test/", "/tests/", "/__tests__/", "/testdata/", "/examples/", "/docs/",                  "/node_modules/", "/.venv/", "/envs/", "/target/", "/benchmarks/", "/src/test/", "/.dart_tool/", "/Tests/", "/.build/"))
+    return (any(x in s for x in ("/test/", "/tests/", "/__tests__/", "/testdata/", "/examples/", "/docs/",                  "/node_modules/", "/.venv/", "/envs/", "/target/", "/benchmarks/", "/src/test/", "/.dart_tool/", "/integration_test/", "/Tests/", "/.build/"))
             or re.search(r"(_test\.go|\.test\.|\.spec\.|/test_[^/]*\.py|_test\.py|conftest\.py|_test\.dart|Test\.java|Tests\.java|Test\.kt|Tests\.kt)$", s) is not None)
 
 

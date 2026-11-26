@@ -25,7 +25,8 @@ Playwright end-to-end links.
 
 - Access by string: `getattr(mod, "NAME")`, dynamic `require(variable)` without a recording.
 - Behaviour driven by files it does not parse (databases, remote services, environment).
-- Anything in a file type it does not track unless a test's source mentions the file name.
+- Anything in a file type it does not track unless a test's source mentions the file name. Flutter assets declared in
+  `pubspec.yaml` and `.arb` files are the exception: they run every test of the package.
 - Playwright browser coverage sees only JavaScript that ran in Chromium pages. Backend and SSR code, stylesheets,
   markup a server renders, environment variables and `webServer` config are invisible to it, so a Playwright
   recording never replaces the static graph or `[map]` (it only adds files); route those through `[map]`.

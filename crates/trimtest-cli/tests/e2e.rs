@@ -425,6 +425,63 @@ fn dart_function_level_selection() {
     assert_eq!(selected(&d), set(&[test]), "a new member changes the class header");
 }
 
+#[test]
+fn flutter_non_dart_inputs_are_not_skipped() {
+    let spec = "name: fapp\nenvironment:\n  sdk: ^3.0.0\ndependencies:\n  flutter:\n    sdk: flutter\nflutter:\n  assets:\n    - assets/images/\n    - assets/data.json\n  fonts:\n    - family: F\n      fonts:\n        - asset: fonts/F.ttf\n";
+    let (t1, t2, t3) = ("test/a_test.dart", "test/b_test.dart", "test/c_test.dart");
+    let d = repo(&[
+        ("pubspec.yaml", spec),
+        ("lib/a.dart", "int a() => 1;\n"),
+        ("lib/b.dart", "int b() => 2;\n"),
+        ("lib/model.dart", "part 'model.g.dart';\nclass M {}\n"),
+        ("lib/model.g.dart", "part of 'model.dart';\nint gen() => 1;\n"),
+        ("assets/images/logo.png", "png0"),
+        ("assets/data.json", "{}"),
+        ("fonts/F.ttf", "ttf0"),
+        ("lib/l10n/app_en.arb", "{\"hi\": \"Hi\"}"),
+        ("test/goldens/a.png", "g0"),
+        ("test/fixtures/in.json", "{}"),
+        (t1, "import 'package:fapp/a.dart';\nvoid main() { matchesGoldenFile('goldens/a.png'); }\n"),
+        (t2, "import 'dart:io';\nimport 'package:fapp/b.dart';\nvoid main() { File('test/fixtures/in.json'); }\n"),
+        (t3, "import 'package:fapp/model.dart';\nvoid main() {}\n"),
+    ]);
+    assert_eq!(selected(&d), set(&[]));
+    let all = set(&[t1, t2, t3]);
+    // Declared assets and fonts are loaded by name at run time from anywhere: run everything.
+    for (f, orig) in [("assets/images/logo.png", "png0"), ("assets/data.json", "{}"), ("fonts/F.ttf", "ttf0"), ("lib/l10n/app_en.arb", "{\"hi\": \"Hi\"}")] {
+        write(d.path(), f, "changed");
+        assert_eq!(selected(&d), all, "{f}");
+        write(d.path(), f, orig);
+        assert_eq!(selected(&d), set(&[]), "{f} restored");
+    }
+    // A golden or fixture a test names by literal belongs to that test.
+    write(d.path(), "test/goldens/a.png", "g1");
+    assert_eq!(selected(&d), set(&[t1]), "golden");
+    let o = bin().arg("--root").arg(d.path()).arg("record").output().unwrap();
+    assert!(o.status.success());
+    write(d.path(), "test/fixtures/in.json", "{\"a\":1}");
+    assert_eq!(selected(&d), set(&[t2]), "fixture read by literal path");
+    let o = bin().arg("--root").arg(d.path()).arg("record").output().unwrap();
+    assert!(o.status.success());
+    // Part files stay file-level: the part and its owner are one unit.
+    write(d.path(), "lib/model.g.dart", "part of 'model.dart';\nint gen() => 2;\n");
+    assert_eq!(selected(&d), set(&[t3]), "part file");
+}
+
+#[test]
+fn recorded_test_that_ran_a_reader_is_selected_when_its_data_file_changes() {
+    let (lib, test, data) = ("lib/loader.dart", "test/a_test.dart", "data/rows.csv");
+    let d = repo(&[
+        ("pubspec.yaml", "name: dpk\nenvironment:\n  sdk: ^3.0.0\n"),
+        (lib, "import 'dart:io';\nString load() => File('data/rows.csv').readAsStringSync();\n"),
+        (data, "a,b\n"),
+        (test, "import 'package:dpk/loader.dart';\nvoid main() { load(); }\n"),
+    ]);
+    inject_rec_for(&d, "dart", test, &[lib, test], serde_json::json!({ lib: ["load"] }));
+    write(d.path(), data, "a,c\n");
+    assert_eq!(selected(&d), set(&[test]), "a measured test that executed the reader of a changed data file");
+}
+
 const LIB_SWIFT: &str = "import Foundation\n\npublic let limit = 5\n\npublic func used(_ x: Int) -> Int {\n    return x + limit\n}\n\npublic func unused(_ x: Int) -> Int {\n    return x * 2\n}\n\npublic final class Svc {\n    var calls = 0\n    public init() {}\n    public func run() -> Int { calls += 1; return calls }\n    public func stop() -> Int { 2 }\n}\n";
 
 #[test]

@@ -15,6 +15,9 @@ pub struct Dart {
     pub flutter: bool,
     /// Path dependencies and pub-workspace members: (package name, repo-relative dir).
     pub local_packages: Vec<(String, String)>,
+    /// Repo-relative globs of the assets, fonts and shaders the pubspec declares. Flutter loads them by name at run
+    /// time (`rootBundle`, `Image.asset`, `FontLoader`), so an edit to one can change any test.
+    pub assets: Vec<String>,
 }
 
 impl Adapter for Dart {
@@ -43,7 +46,28 @@ impl Adapter for Dart {
         imports.dedup();
         // integration_test/ needs a device or emulator and cannot run under a plain `flutter test`.
         let is_test = rel.ends_with("_test.dart") && under_root(&self.root, rel) && !rel.split('/').any(|c| c == "integration_test");
-        Extracted { imports, provides: vec![], is_test, reads: vec![] }
+        // Data files named by a string literal: fixtures, goldens, assets. Flutter tests run from the package root,
+        // so a path may be relative to it or to the file itself.
+        static DATA: OnceLock<Regex> = OnceLock::new();
+        static GOLDEN: OnceLock<Regex> = OnceLock::new();
+        let data = DATA.get_or_init(|| Regex::new(r#"['"]([^'"$\\\s:]+\.[A-Za-z0-9]{1,6})['"]"#).unwrap());
+        let golden = GOLDEN.get_or_init(|| Regex::new(r#"matchesGoldenFile\(\s*([^)\s])"#).unwrap());
+        let mut reads: BTreeSet<String> = BTreeSet::new();
+        for c in data.captures_iter(src) {
+            if c[1].ends_with(".dart") {
+                continue;
+            }
+            for base in [self.root.as_str(), parent(rel)] {
+                if let Some(p) = normalize(&join(base, &c[1])) {
+                    reads.insert(p);
+                }
+            }
+        }
+        // A golden named by an expression: any file beside the test could be it.
+        if golden.captures_iter(src).any(|c| !matches!(&c[1], "'" | "\"")) {
+            reads.insert(format!("{}/**", parent(rel)));
+        }
+        Extracted { imports, provides: vec![], is_test, reads: reads.into_iter().collect() }
     }
     fn units(&self, rel: &str, src: &str) -> Option<Vec<Unit>> {
         if ext(rel) != "dart" {
@@ -88,7 +112,8 @@ impl Adapter for Dart {
         if idx.has(&target) { vec![target] } else { vec![] }
     }
     fn full_run_triggers(&self) -> Vec<String> {
-        ["pubspec.yaml", "pubspec.lock", "build.yaml", "l10n.yaml", "dart_test.yaml", "analysis_options.yaml"].iter().map(|s| s.to_string()).collect()
+        // `.arb` files feed the generated localizations; declared assets are loaded by name at run time.
+        ["pubspec.yaml", "pubspec.lock", "build.yaml", "l10n.yaml", "dart_test.yaml", "analysis_options.yaml", "*.arb"].iter().map(|s| s.to_string()).chain(self.assets.iter().cloned()).collect()
     }
     fn run_commands(&self, tests: &[String], all: bool) -> Vec<Command> {
         let mut argv: Vec<String> = vec![if self.flutter { "flutter" } else { "dart" }.into(), "test".into()];
@@ -169,17 +194,21 @@ impl Adapter for Dart {
                     seen.insert(rel);
                 }
                 // Files the report never lists (constants and declarations only, or never loaded) are not
-                // proof of anything: count them as executed for any test that statically depends on them.
+                // proof of anything: count them as executed for any test that statically depends on them. That is
+                // the whole package, not just `lib/`: `flutter test --coverage` instruments only `lib/`, so fakes under
+                // `testing/` or helpers under `test/` never appear in the report.
                 let mut dirs: Vec<String> = vec![proj.clone()];
                 dirs.extend(local.iter().map(|(_, d)| d.clone()));
                 for d in dirs {
-                    let lib = join(&d, "lib");
-                    let mut stack = vec![root.join(&lib)];
+                    let mut stack = vec![root.join(&d)];
                     while let Some(dir) = stack.pop() {
                         for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
                             let p = e.path();
                             if p.is_dir() {
-                                stack.push(p);
+                                let name = e.file_name().to_string_lossy().to_string();
+                                if !name.starts_with('.') && !matches!(name.as_str(), "build" | "node_modules" | "Pods") {
+                                    stack.push(p);
+                                }
                             } else if p.extension().is_some_and(|x| x == "dart") {
                                 if let Ok(r) = p.strip_prefix(&root) {
                                     let r = r.to_string_lossy().replace('\\', "/");
@@ -194,5 +223,29 @@ impl Adapter for Dart {
                 Ok(cov)
             }),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `flutter test --coverage` only instruments `lib/`. A fake under `testing/` (or `tool/`, `example/`) that a test runs is
+    /// absent from the report, so it must count as executed by every test that statically depends on it.
+    #[test]
+    fn files_outside_lib_the_report_never_lists_are_opaque() {
+        let d = tempfile::tempdir().unwrap();
+        let scratch = tempfile::tempdir().unwrap();
+        for (rel, body) in [("lib/a.dart", "int a() => 1;\n"), ("testing/fake.dart", "int f() => 2;\n"), ("test/a_test.dart", "void main() {}\n")] {
+            let p = d.path().join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, body).unwrap();
+        }
+        std::fs::write(scratch.path().join("lcov.info"), "SF:lib/a.dart\nDA:1,1\nLF:1\nLH:1\nend_of_record\n").unwrap();
+        let a = Dart { root: String::new(), package: "p".into(), flutter: true, local_packages: vec![], assets: vec![] };
+        let run = a.coverage("test/a_test.dart", d.path(), scratch.path()).unwrap();
+        let cov = (run.parse)().unwrap();
+        assert!(cov.files.contains("lib/a.dart"));
+        assert!(cov.opaque.contains("testing/fake.dart"), "{:?}", cov.opaque);
     }
 }

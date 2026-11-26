@@ -122,6 +122,55 @@ fn dart_local_packages(root: &Path, dir: &str, spec: &str) -> Vec<(String, Strin
     out
 }
 
+/// Globs of the assets, fonts and shaders a pubspec's `flutter:` section declares (repo-relative). A directory entry
+/// (`assets/images/`) covers everything below it.
+fn dart_assets(dir: &str, spec: &str) -> Vec<String> {
+    let clean = |v: &str| v.split(" #").next().unwrap_or("").trim().trim_matches(|c| c == '"' || c == '\'').to_string();
+    let mut out: Vec<String> = Vec::new();
+    let (mut in_flutter, mut section) = (false, "");
+    for l in spec.lines() {
+        let t = l.trim();
+        if t.is_empty() || t.starts_with('#') {
+            continue;
+        }
+        if !l.starts_with(' ') && !l.starts_with('\t') && !l.starts_with('-') {
+            in_flutter = t.starts_with("flutter:");
+            section = "";
+            continue;
+        }
+        if !in_flutter {
+            continue;
+        }
+        let item = t.strip_prefix("- ").map(str::trim).unwrap_or(t);
+        let value = if let Some(k) = item.strip_suffix(':') {
+            section = match k {
+                "assets" => "assets",
+                "shaders" => "shaders",
+                "fonts" => "fonts",
+                _ => "",
+            };
+            continue;
+        } else if let Some(v) = item.strip_prefix("asset:").or_else(|| item.strip_prefix("path:")) {
+            Some(clean(v))
+        } else if t.starts_with("- ") && matches!(section, "assets" | "shaders") && !item.contains(": ") {
+            Some(clean(item))
+        } else {
+            None
+        };
+        if let Some(v) = value.filter(|v| !v.is_empty()) {
+            let Some(p) = normalize(&join(dir, &v)) else { continue };
+            if v.ends_with('/') {
+                out.push(format!("{p}/**"));
+            } else {
+                out.push(p);
+            }
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
 /// Local modules a Go module can import: `replace x => ../x` and `go.work` members.
 fn go_local_modules(root: &Path, dir: &str) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = Vec::new();
@@ -323,7 +372,7 @@ pub fn detect(root: &Path, cfg: &trimtest_core::config::Config) -> Vec<Box<dyn A
             let package = pubspec_name(&spec);
             let flutter = spec.contains("sdk: flutter");
             if claim("dart", dir) {
-                out.push(Box::new(dart::Dart { root: dir.clone(), package, flutter, local_packages: dart_local_packages(root, dir, &spec) }));
+                out.push(Box::new(dart::Dart { root: dir.clone(), package, flutter, local_packages: dart_local_packages(root, dir, &spec), assets: dart_assets(dir, &spec) }));
             }
         }
         // JVM (Java + Kotlin)

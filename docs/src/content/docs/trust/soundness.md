@@ -21,13 +21,13 @@ config and a changed build directory.
 Run it yourself:
 
 ```bash
-python3 bench/bench.py <chi|semver|click|ufo|logrus|collection|pathe|aho|codec|jinja> [--coverage] [--mutations N] [--seed S]
+python3 bench/bench.py <chi|semver|click|ufo|logrus|collection|pathe|aho|codec|jinja|compass> [--coverage] [--mutations N] [--seed S]
 ```
 
 ## Results
 
 **Zero misses in the final runs across 12 repositories** (Go, Rust, Python, TypeScript/Vitest, JavaScript/Jest,
-Java/Maven, Dart and Swift), on both the static and the recorded tier.
+Java/Maven, Dart/Flutter and Swift), on both the static and the recorded tier.
 
 | Repo | Language / runner | Tier | Mean tests selected |
 |---|---|---|---|
@@ -43,6 +43,7 @@ Java/Maven, Dart and Swift), on both the static and the recorded tier.
 | pallets/jinja | Python / pytest | recorded | 35% |
 | kentcdodds/kcd-scripts | JS / Jest | recorded | 33% |
 | apple/swift-algorithms | Swift (SwiftPM) | static | 100% (module-level) |
+| flutter/samples (compass_app) | Dart / Flutter (`flutter test`) | static → recorded | 12% → 9% (25 test files) |
 
 The static tier is sound but saves little on tightly coupled code; **recording is where the savings come from**.
 The best case is commons-codec, many small independent classes, at 12% of tests selected on average.
