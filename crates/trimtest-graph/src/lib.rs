@@ -1004,6 +1004,8 @@ fn go_has_statements(node: Node) -> bool {
     node.child_by_field_name("body").and_then(|b| b.named_children(&mut b.walk()).find(|c| c.kind() == "statement_list").map(|l| l.named_children(&mut l.walk()).any(|s| s.kind() != "comment"))).unwrap_or(false)
 }
 
+type GoStmt<'a> = dyn FnMut(String, std::collections::BTreeSet<String>, &mut Vec<RawUnit>) + 'a;
+
 fn go_names(node: Node, src: &[u8], out: &mut Vec<String>) {
     match node.kind() {
         "field_identifier" => out.push(text(node, src).to_string()),
@@ -1072,7 +1074,7 @@ pub fn go_units(src: &str) -> Option<Vec<RawUnit>> {
     // Comments directly above an item are its doc comment and directives.
     let mut group: Vec<Node> = Vec::new();
     let mut prev_end: Option<usize> = None;
-    let flush_detached = |group: &mut Vec<Node>, stmt: &mut dyn FnMut(String, std::collections::BTreeSet<String>, &mut Vec<RawUnit>), units: &mut Vec<RawUnit>| {
+    let flush_detached = |group: &mut Vec<Node>, stmt: &mut GoStmt, units: &mut Vec<RawUnit>| {
         for g in group.drain(..) {
             let t = text(g, bytes);
             if t.starts_with("//go:") || t.starts_with("//export") {
@@ -1113,8 +1115,8 @@ pub fn go_units(src: &str) -> Option<Vec<RawUnit>> {
         match node.kind() {
             "function_declaration" | "method_declaration" => {
                 let is_method = node.kind() == "method_declaration";
-                if is_method || name.as_deref() != Some("init") {
-                    if go_has_statements(node) {
+                if (is_method || name.as_deref() != Some("init")) && go_has_statements(node) {
+                    {
                         let key = if is_method { go_method_key(node, bytes) } else { name.unwrap_or_default() };
                         units.push(RawUnit { key: unique_key(&mut used, key), kind: RawKind::Func, tokens, names: vec![], refs: refs.into_iter().collect(), body: range });
                         continue;
