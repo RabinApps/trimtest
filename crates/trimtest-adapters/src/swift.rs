@@ -1,10 +1,10 @@
 use crate::util::*;
 use regex::Regex;
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use trimtest_core::adapter::{join, strip_root, under_root};
-use trimtest_core::{Adapter, Command, Extracted, Index};
+use trimtest_core::{Adapter, Command, Covered, CoverageRun, Extracted, Index};
 
 const SWIFT_STYLE: Style = Style { line_comment: "//", block_comments: true, nested_blocks: true, backtick_strings: false, triple_quotes: true, rust_raw: false, zig_multiline: false, single_quote: SingleQuote::Char, keep_comment: keep_nothing };
 
@@ -116,6 +116,33 @@ impl Swift {
         Some((join(&self.root, &format!("{kind}/{target}")), target.to_string(), test))
     }
 
+    /// `--filter Target.Type` arguments selecting the XCTest classes and Swift Testing suites declared in `tests`.
+    /// A file with no recognisable type selects its whole target, which is more than needed and so still sound.
+    fn filter_args(&self, tests: &[String]) -> Vec<String> {
+        static TYPE: OnceLock<Regex> = OnceLock::new();
+        let ty = TYPE.get_or_init(|| Regex::new(r"(?m)^\s*(?:@\w+(?:\([^)]*\))?\s+)*(?:final\s+|public\s+|open\s+)*(?:class|struct)\s+(\w+)").unwrap());
+        let mut filters: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for t in tests {
+            let Some((_, target, _)) = self.target_info(t) else { continue };
+            let src = std::fs::read_to_string(self.abs.join(strip_root(&self.root, t))).unwrap_or_default();
+            let names: Vec<String> = ty.captures_iter(&src).map(|c| c[1].to_string()).collect();
+            let e = filters.entry(target).or_default();
+            if names.is_empty() {
+                e.insert(String::new());
+            } else {
+                e.extend(names);
+            }
+        }
+        let mut argv = Vec::new();
+        for (target, names) in filters {
+            for n in names {
+                argv.push("--filter".into());
+                argv.push(if n.is_empty() { format!("{target}.") } else { format!("{target}.{n}") });
+            }
+        }
+        argv
+    }
+
     fn dir_of_target(&self, name: &str) -> String {
         match self.targets.iter().find(|t| t.name == name) {
             Some(t) => join(&self.root, &t.path),
@@ -177,30 +204,83 @@ impl Adapter for Swift {
     fn run_commands(&self, tests: &[String], all: bool) -> Vec<Command> {
         let mut argv: Vec<String> = vec!["swift".into(), "test".into()];
         if !all {
-            static TYPE: OnceLock<Regex> = OnceLock::new();
-            let ty = TYPE.get_or_init(|| Regex::new(r"(?m)^\s*(?:@\w+(?:\([^)]*\))?\s+)*(?:final\s+|public\s+|open\s+)*(?:class|struct)\s+(\w+)").unwrap());
-            let mut filters: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-            for t in tests {
-                let Some((_, target, _)) = self.target_info(t) else { continue };
-                let src = std::fs::read_to_string(self.abs.join(strip_root(&self.root, t))).unwrap_or_default();
-                let names: Vec<String> = ty.captures_iter(&src).map(|c| c[1].to_string()).collect();
-                let e = filters.entry(target).or_default();
-                if names.is_empty() {
-                    e.insert(String::new());
-                } else {
-                    e.extend(names);
-                }
-            }
-            for (target, names) in filters {
-                for n in names {
-                    argv.push("--filter".into());
-                    argv.push(if n.is_empty() { format!("{target}.") } else { format!("{target}.{n}") });
-                }
-            }
+            argv.extend(self.filter_args(tests));
         }
         vec![Command { cwd: self.root.clone(), argv }]
     }
+    fn spawns_processes(&self, src: &str) -> bool {
+        static RE: OnceLock<Regex> = OnceLock::new();
+        RE.get_or_init(|| Regex::new(r"\bProcess\(\)|\bNSTask\b|posix_spawn|\bPipe\(\)").unwrap()).is_match(src)
+    }
+    fn tool_version(&self, abs_root: &Path) -> String {
+        tool_output(&["swift", "--version"], &abs_root.join(&self.root))
+    }
+    fn coverage(&self, test: &str, abs_root: &Path, _scratch: &Path) -> Option<CoverageRun> {
+        let (_, _, is_test) = self.target_info(test)?;
+        if !is_test || ext(test) != "swift" {
+            return None;
+        }
+        let mut argv: Vec<String> = vec!["swift".into(), "test".into(), "--enable-code-coverage".into()];
+        argv.extend(self.filter_args(&[test.to_string()]));
+        let proj = abs_root.join(&self.root);
+        let (root, build) = (abs_root.to_path_buf(), proj.join(".build"));
+        let clean = build.clone();
+        Some(CoverageRun {
+            // Profiles of earlier runs would be merged into this one.
+            before: Box::new(move || {
+                for d in codecov_dirs(&clean) {
+                    let _ = std::fs::remove_dir_all(d);
+                }
+            }),
+            steps: vec![(Command { cwd: self.root.clone(), argv }, vec![])],
+            parse: Box::new(move || {
+                let mut cov = Covered::default();
+                let mut found = false;
+                for d in codecov_dirs(&build) {
+                    for e in std::fs::read_dir(&d)?.flatten() {
+                        let p = e.path();
+                        if p.extension().is_some_and(|x| x == "json") {
+                            found = true;
+                            for (f, covered, count) in crate::cov::llvm_cov_files(&std::fs::read_to_string(&p)?)? {
+                                let Some(rel) = crate::cov::to_repo_rel(&root, &root, &f) else { continue };
+                                if covered > 0 {
+                                    cov.files.insert(rel.clone());
+                                }
+                                if count == 0 {
+                                    cov.opaque.insert(rel);
+                                }
+                            }
+                        }
+                    }
+                }
+                anyhow::ensure!(found, "swift test produced no coverage report");
+                Ok(cov)
+            }),
+        })
+    }
+}
 
+/// Every `codecov` directory under SwiftPM's build directory (its location depends on the build system in use).
+fn codecov_dirs(build: &Path) -> Vec<PathBuf> {
+    fn walk(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+        if depth > 6 {
+            return;
+        }
+        for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let p = e.path();
+            if !p.is_dir() {
+                continue;
+            }
+            if p.file_name().is_some_and(|n| n == "codecov") {
+                out.push(p);
+            } else {
+                walk(&p, depth + 1, out);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(build, 0, &mut out);
+    out
 }
 
 #[cfg(test)]

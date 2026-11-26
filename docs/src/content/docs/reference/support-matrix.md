@@ -13,7 +13,8 @@ description: Which languages and runners trimtest supports on which tier, and wh
 | Kotlin (Gradle, Maven) | yes | yes (JaCoCo) | no |
 | Go | yes | yes (`go test -coverprofile`) | no |
 | Dart, Flutter | yes | yes (`dart test --coverage`, `flutter test --coverage`) | yes |
-| Swift (SwiftPM), Zig | yes | no | no |
+| Swift (SwiftPM) | yes | yes (`swift test --enable-code-coverage`) | no |
+| Zig | yes | no | no |
 
 ## Verified against real tools
 
@@ -31,7 +32,7 @@ push, and the soundness bench reports zero misses on each, over a smaller set of
 
 - Xcode-only Swift projects without a `Package.swift`.
 - Android-specific test runners and Android Gradle modules (they fall back to the static graph).
-- Recorded tier for Swift, Zig and Playwright.
+- Recorded tier for Zig and Playwright.
 
 Recordings are tied to the coverage tool version and the commit they were made at; against another `--base`
 they are ignored with a warning.

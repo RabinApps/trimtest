@@ -4,6 +4,7 @@
 
 - Recorded tier for Go (`record --coverage` via `go test -coverprofile`), file-level.
 - Recorded tier for Dart (`dart test --coverage`) and Flutter (`flutter test --coverage`), file-level.
+- Recorded tier for Swift (`record --coverage` via `swift test --enable-code-coverage`), file-level.
 - Function-level selection for Rust: an edit to a function or method no test ran no longer selects that test.
   Constants, structs, macros, `use`/`mod` lines and added or removed methods still do.
 - Function-level selection for Dart and Flutter: an edit to a function or method no test ran no longer selects
