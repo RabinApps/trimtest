@@ -312,6 +312,8 @@ def main():
     ap.add_argument("--uv-env", action="store_true",
                     help="point UV_PROJECT_ENVIRONMENT at a second environment beside the clone's .venv and require the recording to come from it")
     ap.add_argument("--faults", default="operator", help="comma list of: operator, delete, rename, config, builddir, or `all`")
+    ap.add_argument("--test-timeout", type=int, default=0,
+                    help="seconds per test unit for `trimtest run`; a mutant that loops forever is killed instead of stalling the bench")
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--workdir", default=str(HERE / "work"))
     ap.add_argument("--out", default=str(HERE / "results.json"))
@@ -389,7 +391,8 @@ def main():
                 # Without two distinct versions the stamps below cannot tell the environments apart,
                 # and a stale `.venv` measuring the tests would look exactly like success.
                 raise SystemExit(f"--uv-env: {value} must see coverage {UV_ENV_COVERAGE} and .venv another version (got {alt_ver} and {venv_ver})")
-        tt = lambda *args: [TRIMTEST, "--root", str(repo), *args]
+        tt = lambda *args: [TRIMTEST, "--root", str(repo), *args,
+                            *(["--timeout", str(a.test_timeout)] if a.test_timeout and args[0] == "run" else [])]
         for f in (".trimtest/lastfailed.json",):
             (repo / f).unlink(missing_ok=True)
         rc, out, secs = run(tt("detect"), repo, env)

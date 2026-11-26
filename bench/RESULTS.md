@@ -330,10 +330,9 @@ Zero misses on both repos. Only the test units coverage can measure are narrowed
 
 ## Swift recorded tier (`--coverage`, swift-algorithms, Swift 6.4.3 on Linux)
 
-Baseline recording took 44s and stamped all 27 test units. Eleven mutations were run, all caught, zero misses
-(typically 1/27 tests selected; Suffix 4/27, Intersperse 3/27). Mutation 10 (`while true` in `Rotate.swift`)
-selected 27/27, as expected for a loop mutation reached by every test.
+27 test units recorded (baseline 22-44s). All 12 mutations caught, zero misses, mean 21.3% of tests selected
+(typically 1/27; Suffix 4/27, Intersperse 3/27; the `while true` in `Rotate.swift` and the `lastIndex` change in
+`Permutations.swift` select 27/27 because every test reaches them).
 
-Not completed: the run was stopped after mutation 11. A later mutation produced an infinite loop in the library
-and the bench's `run --full` step has no per-test timeout, so it hung for 30 minutes. That is a bench harness
-limit, not a selection result. The sample is 11 mutations, not the full set.
+Two of the mutants loop forever. The first attempt stalled on one until the bench's 30-minute limit, so the bench
+gained `--test-timeout SECONDS` (passed to `trimtest run --timeout`); this run used `--test-timeout 120`.
