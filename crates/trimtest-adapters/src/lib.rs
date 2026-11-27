@@ -5,7 +5,9 @@ mod go;
 mod js;
 mod jsconfig;
 mod jvm;
+mod php;
 mod python;
+mod ruby;
 mod rust;
 mod swift;
 mod util;
@@ -253,8 +255,10 @@ pub fn detect(root: &Path, cfg: &trimtest_core::config::Config) -> Vec<Box<dyn A
             "jvm" => "pom.xml",
             "swift" => "Package.swift",
             "zig" => "build.zig",
+            "ruby" => "Gemfile",
+            "php" => "composer.json",
             other => {
-                eprintln!("trimtest: warning: [[project]] kind `{other}` is not recognised (python, js, rust, go, dart, jvm, swift, zig)");
+                eprintln!("trimtest: warning: [[project]] kind `{other}` is not recognised (python, js, rust, go, dart, jvm, swift, zig, ruby, php)");
                 continue;
             }
         };
@@ -390,6 +394,18 @@ pub fn detect(root: &Path, cfg: &trimtest_core::config::Config) -> Vec<Box<dyn A
         // Zig
         if names.iter().any(|n| n == "build.zig") && claim("zig", dir) {
             out.push(Box::new(zig::Zig { root: dir.clone() }));
+        }
+        // Ruby (RSpec, Minitest)
+        if let Some(r) = ruby::detect(root, dir, names, &markers, cfg) {
+            if claim("ruby", dir) {
+                out.push(Box::new(r));
+            }
+        }
+        // PHP (PHPUnit, Pest)
+        if let Some(p) = php::detect(root, dir, names, cfg) {
+            if claim("php", dir) {
+                out.push(Box::new(p));
+            }
         }
     }
     out
