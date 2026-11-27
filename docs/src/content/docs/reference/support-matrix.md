@@ -25,11 +25,27 @@ description: Which languages and runners trimtest supports on which tier, and wh
 | .NET (xUnit, NUnit, MSTest) | yes | no | no |
 | Elixir (ExUnit) | yes | no | no |
 
+## Maturity
+
+Every row above is covered by tests. How far each was exercised against the real tool differs, so treat the
+newest ones with matching care:
+
+| Maturity | Runners |
+|---|---|
+| Stable: run against the real tool and benchmarked on real repositories with zero misses | pytest, Jest, Vitest, `go test`, `cargo test`, Gradle and Maven (Java, Kotlin), `dart test`, `flutter test` (including a real Flutter app), SwiftPM, Playwright (Chromium) |
+| Beta: run against the real tool in tests, little or no benchmarking on real repositories | Mocha, `node:test`, Bun, Deno, Python unittest, nose2 and behave, Ruby (RSpec, Minitest), PHP (PHPUnit), .NET (xUnit), Elixir (ExUnit) |
+| Experimental: not run against a real runner here (they need a device or browser, or the runner was unavailable), covered by unit and injected-recording tests only | Flutter Patrol, Maestro, Detox, Android instrumented, Cypress, WebdriverIO, Pest, NUnit, MSTest, Zig |
+
+Experimental runners are still sound by construction: with no recording they are never trimmed below their static
+graph, and config, lock files and native projects run everything. What they lack is proof against real projects, so
+check the selection on your own repository with `trimtest select` and `--dry-run` before relying on it in CI.
+
 ## Verified against real tools
 
 `go test`, `swift test`, pytest with coverage.py, Jest 29, Vitest, Playwright (real Chromium), `cargo test` with
-`cargo llvm-cov`, Gradle 8 and Maven 3 with JaCoCo, and Dart 3 and Flutter 3 (static and recorded). Zig is
-covered by unit tests and `--dry-run` so far.
+`cargo llvm-cov`, Gradle 8 and Maven 3 with JaCoCo, Dart 3 and Flutter 3 (static and recorded), Mocha, `node:test`,
+Bun, Deno, behave, nose2, RSpec, Minitest, PHPUnit, xUnit and ExUnit. `patrol_cli` was only checked for how it parses
+the arguments trimtest builds. Zig is covered by unit tests and `--dry-run` so far.
 
 ## Platforms
 

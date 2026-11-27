@@ -3,6 +3,69 @@ title: Changelog
 description: What changed in each trimtest release.
 ---
 
+## Unreleased
+
+- Fix: a test that loads code through a computed path was not traced in Jest, Vitest, Playwright, pytest, Java/Kotlin
+  and Go, so editing the loaded file could select nothing. Such a test now depends on every non-test file of its
+  project (one shared rule in `select::scan`, spec `trimtest:any`); literal loads stay precise. `require('./x/' + n)`
+  and template literals with `${}` count as computed, as do `jest.requireActual`/`jest.mock`/`vi.mock` and
+  `require.context`.
+- New runners, all static unless noted: Flutter Patrol (`patrol test --target`, separate from `flutter test`),
+  Maestro, Detox and Android instrumented (`androidTest`, no longer handed to `gradle test`); Mocha and `node:test`
+  (recorded through V8 coverage), Bun, Deno, Cypress and WebdriverIO; Python unittest, nose2 and behave (recorded
+  through coverage.py); Ruby (RSpec, Minitest), PHP (PHPUnit, Pest), .NET (xUnit, NUnit, MSTest via `dotnet test`)
+  and Elixir (ExUnit via `mix test`). Config, lock files and native projects run everything; dynamic loading makes a
+  test depend on every project file, so more tests run, never fewer. New `[[project]] kind` values: `patrol`,
+  `maestro`, `detox`, `android-instrumented`, `dotnet`, `elixir`, `ruby`, `php`.
+- `bin/`, `obj/` (next to a `.csproj`) and `_build/`, `deps/` (next to `mix.exs`) are skipped as build output.
+- Recorded tier for Playwright (`record --coverage`, Chromium), file-level. A hook loaded into the Playwright worker
+  collects Chromium JS coverage for every page, and trimtest maps the scripts to repository files through source
+  maps (inline, `.map` files, `webpack://`, `/@fs/`, `?t=` URLs). It only adds to the static graph and `[map]`:
+  editing a script the page never loaded selects nothing, editing one it ran selects the spec, and backend, CSS,
+  HTML, config and spec-imported code keep their static edges. Untraceable first-party scripts and web/service
+  workers make the spec depend on every project file; non-Chromium specs and specs that never open a page stay on
+  the static graph.
+- Fix: `include` globs under `optimizeDeps`, `coverage` and similar keys of `vite.config.*` / `vitest.config.*` were
+  read as Vitest test files, so every source file became a "test" and failed when run alone under `record --coverage`.
+- Flutter: edits to assets, fonts and shaders declared in `pubspec.yaml`, and to any `.arb` file, now run every
+  test of the package instead of being reported as unobserved. Goldens and fixtures a Dart source names by string
+  literal select the tests that use them.
+- A test with a recording that ran a file reading a changed data file (`include_str!`, `go:embed`, a Dart
+  `File('x.csv')`) is now selected; before, the recording replaced the static edge and the edit was skipped.
+- Flutter recorded tier: files outside `lib/` that the coverage report never lists (fakes under `testing/`) now count as
+  executed by every test that depends on them; before, an edit to one selected nothing.
+- Dart/Flutter is verified against real `flutter test` with `testWidgets`, and benchmarked on `compass_app`
+  (`bench/bench.py compass`); the bench no longer mutates `integration_test/`.
+- Recorded tier for Go (`record --coverage` via `go test -coverprofile`), file-level.
+- Recorded tier for Dart (`dart test --coverage`) and Flutter (`flutter test --coverage`), file-level.
+- Recorded tier for Swift (`record --coverage` via `swift test --enable-code-coverage`), file-level.
+- Function-level selection for Go: an edit to a function or method no test ran no longer selects that test. Types
+  (fields, embedded types, the declared method set), `var`/`const`/`import`, every `init`, functions with no
+  statements and added or removed methods still do. Files with build constraints, `//line` directives or cgo stay
+  at file level.
+- Function-level selection for Swift: an edit to a function, initializer, subscript or computed property no test
+  ran no longer selects that test. Stored properties and observers, enum cases, imports, top-level declarations
+  and added or removed members still do. Files with `#if` stay at file level.
+- `bench/bench.py --test-timeout SECONDS`: kill a mutant that loops forever instead of waiting out the run.
+- Function-level selection for Rust: an edit to a function or method no test ran no longer selects that test.
+  Constants, structs, macros, `use`/`mod` lines and added or removed methods still do.
+- Function-level selection for Dart and Flutter: an edit to a function or method no test ran no longer selects
+  that test. Fields, constants, imports and added or removed members still do.
+- Function-level selection for Java: an edit to a method no test ran no longer selects that test. Field,
+  initializer, signature and import changes still do.
+- Function-level selection for Kotlin (Gradle, Maven, JaCoCo): an edit to a function, secondary constructor or
+  custom property accessor no test ran no longer selects that test, default arguments and expression bodies
+  included. Property initializers, `init` blocks, primary-constructor parameters, supertypes, enum entries,
+  imports, top-level properties, added or removed members and every `inline`/`reified` function (JaCoCo credits
+  inlined code to the caller) still do. Files that do not parse, including classes whose body starts on the
+  same line as the declaration, stay at file level.
+- Maven projects that already run the JaCoCo agent in their own build, or inherit it from a parent pom
+  (commons-codec), are now measured. A
+  second injected agent crashed the JVM, so every test unit silently fell back to the static graph.
+- Fixed Java fingerprints: a `/*` inside a comment (for example `'/*'` in Javadoc) was read as a nested comment
+  and hid every later edit in the file, so those edits selected nothing. Kotlin still nests comments.
+- Fixed a panic fingerprinting Java, Kotlin, Rust, Go or Zig files with non-ASCII text inside a block comment.
+
 ## 0.1.0
 
 First release.
