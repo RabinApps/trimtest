@@ -41,6 +41,22 @@ UV_ENV_DIR = "../{key}-uv-alt"
 UV_ENV_COVERAGE = "7.6.0"
 
 REPOS = {
+    # Static adapters (no recorded tier): RSpec needs `gem install rspec` (set GEM_HOME), PHPUnit needs a
+    # phpunit.phar on PATH as `phpunit` (or TRIMTEST_PHPUNIT_PHAR). Python-Markdown is plain `unittest`
+    # (no pytest marker anywhere in the tree), so the Python adapter must pick unittest discovery.
+    "dryinf": dict(url="https://github.com/dry-rb/dry-inflector", lang="rb", ref=None, setup=[]),
+    # A full `composer install` pulls phpstan/phpcs/phpbench from source (slow, and dist downloads need
+    # a GitHub token), so install the runtime deps plus the one dev dependency the tests use (required as a runtime dep so no dev tree is resolved), rebuild
+    # the autoloader with autoload-dev, and give vendor/bin/phpunit (where the adapter looks) a shim
+    # onto the phar that bootstraps the composer autoloader.
+    "fastroute": dict(url="https://github.com/nikic/FastRoute", lang="php", ref=None,
+                      setup=[["composer", "install", "--no-dev", "--no-interaction", "--ignore-platform-reqs", "--no-progress"],
+                             ["composer", "require", "--update-no-dev", "--no-interaction", "--ignore-platform-reqs", "--no-progress", "nyholm/psr7"],
+                             ["composer", "dump-autoload", "--dev", "--no-interaction"],
+                             ["sh", "-c", "mkdir -p vendor/bin && printf '#!/bin/sh\\nexec phpunit --bootstrap vendor/autoload.php \"$@\"\\n' > vendor/bin/phpunit && chmod +x vendor/bin/phpunit"]]),
+    "markdown": dict(url="https://github.com/Python-Markdown/markdown", lang="py", ref=None,
+                     setup=[[PYTHON, "-m", "venv", "--clear", ".venv"], [PIP, "install", "-q", "-e", ".", "coverage", "pyyaml"]],
+                     py_deps=["coverage", "pyyaml"]),
     "chi": dict(url="https://github.com/go-chi/chi", lang="go", ref=None, setup=[]),
     "semver": dict(url="https://github.com/dtolnay/semver", lang="rs", ref=None, setup=[]),
     "click": dict(url="https://github.com/pallets/click", lang="py", ref=None, uv=True,
@@ -70,6 +86,8 @@ REPOS = {
 
 # (regex, replacement) applied to the first match on a line.
 MUTATORS = {
+    "rb": [(r" == ", " != "), (r" != ", " == "), (r" < ", " >= "), (r" > ", " <= "), (r" \+ ", " - "), (r"\btrue\b", "false"), (r" && ", " || "), (r"return 0\b", "return 1")],
+    "php": [(r" == ", " != "), (r" === ", " !== "), (r" != ", " == "), (r" < ", " >= "), (r" > ", " <= "), (r" \+ ", " - "), (r"\btrue\b", "false"), (r" && ", " || "), (r"return 0;", "return 1;")],
     "go": [(r" == ", " != "), (r" != ", " == "), (r" < ", " >= "), (r" > ", " <= "), (r" \+ ", " - "), (r"\btrue\b", "false"), (r" && ", " || "), (r"return 0\b", "return 1")],
     "rs": [(r" == ", " != "), (r" != ", " == "), (r" < ", " >= "), (r" > ", " <= "), (r" \+ ", " - "), (r"\btrue\b", "false"), (r" && ", " || ")],
     "py": [(r" == ", " != "), (r" != ", " == "), (r" < ", " >= "), (r" > ", " <= "), (r" \+ ", " - "), (r"\bTrue\b", "False"), (r"\band\b", "or"), (r"return 0\b", "return 1")],
@@ -79,7 +97,7 @@ MUTATORS = {
     "kotlin": [(r" == ", " != "), (r" != ", " == "), (r" < ", " >= "), (r" > ", " <= "), (r" \+ ", " - "), (r"\btrue\b", "false"), (r" && ", " || "), (r"return 0\b", "return 1")],
     "ts": [(r" === ", " !== "), (r" !== ", " === "), (r" < ", " >= "), (r" > ", " <= "), (r" \+ ", " - "), (r"\btrue\b", "false"), (r" && ", " || "), (r"return 0\b", "return 1")],
 }
-EXT = {"kotlin": (".kt",), "swift": (".swift",), "java": (".java",), "dart": (".dart",), "go": (".go",), "rs": (".rs",), "py": (".py",), "ts": (".ts", ".tsx", ".js", ".mjs")}
+EXT = {"rb": (".rb",), "php": (".php",), "kotlin": (".kt",), "swift": (".swift",), "java": (".java",), "dart": (".dart",), "go": (".go",), "rs": (".rs",), "py": (".py",), "ts": (".ts", ".tsx", ".js", ".mjs")}
 COMMENT = ("//", "#", "*", "/*", "import ", "from ", "use ", "package ", "assert", "debug_assert")
 
 
@@ -88,8 +106,8 @@ def is_test_path(lang, p):
     # check below is separator-sensitive: without this, node_modules, target and .venv count as
     # product source, get mutated, and the "restore" fails because git never tracked them.
     s = str(p).replace("\\", "/")
-    return (any(x in s for x in ("/test/", "/tests/", "/__tests__/", "/testdata/", "/examples/", "/docs/",                  "/node_modules/", "/.venv/", "/envs/", "/target/", "/benchmarks/", "/src/test/", "/.dart_tool/", "/integration_test/", "/Tests/", "/.build/"))
-            or re.search(r"(_test\.go|\.test\.|\.spec\.|/test_[^/]*\.py|_test\.py|conftest\.py|_test\.dart|Test\.java|Tests\.java|Test\.kt|Tests\.kt)$", s) is not None)
+    return (any(x in s for x in ("/test/", "/tests/", "/__tests__/", "/testdata/", "/examples/", "/docs/",                  "/node_modules/", "/.venv/", "/envs/", "/target/", "/benchmarks/", "/src/test/", "/.dart_tool/", "/integration_test/", "/Tests/", "/.build/", "/spec/", "/vendor/", "/bin/"))
+            or re.search(r"(_test\.go|\.test\.|\.spec\.|/test_[^/]*\.py|_test\.py|conftest\.py|_spec\.rb|Test\.php|_test\.dart|Test\.java|Tests\.java|Test\.kt|Tests\.kt)$", s) is not None)
 
 
 def sources(repo, lang):
