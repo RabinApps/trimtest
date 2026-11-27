@@ -65,6 +65,30 @@ REPOS = {
     # Playwright finds (PLAYWRIGHT_BROWSERS_PATH); CI=1 makes it headless and starts its own web server.
     "jgallery": dict(url="https://github.com/miromannino/Justified-Gallery", lang="ts", ref=None, extra_env={"CI": "1"}, setup=[[NPM, "install", "--silent", "--no-audit", "--no-fund", "--legacy-peer-deps"]]),
     "compass": dict(url="https://github.com/flutter/samples", lang="dart", ref=None, subdir="compass_app/app", setup=[["flutter", "pub", "get"]]),
+    # The runners added later. The tools these need come from the environment: BENCH_DENO_BIN, BENCH_DOTNET_DIR
+    # (also exported as DOTNET_ROOT) and BENCH_EX_BIN are prepended to PATH when set; `bun` is taken from PATH.
+    "negotiator": dict(url="https://github.com/jshttp/negotiator", lang="ts", ref=None, setup=[[NPM, "install", "--silent", "--no-audit", "--no-fund", "--legacy-peer-deps"]]),
+    # Bare `node --test` (what trimtest's full run is) also runs `test/demo/index.js`, a Vite page that is no test, and
+    # nanoid's own script is `bnt`. The setup deletes that demo so the clean tree is green; `terser` (for
+    # test/prebuild.js) comes from the devDependencies.
+    "nanoid": dict(url="https://github.com/ai/nanoid", lang="ts", ref=None,
+                   setup=[[NPM, "install", "--silent", "--no-audit", "--no-fund", "--legacy-peer-deps"],
+                          ["python3", "-c", "import shutil;shutil.rmtree('test/demo')"]]),
+    "elysiacors": dict(url="https://github.com/elysiajs/elysia-cors", lang="ts", ref=None, setup=[["bun", "install"]]),
+    # `deno test` of a current Deno fails type-checking on this older code, and three test files fail on the
+    # new runtime for reasons unrelated to the code under test (cookie `set` ordering, form-data parsing, the SSE
+    # inspect output). The setup passes `--no-check` in the project's own `test` task (the adapter reads the
+    # permission/config flags from it) and removes those three files so the clean tree is green.
+    "oakcommons": dict(url="https://github.com/oakserver/commons", lang="ts", ref=None, path_env=["BENCH_DENO_BIN"],
+                       setup=[["python3", "-c", "import pathlib,os;[os.remove(f) for f in ('cookie_map.test.ts','form_data.test.ts','server_sent_event.test.ts')];"
+                               "p=pathlib.Path('deno.json');p.write_text(p.read_text().replace('deno test --allow-read\"','deno test --allow-read --no-check\"'))"]]),
+    # Last xUnit release that targets net8.0 (the newer ones need the .NET 10 SDK).
+    "guardclauses": dict(url="https://github.com/ardalis/GuardClauses", lang="cs", ref="v4.6.0", path_env=["BENCH_DOTNET_DIR"],
+                         extra_env={"DOTNET_CLI_TELEMETRY_OPTOUT": "1", "DOTNET_NOLOGO": "1", "DOTNET_SKIP_FIRST_TIME_EXPERIENCE": "1"},
+                         toml='ignore = ["**/bin/**", "**/obj/**"]\n', setup=[]),
+    "nimbleoptions": dict(url="https://github.com/dashbitco/nimble_options", lang="ex", ref=None, path_env=["BENCH_EX_BIN"],
+                          extra_env={"LANG": "C.UTF-8", "ELIXIR_ERL_OPTIONS": "+fnu"},
+                          setup=[["mix", "local.hex", "--force"], ["mix", "local.rebar", "--force"], ["mix", "deps.get"]]),
     "jacksonkt": dict(url="https://github.com/FasterXML/jackson-module-kotlin", lang="kotlin", ref="jackson-module-kotlin-2.17.2", setup=[], env="maven"),
 }
 
@@ -77,9 +101,11 @@ MUTATORS = {
     "dart": [(r" == ", " != "), (r" != ", " == "), (r" < ", " >= "), (r" > ", " <= "), (r" \+ ", " - "), (r"\btrue\b", "false"), (r" && ", " || "), (r"return 0;", "return 1;")],
     "swift": [(r" == ", " != "), (r" != ", " == "), (r" < ", " >= "), (r" > ", " <= "), (r" \+ ", " - "), (r"\btrue\b", "false"), (r" && ", " || "), (r"return 0\b", "return 1")],
     "kotlin": [(r" == ", " != "), (r" != ", " == "), (r" < ", " >= "), (r" > ", " <= "), (r" \+ ", " - "), (r"\btrue\b", "false"), (r" && ", " || "), (r"return 0\b", "return 1")],
+    "cs": [(r" == ", " != "), (r" != ", " == "), (r" < ", " >= "), (r" > ", " <= "), (r" \+ ", " - "), (r"\btrue\b", "false"), (r" && ", " || "), (r"return 0;", "return 1;")],
+    "ex": [(r" == ", " != "), (r" != ", " == "), (r" < ", " >= "), (r" > ", " <= "), (r" \+ ", " - "), (r"\btrue\b", "false"), (r" && ", " || "), (r" and ", " or ")],
     "ts": [(r" === ", " !== "), (r" !== ", " === "), (r" < ", " >= "), (r" > ", " <= "), (r" \+ ", " - "), (r"\btrue\b", "false"), (r" && ", " || "), (r"return 0\b", "return 1")],
 }
-EXT = {"kotlin": (".kt",), "swift": (".swift",), "java": (".java",), "dart": (".dart",), "go": (".go",), "rs": (".rs",), "py": (".py",), "ts": (".ts", ".tsx", ".js", ".mjs")}
+EXT = {"cs": (".cs",), "ex": (".ex",), "kotlin": (".kt",), "swift": (".swift",), "java": (".java",), "dart": (".dart",), "go": (".go",), "rs": (".rs",), "py": (".py",), "ts": (".ts", ".tsx", ".js", ".mjs")}
 COMMENT = ("//", "#", "*", "/*", "import ", "from ", "use ", "package ", "assert", "debug_assert")
 
 
@@ -88,8 +114,12 @@ def is_test_path(lang, p):
     # check below is separator-sensitive: without this, node_modules, target and .venv count as
     # product source, get mutated, and the "restore" fails because git never tracked them.
     s = str(p).replace("\\", "/")
+    if lang == "cs" and re.search(r"/(bin|obj)/|/[^/]*Tests?/", s):
+        return True
+    if lang == "ex" and re.search(r"/(deps|_build)/", s):
+        return True
     return (any(x in s for x in ("/test/", "/tests/", "/__tests__/", "/testdata/", "/examples/", "/docs/",                  "/node_modules/", "/.venv/", "/envs/", "/target/", "/benchmarks/", "/src/test/", "/.dart_tool/", "/integration_test/", "/Tests/", "/.build/"))
-            or re.search(r"(_test\.go|\.test\.|\.spec\.|/test_[^/]*\.py|_test\.py|conftest\.py|_test\.dart|Test\.java|Tests\.java|Test\.kt|Tests\.kt)$", s) is not None)
+            or re.search(r"(\.test\.|\.spec\.)|(_test\.go|/test_[^/]*\.py|_test\.py|conftest\.py|_test\.dart|_test\.(ts|js)|/\.eslintrc\.[cm]?js|/build\.ts|\.config\.[cm]?[tj]s|Test\.java|Tests\.java|Test\.kt|Tests\.kt)$", s) is not None)
 
 
 def sources(repo, lang):
@@ -107,7 +137,7 @@ def candidates(path, lang):
     in_doc = False
     for i, line in enumerate(lines):
         t = line.strip()
-        if lang == "py":
+        if lang in ("py", "ex"):
             n = line.count('"""') + line.count("'''")
             if in_doc or n:
                 if n % 2 == 1:
@@ -342,6 +372,11 @@ def main():
             # the setup just installed disappears and the recorded tier has nothing to measure.
             env["UV_NO_SYNC"] = "1"
         env.update(cfg.get("extra_env", {}))
+        for var in cfg.get("path_env", []):
+            if os.environ.get(var):
+                env["PATH"] = os.pathsep.join([os.environ[var], env["PATH"]])
+                if var == "BENCH_DOTNET_DIR":
+                    env["DOTNET_ROOT"] = os.environ[var]
         if cfg.get("env") == "maven":
             if not WINDOWS and os.path.exists("/usr/libexec/java_home"):  # macOS only; Windows and Linux already have JAVA_HOME
                 env["JAVA_HOME"] = subprocess.run(["/usr/libexec/java_home", "-v", "17"], capture_output=True, text=True).stdout.strip()
@@ -353,6 +388,13 @@ def main():
         # packages are still in the tree the project's runner scans (pytest collects them as project
         # tests), and a plain run on a reused clone is affected just as much, so drop it every time.
         shutil.rmtree(repo / "envs" / "uv-alt", ignore_errors=True)
+        if cfg.get("toml") and not (repo / "trimtest.toml").exists():
+            (repo / "trimtest.toml").write_text(cfg["toml"])
+        # A bench that was killed mid-mutation leaves the fault in the reused clone, and the next baseline would
+        # then run against it: put every mutable source back before anything is recorded.
+        for name in subprocess.run(["git", "diff", "--name-only", "--relative"], cwd=repo, capture_output=True, text=True).stdout.splitlines():
+            if (repo / name) in set(sources(repo, cfg["lang"])):
+                subprocess.run(["git", "checkout", "-q", "--", name], cwd=repo)
         marker = work / f".{key}.setup-done"
         if not marker.exists():
             failed_setup = None
@@ -402,8 +444,9 @@ def main():
                 raise SystemExit(f"--uv-env: {value} must see coverage {UV_ENV_COVERAGE} and .venv another version (got {alt_ver} and {venv_ver})")
         tt = lambda *args: [TRIMTEST, "--root", str(repo), *args,
                             *(["--timeout", str(a.test_timeout)] if a.test_timeout and args[0] == "run" else [])]
-        for f in (".trimtest/lastfailed.json",):
-            (repo / f).unlink(missing_ok=True)
+        # A reused clone may hold a map recorded by an older binary: its cached extraction would hide a rule
+        # change, so every bench records from scratch.
+        shutil.rmtree(repo / ".trimtest", ignore_errors=True)
         rc, out, secs = run(tt("detect"), repo, env)
         print(f"== {key}: {out.strip()}")
         base_cmd = tt("record", "--coverage", "--lenient") if a.coverage else tt("record", "--run")
@@ -478,7 +521,7 @@ def main():
                 if n_sel:
                     rc_sub, out_sub, _ = run(tt("run", "--tier", a.tier), repo, env, timeout=1800)
                 else:
-                    rc_sub = 0
+                    rc_sub, out_sub = 0, ""
                 (repo / ".trimtest" / "lastfailed.json").unlink(missing_ok=True)
             finally:
                 subprocess.run(["git", "checkout", "-q", "--", rel], cwd=repo)

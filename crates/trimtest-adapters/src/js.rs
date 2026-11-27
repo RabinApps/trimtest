@@ -133,9 +133,17 @@ impl Js {
             if idx.has(&c) {
                 out.push(c);
             }
-            let i = format!("{p}/index.{e}");
+            let i = if p.is_empty() { format!("index.{e}") } else { format!("{p}/index.{e}") };
             if idx.has(&i) {
                 out.push(i);
+            }
+        }
+        // A directory that is a package of its own (`require('../pkg')`) enters through its `main`, which is not
+        // known here: without an index file every file below it may be the entry, so trace to all of them.
+        if out.is_empty() {
+            let manifest = if p.is_empty() { "package.json".to_string() } else { format!("{p}/package.json") };
+            if idx.has(&manifest) {
+                out.extend(idx.under(&p).into_iter().filter(|f| *f != manifest));
             }
         }
     }
@@ -327,7 +335,8 @@ impl Adapter for Js {
         if is_test {
             imports.extend(self.setup_files.iter().map(|p| format!("setup:{p}")));
             // Code loaded through a computed path cannot be traced statically: depend on everything.
-            if crate::jsrunners::has_dynamic_load(src) {
+            // A script or binary started as a child process is not in the import graph either.
+            if crate::jsrunners::has_dynamic_load(src) || self.spawns_processes(src) {
                 imports.push(ANY.to_string());
             }
         }
@@ -767,6 +776,20 @@ mod tests {
     }
 
     #[test]
+    fn a_test_that_starts_other_processes_depends_on_every_file() {
+        // Found by benching nanoid: `bin.test.js` runs `node bin/nanoid.js` through `child_process`, a path the import
+        // graph never sees, so a fault in the script selected no test at all.
+        for f in [Flavor::NodeTest, Flavor::Mocha, Flavor::Bun, Flavor::Jest, Flavor::Vitest] {
+            let j = runner(f, "", all_peers(&[f]));
+            let src = "import child from 'node:child_process'\nimport { test } from 'node:test'\ntest('cli', () => child.execSync('node bin/x.js'))\n";
+            let e = j.extract("test/bin.test.js", src);
+            assert!(e.is_test && e.imports.contains(&"trimtest:any".to_string()), "{f:?}");
+            let plain = j.extract("test/a.test.js", "import { test } from 'node:test'\nimport '../x.js'\ntest('a', () => {})\n");
+            assert!(!plain.imports.contains(&"trimtest:any".to_string()), "{f:?} plain test stays precise");
+        }
+    }
+
+    #[test]
     fn deno_import_map_entries_resolve_to_files() {
         let mut d = runner(Flavor::Deno, "", all_peers(&[Flavor::Deno]));
         d.exact_imports = vec![("lib".into(), "lib/mod.ts".into())];
@@ -775,6 +798,24 @@ mod tests {
         assert_eq!(d.resolve("x_test.ts", "lib", &idx), v(&["lib/mod.ts"]));
         assert_eq!(d.resolve("x_test.ts", "@/a.ts", &idx), v(&["src/a.ts"]));
         assert!(d.resolve("x_test.ts", "jsr:@std/assert", &idx).is_empty());
+    }
+
+    #[test]
+    fn requiring_the_package_root_resolves_to_its_entry_file() {
+        // `require('..')` from `test/x.js` names the project directory itself (found by benching jshttp/negotiator:
+        // the resolved path is empty, so no edge was made and every source file looked untested).
+        let m = runner(Flavor::Mocha, "", all_peers(&[Flavor::Mocha]));
+        let idx = Index { files: ["index.js", "lib/a.js", "test/x.js", "package.json"].iter().map(|s| s.to_string()).collect(), ..Default::default() };
+        for spec in ["..", "../", "../."] {
+            assert_eq!(m.resolve("test/x.js", spec, &idx), v(&["index.js"]), "{spec}");
+        }
+        assert_eq!(m.resolve("x.js", ".", &idx), v(&["index.js"]));
+        // a directory with a package.json and no index file: its `main` is unknown here, so every file below it counts
+        let idx = Index { files: ["pkg/package.json", "pkg/main.js", "pkg/lib/z.js", "test/x.js"].iter().map(|s| s.to_string()).collect(), ..Default::default() };
+        let got = m.resolve("test/x.js", "../pkg", &idx);
+        assert!(got.contains(&"pkg/main.js".to_string()) && got.contains(&"pkg/lib/z.js".to_string()), "{got:?}");
+        // an ordinary missing target stays unresolved
+        assert!(m.resolve("test/x.js", "./nope", &idx).is_empty());
     }
 
     #[test]

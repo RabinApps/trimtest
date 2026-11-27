@@ -441,3 +441,66 @@ not repeatable from the repo as it stands.
 Not benched: Python unittest/nose2/behave, JS runners, .NET, Elixir, Patrol, Maestro, Detox, Android instrumented,
 Rails, Laravel, Pest, Minitest. Real-tool tests ran for node:test, Mocha, Bun, Deno, behave, nose2, patrol_cli
 (argument parsing only), RSpec, Minitest, PHPUnit, xUnit and ExUnit.
+
+## New runners on real repositories (Mocha, node:test, Bun, Deno, xUnit, ExUnit; `bench/bench.py`)
+
+`REPOS` entries: `negotiator`, `nanoid`, `elysiacors`, `oakcommons`, `guardclauses`, `nimbleoptions`. Each was run with
+`python3 -u bench/bench.py <repo> [--coverage] --test-timeout 300 --workdir <dir>` and `--seed 1`; the unmodified suite
+passes before any mutation. Tools: Node 22 (Mocha 11 from npm), Bun 1.4.4, Deno 2.9.6, .NET SDK 8.0.428, Elixir 1.17.3 on
+Erlang/OTP 25. `BENCH_DENO_BIN`, `BENCH_DOTNET_DIR` (also `DOTNET_ROOT`) and `BENCH_EX_BIN` put the tool on `PATH`.
+"Test units" is what trimtest selects from: a test file for every runner here except xUnit, where it is a test class.
+
+| repo | runner | tier | test units | mutations | caught by full suite | misses | mean selected |
+|---|---|---|---|---|---|---|---|
+| jshttp/negotiator | Mocha | static | 4 | 12 | 12 | **0** | 100% |
+| jshttp/negotiator | Mocha | recorded | 4 | 12 | 12 | **0** | 56.2% |
+| ai/nanoid | node:test | static | 8 | 12 | 12 | **0** | 37.5% |
+| ai/nanoid | node:test | recorded | 8 | 12 | 12 | **0** | 30.2% |
+| elysiajs/elysia-cors | Bun | static | 8 | 24 | 17 | **0** | 100% |
+| oakserver/commons | Deno | static | 11 | 24 | 12 | **0** | 8.0% |
+| ardalis/GuardClauses v4.6.0 | xUnit | static | 40 | 12 | 11 | **0** | 100% |
+| dashbitco/nimble_options | ExUnit | static | 3 | 24 | 8 | **0** | 100% |
+
+The mutations the full suite does not catch survive in the product code too (tests do not assert on them) and are not
+misses. 100% selected means the static graph links every test to every mutated file: negotiator's four specs all load
+`index.js`, which loads every `lib/` file; elysia-cors has one source file; GuardClauses' tests share one assembly and
+nimble_options' three test files all call the one `NimbleOptions` module. Recorded negotiator and nanoid read a recording
+on every selection (27 and 29 selections), so neither fell back to the static graph.
+
+Adaptations the repositories needed (all in the `REPOS` entries, none in trimtest):
+- `oakserver/commons`: a current Deno fails to type-check this older code, so the setup adds `--no-check` to the
+  project's own `test` task (trimtest reads the permission flags from it). Three test files fail on Deno 2.9 for reasons
+  unrelated to the code under test (`cookie_map.test.ts`, `form_data.test.ts`, `server_sent_event.test.ts`) and are
+  deleted, so those three source files have no test and their mutations always survive.
+- `ai/nanoid`: bare `node --test` (trimtest's full run) also runs `test/demo/index.js`, a Vite page that is not a test, so
+  the setup deletes it; `terser` comes from `npm install`.
+- `ardalis/GuardClauses`: the newest releases target .NET 10/11, so the last net8.0 release (`v4.6.0`) is used, with
+  `ignore = ["**/bin/**", "**/obj/**"]` in `trimtest.toml`.
+- `elysia-cors`: `.eslintrc.js` and `build.ts` are no longer mutated (config, not product code).
+- `bench.py` also learned: C# and Elixir mutators and source extensions, `*_test.ts`/`*.test.*` test-file detection (the
+  old pattern only matched `.test.` at the very end of a path, so `foo.test.ts` files were mutated as sources), restoring
+  mutated sources in a reused clone that an interrupted run left dirty, starting every baseline from an empty
+  `.trimtest/` (a map recorded by an older binary keeps its cached extraction), and a crash when a mutant was caught
+  with nothing selected.
+
+Bugs the bench found, both fixed with regression tests written to fail first:
+1. negotiator, first mutation, static: **1 miss, 0 of 4 selected**. The specs `require('..')` (the package root). The
+   resolved path was empty, no edge was made, and `lib/accept.js` was reported unobserved. Now `..`, `../`, `.` resolve to
+   `index.*`, or to every file under a directory that has a `package.json` and no index file (its `main` is unknown).
+   Test: `requiring_the_package_root_resolves_to_its_entry_file` in `js.rs`.
+2. nanoid, mutation 5 (`bin/nanoid.js`), static: **1 miss, 0 of 8 selected**. `bin.test.js` runs the script through
+   `child_process`, which the import graph cannot see. The recorded tier already made such a test depend on everything;
+   the static tier now does too (spec `trimtest:any`). Test: `a_test_that_starts_other_processes_depends_on_every_file`.
+   After the fix that mutation selects 1 of 8 (`bin.test.js`).
+
+The final numbers above are from the binary with both fixes (negotiator, nanoid, elysia-cors and oakserver/commons were
+all rerun on it; GuardClauses and nimble_options were run before the JS fixes, which do not touch .NET or Elixir).
+Earlier runs on binaries without these fixes are discarded.
+
+Not run: Bun and Deno recorded tiers (only Mocha and node:test have one here), Bun against a larger suite (elysiajs/elysia
+has 137 test files but two of them fail on this machine's networking, so it could not be used as a green baseline),
+Deno against `deno_cache_dir` (needs a wasm build) and `deno_std`, xUnit on the current .NET 10 releases (only SDK 8 was
+available), a second xUnit/NUnit/MSTest repo, ExUnit with Ecto or Phoenix (database needed). Each repo has 12 or 24
+mutations, so the zero-miss claim is as strong as that sample: the larger suites (GuardClauses 957 tests but one
+assembly; nimble_options 160 tests in three files) give selection almost no room to be wrong, and the
+Elixir and .NET static adapters selected every test on every mutation.
