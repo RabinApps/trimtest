@@ -1,0 +1,772 @@
+//! PHP: PHPUnit and Pest. Static tier only, in the zig.rs style.
+//!
+//! Edges follow fully qualified class names: every `class`/`interface`/`trait`/`enum` a file declares is
+//! provided as `namespace\Name`, and every name a file mentions is expanded through its `namespace` and `use`
+//! statements (unqualified names in a namespace mean `namespace\Name`, so same-namespace classes need no `use`).
+//! Names in strings and docblocks (`'App\\Foo'`, `@covers \App\Foo`) count too. Functions and constants are
+//! matched the same way. Dynamic class names (`new $x`, `$x::m()`, `call_user_func`, reflection, computed
+//! `include`) become the `@all` edge: the file depends on every non-test file. Framework apps (Laravel, Symfony,
+//! ...) resolve classes through containers, config and routes, so their tests depend on every non-test file
+//! (`@framework`). `vendor/` is never owned, so a vendored class resolves to nothing.
+use crate::util::*;
+use regex::Regex;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+use trimtest_core::adapter::{join, normalize, parent, under_root};
+use trimtest_core::{hash_str, Adapter, Command, Extracted, Index};
+
+pub struct Php {
+    pub root: String,
+    pub abs: PathBuf,
+    pub pest: bool,
+    /// Laravel, Symfony, ...: classes are resolved through the container, config and routes.
+    pub framework: bool,
+    /// Explicit `[runner]` prefix (replaces the discovered binary).
+    pub prefix: Vec<String>,
+    /// Extra full-run triggers: the phpunit bootstrap file and composer `autoload.files` (repo-relative).
+    pub extra_triggers: Vec<String>,
+}
+
+fn skipped(rel: &str) -> bool {
+    rel.split('/').any(|c| c == "vendor")
+}
+
+/// Detect a PHP test project in `dir`.
+pub fn detect(root: &Path, dir: &str, names: &[String], cfg: &trimtest_core::config::Config) -> Option<Php> {
+    let has = |n: &str| names.iter().any(|x| x == n);
+    let xml: Vec<&String> = names.iter().filter(|n| n.starts_with("phpunit") && (n.ends_with(".xml") || n.ends_with(".xml.dist") || n.ends_with(".dist.xml"))).collect();
+    let composer: serde_json::Value = if has("composer.json") { serde_json::from_str(&crate::read(root, dir, "composer.json")).unwrap_or_default() } else { serde_json::Value::Null };
+    let mut deps: Vec<String> = Vec::new();
+    for k in ["require", "require-dev"] {
+        if let Some(o) = composer[k].as_object() {
+            deps.extend(o.keys().cloned());
+        }
+    }
+    let dep = |ns: &[&str]| deps.iter().any(|d| ns.contains(&d.as_str()));
+    let pest = dep(&["pestphp/pest"]) || names.iter().any(|n| n == "Pest.php");
+    if !(dep(&["phpunit/phpunit", "pestphp/pest"]) || !xml.is_empty()) {
+        return None;
+    }
+    let framework = dep(&["laravel/framework", "symfony/framework-bundle", "symfony/symfony", "codeigniter4/framework", "cakephp/cakephp", "yiisoft/yii2", "slim/slim", "laminas/laminas-mvc", "drupal/core", "roots/wordpress"]) || has("artisan");
+    let mut extra: Vec<String> = Vec::new();
+    // phpunit.xml `bootstrap="..."` runs before every test.
+    let bs = Regex::new(r#"bootstrap\s*=\s*"([^"]+)""#).unwrap();
+    for x in &xml {
+        for c in bs.captures_iter(&crate::read(root, dir, x)) {
+            if let Some(p) = normalize(&join(dir, &c[1])) {
+                extra.push(p);
+            }
+        }
+    }
+    // composer `autoload.files` are loaded for every process.
+    for sect in ["autoload", "autoload-dev"] {
+        if let Some(a) = composer[sect]["files"].as_array() {
+            for f in a.iter().filter_map(|f| f.as_str()) {
+                if let Some(p) = normalize(&join(dir, f)) {
+                    extra.push(p);
+                }
+            }
+        }
+    }
+    let prefix = cfg.runner.get("php").or_else(|| cfg.runner.get("phpunit")).or_else(|| cfg.runner.get("pest")).map(|v| trimtest_core::proc::split_runner_prefix(v)).unwrap_or_default();
+    Some(Php { root: dir.to_string(), abs: root.join(dir), pest, framework, prefix, extra_triggers: extra })
+}
+
+// ---------------------------------------------------------------------------------------------- lexing
+
+/// What `php_lex` keeps: fingerprints keep everything but plain comments; the code view keeps nothing but code.
+#[derive(Clone, Copy)]
+struct Keep {
+    strings: bool,
+    docs: bool,
+    html: bool,
+}
+
+const FP: Keep = Keep { strings: true, docs: true, html: true };
+const CODE: Keep = Keep { strings: false, docs: false, html: false };
+/// Code and string literals (for `include` paths).
+const STR: Keep = Keep { strings: true, docs: false, html: false };
+
+fn is_word(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_' || b >= 0x80
+}
+
+/// Walk PHP source: inline HTML, `//` and `#` comments (but not `#[` attributes), `/* */` and `/** */`,
+/// single/double-quoted strings, backticks and heredoc/nowdoc.
+fn php_lex(src: &str, keep: Keep) -> String {
+    let b = src.as_bytes();
+    let n = b.len();
+    let mut out: Vec<u8> = Vec::with_capacity(n);
+    let mut i = 0;
+    let mut html = true;
+    let space = |out: &mut Vec<u8>| {
+        if out.last().is_some_and(|c| *c != b' ') {
+            out.push(b' ');
+        }
+    };
+    while i < n {
+        if html {
+            let rest = &src[i..];
+            let open = ["<?php", "<?="].iter().filter_map(|t| rest.find(t).map(|p| (p, t.len()))).min();
+            match open {
+                Some((p, l)) => {
+                    if keep.html {
+                        out.extend_from_slice(&b[i..i + p + l]);
+                    }
+                    i += p + l;
+                    html = false;
+                }
+                None => {
+                    if keep.html {
+                        out.extend_from_slice(&b[i..]);
+                    }
+                    i = n;
+                }
+            }
+            continue;
+        }
+        let c = b[i];
+        if c.is_ascii_whitespace() {
+            space(&mut out);
+            i += 1;
+        } else if c == b'?' && b.get(i + 1) == Some(&b'>') {
+            out.extend_from_slice(b"?>");
+            i += 2;
+            html = true;
+        } else if (c == b'/' && b.get(i + 1) == Some(&b'/')) || (c == b'#' && b.get(i + 1) != Some(&b'[')) {
+            // up to the end of the line, or `?>`
+            while i < n && b[i] != b'\n' && !(b[i] == b'?' && b.get(i + 1) == Some(&b'>')) {
+                i += 1;
+            }
+            space(&mut out);
+        } else if c == b'/' && b.get(i + 1) == Some(&b'*') {
+            let end = src[i + 2..].find("*/").map(|p| i + 2 + p + 2).unwrap_or(n);
+            let doc = b.get(i + 2) == Some(&b'*') && end > i + 4;
+            if doc && keep.docs {
+                out.extend_from_slice(&b[i..end]);
+            } else {
+                space(&mut out);
+            }
+            i = end;
+        } else if c == b'\'' || c == b'"' || c == b'`' {
+            let mut j = i + 1;
+            while j < n && b[j] != c {
+                if b[j] == b'\\' {
+                    j += 1;
+                }
+                j += 1;
+            }
+            let end = (j + 1).min(n);
+            if keep.strings {
+                out.extend_from_slice(&b[i..end]);
+            } else {
+                out.extend_from_slice(b"\"\"");
+            }
+            i = end;
+        } else if c == b'<' && src[i..].starts_with("<<<") {
+            match heredoc_end(src, i) {
+                Some(end) => {
+                    if keep.strings {
+                        out.extend_from_slice(&b[i..end]);
+                    } else {
+                        out.extend_from_slice(b"\"\"");
+                    }
+                    i = end;
+                }
+                None => {
+                    out.push(c);
+                    i += 1;
+                }
+            }
+        } else {
+            out.push(c);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).trim_end().to_string()
+}
+
+/// End offset of the heredoc/nowdoc starting at `<<<` (just past its closing identifier).
+fn heredoc_end(src: &str, start: usize) -> Option<usize> {
+    let rest = &src[start + 3..];
+    let head_end = rest.find('\n')?;
+    let head = rest[..head_end].trim();
+    let id = head.trim_matches(|c| c == '\'' || c == '"');
+    if id.is_empty() || !id.bytes().all(is_word) || id.as_bytes()[0].is_ascii_digit() {
+        return None;
+    }
+    let mut pos = start + 3 + head_end + 1;
+    loop {
+        let line_end = src[pos..].find('\n').map(|e| pos + e).unwrap_or(src.len());
+        let line = &src[pos..line_end];
+        let t = line.trim_start();
+        if let Some(after) = t.strip_prefix(id) {
+            if after.bytes().next().is_none_or(|c| !is_word(c)) {
+                return Some(pos + (line.len() - t.len()) + id.len());
+            }
+        }
+        if line_end >= src.len() {
+            return Some(src.len());
+        }
+        pos = line_end + 1;
+    }
+}
+
+pub fn fp_php(src: &str) -> String {
+    hash_str(&php_lex(src, FP))
+}
+
+// -------------------------------------------------------------------------------------------- extraction
+
+/// Path-only test rule. PHPUnit's default suffix is `Test.php`; `Tests.php` and `_test.php` are common overrides.
+fn test_name(rel: &str) -> bool {
+    let n = file_name(rel);
+    n.ends_with("Test.php") || n.ends_with("Tests.php") || n.ends_with("_test.php")
+}
+
+fn re(cell: &'static OnceLock<Regex>, p: &str) -> &'static Regex {
+    cell.get_or_init(|| Regex::new(p).unwrap())
+}
+
+/// Constant key: lower-cased namespace, case-sensitive name.
+fn const_key(full: &str) -> String {
+    match full.rsplit_once('\\') {
+        Some((ns, n)) => format!("{}\\{n}", lower(ns)),
+        None => full.to_string(),
+    }
+}
+
+fn lower(s: &str) -> String {
+    s.to_ascii_lowercase()
+}
+
+/// `use A\B, C as D`, `use A\{B, C as D}`, with an optional `function`/`const` kind.
+fn parse_use(kind: &str, text: &str, out: &mut Vec<(String, String, char)>) {
+    let k = match kind.trim() {
+        "function" => 'f',
+        "const" => 'c',
+        _ => 'k',
+    };
+    let text = text.trim();
+    let one = |item: &str, prefix: &str, kind: char, out: &mut Vec<(String, String, char)>| {
+        let item = item.trim();
+        let (mut kind, mut item) = (kind, item);
+        for (w, kk) in [("function ", 'f'), ("const ", 'c')] {
+            if let Some(r) = item.strip_prefix(w) {
+                kind = kk;
+                item = r.trim();
+            }
+        }
+        let (name, alias) = match item.split_once(" as ") {
+            Some((n, a)) => (n.trim(), Some(a.trim())),
+            None => (item, None),
+        };
+        let full = format!("{prefix}{}", name.trim_start_matches('\\'));
+        let alias = alias.map(String::from).unwrap_or_else(|| full.rsplit('\\').next().unwrap_or("").to_string());
+        if !alias.is_empty() {
+            out.push((alias, full, kind));
+        }
+    };
+    if let Some((prefix, group)) = text.split_once('{') {
+        let prefix = prefix.trim().trim_start_matches('\\');
+        for item in group.trim_end_matches('}').split(',') {
+            if !item.trim().is_empty() {
+                one(item, prefix, k, out);
+            }
+        }
+    } else {
+        for item in text.split(',') {
+            one(item, "", k, out);
+        }
+    }
+}
+
+/// Fully qualified, lower-cased class name for a name as written in a file with these `namespace`/`use` rules.
+fn class_fq(names: &Names, t: &str) -> String {
+    let ns_prefix = |n: &str| if names.ns.is_empty() { lower(n) } else { lower(&format!("{}\\{n}", names.ns)) };
+    let first = t.trim_start_matches('\\').split('\\').next().unwrap_or("");
+    if let Some(r) = t.strip_prefix('\\') {
+        lower(r)
+    } else if let Some(r) = t.strip_prefix("namespace\\") {
+        ns_prefix(r)
+    } else if let Some(full) = names.classes.get(&lower(first)) {
+        match t.split_once('\\') {
+            Some((_, rest)) => format!("{full}\\{}", lower(rest)),
+            None => full.clone(),
+        }
+    } else {
+        ns_prefix(t)
+    }
+}
+
+struct Names {
+    ns: String,
+    classes: BTreeMap<String, String>,
+    funcs: BTreeMap<String, String>,
+    consts: BTreeMap<String, String>,
+}
+
+fn extract_php(rel: &str, src: &str) -> Extracted {
+    static EVT: OnceLock<Regex> = OnceLock::new();
+    static DYN: OnceLock<Regex> = OnceLock::new();
+    static INC: OnceLock<Regex> = OnceLock::new();
+    static STRNAME: OnceLock<Regex> = OnceLock::new();
+    static TESTY: OnceLock<Regex> = OnceLock::new();
+    // One pass over the code: namespace, use, declarations, then every other identifier.
+    let evt = re(
+        &EVT,
+        r"(?x)
+        (?P<ns>\bnamespace\s+(?P<nsname>[A-Za-z_][\w\\]*)\s*[;{] | \bnamespace\s*\{)
+      | (?P<use>\buse\s+(?P<usekind>function\s+|const\s+)?(?P<usetext>[A-Za-z_\\][\w\\]*(?:\s*\{[^}]*\})?(?:\s+as\s+\w+)?(?:\s*,\s*(?:function\s+|const\s+)?[A-Za-z_\\][\w\\]*(?:\s+as\s+\w+)?)*)\s*[;{])
+      | (?P<decl>\b(?:abstract\s+)?(?:final\s+|readonly\s+)*(?P<dk>class|interface|trait|enum)\s+(?P<dn>[A-Za-z_]\w*))
+      | (?P<fdecl>\bfunction\s+&?\s*(?P<fn>[A-Za-z_]\w*)\s*\()
+      | (?P<cdecl>\bconst\s+(?P<cn>[A-Za-z_]\w*)\s*=)
+      | (?P<id>\\?[A-Za-z_][\w]*(?:\\[A-Za-z_]\w*)*)
+      | (?P<brace>[{}])",
+    );
+    let dynamic = re(&DYN, r"\bnew\s+\$|\bnew\s*\(|\$\w+\s*::|\bcall_user_func(?:_array)?\b|\bforward_static_call(?:_array)?\b|\bReflection(?:Class|Object|Method|Function|Enum|NamedType)\b|\bspl_autoload_register\b|\bclass_alias\b|\b(?:class|interface|trait|enum)_exists\b|\$\$\w");
+    let inc = re(&INC, r"(?m)(?:^|[^>:\w$])(require_once|include_once|require|include)\b\s*\(?([^;]*)");
+    let strname = re(&STRNAME, r"[A-Za-z_]\w*(?:\\{1,2}[A-Za-z_]\w*)+");
+    let testy = re(&TESTY, r"TestCase|PHPUnit|@test\b|#\[\s*Test\b|\b(?:it|test|describe)\s*\(|\bdataset\s*\(");
+
+    let code = php_lex(src, CODE);
+    let withstr = php_lex(src, STR);
+    let mut imports: BTreeSet<String> = BTreeSet::new();
+    let mut provides: BTreeSet<String> = BTreeSet::new();
+    let mut names = Names { ns: String::new(), classes: BTreeMap::new(), funcs: BTreeMap::new(), consts: BTreeMap::new() };
+    let (mut depth, mut class_depths): (usize, Vec<usize>) = (0, Vec::new());
+    let mut pending_class = false;
+    let mut declared: Vec<bool> = Vec::new(); // abstractness of each declared class
+    let ns_prefix = |ns: &str, n: &str| if ns.is_empty() { lower(n) } else { lower(&format!("{ns}\\{n}")) };
+    let kw: BTreeSet<&str> = ["self", "parent", "static", "namespace", "true", "false", "null", "array", "int", "string", "bool", "float", "void", "mixed", "iterable", "callable", "object", "never", "new", "extends", "implements", "instanceof", "insteadof", "return", "function", "fn", "if", "else", "elseif", "foreach", "for", "while", "do", "switch", "case", "default", "break", "continue", "try", "catch", "finally", "throw", "echo", "print", "use", "as", "var", "public", "protected", "private", "abstract", "final", "const", "global", "isset", "unset", "empty", "list", "match", "and", "or", "xor", "yield", "clone", "declare", "exit", "die", "class", "interface", "trait", "enum", "readonly"].into_iter().collect();
+    for m in evt.captures_iter(&code) {
+        let whole = m.get(0).unwrap();
+        if let Some(b) = m.name("brace") {
+            if b.as_str() == "{" {
+                depth += 1;
+                if pending_class {
+                    class_depths.push(depth);
+                    pending_class = false;
+                }
+            } else {
+                if class_depths.last() == Some(&depth) {
+                    class_depths.pop();
+                }
+                depth = depth.saturating_sub(1);
+            }
+            continue;
+        }
+        let in_class = !class_depths.is_empty();
+        if m.name("ns").is_some() {
+            names = Names { ns: m.name("nsname").map(|n| n.as_str().trim_start_matches('\\').to_string()).unwrap_or_default(), classes: BTreeMap::new(), funcs: BTreeMap::new(), consts: BTreeMap::new() };
+            if whole.as_str().ends_with('{') {
+                depth += 1;
+            }
+            continue;
+        }
+        if m.name("use").is_some() {
+            if whole.as_str().ends_with('{') && !whole.as_str().contains('}') {
+                // `use Trait { ... }` block opener inside a class
+                depth += 1;
+            }
+            if in_class {
+                // `use SomeTrait, Other { ... }` inside a class: each name is a class mention.
+                let list = m.name("usetext").unwrap().as_str();
+                let list = list.split('{').next().unwrap_or("");
+                for item in list.split(',') {
+                    let name = item.split_whitespace().next().unwrap_or("");
+                    if !name.is_empty() && name != "function" && name != "const" {
+                        imports.insert(class_fq(&names, name));
+                    }
+                }
+                continue;
+            }
+            let mut items = Vec::new();
+            parse_use(m.name("usekind").map(|k| k.as_str()).unwrap_or(""), m.name("usetext").unwrap().as_str(), &mut items);
+            for (alias, full, kind) in items {
+                match kind {
+                    'f' => {
+                        imports.insert(format!("fn:{}", lower(&full)));
+                        names.funcs.insert(lower(&alias), lower(&full));
+                    }
+                    'c' => {
+                        imports.insert(format!("const:{}", const_key(&full)));
+                        names.consts.insert(alias, const_key(&full));
+                    }
+                    _ => {
+                        imports.insert(lower(&full));
+                        names.classes.insert(lower(&alias), lower(&full));
+                    }
+                }
+            }
+            continue;
+        }
+        if let Some(dn) = m.name("dn") {
+            let prev = code[..whole.start()].trim_end();
+            if prev.ends_with("::") || prev.ends_with("->") || matches!(dn.as_str(), "extends" | "implements") {
+                // `Foo::class`, or an anonymous `new class extends X`
+                if !prev.ends_with("::") && !prev.ends_with("->") {
+                    pending_class = true;
+                }
+                continue;
+            }
+            provides.insert(ns_prefix(&names.ns, dn.as_str()));
+            declared.push(whole.as_str().trim_start().starts_with("abstract"));
+            pending_class = true;
+            continue;
+        }
+        if let Some(f) = m.name("fn") {
+            if !in_class {
+                provides.insert(format!("fn:{}", ns_prefix(&names.ns, f.as_str())));
+            }
+            continue;
+        }
+        if let Some(cn) = m.name("cn") {
+            if !in_class {
+                provides.insert(format!("const:{}", if names.ns.is_empty() { cn.as_str().to_string() } else { format!("{}\\{}", lower(&names.ns), cn.as_str()) }));
+            }
+            continue;
+        }
+        let Some(id) = m.name("id") else { continue };
+        let t = id.as_str();
+        let before = code[..id.start()].trim_end();
+        let after = code[id.end()..].trim_start();
+        let member = before.ends_with("->") || before.ends_with("?->") || before.ends_with("::") || before.ends_with('$');
+        if member || (!t.contains('\\') && kw.contains(lower(t).as_str())) {
+            continue;
+        }
+        let prev_word = before.rsplit(|c: char| !(c.is_alphanumeric() || c == '_')).next().unwrap_or("");
+        let is_call = after.starts_with('(') && !matches!(prev_word, "function" | "new" | "fn");
+        let last = t.rsplit('\\').next().unwrap_or("");
+        // Function / constant mentions
+        if is_call && !t.starts_with('\\') && !t.contains('\\') {
+            let l = lower(t);
+            match names.funcs.get(&l) {
+                Some(full) => {
+                    imports.insert(format!("fn:{full}"));
+                }
+                None => {
+                    imports.insert(format!("fn:{}", ns_prefix(&names.ns, t)));
+                    if !names.ns.is_empty() {
+                        imports.insert(format!("fn:{l}"));
+                    }
+                }
+            }
+            continue;
+        }
+        if is_call && t.starts_with('\\') && !t[1..].contains('\\') {
+            imports.insert(format!("fn:{}", lower(&t[1..])));
+            continue;
+        }
+        if !is_call && !t.contains('\\') && t.len() > 1 && t.bytes().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == b'_') && !after.starts_with("::") {
+            if let Some(full) = names.consts.get(t) {
+                imports.insert(format!("const:{full}"));
+            } else {
+                imports.insert(format!("const:{}", if names.ns.is_empty() { t.to_string() } else { format!("{}\\{}", lower(&names.ns), t) }));
+                if !names.ns.is_empty() {
+                    imports.insert(format!("const:{t}"));
+                }
+            }
+            continue;
+        }
+        // Class mentions: capitalised, qualified, or in a position only a class can take.
+        let classy = last.chars().next().is_some_and(|c| c.is_ascii_uppercase()) || t.contains('\\') || after.starts_with("::") || matches!(prev_word, "new" | "extends" | "implements" | "instanceof" | "insteadof");
+        if !classy {
+            continue;
+        }
+        let fq = class_fq(&names, t);
+        if is_call {
+            imports.insert(format!("fn:{fq}"));
+        }
+        imports.insert(fq);
+    }
+    // Names inside strings, comments and docblocks (`'App\\Foo'`, `@covers \App\Foo`).
+    for m in strname.find_iter(src) {
+        imports.insert(lower(&m.as_str().replace("\\\\", "\\")));
+    }
+    // Dynamic constructs.
+    let mut dyn_found = dynamic.is_match(&code);
+    for c in inc.captures_iter(&withstr) {
+        // Only a statement keyword: not the word inside a message string (`'please include me'`).
+        let kwpos = c.get(1).unwrap().start();
+        let before = withstr[..kwpos].trim_end();
+        let prev_word = before.rsplit(|ch: char| !(ch.is_alphanumeric() || ch == '_')).next().unwrap_or("");
+        let stmt_start = before.is_empty() || !before.ends_with(|ch: char| ch.is_alphanumeric() || ch == '_' || ch == '\'' || ch == '"') || matches!(prev_word, "else" | "do" | "return" | "or" | "and" | "xor" | "print" | "echo" | "case" | "yield" | "php");
+        if !stmt_start {
+            continue;
+        }
+        let arg = c[2].trim();
+        if arg.contains("vendor/autoload") {
+            continue;
+        }
+        match include_target(rel, arg) {
+            Some(spec) => {
+                imports.insert(spec);
+            }
+            None => dyn_found = true,
+        }
+    }
+    if dyn_found {
+        imports.insert("@all".into());
+    }
+    let is_abstract_only = !declared.is_empty() && declared.iter().all(|a| *a);
+    let is_test = test_name(rel) && !is_abstract_only && testy.is_match(&code);
+    if is_test {
+        imports.insert("@framework".into());
+    }
+    // Path suffixes for `include 'x.php'` that PHP resolves through include_path.
+    let stem: Vec<&str> = rel.split('/').collect();
+    for i in 0..stem.len() {
+        provides.insert(format!("path:{}", stem[i..].join("/")));
+    }
+    Extracted { imports: imports.into_iter().collect(), provides: provides.into_iter().collect(), is_test, reads: vec![] }
+}
+
+/// Spec for `include`/`require` with a plain path: `inc:<repo path>` (relative to `__DIR__`) or `path:<suffix>`;
+/// `None` when the argument is computed.
+fn include_target(from: &str, arg: &str) -> Option<String> {
+    static DIRREL: OnceLock<Regex> = OnceLock::new();
+    static BARE: OnceLock<Regex> = OnceLock::new();
+    let dirrel = re(&DIRREL, r#"^(?:__DIR__|dirname\(\s*__FILE__\s*\))\s*\.\s*(['"])([^'"$\\{]*)['"]\s*\)?\s*$"#);
+    let bare = re(&BARE, r#"^(['"])([^'"$\\{]*)['"]\s*\)?\s*$"#);
+    let arg = arg.trim().trim_start_matches('(').trim();
+    if let Some(c) = dirrel.captures(arg) {
+        let p = normalize(&join(parent(from), c[2].trim_start_matches('/')))?;
+        return Some(format!("inc:{p}"));
+    }
+    if let Some(c) = bare.captures(arg) {
+        let v = c[2].trim_start_matches("./");
+        if v.starts_with('/') {
+            return Some("inc:".to_string());
+        }
+        return Some(format!("path:{}", normalize(v)?));
+    }
+    None
+}
+
+fn non_test(idx: &Index) -> Vec<String> {
+    idx.files.iter().filter(|f| !test_name(f)).cloned().collect()
+}
+
+impl Php {
+    fn binary(&self, name: &str) -> Vec<String> {
+        if !self.prefix.is_empty() {
+            return self.prefix.clone();
+        }
+        if self.abs.join("vendor/bin").join(name).exists() {
+            return vec![format!("vendor/bin/{name}")];
+        }
+        vec![name.to_string()]
+    }
+}
+
+impl Adapter for Php {
+    fn name(&self) -> String {
+        if self.root.is_empty() { "php".into() } else { format!("php@{}", self.root) }
+    }
+    fn root(&self) -> &str {
+        &self.root
+    }
+    fn owns(&self, rel: &str) -> bool {
+        ext(rel) == "php" && under_root(&self.root, rel) && !skipped(rel)
+    }
+    fn fingerprint(&self, _rel: &str, src: &str) -> String {
+        fp_php(src)
+    }
+    fn extract(&self, rel: &str, src: &str) -> Extracted {
+        extract_php(rel, src)
+    }
+    fn resolve(&self, _from: &str, spec: &str, idx: &Index) -> Vec<String> {
+        match spec {
+            "@all" => non_test(idx),
+            "@framework" if self.framework => non_test(idx),
+            "@framework" => vec![],
+            _ => {
+                if let Some(p) = spec.strip_prefix("inc:") {
+                    return if idx.has(p) { vec![p.to_string()] } else { vec![] };
+                }
+                idx.provided(spec)
+            }
+        }
+    }
+    fn full_run_triggers(&self) -> Vec<String> {
+        let mut t: Vec<String> = ["composer.json", "composer.lock", "phpunit.xml", "phpunit.xml.dist", "phpunit.dist.xml", "phpunit.*.xml", "pest.xml", ".env.testing", ".env.test", ".env", ".php-version", ".tool-versions", "php.ini", ".user.ini"].iter().map(|s| s.to_string()).collect();
+        t.extend(self.extra_triggers.iter().cloned());
+        if self.framework {
+            // Read by the framework at boot (config, routes, views, migrations), never `use`d by a test.
+            for d in ["config", "routes", "resources", "lang", "database", "bootstrap", "templates", "translations", "migrations", "public"] {
+                t.push(format!("{}/**", join(&self.root, d)));
+            }
+        }
+        t
+    }
+    fn scope_dir(&self, rel: &str) -> Option<String> {
+        // Pest's `uses(...)->in(...)` file configures every test beside and below it.
+        (file_name(rel) == "Pest.php").then(|| parent(rel).to_string())
+    }
+    fn run_commands(&self, tests: &[String], all: bool) -> Vec<Command> {
+        let bin = if self.pest { self.binary("pest") } else { self.binary("phpunit") };
+        let mk = |extra: Vec<String>| {
+            let mut argv = bin.clone();
+            argv.extend(extra);
+            Command { cwd: self.root.clone(), argv }
+        };
+        if all {
+            return vec![mk(vec![])];
+        }
+        // PHPUnit takes a single path: one process per test file.
+        rel_args(&self.root, tests).into_iter().map(|t| mk(vec![if t.starts_with('-') { format!("./{t}") } else { t }])).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn php(framework: bool) -> Php {
+        Php { root: String::new(), abs: PathBuf::from("/nonexistent"), pest: false, framework, prefix: vec![], extra_triggers: vec![] }
+    }
+
+    fn idx(files: &[(&str, &str)]) -> Index {
+        let p = php(false);
+        let mut i = Index::default();
+        for (f, src) in files {
+            i.files.insert(f.to_string());
+            for s in p.extract(f, src).provides {
+                i.provides.entry(s).or_default().push(f.to_string());
+            }
+        }
+        i
+    }
+
+    const CLS: &str = "<?php\nnamespace App\\Models;\nclass User {}\n";
+
+    #[test]
+    fn extract_marks_tests_and_provides_classes() {
+        let p = php(false);
+        let e = p.extract("src/User.php", CLS);
+        assert!(!e.is_test && e.provides.contains(&"app\\models\\user".to_string()), "{:?}", e.provides);
+        let t = p.extract("tests/UserTest.php", "<?php\nuse PHPUnit\\Framework\\TestCase;\nclass UserTest extends TestCase {}\n");
+        assert!(t.is_test);
+        let pest = p.extract("tests/Feature/ThingTest.php", "<?php\ntest('x', function () { expect(1)->toBe(1); });\n");
+        assert!(pest.is_test, "Pest closures count");
+        assert!(!p.extract("tests/TestCase.php", "<?php\nabstract class TestCase extends \\PHPUnit\\Framework\\TestCase {}\n").is_test);
+        assert!(!p.extract("tests/BaseTest.php", "<?php\nabstract class BaseTest extends TestCase {}\n").is_test, "abstract base is not run");
+        assert!(!p.extract("src/Helper.php", "<?php\nfunction it() {}\n").is_test);
+    }
+
+    #[test]
+    fn use_statements_and_same_namespace_names_resolve() {
+        let p = php(false);
+        let i = idx(&[("src/User.php", CLS), ("src/Repo.php", "<?php\nnamespace App\\Models;\nclass Repo {}\n"), ("src/Other.php", "<?php\nnamespace App\\Other;\nclass Thing {}\n")]);
+        let imp = |src: &str| -> BTreeSet<String> {
+            let e = p.extract("tests/XTest.php", src);
+            e.imports.iter().flat_map(|s| p.resolve("tests/XTest.php", s, &i)).collect()
+        };
+        let one = |f: &str| -> BTreeSet<String> { [f.to_string()].into_iter().collect() };
+        assert_eq!(imp("<?php\nuse App\\Models\\User;\nclass XTest extends TestCase { function t() { new User(); } }\n"), one("src/User.php"));
+        // no `use`: same namespace
+        assert_eq!(imp("<?php\nnamespace App\\Models;\nclass XTest { function t() { new Repo(); } }\n"), one("src/Repo.php"));
+        // alias and group use
+        assert_eq!(imp("<?php\nuse App\\Models\\{User as U};\n$a = new U();\n"), one("src/User.php"));
+        // partially qualified through an imported namespace
+        assert_eq!(imp("<?php\nuse App\\Models;\n$a = new Models\\Repo();\n"), one("src/Repo.php"));
+        // fully qualified, case-insensitive
+        assert_eq!(imp("<?php\n$a = new \\app\\other\\THING();\n"), one("src/Other.php"));
+        // string and docblock references
+        assert_eq!(imp("<?php\n/** @covers \\App\\Models\\User */\nclass XTest {}\n"), one("src/User.php"));
+        assert_eq!(imp("<?php\n$c = 'App\\\\Models\\\\Repo';\n"), one("src/Repo.php"));
+        // trait use inside a class is a mention, not a global import
+        assert!(imp("<?php\nnamespace App\\Models;\nclass Z { use Repo; }\n") == one("src/Repo.php"));
+        // vendor / unknown classes resolve to nothing
+        assert!(imp("<?php\nuse Vendor\\Lib\\Thing;\nnew Thing();\n").is_empty());
+    }
+
+    #[test]
+    fn functions_and_constants_link_across_files() {
+        let p = php(false);
+        let i = idx(&[("src/helpers.php", "<?php\nnamespace App;\nif (!function_exists('App\\tool')) {\nfunction tool() {}\n}\nconst LIMIT = 3;\n")]);
+        let r = |src: &str| -> Vec<String> { p.extract("tests/ATest.php", src).imports.iter().flat_map(|s| p.resolve("tests/ATest.php", s, &i)).collect() };
+        assert_eq!(r("<?php\nnamespace App;\ntool();\n"), vec!["src/helpers.php"]);
+        assert_eq!(r("<?php\nuse function App\\tool;\ntool();\n"), vec!["src/helpers.php"]);
+        assert_eq!(r("<?php\nnamespace App;\necho LIMIT;\n"), vec!["src/helpers.php"]);
+        assert!(r("<?php\n$o->tool();\n").is_empty(), "a method call is not a function call");
+    }
+
+    #[test]
+    fn dynamic_class_names_and_includes_are_opaque() {
+        let p = php(false);
+        for src in ["<?php\n$o = new $class();\n", "<?php\n$class::make();\n", "<?php\ncall_user_func([$a, 'b']);\n", "<?php\n$r = new ReflectionClass($x);\n", "<?php\nrequire $path;\n", "<?php\nrequire __DIR__ . \"/$name.php\";\n", "<?php\nclass_exists($c);\n"] {
+            assert!(p.extract("src/D.php", src).imports.contains(&"@all".to_string()), "{src}");
+        }
+        for src in ["<?php\nnew Foo();\n", "<?php\nrequire_once __DIR__ . '/../vendor/autoload.php';\n", "<?php\n// new $x();\n$s = '$class::x';\n"] {
+            assert!(!p.extract("src/D.php", src).imports.contains(&"@all".to_string()), "{src}");
+        }
+        let i = idx(&[("src/a.php", "<?php\n"), ("tests/ATest.php", "<?php\n")]);
+        assert_eq!(p.resolve("src/D.php", "@all", &i), vec!["src/a.php"]);
+    }
+
+    #[test]
+    fn include_with_literal_path_resolves() {
+        let p = php(false);
+        let i = idx(&[("tests/fixtures/data.php", "<?php\nreturn [];\n"), ("lib/util.php", "<?php\n")]);
+        let r = |src: &str| -> Vec<String> { p.extract("tests/ATest.php", src).imports.iter().flat_map(|s| p.resolve("tests/ATest.php", s, &i)).collect() };
+        assert_eq!(r("<?php\n$d = require __DIR__ . '/fixtures/data.php';\n"), vec!["tests/fixtures/data.php"]);
+        assert_eq!(r("<?php\nrequire_once 'lib/util.php';\n"), vec!["lib/util.php"]);
+        assert_eq!(r("<?php\nrequire_once dirname(__FILE__) . '/../lib/util.php';\n"), vec!["lib/util.php"]);
+    }
+
+    #[test]
+    fn framework_tests_depend_on_everything() {
+        let i = idx(&[("app/Models/User.php", CLS), ("tests/UserTest.php", "<?php\n")]);
+        let e = php(true).extract("tests/UserTest.php", "<?php\nclass UserTest extends TestCase { function t() { $this->get('/'); } }\n");
+        assert!(e.imports.contains(&"@framework".to_string()));
+        assert_eq!(php(true).resolve("tests/UserTest.php", "@framework", &i), vec!["app/Models/User.php"]);
+        assert!(php(false).resolve("tests/UserTest.php", "@framework", &i).is_empty());
+    }
+
+    #[test]
+    fn fingerprint_ignores_comments_keeps_docblocks_strings_and_html() {
+        let a = "<?php\n// c\n# d\n/* e */\nfunction f() {\n    return  1; // x\n}\n";
+        let b = "<?php function f() { return 1; }";
+        assert_eq!(fp_php(a), fp_php(b));
+        assert_ne!(fp_php("<?php return 1;"), fp_php("<?php return 2;"));
+        assert_ne!(fp_php("<?php /** @dataProvider a */ function t() {}"), fp_php("<?php /** @dataProvider b */ function t() {}"), "annotations are read from docblocks");
+        assert_ne!(fp_php("<?php $s = 'a  // b';"), fp_php("<?php $s = 'a  // c';"), "// inside a string is not a comment");
+        assert_ne!(fp_php("<?php #[Test] function t() {}"), fp_php("<?php function t() {}"), "attributes are code");
+        assert_ne!(fp_php("<h1>a</h1><?php x();"), fp_php("<h1>b</h1><?php x();"), "inline HTML is output");
+        assert_ne!(fp_php("<?php $s = <<<EOT\n// a\nEOT;\n"), fp_php("<?php $s = <<<EOT\n// b\nEOT;\n"), "heredoc bodies are data");
+    }
+
+    #[test]
+    fn full_run_triggers_have_lock_config_and_bootstrap() {
+        let mut p = php(false);
+        p.extra_triggers = vec!["tests/bootstrap.php".into()];
+        let t = p.full_run_triggers();
+        for f in ["composer.json", "composer.lock", "phpunit.xml", "phpunit.xml.dist", "tests/bootstrap.php"] {
+            assert!(t.iter().any(|x| x == f), "{f}");
+        }
+        assert!(!t.iter().any(|x| x == "config/**"));
+        assert!(php(true).full_run_triggers().iter().any(|x| x == "config/**"));
+        assert_eq!(php(false).scope_dir("tests/Pest.php"), Some("tests".into()));
+        assert_eq!(php(false).scope_dir("tests/FooTest.php"), None);
+    }
+
+    #[test]
+    fn run_commands_one_process_per_file_and_all() {
+        let p = php(false);
+        let c = p.run_commands(&["tests/ATest.php".into(), "tests/BTest.php".into()], false);
+        assert_eq!(c.len(), 2);
+        assert_eq!(c[0].argv, vec!["phpunit", "tests/ATest.php"]);
+        assert_eq!(p.run_commands(&[], true)[0].argv, vec!["phpunit"]);
+        let mut pest = php(false);
+        pest.pest = true;
+        pest.root = "svc".into();
+        let c = pest.run_commands(&["svc/tests/ATest.php".into()], false);
+        assert_eq!((c[0].cwd.as_str(), c[0].argv.clone()), ("svc", vec!["pest".to_string(), "tests/ATest.php".to_string()]));
+        let mut custom = php(false);
+        custom.prefix = vec!["php".into(), "artisan".into(), "test".into()];
+        assert_eq!(custom.run_commands(&[], true)[0].argv, vec!["php", "artisan", "test"]);
+    }
+}

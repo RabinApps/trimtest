@@ -8,7 +8,9 @@ mod js;
 mod jsconfig;
 mod jsrunners;
 mod jvm;
+mod php;
 mod python;
+mod ruby;
 mod rust;
 mod swift;
 mod util;
@@ -266,8 +268,10 @@ pub fn detect(root: &Path, cfg: &trimtest_core::config::Config) -> Vec<Box<dyn A
             "android-instrumented" => "build.gradle",
             "dotnet" => ".csproj",
             "elixir" => "mix.exs",
+            "ruby" => "Gemfile",
+            "php" => "composer.json",
             other => {
-                eprintln!("trimtest: warning: [[project]] kind `{other}` is not recognised (python, js, rust, go, dart, jvm, swift, zig, patrol, maestro, detox, android-instrumented, dotnet, elixir)");
+                eprintln!("trimtest: warning: [[project]] kind `{other}` is not recognised (python, js, rust, go, dart, jvm, swift, zig, patrol, maestro, detox, android-instrumented, dotnet, elixir, ruby, php)");
                 continue;
             }
         };
@@ -476,6 +480,18 @@ pub fn detect(root: &Path, cfg: &trimtest_core::config::Config) -> Vec<Box<dyn A
         // Elixir (ExUnit): the topmost mix.exs claims its umbrella children.
         if names.iter().any(|n| n == "mix.exs") && claim("elixir", dir) {
             out.push(Box::new(elixir::Elixir::load(root, dir, &markers)));
+        }
+        // Ruby (RSpec, Minitest)
+        if let Some(r) = ruby::detect(root, dir, names, &markers, cfg) {
+            if claim("ruby", dir) {
+                out.push(Box::new(r));
+            }
+        }
+        // PHP (PHPUnit, Pest)
+        if let Some(p) = php::detect(root, dir, names, cfg) {
+            if claim("php", dir) {
+                out.push(Box::new(p));
+            }
         }
     }
     // Behave: Gherkin features run by `python -m behave` (beside, or instead of, a pytest/unittest suite).
