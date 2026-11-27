@@ -1,6 +1,8 @@
 //! Per-ecosystem adapters and project detection.
 mod cov;
 mod dart;
+mod dotnet;
+mod elixir;
 mod go;
 mod js;
 mod jsconfig;
@@ -253,8 +255,10 @@ pub fn detect(root: &Path, cfg: &trimtest_core::config::Config) -> Vec<Box<dyn A
             "jvm" => "pom.xml",
             "swift" => "Package.swift",
             "zig" => "build.zig",
+            "dotnet" => ".csproj",
+            "elixir" => "mix.exs",
             other => {
-                eprintln!("trimtest: warning: [[project]] kind `{other}` is not recognised (python, js, rust, go, dart, jvm, swift, zig)");
+                eprintln!("trimtest: warning: [[project]] kind `{other}` is not recognised (python, js, rust, go, dart, jvm, swift, zig, dotnet, elixir)");
                 continue;
             }
         };
@@ -390,6 +394,16 @@ pub fn detect(root: &Path, cfg: &trimtest_core::config::Config) -> Vec<Box<dyn A
         // Zig
         if names.iter().any(|n| n == "build.zig") && claim("zig", dir) {
             out.push(Box::new(zig::Zig { root: dir.clone() }));
+        }
+        // Elixir (ExUnit): the topmost mix.exs claims its umbrella children.
+        if names.iter().any(|n| n == "mix.exs") && claim("elixir", dir) {
+            out.push(Box::new(elixir::Elixir::load(root, dir, &markers)));
+        }
+    }
+    // .NET (xUnit/NUnit/MSTest): roots group projects that reference each other, so every edge stays inside one adapter.
+    for dir in dotnet::roots(&markers, &|rel| std::fs::read_to_string(root.join(rel)).unwrap_or_default()) {
+        if claim("dotnet", &dir) {
+            out.push(Box::new(dotnet::Dotnet::load(root, &dir, &markers)));
         }
     }
     out
