@@ -16,9 +16,9 @@ Run it yourself: `python3 bench/bench.py <chi|semver|click|ufo|logrus|collection
 | go-chi/chi | Go | static | 12 | 8 | 0 | 100% of library mutations (35/35 test units) |
 | dtolnay/semver | Rust (cargo) | static | 12 | 9 | 0 | about 75% (3 of 4 units) |
 | unjs/ufo | TS / Vitest | static | 12 | 12 | 0 | about 92% (12 of 13) |
-| pallets/click | Python / pytest | static | 15 | 7 | 0 | 87% |
+| pallets/click | Python / pytest | static | 15 | 12 | 0 | 100% (43/43; every `src/click` file is reached through `click/__init__.py`) |
 | unjs/ufo | TS / Vitest | recorded + function-level | 12, plus 5 more seeds x 15 | about 10 of 12 per run | 0 | 42% (seed 1) |
-| pallets/click | Python / pytest | recorded + function-level | 15 | 7 | 0 | 32% |
+| pallets/click | Python / pytest | recorded + function-level | 15 | 12 | 0 | 59% (2026-11-27, click 08b803c) |
 | sirupsen/logrus | Go | static | 12 | 6 | 0 | 65% |
 | dart-lang/core (collection) | Dart (`dart test`) | static | 12 | 10 | 0 | 79% |
 | unjs/pathe | TS / Vitest | recorded + function-level | 12 | 11 | 0 | 65% |
@@ -28,6 +28,20 @@ Run it yourself: `python3 bench/bench.py <chi|semver|click|ufo|logrus|collection
 | kentcdodds/kcd-scripts | JS / Jest | recorded + function-level | 12 | 3 | 0 | 33% |
 | apple/swift-algorithms | Swift (SwiftPM) | static | 8 | 8 | 0 | 100% (module-level granularity) |
 | FasterXML/jackson-module-kotlin | Kotlin / Maven | recorded (JaCoCo) + function-level | 12 | 7 | 0 | **36%** (133 test classes; static 99%) |
+
+
+### click static tier: why 87% became 100% (2026-11-27)
+
+Rerun on click 08b803c (43 test units), static 15 mutations: 0 misses, 100% selected; recorded
+(`--coverage`) 15 mutations: 0 misses, 58.6% selected. Not a trimtest regression: the very first
+commit's binary also selects 43/43 for an edit to any `src/click/*.py` (checked), and so do 8.1.8 and
+8.2.0 clones (20/20). Every test imports `click`, whose `__init__.py` imports every module, so each
+source file is a transitive dependency of every test; this is required for soundness, not an
+over-approximation. Edits to `docs/conf.py` and `examples/*` select 0 tests. The old 87% most likely
+came from a seeded sample that included such files (13/15 = 87%); that is inferred from those
+numbers, the old run's mutation list was not kept. The current sampler picks only `src/click` files
+for this clone, hence 100%. The old 32% recorded figure was likewise a different sample/click version
+(later recorded reruns gave 56%, 47%).
 
 ## What this shows
 
