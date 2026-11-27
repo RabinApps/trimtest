@@ -33,7 +33,7 @@ newest ones with matching care:
 | Maturity | Runners |
 |---|---|
 | Stable: run against the real tool and benchmarked on real repositories with zero misses | pytest, Jest, Vitest, `go test`, `cargo test`, Gradle and Maven (Java, Kotlin), `dart test`, `flutter test` (including a real Flutter app), SwiftPM, Playwright (Chromium) |
-| Beta: run against the real tool in tests, little or no benchmarking on real repositories | Mocha, `node:test`, Bun, Deno, Python unittest, nose2 and behave, Ruby (RSpec, Minitest), PHP (PHPUnit), .NET (xUnit), Elixir (ExUnit) |
+| Beta: run against the real tool and benchmarked with zero misses, but on one small repository each (12 to 24 mutations) | Mocha, `node:test`, Deno, Python unittest, Ruby (RSpec), PHP (PHPUnit), .NET (xUnit), Elixir (ExUnit). Bun was benched on a repository with a single source file, so that run says little. nose2, behave and Minitest ran against the real tool but were not benched |
 | Experimental: not run against a real runner here (they need a device or browser, or the runner was unavailable), covered by unit and injected-recording tests only | Flutter Patrol, Maestro, Detox, Android instrumented, Cypress, WebdriverIO, Pest, NUnit, MSTest, Zig |
 
 Experimental runners are still sound by construction: with no recording they are never trimmed below their static
