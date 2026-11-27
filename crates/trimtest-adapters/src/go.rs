@@ -101,7 +101,13 @@ impl Adapter for Go {
                 }
             }
         }
-        Extracted { imports: imports.into_iter().collect(), provides: vec![], is_test: rel.ends_with("_test.go") && under_root(&self.root, rel), reads }
+        let is_test = rel.ends_with("_test.go") && under_root(&self.root, rel);
+        // `plugin.Open` loads a compiled plugin: whatever source built it cannot be traced from here.
+        static PLUGIN: OnceLock<Regex> = OnceLock::new();
+        if is_test && PLUGIN.get_or_init(|| Regex::new(r"\bplugin\.Open\s*\(").unwrap()).is_match(src) {
+            imports.insert(trimtest_core::adapter::ANY_SPEC.to_string());
+        }
+        Extracted { imports: imports.into_iter().collect(), provides: vec![], is_test, reads }
     }
     fn resolve(&self, from: &str, spec: &str, idx: &Index) -> Vec<String> {
         let non_test = |v: Vec<String>| v.into_iter().filter(|f| !f.ends_with("_test.go")).collect::<Vec<_>>();

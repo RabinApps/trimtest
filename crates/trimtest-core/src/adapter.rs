@@ -16,6 +16,12 @@ pub struct Extracted {
     pub reads: Vec<String>,
 }
 
+/// Reserved import spec: "this file loads code through a computed path (`require(x)`, `importlib.import_module(x)`,
+/// `Class.forName(x)`, `plugin.Open(x)`), so it may use any file". `select::scan` adds an edge to every
+/// non-test file the adapter owns, on top of whatever the adapter's own `resolve` returns for it. Adapters emit it
+/// from `extract`, for test files and only when the argument is not a literal; a literal load resolves precisely.
+pub const ANY_SPEC: &str = "trimtest:any";
+
 /// All files an adapter owns, plus a symbol -> files table.
 #[derive(Default)]
 pub struct Index {

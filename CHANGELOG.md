@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Fix: a test that loads code through a computed path was not traced in Jest, Vitest, Playwright, pytest, Java/Kotlin
+  and Go, so editing the loaded file could select nothing. Such a test now depends on every non-test file of its
+  project (one shared rule in `select::scan`, spec `trimtest:any`); literal loads stay precise. `require('./x/' + n)`
+  and template literals with `${}` count as computed, as do `jest.requireActual`/`jest.mock`/`vi.mock` and
+  `require.context`.
 - New runners, all static unless noted: Flutter Patrol (`patrol test --target`, separate from `flutter test`),
   Maestro, Detox and Android instrumented (`androidTest`, no longer handed to `gradle test`); Mocha and `node:test`
   (recorded through V8 coverage), Bun, Deno, Cypress and WebdriverIO; Python unittest, nose2 and behave (recorded

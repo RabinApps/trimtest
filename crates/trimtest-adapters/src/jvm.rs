@@ -216,6 +216,17 @@ pub(crate) struct TestRef {
     pub classes: Vec<String>,
 }
 
+/// Does the source load a class through something other than a plain string literal? `Class.forName(name)`,
+/// `classLoader.loadClass(n)`, `Class.forName("a." + n)`, any `ServiceLoader` use (it reads `META-INF/services`).
+/// A literal name is already matched by its tokens, so it does not count.
+fn computed_class_load(src: &str) -> bool {
+    static CALL: OnceLock<Regex> = OnceLock::new();
+    static LITERAL: OnceLock<Regex> = OnceLock::new();
+    let call = CALL.get_or_init(|| Regex::new(r"\bServiceLoader\b|\b(?:forName|loadClass|findClass)\s*\(").unwrap());
+    let literal = LITERAL.get_or_init(|| Regex::new(r#"^\s*"[^"\n\\]*"\s*[,)]"#).unwrap());
+    call.find_iter(src).any(|m| m.as_str().starts_with("ServiceLoader") || !literal.is_match(&src[m.end()..]))
+}
+
 impl Adapter for Jvm {
     fn name(&self) -> String {
         let n = if self.gradle { "gradle" } else { "maven" };
@@ -275,6 +286,10 @@ impl Adapter for Jvm {
         imports.sort();
         imports.dedup();
         let is_test = test_path_re().is_match(rel) && !is_android_test(rel) && test.is_match(src);
+        // A test that loads a class by a name only known at run time may use any project file.
+        if is_test && computed_class_load(src) {
+            imports.push(trimtest_core::adapter::ANY_SPEC.to_string());
+        }
         Extracted { imports, provides, is_test, reads: vec![] }
     }
     fn units(&self, rel: &str, src: &str) -> Option<Vec<Unit>> {

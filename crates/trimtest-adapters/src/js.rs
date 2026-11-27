@@ -75,7 +75,7 @@ fn other_imports(rel: &str, src: &str) -> Vec<String> {
 }
 
 /// Synthetic import: this test loads code through a computed path and depends on every project file.
-const ANY: &str = "trimtest:any";
+const ANY: &str = trimtest_core::adapter::ANY_SPEC;
 
 fn is_test_candidate(rel: &str, flavor: Flavor) -> bool {
     let n = file_name(rel);
@@ -327,7 +327,7 @@ impl Adapter for Js {
         if is_test {
             imports.extend(self.setup_files.iter().map(|p| format!("setup:{p}")));
             // Code loaded through a computed path cannot be traced statically: depend on everything.
-            if self.flavor.is_new() && crate::jsrunners::has_dynamic_load(src) {
+            if crate::jsrunners::has_dynamic_load(src) {
                 imports.push(ANY.to_string());
             }
         }
@@ -376,7 +376,8 @@ impl Adapter for Js {
     fn resolve(&self, from: &str, spec: &str, idx: &Index) -> Vec<String> {
         let mut out = Vec::new();
         if spec == ANY {
-            return idx.files.iter().filter(|f| f.as_str() != from).cloned().collect();
+            // `select::scan` adds every non-test file for this spec; there is nothing adapter-specific to add.
+            return Vec::new();
         }
         if let Some(p) = spec.strip_prefix("setup:") {
             Self::try_path(p, idx, &mut out);
@@ -753,7 +754,14 @@ mod tests {
         let e = j.extract("a.test.ts", "import { test } from 'bun:test';\nconst m = require(process.env.X);\n");
         assert!(e.is_test && e.imports.contains(&"trimtest:any".to_string()));
         let idx = Index { files: ["a.test.ts", "src/x.ts", "src/y.ts"].iter().map(|s| s.to_string()).collect(), ..Default::default() };
-        assert_eq!(j.resolve("a.test.ts", "trimtest:any", &idx), v(&["src/x.ts", "src/y.ts"]));
+        assert!(j.resolve("a.test.ts", "trimtest:any", &idx).is_empty(), "the shared rule lives in select::scan");
+        // every runner flavour carries it, not only the newer ones
+        for f in [Flavor::Jest, Flavor::Vitest] {
+            let j = runner(f, "", all_peers(&[f]));
+            let e = j.extract("a.test.ts", "const m = require('../src/' + n);\n");
+            assert!(e.is_test && e.imports.contains(&"trimtest:any".to_string()), "{f:?}");
+            assert!(!j.extract("a.test.ts", "const m = require('../src/x');\n").imports.contains(&"trimtest:any".to_string()), "{f:?} literal");
+        }
         // literal loads stay precise
         assert!(!j.extract("a.test.ts", "import { test } from 'bun:test';\nimport './src/x';\n").imports.contains(&"trimtest:any".to_string()));
     }

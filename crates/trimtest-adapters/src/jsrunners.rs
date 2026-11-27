@@ -77,7 +77,13 @@ pub fn source_signal(src: &str) -> Option<Flavor> {
 /// cannot trace those, so such a test must depend on every project file.
 pub fn has_dynamic_load(src: &str) -> bool {
     static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-    RE.get_or_init(|| regex::Regex::new(r#"\b(?:require|import)\s*\(\s*[^'"`\s)]"#).unwrap()).is_match(src)
+    // First argument that is not a plain string: an identifier or call, a literal glued to something with `+`,
+    // or a template literal with `${}`. `require.context` loads a whole directory, so it always counts.
+    RE.get_or_init(|| {
+        let arg = r#"(?:[^'"`\s)]|'[^'\n]*'\s*\+|"[^"\n]*"\s*\+|`[^`]*\$\{|`[^`]*`\s*\+)"#;
+        regex::Regex::new(&format!(r#"\b(?:require|import|(?:jest|vi)\s*\.\s*(?:requireActual|importActual|requireMock|importMock|mock|doMock|unmock|doUnmock))\s*\(\s*{arg}|\brequire\s*\.\s*context\s*\("#)).unwrap()
+    })
+    .is_match(src)
 }
 
 /// Escape glob metacharacters for runners that treat file arguments as globs (Cypress, WebdriverIO,
@@ -705,6 +711,19 @@ mod tests {
         assert!(has_dynamic_load("const m = require(name);"));
         assert!(has_dynamic_load("await import(path)"));
         assert!(!has_dynamic_load("const m = require('./a'); await import(\"./b.js\");"));
+        // a literal glued to a variable, or a template literal with a substitution, is still computed
+        assert!(has_dynamic_load("require('../src/' + n)"));
+        assert!(has_dynamic_load("await import(\"./x/\" + n + '.js')"));
+        assert!(has_dynamic_load("require(`../src/${n}`)"));
+        assert!(has_dynamic_load("import(`./${n}`)"));
+        assert!(!has_dynamic_load("require(`./fixed`); require('./a' )"));
+        // mocking and `*Actual` helpers load by path too; `require.context` always loads a whole directory
+        assert!(has_dynamic_load("jest.requireActual('../src/' + n)"));
+        assert!(has_dynamic_load("jest.mock(path.join(dir, 'a'))"));
+        assert!(has_dynamic_load("vi.importActual(name)"));
+        assert!(has_dynamic_load("vi.mock(`../${n}`)"));
+        assert!(has_dynamic_load("require.context('./src', true, /\\.js$/)"));
+        assert!(!has_dynamic_load("jest.mock('./a'); vi.mock(\"./b\"); jest.requireActual('./c');"));
     }
 
     #[test]

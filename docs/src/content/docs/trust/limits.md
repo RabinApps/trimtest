@@ -32,6 +32,12 @@ Playwright end-to-end links.
   recording never replaces the static graph or `[map]` (it only adds files); route those through `[map]`.
   Web workers and service workers started by the page are not measured either, so such a spec depends on every
   project file. Scripts from a CDN or another origin are treated as third-party code and ignored.
+- Computed loads in a test (`require(x)`, `import('./' + x)`, `` import(`./${x}`) ``, `jest.requireActual(x)`, `vi.mock(x)`,
+  `require.context`; Python `importlib.import_module(x)`, `__import__(x)`, `runpy`, `exec(x)`, `pkgutil.iter_modules`;
+  Java/Kotlin `Class.forName(x)`, `loadClass(x)`, `ServiceLoader`; Go `plugin.Open`) cannot be traced, so that test
+  depends on every non-test file of its project and is selected for any change there. Only test files and only
+  non-literal arguments count: `require('./a')` and `import_module('pkg.a')` stay precise. Loads in non-test code
+  (a plugin loader in the library itself) are still not traced by name; recording (`--coverage`) sees them.
 - Frameworks without a recording (Ruby, PHP, .NET, Elixir, Bun, Deno, Cypress, WebdriverIO, Patrol, Maestro, Detox,
   Android instrumented) are never trimmed below their static graph. Their config, lock files and native projects run
   everything, and dynamic loading (computed `require`/`import`, reflection, `eval`, Rails autoload, framework apps)

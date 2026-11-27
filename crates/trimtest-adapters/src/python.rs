@@ -150,6 +150,27 @@ fn is_test_name(rel: &str) -> bool {
     n.ends_with(".py") && (n.starts_with("test_") || n.ends_with("_test.py"))
 }
 
+/// Does the source load a module or run code through an argument that is not a plain string literal?
+/// `importlib.import_module(name)`, `__import__(f"pkg.{n}")`, `runpy.run_module(m)`, `exec(code)`,
+/// `pkgutil.iter_modules()`... A literal argument is already traced by `python_imports`, so it does not count.
+fn computed_load(src: &str) -> bool {
+    static CALL: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    static LITERAL: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let call = CALL.get_or_init(|| {
+        regex::Regex::new(r"(?m)(?:\bimport_module|\b__import__|\brun_module|\brun_path|\bload_module|\bspec_from_file_location|(?:^|[^.\w])exec|\biter_modules|\bwalk_packages)\s*\(").unwrap()
+    });
+    // A single plain string, as the whole first argument: 'a.b', "a.b", r'a.b' (an f-string has `{`).
+    let literal = LITERAL.get_or_init(|| regex::Regex::new(r#"^\s*[rbRB]?(?:'[^'\n{}\\]*'|"[^"\n{}\\]*")\s*[,)]"#).unwrap());
+    call.find_iter(src).any(|m| {
+        let name = m.as_str();
+        // Walking packages loads by whatever it finds, with or without arguments.
+        if name.contains("iter_modules") || name.contains("walk_packages") {
+            return true;
+        }
+        !literal.is_match(&src[m.end()..])
+    })
+}
+
 impl Python {
     fn is_test_file(&self, rel: &str) -> bool {
         let n = file_name(rel);
@@ -366,6 +387,10 @@ impl Adapter for Python {
         let mut imports = python_imports(src);
         if matches!(self.runner, PyRunner::Unittest | PyRunner::Nose2) && self.loads_dynamically(src) {
             imports.push("all:".to_string());
+        }
+        // A test that imports by a name only known at run time may use any project file.
+        if is_test && computed_load(src) {
+            imports.push(trimtest_core::adapter::ANY_SPEC.to_string());
         }
         Extracted { imports, provides: vec![], is_test, reads: vec![] }
     }
@@ -915,9 +940,18 @@ mod tests {
             assert_eq!(reach(src), everything, "{src}");
         }
         assert_eq!(reach("import unittest\n\nclass T(unittest.TestCase):\n    pass\n"), Vec::<String>::new());
-        // pytest keeps its (narrower) historical behaviour.
+        // pytest does not use the unittest `all:` spec (`discover` is not a pytest idiom)...
         let pt = with_runner(PyRunner::Pytest);
         assert!(pt.extract("tests/test_all.py", "x = loader.discover('t')\n").imports.iter().all(|s| s != "all:"));
+        // ...but a computed import in any test is the shared "may use any file" spec.
+        let any = trimtest_core::adapter::ANY_SPEC.to_string();
+        for src in ["importlib.import_module(name)", "__import__('pkg.' + n)", "mod = __import__(f'pkg.{n}')", "runpy.run_module(m)", "exec(code)", "pkgutil.iter_modules(p)"] {
+            assert!(pt.extract("tests/test_all.py", src).imports.contains(&any), "{src}");
+        }
+        for src in ["importlib.import_module('pkg.a')", "__import__(\"pkg.a\")", "mod = importlib.import_module('pkg.a', package=None)", "cursor.exec(x)"] {
+            assert!(!pt.extract("tests/test_all.py", src).imports.contains(&any), "{src}");
+        }
+        assert!(!pt.extract("pkg/util.py", "importlib.import_module(name)").imports.contains(&any), "only test files carry it");
     }
 
     #[test]

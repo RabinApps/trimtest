@@ -198,6 +198,8 @@ pub fn scan(root: &Path, adapters: &[Box<dyn Adapter>], cfg: &Config, old: Optio
             entries.insert(rel.clone(), CacheEntry { fp, ex, edges: Vec::new(), units });
         }
         let froms: Vec<String> = entries.keys().cloned().collect();
+        // Files a computed load could reach: everything but tests (a test that is edited is selected anyway).
+        let non_test: Vec<String> = entries.iter().filter(|(_, e)| !e.ex.is_test).map(|(p, _)| p.clone()).collect();
         for from in froms {
             let mut edges: BTreeSet<String> = BTreeSet::new();
             for spec in &entries[&from].ex.imports {
@@ -205,6 +207,9 @@ pub fn scan(root: &Path, adapters: &[Box<dyn Adapter>], cfg: &Config, old: Optio
                     if target != from && idx.has(&target) {
                         edges.insert(target);
                     }
+                }
+                if spec == crate::adapter::ANY_SPEC {
+                    edges.extend(non_test.iter().filter(|t| **t != from).cloned());
                 }
             }
             entries.get_mut(&from).unwrap().edges = edges.into_iter().collect();
