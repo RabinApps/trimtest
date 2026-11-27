@@ -36,6 +36,8 @@ pub fn is_skipped_dir(path: &Path) -> bool {
         "dist" => has(&["package.json", "setup.py", "pyproject.toml", "setup.cfg"]),
         "venv" => path.join("pyvenv.cfg").exists(),
         "Pods" => has(&["Podfile"]),
+        "bin" | "obj" => std::fs::read_dir(parent).map(|rd| rd.flatten().any(|e| matches!(e.path().extension().and_then(|x| x.to_str()), Some("csproj" | "fsproj" | "vbproj")))).unwrap_or(false),
+        "_build" | "deps" => has(&["mix.exs"]),
         _ => false,
     }
 }
@@ -783,5 +785,20 @@ mod tests {
         assert!(!is_inert("tests/data/golden.md"), "docs under test dirs are test data");
         assert!(is_inert("docs/guide.md"));
         assert!(!is_inert("src/lib.rs"));
+    }
+
+    #[test]
+    fn dotnet_and_elixir_build_output_is_skipped_only_next_to_its_project_file() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path();
+        for dir in ["net/bin", "net/obj", "ex/_build", "ex/deps", "plain/bin", "plain/obj", "plain/deps"] {
+            std::fs::create_dir_all(p.join(dir)).unwrap();
+        }
+        std::fs::write(p.join("net/App.csproj"), "<Project/>").unwrap();
+        std::fs::write(p.join("ex/mix.exs"), "").unwrap();
+        assert!(is_skipped_dir(&p.join("net/bin")) && is_skipped_dir(&p.join("net/obj")));
+        assert!(is_skipped_dir(&p.join("ex/_build")) && is_skipped_dir(&p.join("ex/deps")));
+        // a real source package may be called `bin` or `deps`: only a marker makes it build output
+        assert!(!is_skipped_dir(&p.join("plain/bin")) && !is_skipped_dir(&p.join("plain/obj")) && !is_skipped_dir(&p.join("plain/deps")));
     }
 }
