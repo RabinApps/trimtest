@@ -1,6 +1,8 @@
 //! Per-ecosystem adapters and project detection.
 mod cov;
 mod dart;
+mod dotnet;
+mod elixir;
 mod go;
 mod js;
 mod jsconfig;
@@ -262,8 +264,10 @@ pub fn detect(root: &Path, cfg: &trimtest_core::config::Config) -> Vec<Box<dyn A
             "maestro" => ".trimtest-maestro",
             "detox" => "package.json",
             "android-instrumented" => "build.gradle",
+            "dotnet" => ".csproj",
+            "elixir" => "mix.exs",
             other => {
-                eprintln!("trimtest: warning: [[project]] kind `{other}` is not recognised (python, js, rust, go, dart, jvm, swift, zig, patrol, maestro, detox, android-instrumented)");
+                eprintln!("trimtest: warning: [[project]] kind `{other}` is not recognised (python, js, rust, go, dart, jvm, swift, zig, patrol, maestro, detox, android-instrumented, dotnet, elixir)");
                 continue;
             }
         };
@@ -469,6 +473,10 @@ pub fn detect(root: &Path, cfg: &trimtest_core::config::Config) -> Vec<Box<dyn A
             let wrapper = names.iter().any(|n| n == "gradlew" || n == "gradlew.bat");
             out.push(Box::new(android_instr::AndroidInstr { jvm: jvm::Jvm { root: dir.clone(), gradle: true, wrapper, abs: root.join(dir), project_dirs: gradle_project_dirs(&read(root, dir, "settings.gradle"), &read(root, dir, "settings.gradle.kts")), files: Default::default(), opaque: Default::default(), own_agent: Default::default() } }));
         }
+        // Elixir (ExUnit): the topmost mix.exs claims its umbrella children.
+        if names.iter().any(|n| n == "mix.exs") && claim("elixir", dir) {
+            out.push(Box::new(elixir::Elixir::load(root, dir, &markers)));
+        }
     }
     // Behave: Gherkin features run by `python -m behave` (beside, or instead of, a pytest/unittest suite).
     // A marker-less project root (only `features/steps/` below it) never shows up in the loop above.
@@ -476,6 +484,12 @@ pub fn detect(root: &Path, cfg: &trimtest_core::config::Config) -> Vec<Box<dyn A
         if claim("behave", &dir) {
             let runner = python::PyRunner::Behave;
             out.push(Box::new(python::Python { runner, prefix: runner_prefix(cfg, runner.kinds(), root, &dir, &[("uv.lock", &["uv", "run"]), ("poetry.lock", &["poetry", "run"])]), root: dir, extra_roots: cfg.import_roots.clone(), doctest: false }));
+        }
+    }
+    // .NET (xUnit/NUnit/MSTest): roots group projects that reference each other, so every edge stays inside one adapter.
+    for dir in dotnet::roots(&markers, &|rel| std::fs::read_to_string(root.join(rel)).unwrap_or_default()) {
+        if claim("dotnet", &dir) {
+            out.push(Box::new(dotnet::Dotnet::load(root, &dir, &markers)));
         }
     }
     out
