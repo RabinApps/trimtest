@@ -7,6 +7,12 @@
   project (one shared rule in `select::scan`, spec `trimtest:any`); literal loads stay precise. `require('./x/' + n)`
   and template literals with `${}` count as computed, as do `jest.requireActual`/`jest.mock`/`vi.mock` and
   `require.context`.
+- Fix (found by benching jshttp/negotiator and ai/nanoid): in the JS runners `require('..')` / `import '..'` of the
+  project root resolved to nothing, so a source file reached only through the package entry was "unobserved" and
+  selected no test; it now resolves to `index.*` (or, for a directory with a `package.json` and no index, to every
+  file below it). A JS test that starts child processes (`child_process`, `execa`, workers, ...) now depends on every
+  non-test file in the static tier, as the recorded tier already did, because the script it runs is not in the import
+  graph.
 - New runners, all static unless noted: Flutter Patrol (`patrol test --target`, separate from `flutter test`),
   Maestro, Detox and Android instrumented (`androidTest`, no longer handed to `gradle test`); Mocha and `node:test`
   (recorded through V8 coverage), Bun, Deno, Cypress and WebdriverIO; Python unittest, nose2 and behave (recorded
