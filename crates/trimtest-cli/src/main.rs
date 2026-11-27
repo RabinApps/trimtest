@@ -236,8 +236,8 @@ fn check(root: &Path) -> Result<()> {
         println!("  {}", a.name());
     }
     for (k, v) in &cfg.runner {
-        if !["python", "js", "jest", "vitest", "playwright"].contains(&k.as_str()) {
-            eprintln!("trimtest: warning: [runner] key `{k}` is not used (python, js, jest, vitest, playwright); value `{v}` ignored");
+        if !["python", "js", "jest", "vitest", "playwright", "mocha", "node-test", "bun", "deno", "cypress", "wdio"].contains(&k.as_str()) {
+            eprintln!("trimtest: warning: [runner] key `{k}` is not used (python, js, jest, vitest, playwright, mocha, node-test, bun, deno, cypress, wdio); value `{v}` ignored");
         }
     }
     Ok(())
@@ -309,7 +309,7 @@ fn compute(root: &Path, base: Option<String>, full: bool, tier: Tier, scope: &Sc
     let cfg = Config::load(root)?;
     let adapters = trimtest_adapters::detect(root, &cfg);
     if adapters.is_empty() {
-        bail!("no supported test project found under {} (looked for pytest, jest, vitest, playwright, cargo, go, flutter/dart, gradle/maven, swiftpm, zig)", root.display());
+        bail!("no supported test project found under {} (looked for pytest, jest, vitest, playwright, mocha, node:test, bun, deno, cypress, webdriverio, cargo, go, flutter/dart, gradle/maven, swiftpm, zig)", root.display());
     }
     let map = Map::load(root)?;
     warn_if_stale(root, map.as_ref());

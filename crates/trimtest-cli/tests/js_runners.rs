@@ -1,0 +1,182 @@
+//! Mocha, `node:test`, Bun and Deno through their real runners. Each test skips when its tool is missing:
+//!   node:test   needs only `node` on PATH (22+; always runs where node exists)
+//!   TRIMTEST_MOCHA_DIR=/path/with/node_modules (mocha)
+//!   TRIMTEST_BUN_BIN=/dir/containing/bun   (or `bun` on PATH)
+//!   TRIMTEST_DENO_BIN=/dir/containing/deno (or `deno` on PATH)
+//! Cypress and WebdriverIO need a browser; they are covered by adapter unit tests only.
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+fn write(dir: &Path, rel: &str, content: &str) {
+    let p = dir.join(rel);
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    std::fs::write(p, content).unwrap();
+}
+
+fn path_env() -> std::ffi::OsString {
+    let mut dirs: Vec<PathBuf> = ["TRIMTEST_BUN_BIN", "TRIMTEST_DENO_BIN"].into_iter().filter_map(std::env::var_os).map(PathBuf::from).collect();
+    dirs.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()));
+    std::env::join_paths(dirs).unwrap()
+}
+
+fn have(tool: &str) -> bool {
+    Command::new(tool).arg("--version").env("PATH", path_env()).output().map(|o| o.status.success()).unwrap_or(false)
+}
+
+fn tm(d: &Path, args: &[&str]) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_trimtest")).env("PATH", path_env()).arg("--root").arg(d).args(args).output().unwrap()
+}
+
+fn out(o: &std::process::Output) -> String {
+    format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))
+}
+
+fn selected(d: &Path) -> BTreeSet<String> {
+    let o = tm(d, &["select", "--paths"]);
+    assert!(o.status.success(), "{}", out(&o));
+    String::from_utf8_lossy(&o.stdout).lines().map(String::from).collect()
+}
+
+fn set(items: &[&str]) -> BTreeSet<String> {
+    items.iter().map(|s| s.to_string()).collect()
+}
+
+fn node_major() -> Option<u32> {
+    let o = Command::new("node").arg("--version").output().ok()?;
+    String::from_utf8_lossy(&o.stdout).trim().trim_start_matches('v').split('.').next()?.parse().ok()
+}
+
+const MATH: &str = "function add(a, b) { return a + b; }\nfunction mul(a, b) { return a * b; }\nmodule.exports = { add, mul };\n";
+
+#[test]
+fn node_test_recording_selects_by_executed_function_and_runs_escaped_paths() {
+    // `node --test` takes glob arguments from Node 21; the recorded tier needs nothing else.
+    if node_major().map(|m| m < 22).unwrap_or(true) {
+        eprintln!("skipping: node 22+ not available");
+        return;
+    }
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path();
+    write(p, "package.json", r#"{"name":"n","private":true,"scripts":{"test":"node --test"}}"#);
+    write(p, "src/math.js", MATH);
+    write(p, "test/add.test.js", "const test = require('node:test');\nconst assert = require('node:assert');\nconst { add } = require('../src/math');\ntest('add', () => assert.strictEqual(add(1, 2), 3));\n");
+    write(p, "test/[id].test.js", "const test = require('node:test');\nconst assert = require('node:assert');\nconst { mul } = require('../src/math');\ntest('mul', () => assert.strictEqual(mul(2, 3), 6));\n");
+    write(p, "test/other.test.js", "const test = require('node:test');\ntest('other', () => {});\n");
+    let o = tm(p, &["record", "--coverage"]);
+    assert!(o.status.success() && out(&o).contains("3 measured"), "{}", out(&o));
+    // Only `add` breaks: just the test that executes it is selected, and it fails.
+    write(p, "src/math.js", &MATH.replace("a + b", "a - b"));
+    assert_eq!(selected(p), set(&["test/add.test.js"]));
+    assert_eq!(tm(p, &["run"]).status.code(), Some(1), "a failing selected test fails the run");
+    write(p, "src/math.js", MATH);
+    assert_eq!(tm(p, &["run"]).status.code(), Some(0), "fixed: the previously failing test passes again");
+    // `mul` breaks: the bracketed file name must reach node as a literal path (not a glob) and fail.
+    write(p, "src/math.js", &MATH.replace("a * b", "a + b"));
+    assert_eq!(selected(p), set(&["test/[id].test.js"]));
+    assert_eq!(tm(p, &["run"]).status.code(), Some(1), "the escaped path must reach the real test, which now fails");
+    write(p, "src/math.js", MATH);
+    assert_eq!(tm(p, &["run"]).status.code(), Some(0));
+}
+
+#[test]
+fn node_test_and_jest_style_files_do_not_collide() {
+    // A project with `node --test` and a Mocha config: the import decides who owns `a.test.js`.
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path();
+    write(p, "package.json", r#"{"name":"n","private":true,"scripts":{"test":"node --test"}}"#);
+    write(p, ".mocharc.json", "{}");
+    write(p, "src/a.js", "module.exports = 1;\n");
+    write(p, "test/a.test.js", "const test = require('node:test');\nrequire('../src/a');\ntest('a', () => {});\n");
+    write(p, "test/b.test.js", "const a = require('../src/a');\ndescribe('b', () => { it('b', () => {}); });\n");
+    let o = tm(p, &["select", "--full", "--json"]);
+    let text = out(&o);
+    assert!(text.contains("node-test") && text.contains("mocha"), "{text}");
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    let mut owners = std::collections::BTreeMap::new();
+    for a in v["adapters"].as_array().unwrap() {
+        for t in a["selected"].as_array().unwrap() {
+            owners.insert(t["test"].as_str().unwrap().to_string(), a["adapter"].as_str().unwrap().to_string());
+        }
+    }
+    assert_eq!(owners.get("test/a.test.js").map(String::as_str), Some("node-test"), "{owners:?}");
+    assert_eq!(owners.get("test/b.test.js").map(String::as_str), Some("mocha"), "{owners:?}");
+}
+
+#[test]
+fn mocha_recording_selects_by_executed_function() {
+    let Some(dir) = std::env::var_os("TRIMTEST_MOCHA_DIR").map(PathBuf::from).filter(|d| d.join("node_modules").exists()) else {
+        eprintln!("skipping: TRIMTEST_MOCHA_DIR not set");
+        return;
+    };
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path();
+    write(p, "package.json", r#"{"name":"m","private":true,"devDependencies":{"mocha":"10"}}"#);
+    write(p, "src/math.js", MATH);
+    write(p, "test/add.js", "const assert = require('assert');\nconst { add } = require('../src/math');\ndescribe('add', () => it('adds', () => assert.strictEqual(add(1, 2), 3)));\n");
+    write(p, "test/[mul].js", "const assert = require('assert');\nconst { mul } = require('../src/math');\ndescribe('mul', () => it('muls', () => assert.strictEqual(mul(2, 3), 6)));\n");
+    write(p, "test/other.js", "describe('other', () => it('ok', () => {}));\n");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(dir.join("node_modules"), p.join("node_modules")).unwrap();
+    let o = tm(p, &["record", "--coverage"]);
+    assert!(o.status.success() && out(&o).contains("3 measured"), "{}", out(&o));
+    write(p, "src/math.js", &MATH.replace("a + b", "a - b"));
+    assert_eq!(selected(p), set(&["test/add.js"]));
+    assert_eq!(tm(p, &["run"]).status.code(), Some(1));
+    write(p, "src/math.js", MATH);
+    assert_eq!(tm(p, &["run"]).status.code(), Some(0), "fixed: the previously failing test passes again");
+    write(p, "src/math.js", &MATH.replace("a * b", "a + b"));
+    assert_eq!(selected(p), set(&["test/[mul].js"]));
+    assert_eq!(tm(p, &["run"]).status.code(), Some(1), "the bracketed spec file must run and fail");
+    write(p, "src/math.js", MATH);
+    assert_eq!(tm(p, &["run"]).status.code(), Some(0));
+    // The Mocha config is a full-run trigger.
+    write(p, ".mocharc.json", "{\"timeout\": 1000}");
+    assert_eq!(selected(p), set(&["test/[mul].js", "test/add.js", "test/other.js"]));
+}
+
+#[test]
+fn bun_static_graph_selects_importers_and_runs_dot_slash_paths() {
+    if !have("bun") {
+        eprintln!("skipping: bun not available (set TRIMTEST_BUN_BIN)");
+        return;
+    }
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path();
+    write(p, "package.json", r#"{"name":"b","private":true,"scripts":{"test":"bun test"}}"#);
+    write(p, "src/greet.ts", "export const greet = (n: string) => 'hi ' + n;\n");
+    write(p, "src/greet.test.ts", "import { test, expect } from 'bun:test';\nimport { greet } from './greet';\ntest('greet', () => expect(greet('a')).toBe('hi a'));\n");
+    write(p, "src/[id].test.ts", "import { test, expect } from 'bun:test';\ntest('plain', () => expect(1).toBe(1));\n");
+    // The name filter `src/greet.test.ts` alone would also match `lib/src/greet.test.ts`: only `./` pins the path.
+    write(p, "lib/src/greet.test.ts", "import { test, expect } from 'bun:test';\ntest('lib', () => expect(1).toBe(2));\n");
+    assert!(tm(p, &["record"]).status.success());
+    write(p, "src/greet.ts", "export const greet = (n: string) => 'yo ' + n;\n");
+    assert_eq!(selected(p), set(&["src/greet.test.ts"]));
+    assert_eq!(tm(p, &["run"]).status.code(), Some(1), "the selected test now fails (and the failing lib/ one never ran)");
+    write(p, "src/greet.ts", "export const greet = (n: string) => 'hi ' + n;\n");
+    assert_eq!(tm(p, &["run"]).status.code(), Some(0), "only the pinned path ran: lib/src/greet.test.ts (which fails) did not");
+}
+
+#[test]
+fn deno_static_graph_selects_importers_and_runs_with_the_tasks_permissions() {
+    if !have("deno") {
+        eprintln!("skipping: deno not available (set TRIMTEST_DENO_BIN)");
+        return;
+    }
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path();
+    write(p, "deno.json", r#"{"tasks":{"test":"deno test --allow-read"},"imports":{"@/":"./src/"}}"#);
+    write(p, "src/lib.ts", "export const three = () => 3;\n");
+    write(p, "src/lib_test.ts", "import { three } from '@/lib.ts';\nDeno.test('three', () => { if (three() !== 3) throw new Error('bad'); Deno.readTextFileSync('deno.json'); });\n");
+    write(p, "src/other_test.ts", "Deno.test('other', () => {});\n");
+    assert!(tm(p, &["record"]).status.success());
+    // The import-map alias is an edge: lib.ts reaches lib_test.ts, not other_test.ts.
+    write(p, "src/lib.ts", "export const three = () => 4;\n");
+    assert_eq!(selected(p), set(&["src/lib_test.ts"]));
+    assert_eq!(tm(p, &["run"]).status.code(), Some(1));
+    write(p, "src/lib.ts", "export const three = () => 3;\n");
+    assert_eq!(tm(p, &["run"]).status.code(), Some(0), "--allow-read from the test task reaches the run");
+    // deno.json is a full-run trigger.
+    write(p, "deno.json", r#"{"tasks":{"test":"deno test --allow-read"},"imports":{"@/":"./src/"},"lock":false}"#);
+    assert_eq!(selected(p), set(&["src/lib_test.ts", "src/other_test.ts"]));
+}
