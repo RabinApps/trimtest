@@ -4,6 +4,7 @@ mod dart;
 mod go;
 mod js;
 mod jsconfig;
+mod jsrunners;
 mod jvm;
 mod python;
 mod rust;
@@ -212,7 +213,7 @@ fn go_local_modules(root: &Path, dir: &str) -> Vec<(String, String)> {
 /// Kinds without a workspace notion always count as members, so their nested markers stay skipped.
 fn is_member(root: &Path, kind: &str, outer: &str, dir: &str) -> bool {
     match kind {
-        "jest" | "vitest" | "playwright" => jsconfig::workspace_packages(root, outer).iter().any(|p| p.dir == dir),
+        "jest" | "vitest" | "playwright" | "mocha" | "node-test" | "bun" | "deno" | "cypress" | "wdio" => jsconfig::workspace_packages(root, outer).iter().any(|p| p.dir == dir),
         "go" => go_local_modules(root, outer).iter().any(|(_, d)| d == dir),
         "python" => {
             let t = read(root, outer, "pyproject.toml");
@@ -298,7 +299,9 @@ pub fn detect(root: &Path, cfg: &trimtest_core::config::Config) -> Vec<Box<dyn A
             }));
         }
         // JavaScript / TypeScript runners
-        if names.iter().any(|n| n == "package.json") {
+        let has_pkg = names.iter().any(|n| n == "package.json");
+        // Bun, Deno, Mocha, Cypress projects can exist without a package.json.
+        if has_pkg || has(names, &["deno.json", "deno.jsonc", "bunfig.toml", ".mocharc.*", "cypress.config.*"]) {
             let pkg: serde_json::Value = serde_json::from_str(&read(root, dir, "package.json")).unwrap_or_default();
             let mut deps: Vec<String> = Vec::new();
             for k in ["dependencies", "devDependencies", "optionalDependencies"] {
@@ -307,9 +310,9 @@ pub fn detect(root: &Path, cfg: &trimtest_core::config::Config) -> Vec<Box<dyn A
                 }
             }
             let dep = |ns: &[&str]| deps.iter().any(|d| ns.contains(&d.as_str()));
-            let jest = dep(&["jest", "ts-jest", "babel-jest", "@jest/core"]) || has(names, &["jest.config.*"]);
-            let vitest = dep(&["vitest"]) || has(names, &["vitest.config.*", "vitest.workspace.*"]);
-            let pw = dep(&["@playwright/test"]) || has(names, &["playwright.config.*"]);
+            let jest = has_pkg && (dep(&["jest", "ts-jest", "babel-jest", "@jest/core"]) || has(names, &["jest.config.*"]));
+            let vitest = has_pkg && (dep(&["vitest"]) || has(names, &["vitest.config.*", "vitest.workspace.*"]));
+            let pw = has_pkg && (dep(&["@playwright/test"]) || has(names, &["playwright.config.*"]));
             let tsconfig = jsconfig::load_tsconfig(root, dir);
             let mut aliases = tsconfig.aliases.clone();
             aliases.extend(jsconfig::package_imports(root, dir));
@@ -339,9 +342,40 @@ pub fn detect(root: &Path, cfg: &trimtest_core::config::Config) -> Vec<Box<dyn A
                     }
                 }
             }
-            for (flag, flavor, kind) in [(jest, Flavor::Jest, "jest"), (vitest, Flavor::Vitest, "vitest"), (pw, Flavor::Playwright, "playwright")] {
+            // Mocha, node:test, Bun, Deno, Cypress, WebdriverIO: detected from config, scripts and sources.
+            let mut peers = jsrunners::detect(root, dir, names, &pkg, &deps, has_pkg);
+            if peers.wdio_guess {
+                eprintln!("trimtest: warning: no literal `specs` in the WebdriverIO config under `{}`; assuming test/specs/, e2e/ and *.e2e.* (declare it as a string array, or add [tests] globs)", if dir.is_empty() { "." } else { dir.as_str() });
+            }
+            let (deno_aliases, exact_imports) = jsrunners::deno_imports(root, dir, names);
+            if peers.has(Flavor::Deno) {
+                aliases.extend(deno_aliases);
+            }
+            let scripts: Vec<String> = pkg["scripts"].as_object().map(|o| o.values().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or_default();
+            for (flag, f) in [(jest, Flavor::Jest), (vitest, Flavor::Vitest), (pw, Flavor::Playwright)] {
+                if flag {
+                    peers.flavors.push(f);
+                }
+            }
+            let new_flavors: Vec<Flavor> = peers.flavors.iter().copied().filter(|f| f.is_new()).collect();
+            let lockfiles: &[(&str, &[&str])] = &[("pnpm-lock.yaml", &["pnpm", "exec"]), ("yarn.lock", &["yarn"]), ("bun.lock", &["bunx"]), ("bun.lockb", &["bunx"])];
+            for (flag, flavor, kind) in [(jest, Flavor::Jest, "jest"), (vitest, Flavor::Vitest, "vitest"), (pw, Flavor::Playwright, "playwright")]
+                .into_iter()
+                .chain(new_flavors.iter().map(|f| (true, *f, match f { Flavor::Mocha => "mocha", Flavor::NodeTest => "node-test", Flavor::Bun => "bun", Flavor::Deno => "deno", Flavor::Cypress => "cypress", _ => "wdio" })))
+            {
                 if flag && claim(kind, dir) {
-                    out.push(Box::new(js::Js { root: dir.clone(), flavor, e2e_dirs: e2e.clone(), aliases: aliases.clone(), base_url: tsconfig.base_url.clone(), workspace: workspace.clone(), extra_dirs: extra_dirs.clone(), test_globs: rc.test_globs.clone(), setup_files: rc.setup_files.clone(), peer_unit_runner: jest && vitest, prefix: runner_prefix(cfg, &[kind, "js"], root, dir, &[("pnpm-lock.yaml", &["pnpm", "exec"]), ("yarn.lock", &["yarn"]), ("bun.lock", &["bunx"]), ("bun.lockb", &["bunx"])]) }));
+                    let mut setup_files = rc.setup_files.clone();
+                    match flavor {
+                        Flavor::Mocha => setup_files.extend(jsrunners::mocha_setup(root, dir, names, &pkg, &scripts)),
+                        Flavor::NodeTest => setup_files.extend(jsrunners::node_setup(dir, &scripts)),
+                        Flavor::Bun => setup_files.extend(jsrunners::bun_setup(root, dir)),
+                        _ => {}
+                    }
+                    setup_files.sort();
+                    setup_files.dedup();
+                    // `bunx`/`pnpm exec` launchers are for npm-installed tools; node, bun and deno run directly.
+                    let launcher_lock: &[(&str, &[&str])] = if matches!(flavor, Flavor::NodeTest | Flavor::Bun | Flavor::Deno) { &[] } else { lockfiles };
+                    out.push(Box::new(js::Js { root: dir.clone(), flavor, e2e_dirs: e2e.clone(), aliases: aliases.clone(), base_url: tsconfig.base_url.clone(), workspace: workspace.clone(), extra_dirs: extra_dirs.clone(), test_globs: rc.test_globs.clone(), setup_files, peer_unit_runner: jest && vitest, prefix: runner_prefix(cfg, &[kind, "js"], root, dir, launcher_lock), peers: peers.clone(), exact_imports: exact_imports.clone() }));
                 }
             }
         }

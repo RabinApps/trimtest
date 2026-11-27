@@ -10,6 +10,12 @@ pub enum Flavor {
     Jest,
     Vitest,
     Playwright,
+    Mocha,
+    NodeTest,
+    Bun,
+    Deno,
+    Cypress,
+    Wdio,
 }
 
 pub struct Js {
@@ -34,6 +40,10 @@ pub struct Js {
     pub test_globs: Vec<String>,
     /// Setup files every test loads (a change there affects every test).
     pub setup_files: Vec<String>,
+    /// Every runner configured in this directory (new-style runners decide ownership per source).
+    pub peers: crate::jsrunners::Peers,
+    /// Deno `imports` entries that name one file: (specifier, repo-relative file).
+    pub exact_imports: Vec<(String, String)>,
 }
 
 /// Does this test source use Vitest (imports it, or uses the `vi` global)?
@@ -63,6 +73,9 @@ fn other_imports(rel: &str, src: &str) -> Vec<String> {
     };
     re.captures_iter(src).map(|c| c[1].to_string()).collect()
 }
+
+/// Synthetic import: this test loads code through a computed path and depends on every project file.
+const ANY: &str = "trimtest:any";
 
 fn is_test_candidate(rel: &str, flavor: Flavor) -> bool {
     let n = file_name(rel);
@@ -185,12 +198,99 @@ impl Js {
     }
 }
 
+impl Js {
+    /// Commands of the new runners. An explicit `[runner]` prefix wins; else the npm-installed ones run
+    /// through `npx`, and `node`, `bun` and `deno` run directly.
+    fn new_runner_commands(&self, tests: &[String], all: bool) -> Vec<Command> {
+        use crate::jsrunners::{dot_slash, glob_escape, safe_arg};
+        let launcher: Vec<String> = if !self.prefix.is_empty() {
+            self.prefix.clone()
+        } else if matches!(self.flavor, Flavor::Mocha | Flavor::Cypress | Flavor::Wdio) {
+            vec!["npx".to_string()]
+        } else {
+            vec![]
+        };
+        let rel = rel_args(&self.root, tests);
+        let mut argv: Vec<String> = launcher;
+        match self.flavor {
+            Flavor::Mocha => {
+                // Mocha takes an existing file literally (no glob expansion), so no escaping is needed.
+                argv.push("mocha".into());
+                if !all {
+                    argv.extend(rel.iter().map(|t| safe_arg(t)));
+                }
+            }
+            Flavor::NodeTest => {
+                // `node --test` treats arguments as globs.
+                argv.extend(["node".to_string(), "--test".to_string()]);
+                if !all {
+                    argv.extend(rel.iter().map(|t| safe_arg(&glob_escape(t))));
+                }
+            }
+            Flavor::Bun => {
+                // A bare argument is a substring filter; the `./` makes it a path.
+                argv.extend(["bun".to_string(), "test".to_string()]);
+                if !all {
+                    argv.extend(rel.iter().map(|t| dot_slash(t)));
+                }
+            }
+            Flavor::Deno => {
+                argv.extend(["deno".to_string(), "test".to_string()]);
+                argv.extend(self.peers.deno_flags.iter().cloned());
+                if !all {
+                    argv.extend(rel.iter().map(|t| dot_slash(t)));
+                }
+            }
+            Flavor::Cypress => {
+                // One `cypress run` per kind (e2e / component); `--spec` is a comma-separated list of globs.
+                let comp = |t: &String| self.peers.cy_component.iter().any(|g| trimtest_core::glob::matches(g, t)) || t.contains("/component/") || t.starts_with("cypress/component/");
+                let mut cmds = Vec::new();
+                let groups: Vec<(bool, Vec<String>)> = if all {
+                    vec![(false, vec![])]
+                } else {
+                    let (c, e): (Vec<String>, Vec<String>) = tests.iter().cloned().partition(comp);
+                    [(false, e), (true, c)].into_iter().filter(|(_, v)| !v.is_empty()).collect()
+                };
+                for (component, specs) in groups {
+                    let mut a = argv.clone();
+                    a.extend(["cypress".to_string(), "run".to_string()]);
+                    if component {
+                        a.push("--component".into());
+                    }
+                    if !all {
+                        let list: Vec<String> = rel_args(&self.root, &specs).iter().map(|t| glob_escape(t)).collect();
+                        a.extend(["--spec".to_string(), list.join(",")]);
+                    }
+                    cmds.push(Command { cwd: self.root.clone(), argv: a });
+                }
+                return cmds;
+            }
+            Flavor::Wdio => {
+                argv.extend(["wdio".to_string(), "run".to_string(), self.peers.wdio_conf.clone()]);
+                if !all {
+                    for t in &rel {
+                        argv.extend(["--spec".to_string(), glob_escape(t)]);
+                    }
+                }
+            }
+            _ => unreachable!("not a new-style runner"),
+        }
+        vec![Command { cwd: self.root.clone(), argv }]
+    }
+}
+
 impl Adapter for Js {
     fn name(&self) -> String {
         let f = match self.flavor {
             Flavor::Jest => "jest",
             Flavor::Vitest => "vitest",
             Flavor::Playwright => "playwright",
+            Flavor::Mocha => "mocha",
+            Flavor::NodeTest => "node-test",
+            Flavor::Bun => "bun",
+            Flavor::Deno => "deno",
+            Flavor::Cypress => "cypress",
+            Flavor::Wdio => "wdio",
         };
         if self.root.is_empty() { f.into() } else { format!("{f}@{}", self.root) }
     }
@@ -213,19 +313,28 @@ impl Adapter for Js {
         };
         // Tests belong to this project only; workspace siblings are sources here.
         let candidate = under_root(&self.root, rel) && (is_test_candidate(rel, self.flavor) || self.test_globs.iter().any(|g| trimtest_core::glob::matches(g, rel)));
-        let is_test = match self.flavor {
-            Flavor::Playwright => candidate && self.in_e2e(rel),
-            Flavor::Vitest if self.peer_unit_runner => candidate && !self.in_e2e(rel) && uses_vitest(src),
-            Flavor::Jest if self.peer_unit_runner => candidate && !self.in_e2e(rel) && !uses_vitest(src),
-            _ => candidate && !self.in_e2e(rel),
+        let is_test = if self.peers.any_new() {
+            // Another runner than Jest/Vitest/Playwright is configured here: one owner per source.
+            under_root(&self.root, rel) && crate::jsrunners::owner(&self.peers, &self.root, rel, src, self.in_e2e(rel), &self.test_globs) == Some(self.flavor)
+        } else {
+            match self.flavor {
+                Flavor::Playwright => candidate && self.in_e2e(rel),
+                Flavor::Vitest if self.peer_unit_runner => candidate && !self.in_e2e(rel) && uses_vitest(src),
+                Flavor::Jest if self.peer_unit_runner => candidate && !self.in_e2e(rel) && !uses_vitest(src),
+                _ => candidate && !self.in_e2e(rel),
+            }
         };
         if is_test {
             imports.extend(self.setup_files.iter().map(|p| format!("setup:{p}")));
+            // Code loaded through a computed path cannot be traced statically: depend on everything.
+            if self.flavor.is_new() && crate::jsrunners::has_dynamic_load(src) {
+                imports.push(ANY.to_string());
+            }
         }
         Extracted { imports, provides: vec![], is_test, reads: vec![] }
     }
     fn units(&self, rel: &str, src: &str) -> Option<Vec<Unit>> {
-        if self.flavor == Flavor::Playwright {
+        if !matches!(self.flavor, Flavor::Jest | Flavor::Vitest | Flavor::Mocha | Flavor::NodeTest) {
             return None;
         }
         Some(
@@ -247,10 +356,15 @@ impl Adapter for Js {
         )
     }
     fn records_test_file(&self) -> bool {
-        true
+        !matches!(self.flavor, Flavor::Bun | Flavor::Deno | Flavor::Cypress | Flavor::Wdio)
     }
     fn tool_version(&self, abs_root: &Path) -> String {
-        crate::util::tool_output(&["node", "--version"], &abs_root.join(&self.root))
+        let tool: &[&str] = match self.flavor {
+            Flavor::Bun => &["bun", "--version"],
+            Flavor::Deno => &["deno", "--version"],
+            _ => &["node", "--version"],
+        };
+        crate::util::tool_output(tool, &abs_root.join(&self.root))
     }
     fn spawns_processes(&self, src: &str) -> bool {
         static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
@@ -261,6 +375,9 @@ impl Adapter for Js {
     }
     fn resolve(&self, from: &str, spec: &str, idx: &Index) -> Vec<String> {
         let mut out = Vec::new();
+        if spec == ANY {
+            return idx.files.iter().filter(|f| f.as_str() != from).cloned().collect();
+        }
         if let Some(p) = spec.strip_prefix("setup:") {
             Self::try_path(p, idx, &mut out);
             out.sort();
@@ -272,6 +389,11 @@ impl Adapter for Js {
         if spec.starts_with('.') {
             Self::try_path(&join(parent(from), spec), idx, &mut out);
         } else {
+            for (name, target) in &self.exact_imports {
+                if spec == name {
+                    Self::try_path(target, idx, &mut out);
+                }
+            }
             for (prefix, dirs) in &self.aliases {
                 if let Some(rest) = spec.strip_prefix(prefix.as_str()) {
                     for d in dirs {
@@ -315,21 +437,33 @@ impl Adapter for Js {
         out
     }
     fn full_run_triggers(&self) -> Vec<String> {
-        [
+        let extra: &[&str] = match self.flavor {
+            Flavor::Mocha => &[".mocharc*", "mocha.opts", ".nycrc*", "nyc.config.*"],
+            Flavor::NodeTest => &[".nycrc*"],
+            Flavor::Bun => &["bunfig.toml", ".env", ".env.*"],
+            Flavor::Deno => &["deno.json", "deno.jsonc", "deno.lock", "import_map.json", "import_map.*", "jsr.json"],
+            Flavor::Cypress => &["cypress.config.*", "cypress.json", "cypress.env.json", "cypress/support/", "cypress/fixtures/", "cypress/plugins/"],
+            Flavor::Wdio => &["wdio.conf.*", "wdio.*.conf.*", "wdio.*"],
+            _ => &[],
+        };
+        extra.iter().copied().chain([
             "package.json", "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "bun.lockb", "bun.lock", "tsconfig*.json",
             "jest.config.*", "vitest.config.*", "vitest.workspace.*", "vite.config.*", "playwright.config.*", "babel.config.*",
             ".babelrc", "*.setup.*", "setupTests.*", "setup-tests.*", "global-setup.*", "global-teardown.*", "__mocks__/", "jest.preset.*", "babel.config.*", ".swcrc",
-        ]
-        .iter()
+        ])
         .map(|s| s.to_string())
         .collect()
     }
     fn run_commands(&self, tests: &[String], all: bool) -> Vec<Command> {
+        if self.flavor.is_new() {
+            return self.new_runner_commands(tests, all);
+        }
         let launcher: Vec<String> = if self.prefix.is_empty() { vec!["npx".to_string()] } else { self.prefix.clone() };
         let tool: &[&str] = match self.flavor {
             Flavor::Jest => &["jest"],
             Flavor::Vitest => &["vitest", "run"],
             Flavor::Playwright => &["playwright", "test"],
+            _ => unreachable!("new-style runners build their own commands"),
         };
         let mut argv: Vec<String> = launcher.into_iter().chain(tool.iter().map(|s| s.to_string())).collect();
         if !all {
@@ -347,6 +481,10 @@ impl Adapter for Js {
         vec![Command { cwd: self.root.clone(), argv }]
     }
     fn coverage(&self, test: &str, abs_root: &Path, scratch: &Path) -> Option<CoverageRun> {
+        // Bun (JavaScriptCore), Deno (its own format), Cypress and WebdriverIO have no V8 recording here.
+        if matches!(self.flavor, Flavor::Bun | Flavor::Deno | Flavor::Cypress | Flavor::Wdio) {
+            return None;
+        }
         if self.flavor == Flavor::Playwright {
             return self.playwright_coverage(test, abs_root, scratch);
         }
@@ -408,6 +546,8 @@ mod tests {
             extra_dirs: vec![],
             test_globs: vec![],
             setup_files: vec![],
+            peers: Default::default(),
+            exact_imports: vec![],
         }
     }
 
@@ -491,5 +631,149 @@ mod tests {
         let (d, scratch) = (repo(), tempfile::tempdir().unwrap());
         std::fs::write(d.path().join("web/e2e/a.spec.ts"), "test('a', async ({ page }) => { await page.coverage.startJSCoverage(); });\n").unwrap();
         assert!(playwright("web").coverage("web/e2e/a.spec.ts", d.path(), scratch.path()).is_none());
+    }
+
+    // ---- new-style runners ------------------------------------------------------------------------
+
+    fn runner(flavor: Flavor, root: &str, peers: crate::jsrunners::Peers) -> Js {
+        Js { root: root.into(), flavor, e2e_dirs: vec![], aliases: vec![], peer_unit_runner: false, prefix: vec![], base_url: None, workspace: vec![], extra_dirs: vec![], test_globs: vec![], setup_files: vec![], peers, exact_imports: vec![] }
+    }
+
+    fn all_peers(fs: &[Flavor]) -> crate::jsrunners::Peers {
+        crate::jsrunners::Peers { flavors: fs.to_vec(), wdio_conf: "wdio.conf.ts".into(), ..Default::default() }
+    }
+
+    fn argv(j: &Js, tests: &[&str], all: bool) -> Vec<Vec<String>> {
+        j.run_commands(&tests.iter().map(|s| s.to_string()).collect::<Vec<_>>(), all).into_iter().map(|c| c.argv).collect()
+    }
+
+    fn v(a: &[&str]) -> Vec<String> {
+        a.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn adapter_names_and_two_runners_in_one_dir_split_the_tests() {
+        let peers = all_peers(&[Flavor::Jest, Flavor::NodeTest]);
+        let jest = runner(Flavor::Jest, "pkg", peers.clone());
+        let node = runner(Flavor::NodeTest, "pkg", peers);
+        assert_eq!(node.name(), "node-test@pkg");
+        let n = "import test from 'node:test';\ntest('x', () => {});\n";
+        let j = "describe('x', () => {});\n";
+        assert!(node.extract("pkg/a.test.js", n).is_test && !jest.extract("pkg/a.test.js", n).is_test);
+        assert!(jest.extract("pkg/b.test.js", j).is_test && !node.extract("pkg/b.test.js", j).is_test);
+    }
+
+    #[test]
+    fn bun_args_carry_dot_slash_prefix() {
+        let b = runner(Flavor::Bun, "web", all_peers(&[Flavor::Bun]));
+        assert_eq!(argv(&b, &["web/src/a[1].test.ts"], false), vec![v(&["bun", "test", "./src/a[1].test.ts"])]);
+        assert_eq!(argv(&b, &[], true), vec![v(&["bun", "test"])]);
+    }
+
+    #[test]
+    fn deno_args_and_flags() {
+        let mut p = all_peers(&[Flavor::Deno]);
+        p.deno_flags = v(&["--allow-read"]);
+        let d = runner(Flavor::Deno, "", p);
+        assert_eq!(argv(&d, &["src/a_test.ts"], false), vec![v(&["deno", "test", "--allow-read", "./src/a_test.ts"])]);
+    }
+
+    #[test]
+    fn node_test_args_escape_globs() {
+        let n = runner(Flavor::NodeTest, "", all_peers(&[Flavor::NodeTest]));
+        assert_eq!(argv(&n, &["test/b[1].js", "-x.js"], false), vec![v(&["node", "--test", "test/b[[]1?.js", "./-x.js"])]);
+    }
+
+    #[test]
+    fn mocha_args_are_literal_paths_through_npx() {
+        let m = runner(Flavor::Mocha, "api", all_peers(&[Flavor::Mocha]));
+        assert_eq!(argv(&m, &["api/test/a.js"], false), vec![v(&["npx", "mocha", "test/a.js"])]);
+        let mut pnpm = runner(Flavor::Mocha, "", all_peers(&[Flavor::Mocha]));
+        pnpm.prefix = v(&["pnpm", "exec"]);
+        assert_eq!(argv(&pnpm, &[], true), vec![v(&["pnpm", "exec", "mocha"])]);
+    }
+
+    #[test]
+    fn cypress_spec_arg_escapes_brackets_and_commas() {
+        let c = runner(Flavor::Cypress, "", all_peers(&[Flavor::Cypress]));
+        assert_eq!(argv(&c, &["cypress/e2e/[id], a.cy.ts", "cypress/e2e/b.cy.ts"], false), vec![v(&["npx", "cypress", "run", "--spec", "cypress/e2e/[[]id?? a.cy.ts,cypress/e2e/b.cy.ts"])]);
+        let mut p = all_peers(&[Flavor::Cypress]);
+        p.cy_component = v(&["src/**/*.cy.tsx"]);
+        let c = runner(Flavor::Cypress, "", p);
+        assert_eq!(
+            argv(&c, &["cypress/e2e/a.cy.ts", "src/b.cy.tsx"], false),
+            vec![v(&["npx", "cypress", "run", "--spec", "cypress/e2e/a.cy.ts"]), v(&["npx", "cypress", "run", "--component", "--spec", "src/b.cy.tsx"])]
+        );
+    }
+
+    #[test]
+    fn wdio_runs_its_config_with_one_spec_flag_per_file() {
+        let w = runner(Flavor::Wdio, "e2e", all_peers(&[Flavor::Wdio]));
+        assert_eq!(argv(&w, &["e2e/test/specs/a(1).ts"], false), vec![v(&["npx", "wdio", "run", "wdio.conf.ts", "--spec", "test/specs/a[(]1[)].ts"])]);
+    }
+
+    #[test]
+    fn deno_and_bun_coverage_is_none() {
+        let scratch = tempfile::tempdir().unwrap();
+        for f in [Flavor::Bun, Flavor::Deno, Flavor::Cypress, Flavor::Wdio] {
+            let j = runner(f, "", all_peers(&[f]));
+            assert!(j.coverage("a.test.ts", scratch.path(), scratch.path()).is_none(), "{f:?}");
+            assert!(j.units("a.test.ts", "export const a = 1;\n").is_none(), "{f:?} is static-only");
+        }
+        for f in [Flavor::Mocha, Flavor::NodeTest] {
+            let j = runner(f, "", all_peers(&[f]));
+            let run = j.coverage("test/a.js", scratch.path(), scratch.path()).expect("recorded through V8");
+            let env = &run.steps[0].1;
+            assert!(env.iter().any(|(k, _)| k == "NODE_V8_COVERAGE"), "{f:?}");
+            assert!(j.units("a.js", "export const a = () => 1;\n").is_some());
+        }
+    }
+
+    #[test]
+    fn mocharc_change_is_full_run() {
+        for (f, trig) in [
+            (Flavor::Mocha, ".mocharc.yml"),
+            (Flavor::Cypress, "cypress.config.ts"),
+            (Flavor::Cypress, "cypress/support/e2e.ts"),
+            (Flavor::Cypress, "web/cypress/fixtures/user.json"),
+            (Flavor::Wdio, "wdio.conf.ts"),
+            (Flavor::Bun, "bunfig.toml"),
+            (Flavor::Deno, "deno.json"),
+            (Flavor::Deno, "deno.lock"),
+            (Flavor::Deno, "import_map.json"),
+        ] {
+            let j = runner(f, "", all_peers(&[f]));
+            assert!(j.full_run_triggers().iter().any(|g| trimtest_core::glob::matches(g, trig)), "{f:?} {trig}");
+        }
+    }
+
+    #[test]
+    fn a_test_that_loads_code_by_computed_path_depends_on_every_file() {
+        let j = runner(Flavor::Bun, "", all_peers(&[Flavor::Bun]));
+        let e = j.extract("a.test.ts", "import { test } from 'bun:test';\nconst m = require(process.env.X);\n");
+        assert!(e.is_test && e.imports.contains(&"trimtest:any".to_string()));
+        let idx = Index { files: ["a.test.ts", "src/x.ts", "src/y.ts"].iter().map(|s| s.to_string()).collect(), ..Default::default() };
+        assert_eq!(j.resolve("a.test.ts", "trimtest:any", &idx), v(&["src/x.ts", "src/y.ts"]));
+        // literal loads stay precise
+        assert!(!j.extract("a.test.ts", "import { test } from 'bun:test';\nimport './src/x';\n").imports.contains(&"trimtest:any".to_string()));
+    }
+
+    #[test]
+    fn deno_import_map_entries_resolve_to_files() {
+        let mut d = runner(Flavor::Deno, "", all_peers(&[Flavor::Deno]));
+        d.exact_imports = vec![("lib".into(), "lib/mod.ts".into())];
+        d.aliases = vec![("@/".into(), vec!["src".into()])];
+        let idx = Index { files: ["lib/mod.ts", "src/a.ts"].iter().map(|s| s.to_string()).collect(), ..Default::default() };
+        assert_eq!(d.resolve("x_test.ts", "lib", &idx), v(&["lib/mod.ts"]));
+        assert_eq!(d.resolve("x_test.ts", "@/a.ts", &idx), v(&["src/a.ts"]));
+        assert!(d.resolve("x_test.ts", "jsr:@std/assert", &idx).is_empty());
+    }
+
+    #[test]
+    fn mocha_setup_files_are_loaded_by_every_test() {
+        let mut m = runner(Flavor::Mocha, "", all_peers(&[Flavor::Mocha]));
+        m.setup_files = vec!["test/setup.js".into()];
+        let e = m.extract("test/a.js", "describe('a', () => {});\n");
+        assert!(e.is_test && e.imports.contains(&"setup:test/setup.js".to_string()));
     }
 }
