@@ -11,6 +11,10 @@ mod rust;
 mod swift;
 mod util;
 mod zig;
+mod android_instr;
+mod detox;
+mod maestro;
+mod mobile;
 
 use ignore::WalkBuilder;
 use std::collections::BTreeMap;
@@ -254,8 +258,12 @@ pub fn detect(root: &Path, cfg: &trimtest_core::config::Config) -> Vec<Box<dyn A
             "jvm" => "pom.xml",
             "swift" => "Package.swift",
             "zig" => "build.zig",
+            "patrol" => "pubspec.yaml",
+            "maestro" => ".trimtest-maestro",
+            "detox" => "package.json",
+            "android-instrumented" => "build.gradle",
             other => {
-                eprintln!("trimtest: warning: [[project]] kind `{other}` is not recognised (python, js, rust, go, dart, jvm, swift, zig)");
+                eprintln!("trimtest: warning: [[project]] kind `{other}` is not recognised (python, js, rust, go, dart, jvm, swift, zig, patrol, maestro, detox, android-instrumented)");
                 continue;
             }
         };
@@ -285,6 +293,10 @@ pub fn detect(root: &Path, cfg: &trimtest_core::config::Config) -> Vec<Box<dyn A
         .filter(|(_, n)| has(n, &["pyproject.toml", "pytest.ini", "setup.py", "setup.cfg", "tox.ini"]))
         .map(|(d, _)| d.clone())
         .collect();
+
+    // `[[project]] kind = "patrol" | "maestro" | "detox" | "android-instrumented"` forces that adapter at `dir`.
+    let forced = |kind: &str, dir: &str| cfg.project.iter().any(|p| p.kind == kind && p.dir.trim_matches('/') == dir);
+    let mut maestro_roots: std::collections::BTreeSet<String> = Default::default();
 
     for (dir, names) in &markers {
         // Python
@@ -344,6 +356,10 @@ pub fn detect(root: &Path, cfg: &trimtest_core::config::Config) -> Vec<Box<dyn A
                     }
                 }
             }
+            // Detox (Jest-driven device e2e): its tests must not be handed to Jest/Vitest.
+            if detox_present(&pkg, names, forced("detox", dir)) && !pw {
+                e2e.extend(detox::e2e_dirs(dir, &detox_config_text(root, dir, names, &pkg)));
+            }
             // Mocha, node:test, Bun, Deno, Cypress, WebdriverIO: detected from config, scripts and sources.
             let mut peers = jsrunners::detect(root, dir, names, &pkg, &deps, has_pkg);
             if peers.wdio_guess {
@@ -381,6 +397,13 @@ pub fn detect(root: &Path, cfg: &trimtest_core::config::Config) -> Vec<Box<dyn A
                 }
             }
         }
+        if names.iter().any(|n| n == "package.json") {
+            let pkg: serde_json::Value = serde_json::from_str(&read(root, dir, "package.json")).unwrap_or_default();
+            if detox_present(&pkg, names, forced("detox", dir)) && claim("detox", dir) {
+                let prefix = runner_prefix(cfg, &["detox", "js"], root, dir, &[("pnpm-lock.yaml", &["pnpm", "exec"]), ("yarn.lock", &["yarn"]), ("bun.lock", &["bunx"]), ("bun.lockb", &["bunx"])]);
+                out.push(Box::new(detox::Detox { root: dir.clone(), e2e_dirs: detox::e2e_dirs(dir, &detox_config_text(root, dir, names, &pkg)), prefix }));
+            }
+        }
         // Rust
         if names.iter().any(|n| n == "Cargo.toml") && claim("rust", dir) {
             let mut crates = BTreeMap::new();
@@ -408,7 +431,13 @@ pub fn detect(root: &Path, cfg: &trimtest_core::config::Config) -> Vec<Box<dyn A
             let package = pubspec_name(&spec);
             let flutter = spec.contains("sdk: flutter");
             if claim("dart", dir) {
-                out.push(Box::new(dart::Dart { root: dir.clone(), package, flutter, local_packages: dart_local_packages(root, dir, &spec), assets: dart_assets(dir, &spec) }));
+                let patrol = dart::patrol_config(root, dir, &spec).or_else(|| forced("patrol", dir).then(Default::default));
+                let dart = dart::Dart { root: dir.clone(), package, flutter, local_packages: dart_local_packages(root, dir, &spec), assets: dart_assets(dir, &spec), patrol: patrol.clone() };
+                out.push(Box::new(dart.clone()));
+                if patrol.is_some() {
+                    // Patrol tests run on a device through `patrol test`: a separate adapter over the same sources.
+                    out.push(Box::new(dart::DartPatrol { dart, prefix: runner_prefix(cfg, &["patrol"], root, dir, &[]) }));
+                }
             }
         }
         // JVM (Java + Kotlin)
@@ -427,6 +456,19 @@ pub fn detect(root: &Path, cfg: &trimtest_core::config::Config) -> Vec<Box<dyn A
         if names.iter().any(|n| n == "build.zig") && claim("zig", dir) {
             out.push(Box::new(zig::Zig { root: dir.clone() }));
         }
+        // Maestro: flows live in `.maestro/` beside the app; each such folder is its own project.
+        let maestro_root = if names.iter().any(|n| n == ".trimtest-maestro") { Some(dir.clone()) } else { maestro_root_of(dir) };
+        if let Some(r) = maestro_root {
+            if maestro_roots.insert(r.clone()) {
+                out.push(Box::new(maestro::Maestro { root: r }));
+            }
+        }
+        // Android instrumented tests (`src/androidTest`) of a Gradle project.
+        let gradle_here = has(names, &["*.gradle", "*.gradle.kts"]) && !names.iter().any(|n| n == "pom.xml");
+        if gradle_here && (markers.keys().any(|d| under_root(dir, d) && jvm::is_android_test(&format!("{d}/"))) || forced("android-instrumented", dir)) && claim("android-instrumented", dir) {
+            let wrapper = names.iter().any(|n| n == "gradlew" || n == "gradlew.bat");
+            out.push(Box::new(android_instr::AndroidInstr { jvm: jvm::Jvm { root: dir.clone(), gradle: true, wrapper, abs: root.join(dir), project_dirs: gradle_project_dirs(&read(root, dir, "settings.gradle"), &read(root, dir, "settings.gradle.kts")), files: Default::default(), opaque: Default::default(), own_agent: Default::default() } }));
+        }
     }
     // Behave: Gherkin features run by `python -m behave` (beside, or instead of, a pytest/unittest suite).
     // A marker-less project root (only `features/steps/` below it) never shows up in the loop above.
@@ -437,4 +479,29 @@ pub fn detect(root: &Path, cfg: &trimtest_core::config::Config) -> Vec<Box<dyn A
         }
     }
     out
+}
+
+// ---- device-bound frameworks: helpers
+
+/// The directory holding a `.maestro/` folder that `dir` is (or lies below).
+fn maestro_root_of(dir: &str) -> Option<String> {
+    let parts: Vec<&str> = dir.split('/').collect();
+    let i = parts.iter().position(|p| *p == ".maestro")?;
+    Some(parts[..i].join("/"))
+}
+
+/// Does this package.json directory use Detox: dependency, `detox` key, or a Detox config file?
+fn detox_present(pkg: &serde_json::Value, names: &[String], forced: bool) -> bool {
+    let dep = ["dependencies", "devDependencies"].iter().any(|k| pkg[*k].get("detox").is_some());
+    forced || dep || pkg.get("detox").is_some() || names.iter().any(|n| n.starts_with(".detoxrc") || n.starts_with("detox.config."))
+}
+
+/// Text of every Detox configuration source (package.json `detox` key, `.detoxrc*`, `detox.config.*`).
+fn detox_config_text(root: &Path, dir: &str, names: &[String], pkg: &serde_json::Value) -> String {
+    let mut text = pkg.get("detox").map(|d| d.to_string()).unwrap_or_default();
+    for n in names.iter().filter(|n| n.starts_with(".detoxrc") || n.starts_with("detox.config.")) {
+        text.push('\n');
+        text.push_str(&read(root, dir, n));
+    }
+    text
 }

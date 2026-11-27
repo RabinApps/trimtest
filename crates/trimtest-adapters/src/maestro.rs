@@ -1,0 +1,158 @@
+//! Maestro: YAML flows under `.maestro/` driven against an app on a device or emulator. Static graph only
+//! (no recording): `runFlow`/`runScript` edges link flows to the flows and scripts they use, a changed workspace
+//! config runs everything, and app code that no flow names is reported as unobserved (use `[map]` to link it).
+use crate::util::*;
+use regex::Regex;
+use std::collections::BTreeSet;
+use std::sync::OnceLock;
+use trimtest_core::adapter::{join, normalize, parent, under_root};
+use trimtest_core::{hash_str, Adapter, Command, Extracted, Index};
+
+pub struct Maestro {
+    /// Directory holding the `.maestro/` folder (its flows run with this as the working directory).
+    pub root: String,
+}
+
+impl Maestro {
+    fn flow_dir(&self) -> String {
+        join(&self.root, ".maestro")
+    }
+}
+
+fn is_config(rel: &str) -> bool {
+    matches!(file_name(rel), "config.yaml" | "config.yml")
+}
+
+/// A flow starts with `appId:` (optionally `url:` for web flows) before the `---` separator.
+fn has_header(src: &str) -> bool {
+    let head = src.split("\n---").next().unwrap_or(src);
+    head.lines().any(|l| l.starts_with("appId:") || l.starts_with("url:"))
+}
+
+impl Adapter for Maestro {
+    fn name(&self) -> String {
+        if self.root.is_empty() { "maestro".into() } else { format!("maestro@{}", self.root) }
+    }
+    fn root(&self) -> &str {
+        &self.root
+    }
+    fn owns(&self, rel: &str) -> bool {
+        matches!(ext(rel), "yaml" | "yml" | "js") && under_root(&self.flow_dir(), rel) && rel.len() > self.flow_dir().len() + 1
+    }
+    fn fingerprint(&self, _rel: &str, src: &str) -> String {
+        // YAML comments and blank lines carry no meaning; everything else (indentation included) does.
+        let body: Vec<&str> = src.lines().map(str::trim_end).filter(|l| !l.trim_start().is_empty() && !l.trim_start().starts_with('#')).collect();
+        hash_str(&body.join("\n"))
+    }
+    fn extract(&self, rel: &str, src: &str) -> Extracted {
+        static FILE: OnceLock<Regex> = OnceLock::new();
+        // `runFlow: a.yaml`, `file: a.yaml`, `runScript: s.js`, `addMedia:` list items, `path:`, quoted or not.
+        let file = FILE.get_or_init(|| Regex::new(r#"(?m)^\s*(?:-\s*)?(?:runFlow|runScript|file|path|file_path|addMedia)\s*:\s*['"]?([^'"\s#]+)['"]?\s*(?:#.*)?$|^\s*-\s*['"]?([^'"\s#:]+\.[A-Za-z0-9]{2,5})['"]?\s*$"#).unwrap());
+        let mut imports: BTreeSet<String> = BTreeSet::new();
+        let mut reads: BTreeSet<String> = BTreeSet::new();
+        for c in file.captures_iter(src) {
+            let p = c.get(1).or_else(|| c.get(2)).map(|m| m.as_str()).unwrap_or("");
+            if p.is_empty() || p.contains("://") || p.contains("${") {
+                continue;
+            }
+            match ext(p) {
+                "yaml" | "yml" | "js" => {
+                    imports.insert(p.to_string());
+                }
+                "" => {}
+                _ => {
+                    // Media and data files: flows resolve them against the flow's own directory.
+                    if let Some(r) = normalize(&join(parent(rel), p)) {
+                        reads.insert(r);
+                    }
+                }
+            }
+        }
+        // A script path built from an expression, or a flow named by an env variable, cannot be traced: depend on every
+        // flow file below this one's directory.
+        if src.contains("runFlow: ${") || src.contains("runFlow: \"${") || src.contains("file: ${") || src.contains("file: \"${") {
+            reads.insert(format!("{}/**", self.flow_dir()));
+        }
+        let is_test = ext(rel) != "js" && !is_config(rel) && has_header(src);
+        Extracted { imports: imports.into_iter().collect(), provides: vec![], is_test, reads: reads.into_iter().collect() }
+    }
+    fn resolve(&self, from: &str, spec: &str, idx: &Index) -> Vec<String> {
+        match normalize(&join(parent(from), spec)) {
+            Some(p) if idx.has(&p) => vec![p],
+            _ => vec![],
+        }
+    }
+    fn full_run_triggers(&self) -> Vec<String> {
+        // The workspace config picks flows, tags and run order; it applies to every flow.
+        ["config.yaml", "config.yml"].iter().map(|f| join(&self.flow_dir(), f)).collect()
+    }
+    fn run_commands(&self, tests: &[String], all: bool) -> Vec<Command> {
+        let mut argv: Vec<String> = vec!["maestro".into(), "test".into()];
+        if all {
+            argv.push(".maestro".into());
+        } else {
+            argv.extend(rel_args(&self.root, tests));
+        }
+        vec![Command { cwd: self.root.clone(), argv }]
+    }
+    fn unrunnable(&self, tests: &[String]) -> Vec<String> {
+        if crate::mobile::device_available() { Vec::new() } else { tests.to_vec() }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn m(root: &str) -> Maestro {
+        Maestro { root: root.into() }
+    }
+
+    #[test]
+    fn flows_need_an_app_header_and_config_is_not_a_test() {
+        let a = m("");
+        assert!(a.extract(".maestro/a.yaml", "appId: com.x\n---\n- launchApp\n").is_test);
+        assert!(!a.extract(".maestro/sub.yaml", "- tapOn: x\n").is_test, "a subflow without a header is not run on its own");
+        assert!(!a.extract(".maestro/config.yaml", "appId: com.x\nflows: ['*']\n").is_test);
+        assert!(!a.extract(".maestro/s.js", "output.x = 1\n").is_test);
+        assert!(a.owns(".maestro/s.js") && !a.owns("src/a.yaml") && !a.owns(".maestro"));
+    }
+
+    #[test]
+    fn runflow_forms_scripts_and_media_become_edges_or_reads() {
+        let src = "appId: x\n---\n- runFlow: login.yaml\n- runFlow:\n    file: ../shared/seed.yml\n    when:\n      visible: A\n- runScript: \"scripts/s.js\"\n- addMedia:\n    - img/cat.png\n- openLink: https://example.com/a.yaml\n";
+        let ex = m("").extract(".maestro/main.yaml", src);
+        assert_eq!(ex.imports, ["../shared/seed.yml", "login.yaml", "scripts/s.js"]);
+        assert!(ex.reads.contains(&".maestro/img/cat.png".to_string()), "{:?}", ex.reads);
+    }
+
+    #[test]
+    fn dynamic_runflow_depends_on_every_flow_file() {
+        let ex = m("app").extract("app/.maestro/main.yaml", "appId: x\n---\n- runFlow: ${FLOW}\n");
+        assert_eq!(ex.reads, ["app/.maestro/**"]);
+    }
+
+    #[test]
+    fn resolve_is_relative_to_the_flow() {
+        let mut idx = Index::default();
+        idx.files.insert(".maestro/sub/login.yaml".into());
+        assert_eq!(m("").resolve(".maestro/main.yaml", "sub/login.yaml", &idx), [".maestro/sub/login.yaml"]);
+        assert!(m("").resolve(".maestro/other/x.yaml", "login.yaml", &idx).is_empty());
+    }
+
+    #[test]
+    fn comments_do_not_change_the_fingerprint_but_commands_do() {
+        let a = m("");
+        assert_eq!(a.fingerprint("f.yaml", "appId: x\n# note\n---\n- launchApp\n"), a.fingerprint("f.yaml", "appId: x\n---\n\n- launchApp   \n"));
+        assert_ne!(a.fingerprint("f.yaml", "appId: x\n---\n- launchApp\n"), a.fingerprint("f.yaml", "appId: x\n---\n- tapOn: a\n"));
+    }
+
+    #[test]
+    fn run_commands_and_triggers() {
+        let a = m("app");
+        assert_eq!(a.run_commands(&["app/.maestro/a.yaml".into(), "app/.maestro/b.yaml".into()], false)[0].argv, ["maestro", "test", ".maestro/a.yaml", ".maestro/b.yaml"]);
+        assert_eq!(a.run_commands(&[], true)[0].argv, ["maestro", "test", ".maestro"]);
+        assert_eq!(a.run_commands(&[], true)[0].cwd, "app");
+        assert_eq!(a.full_run_triggers(), ["app/.maestro/config.yaml", "app/.maestro/config.yml"]);
+    }
+}

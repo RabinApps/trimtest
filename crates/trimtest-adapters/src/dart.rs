@@ -9,6 +9,7 @@ use trimtest_graph::{dart_units, RawKind};
 
 const DART_STYLE: Style = Style { line_comment: "//", block_comments: true, nested_blocks: true, backtick_strings: false, triple_quotes: true, rust_raw: false, zig_multiline: false, single_quote: SingleQuote::Str, keep_comment: |c| c.starts_with("///") };
 
+#[derive(Clone)]
 pub struct Dart {
     pub root: String,
     pub package: String,
@@ -18,6 +19,9 @@ pub struct Dart {
     /// Repo-relative globs of the assets, fonts and shaders the pubspec declares. Flutter loads them by name at run
     /// time (`rootBundle`, `Image.asset`, `FontLoader`), so an edit to one can change any test.
     pub assets: Vec<String>,
+    /// Set when the package uses Patrol: its tests need a device and belong to the `patrol` adapter, so this
+    /// adapter must never hand them to `flutter test`.
+    pub patrol: Option<PatrolCfg>,
 }
 
 impl Adapter for Dart {
@@ -45,7 +49,7 @@ impl Adapter for Dart {
         imports.sort();
         imports.dedup();
         // integration_test/ needs a device or emulator and cannot run under a plain `flutter test`.
-        let is_test = rel.ends_with("_test.dart") && under_root(&self.root, rel) && !rel.split('/').any(|c| c == "integration_test");
+        let is_test = rel.ends_with("_test.dart") && under_root(&self.root, rel) && !rel.split('/').any(|c| c == "integration_test") && !self.patrol.as_ref().is_some_and(|p| p.is_patrol_file(&self.root, rel, src));
         // Data files named by a string literal: fixtures, goldens, assets. Flutter tests run from the package root,
         // so a path may be relative to it or to the file itself.
         static DATA: OnceLock<Regex> = OnceLock::new();
@@ -226,6 +230,156 @@ impl Adapter for Dart {
     }
 }
 
+// ---------------------------------------------------------------- Patrol
+
+/// Patrol (`patrol_cli`) settings of a Flutter package.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PatrolCfg {
+    /// `patrol: test_directory:` (default `patrol_test`), relative to the package.
+    pub test_dir: String,
+    /// `patrol: test_file_suffix:` (default `_test.dart`).
+    pub suffix: String,
+}
+
+/// Does the source call `patrolTest(`? A mention in a `//` comment does not count.
+fn calls_patrol_test(src: &str) -> bool {
+    static R: OnceLock<Regex> = OnceLock::new();
+    let re = R.get_or_init(|| Regex::new(r"\bpatrolTest\s*\(").unwrap());
+    src.lines().any(|l| re.is_match(l.split("//").next().unwrap_or("")))
+}
+
+impl Default for PatrolCfg {
+    fn default() -> Self {
+        PatrolCfg { test_dir: "patrol_test".into(), suffix: "_test.dart".into() }
+    }
+}
+
+impl PatrolCfg {
+    /// Is `rel` a Patrol test? Anything in the configured test directory, and any test file that calls
+    /// `patrolTest(` (3.x projects keep them in `integration_test/`).
+    pub fn is_patrol_file(&self, root: &str, rel: &str, src: &str) -> bool {
+        under_root(root, rel) && rel.ends_with(&self.suffix) && (under_root(&join(root, &self.test_dir), rel) || calls_patrol_test(src))
+    }
+}
+
+/// Read the `patrol:` block of a pubspec. `None` when the package does not use Patrol: no `patrol` dependency, no
+/// block, and no `patrolTest(` in the test directories.
+pub fn patrol_config(abs_root: &Path, dir: &str, spec: &str) -> Option<PatrolCfg> {
+    static DEP: OnceLock<Regex> = OnceLock::new();
+    let dep = DEP.get_or_init(|| Regex::new(r"(?m)^[ \t]+patrol:").unwrap());
+    let mut cfg = PatrolCfg { test_dir: "patrol_test".into(), suffix: "_test.dart".into() };
+    let mut in_block = false;
+    let mut has_block = false;
+    let mut indent: Option<usize> = None;
+    for l in spec.lines() {
+        let t = l.trim();
+        if t.is_empty() || t.starts_with('#') {
+            continue;
+        }
+        let ind = l.len() - l.trim_start().len();
+        if ind == 0 {
+            in_block = t.starts_with("patrol:");
+            has_block |= in_block;
+            indent = None;
+            continue;
+        }
+        if !in_block {
+            continue;
+        }
+        if *indent.get_or_insert(ind) != ind {
+            continue; // nested (`android:`, `ios:`)
+        }
+        let value = |k: &str| t.strip_prefix(k).map(|v| v.split(" #").next().unwrap_or("").trim().trim_matches(|c| c == '"' || c == '\'').trim_matches('/').to_string()).filter(|v| !v.is_empty());
+        if let Some(v) = value("test_directory:") {
+            cfg.test_dir = v;
+        } else if let Some(v) = value("test_file_suffix:") {
+            cfg.suffix = v;
+        }
+    }
+    if dep.is_match(spec) || has_block {
+        return Some(cfg);
+    }
+    // No declaration: a test calling `patrolTest(` still needs the Patrol runner.
+    let base = abs_root.join(dir);
+    let mut stack: Vec<(std::path::PathBuf, usize)> = ["integration_test", cfg.test_dir.as_str()].iter().map(|d| (base.join(d), 0)).collect();
+    while let Some((d, depth)) = stack.pop() {
+        for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                if depth < 4 {
+                    stack.push((p, depth + 1));
+                }
+            } else if p.to_string_lossy().ends_with(&cfg.suffix) && std::fs::read_to_string(&p).is_ok_and(|t| calls_patrol_test(&t)) {
+                return Some(cfg);
+            }
+        }
+    }
+    None
+}
+
+/// Flutter Patrol: native-automation tests run by `patrol test` on a device or emulator. They share the package's
+/// `.dart` files with [`Dart`] (same import graph) but are a separate kind so `flutter test` never receives them.
+/// There is no recording tier: the run needs a device and its coverage is not collected.
+pub struct DartPatrol {
+    pub dart: Dart,
+    /// `[runner] patrol = "..."`: replaces the `patrol` executable (`fvm dart run patrol_cli`, a full path).
+    pub prefix: Vec<String>,
+}
+
+impl DartPatrol {
+    fn cfg(&self) -> PatrolCfg {
+        self.dart.patrol.clone().unwrap_or_default()
+    }
+    fn unrunnable_with(&self, tests: &[String], device: bool) -> Vec<String> {
+        if device { Vec::new() } else { tests.to_vec() }
+    }
+}
+
+impl Adapter for DartPatrol {
+    fn name(&self) -> String {
+        if self.dart.root.is_empty() { "patrol".into() } else { format!("patrol@{}", self.dart.root) }
+    }
+    fn root(&self) -> &str {
+        &self.dart.root
+    }
+    fn owns(&self, rel: &str) -> bool {
+        self.dart.owns(rel)
+    }
+    fn fingerprint(&self, rel: &str, src: &str) -> String {
+        self.dart.fingerprint(rel, src)
+    }
+    fn extract(&self, rel: &str, src: &str) -> Extracted {
+        let mut ex = self.dart.extract(rel, src);
+        ex.is_test = ext(rel) == "dart" && self.cfg().is_patrol_file(&self.dart.root, rel, src);
+        ex
+    }
+    fn resolve(&self, from: &str, spec: &str, idx: &Index) -> Vec<String> {
+        self.dart.resolve(from, spec, idx)
+    }
+    fn full_run_triggers(&self) -> Vec<String> {
+        // The app under test is built from the native projects; Patrol drives it through them.
+        let root = &self.dart.root;
+        let mut t = self.dart.full_run_triggers();
+        t.extend(["android/**", "ios/**", "macos/**", "linux/**", "windows/**", "web/**"].iter().map(|d| join(root, d)));
+        t.push(".patrol.env".into());
+        t
+    }
+    fn run_commands(&self, tests: &[String], all: bool) -> Vec<Command> {
+        // `PATROL_FLUTTER_COMMAND` (fvm, a pinned SDK) is read by patrol itself from the inherited environment.
+        let mut argv: Vec<String> = if self.prefix.is_empty() { vec!["patrol".into()] } else { self.prefix.clone() };
+        argv.push("test".into());
+        if !all {
+            for t in rel_args(&self.dart.root, tests) {
+                argv.extend(["--target".into(), t]);
+            }
+        }
+        vec![Command { cwd: self.dart.root.clone(), argv }]
+    }
+    fn unrunnable(&self, tests: &[String]) -> Vec<String> {
+        self.unrunnable_with(tests, crate::mobile::device_available())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -242,10 +396,94 @@ mod tests {
             std::fs::write(p, body).unwrap();
         }
         std::fs::write(scratch.path().join("lcov.info"), "SF:lib/a.dart\nDA:1,1\nLF:1\nLH:1\nend_of_record\n").unwrap();
-        let a = Dart { root: String::new(), package: "p".into(), flutter: true, local_packages: vec![], assets: vec![] };
+        let a = Dart { root: String::new(), package: "p".into(), flutter: true, local_packages: vec![], assets: vec![], patrol: None };
         let run = a.coverage("test/a_test.dart", d.path(), scratch.path()).unwrap();
         let cov = (run.parse)().unwrap();
         assert!(cov.files.contains("lib/a.dart"));
         assert!(cov.opaque.contains("testing/fake.dart"), "{:?}", cov.opaque);
+    }
+
+    fn patrol_pkg(root: &str) -> Dart {
+        Dart { root: root.into(), package: "demo".into(), flutter: true, local_packages: vec![], assets: vec![], patrol: Some(PatrolCfg { test_dir: "patrol_test".into(), suffix: "_test.dart".into() }) }
+    }
+
+    #[test]
+    fn flutter_adapter_excludes_patrol_files() {
+        let d = patrol_pkg("");
+        assert!(!d.extract("patrol_test/a_test.dart", "void main() {}\n").is_test, "test directory");
+        assert!(!d.extract("test/b_test.dart", "void main() {\n  patrolTest('x', (\\$) async {});\n}\n").is_test, "patrolTest call outside the directory");
+        assert!(d.extract("test/c_test.dart", "void main() { test('x', () {}); }\n").is_test, "plain unit test stays with flutter");
+        assert!(d.extract("test/d_test.dart", "// patrolTest( is mentioned in a comment\nvoid main() {}\n").is_test, "a mention is not a call");
+        let plain = Dart { patrol: None, ..patrol_pkg("") };
+        assert!(plain.extract("test/b_test.dart", "void main() {\n  patrolTest('x', (\\$) async {});\n}\n").is_test, "without Patrol nothing is excluded");
+    }
+
+    #[test]
+    fn patrol_adapter_claims_exactly_the_patrol_files() {
+        let p = DartPatrol { dart: patrol_pkg("app"), prefix: vec![] };
+        assert!(p.extract("app/patrol_test/a_test.dart", "void main() {}\n").is_test);
+        assert!(p.extract("app/integration_test/b_test.dart", "void main() { patrolTest('x', (t) async {}); }\n").is_test);
+        assert!(!p.extract("app/integration_test/c_test.dart", "void main() { testWidgets('x', (t) async {}); }\n").is_test, "plain integration_test is not Patrol");
+        assert!(!p.extract("app/test/d_test.dart", "void main() {}\n").is_test);
+        assert!(!p.extract("app/patrol_test/helper.dart", "void main() {}\n").is_test, "suffix");
+        assert_eq!(p.name(), "patrol@app");
+    }
+
+    #[test]
+    fn patrol_block_sets_directory_and_suffix_and_ignores_nested_keys() {
+        let d = tempfile::tempdir().unwrap();
+        let spec = "name: demo\ndev_dependencies:\n  patrol: ^4.0.0\npatrol:\n  app_name: Demo # x\n  test_directory: e2e/\n  test_file_suffix: \"_patrol.dart\"\n  android:\n    test_directory: ignored\n";
+        let c = patrol_config(d.path(), "", spec).unwrap();
+        assert_eq!((c.test_dir.as_str(), c.suffix.as_str()), ("e2e", "_patrol.dart"));
+        let c = patrol_config(d.path(), "", "name: demo\ndev_dependencies:\n  patrol: ^4.0.0\n").unwrap();
+        assert_eq!((c.test_dir.as_str(), c.suffix.as_str()), ("patrol_test", "_test.dart"));
+        assert!(patrol_config(d.path(), "", "name: demo\ndependencies:\n  patrol_finders: ^2.0.0\n").is_none(), "patrol_finders alone is a widget-test helper");
+    }
+
+    #[test]
+    fn patrol_is_detected_from_a_patrol_test_call_without_the_dependency() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d.path().join("integration_test")).unwrap();
+        std::fs::write(d.path().join("integration_test/a_test.dart"), "void main() { patrolTest('a', (t) async {}); }\n").unwrap();
+        assert!(patrol_config(d.path(), "", "name: demo\n").is_some());
+        std::fs::write(d.path().join("integration_test/a_test.dart"), "void main() { testWidgets('a', (t) async {}); }\n").unwrap();
+        assert!(patrol_config(d.path(), "", "name: demo\n").is_none());
+    }
+
+    #[test]
+    fn patrol_run_commands_target_each_file_and_leave_flutter_command_to_the_environment() {
+        let p = DartPatrol { dart: patrol_pkg("app"), prefix: vec![] };
+        let c = p.run_commands(&["app/patrol_test/a_test.dart".into(), "app/patrol_test/sub/b_test.dart".into()], false);
+        assert_eq!(c.len(), 1);
+        assert_eq!(c[0].cwd, "app");
+        assert_eq!(c[0].argv, ["patrol", "test", "--target", "patrol_test/a_test.dart", "--target", "patrol_test/sub/b_test.dart"]);
+        // PATROL_FLUTTER_COMMAND is read by patrol from the environment trimtest passes on: no flag may override it.
+        assert!(!c[0].argv.iter().any(|a| a.contains("flutter-command")));
+        assert_eq!(p.run_commands(&[], true)[0].argv, ["patrol", "test"]);
+        let custom = DartPatrol { dart: patrol_pkg(""), prefix: vec!["fvm".into(), "dart".into(), "run".into(), "patrol_cli".into()] };
+        assert_eq!(custom.run_commands(&["patrol_test/a_test.dart".into()], false)[0].argv[..5], ["fvm", "dart", "run", "patrol_cli", "test"]);
+    }
+
+    #[test]
+    fn patrol_native_dirs_and_config_are_full_run_triggers() {
+        let p = DartPatrol { dart: patrol_pkg("app"), prefix: vec![] };
+        let t = p.full_run_triggers();
+        for want in ["app/android/**", "app/ios/**", "app/macos/**", "app/linux/**", "app/windows/**", "pubspec.yaml", "pubspec.lock", ".patrol.env"] {
+            assert!(t.iter().any(|g| g == want), "{want} missing from {t:?}");
+        }
+        assert!(t.iter().any(|g| trimtest_core::glob::matches(g, "app/ios/Runner/Info.plist")));
+        assert!(t.iter().any(|g| trimtest_core::glob::matches(g, "app/android/app/build.gradle")));
+        assert!(!t.iter().any(|g| trimtest_core::glob::matches(g, "other/android/x.gradle")), "another package's native dir");
+    }
+
+    #[test]
+    fn patrol_is_unrunnable_without_a_device_and_has_no_recording() {
+        let p = DartPatrol { dart: patrol_pkg(""), prefix: vec![] };
+        let tests = vec!["patrol_test/a_test.dart".to_string()];
+        assert_eq!(p.unrunnable_with(&tests, false), tests);
+        assert!(p.unrunnable_with(&tests, true).is_empty());
+        let d = tempfile::tempdir().unwrap();
+        let s = tempfile::tempdir().unwrap();
+        assert!(p.coverage("patrol_test/a_test.dart", d.path(), s.path()).is_none());
     }
 }

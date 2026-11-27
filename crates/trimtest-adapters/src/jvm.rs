@@ -97,6 +97,17 @@ fn remove_exec_files(dir: &Path, depth: usize) {
     }
 }
 
+/// `src/androidTest/...`: instrumented tests, run on a device by `connectedAndroidTest`, never by `gradle test`.
+pub(crate) fn is_android_test(rel: &str) -> bool {
+    rel.starts_with("src/androidTest/") || rel.contains("/src/androidTest/")
+}
+
+/// A test method or class marker (JUnit 4/5, JUnit 3).
+pub(crate) fn test_marker_re() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| Regex::new(r"@(?:\w+\.)*(?:Test|ParameterizedTest|RepeatedTest|TestFactory)\b|extends\s+TestCase").unwrap())
+}
+
 fn test_path_re() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     R.get_or_init(|| Regex::new(r"(^|/)src/[A-Za-z]*[tT]est[A-Za-z]*/").unwrap())
@@ -164,7 +175,7 @@ impl Jvm {
 
     /// Where a test lives and which classes it declares. The package and class names come from the
     /// file's contents (a file can be named differently from its class, or declare several).
-    fn test_ref(&self, rel: &str) -> Option<TestRef> {
+    pub(crate) fn test_ref(&self, rel: &str) -> Option<TestRef> {
         static PKG: OnceLock<Regex> = OnceLock::new();
         static CLS: OnceLock<Regex> = OnceLock::new();
         let r = strip_root(&self.root, rel);
@@ -186,7 +197,7 @@ impl Jvm {
     }
 
     /// Gradle project path for a module directory (`a/b` -> `:a:b`, honouring projectDir overrides).
-    fn gradle_path(&self, module: &str) -> String {
+    pub(crate) fn gradle_path(&self, module: &str) -> String {
         match self.project_dirs.get(module) {
             Some(p) => p.clone(),
             None => format!(":{}", module.replace('/', ":")),
@@ -199,10 +210,10 @@ impl Jvm {
     }
 }
 
-struct TestRef {
-    module: String,
-    source_set: String,
-    classes: Vec<String>,
+pub(crate) struct TestRef {
+    pub module: String,
+    pub source_set: String,
+    pub classes: Vec<String>,
 }
 
 impl Adapter for Jvm {
@@ -224,12 +235,11 @@ impl Adapter for Jvm {
         static IMP: OnceLock<Regex> = OnceLock::new();
         static TYPE: OnceLock<Regex> = OnceLock::new();
         static TOK: OnceLock<Regex> = OnceLock::new();
-        static TEST: OnceLock<Regex> = OnceLock::new();
         let pkg = PKG.get_or_init(|| Regex::new(r"(?m)^\s*package\s+([\w.]+)").unwrap());
         let imp = IMP.get_or_init(|| Regex::new(r"(?m)^\s*import\s+(?:static\s+)?([\w.]+(?:\.\*)?)").unwrap());
         let ty = TYPE.get_or_init(|| Regex::new(r"\b(?:class|interface|enum|object|record)\s+([A-Z]\w*)").unwrap());
         let tok = TOK.get_or_init(|| Regex::new(r"\b[A-Z][A-Za-z0-9_]*\b").unwrap());
-        let test = TEST.get_or_init(|| Regex::new(r"@(?:\w+\.)*(?:Test|ParameterizedTest|RepeatedTest|TestFactory)\b|extends\s+TestCase").unwrap());
+        let test = test_marker_re();
         let package = pkg.captures(src).map(|c| c[1].to_string()).unwrap_or_default();
         let mut provides = vec![format!("pkg:{package}")];
         // Kotlin top-level functions/properties are visible to the whole package without an import
@@ -264,7 +274,7 @@ impl Adapter for Jvm {
         }
         imports.sort();
         imports.dedup();
-        let is_test = test_path_re().is_match(rel) && test.is_match(src);
+        let is_test = test_path_re().is_match(rel) && !is_android_test(rel) && test.is_match(src);
         Extracted { imports, provides, is_test, reads: vec![] }
     }
     fn units(&self, rel: &str, src: &str) -> Option<Vec<Unit>> {
