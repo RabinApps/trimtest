@@ -6,7 +6,7 @@ non-test source file, and compares `trimtest run --full` with `trimtest run` (th
 A **miss** is a fault the full suite catches and the subset does not. Faults the full suite does not
 catch say nothing about selection and are reported as "survived".
 
-Run it yourself: `python3 bench/bench.py <chi|semver|click|ufo|logrus|collection|dargs|dpath|pathe|aho|codec|jinja> [--coverage] [--mutations N] [--seed S]`
+Run it yourself: `python3 bench/bench.py <chi|semver|click|ufo|logrus|collection|dargs|dpath|pathe|aho|codec|jinja|dryinf|fastroute|markdown> [--coverage] [--mutations N] [--seed S]`
 (needs the toolchain for the repo; clones go to `bench/work/`, which is git-ignored).
 
 ## Results (single machine, small samples)
@@ -444,8 +444,8 @@ Not measured: goldens (`compass_app` has none), a second Flutter app, `build_run
 
 ## New static adapters (spot checks from the workers, not part of `bench.py`)
 
-Run from a scratch copy of `bench.py` outside the repo (no `REPOS` entries committed), static tier only, so they are
-not repeatable from the repo as it stands.
+Run from a scratch copy of `bench.py` outside the repo, static tier only. Superseded by the committed `dryinf` and
+`fastroute` entries and the larger run in the section at the end of this file.
 
 | repo | mutations | caught by full suite | misses | mean selected |
 |---|---|---|---|---|
@@ -455,3 +455,44 @@ not repeatable from the repo as it stands.
 Not benched: Python unittest/nose2/behave, JS runners, .NET, Elixir, Patrol, Maestro, Detox, Android instrumented,
 Rails, Laravel, Pest, Minitest. Real-tool tests ran for node:test, Mocha, Bun, Deno, behave, nose2, patrol_cli
 (argument parsing only), RSpec, Minitest, PHPUnit, xUnit and ExUnit.
+
+## Ruby, PHP and Python unittest (static adapters, first bench)
+
+First mutation bench of the adapters added for RSpec, PHPUnit and plain `unittest`. Run on one Linux
+machine with Ruby 3.3 / RSpec 3.13, PHP 8.3 / PHPUnit 11.5 (phar) and Python 3.12. `--test-timeout 300`.
+Two seeds each: seed 1 operator faults only, seed 2 with `--faults all` (delete, rename and break-config
+spot checks). **Misses: 0 and unstable flips: 0 in every run.** Mutations that landed in non-product
+code (`benchmark/`, `tools/`, `.zensical/`) are included in the counts; the full suite does not catch
+them ("survived"), which says nothing about selection.
+
+| Repo | Language / runner | Tier | Seed | Mutations | Caught by full suite | **Misses** | Mean tests selected |
+|---|---|---|---|---|---|---|---|
+| dry-rb/dry-inflector | Ruby / RSpec | static | 1 | 15 | 15 | 0 | 100% (16 of 16 units) |
+| dry-rb/dry-inflector | Ruby / RSpec | static, `--faults all` | 2 | 15 (+2 structural) | 15 (+1) | 0 | 100% |
+| nikic/FastRoute | PHP / PHPUnit | static | 1 | 15 | 11 | 0 | 67% (10 test classes) |
+| nikic/FastRoute | PHP / PHPUnit | static, `--faults all` | 2 | 15 (+2 structural) | 14 (+2) | 0 | 69% |
+| Python-Markdown/markdown | Python / `unittest discover` | static | 1 | 12 | 9 | 0 | 100% (34 test modules) |
+| Python-Markdown/markdown | Python / `unittest discover` | static, `--faults all` | 2 | 12 (+3 structural) | 10 (+2) | 0 | 100% |
+| Python-Markdown/markdown | Python / `unittest` + coverage.py | recorded | 1 | 12 | 9 | 0 | 28% (104 selections read a recording) |
+| Python-Markdown/markdown | Python / `unittest` + coverage.py | recorded, `--faults all` | 2 | 12 (+3 structural) | 10 (+2) | 0 | 23% (82 selections read a recording) |
+
+Reading the numbers:
+- **Static savings are small on these three.** dry-inflector and Python-Markdown have a hub (the
+  `Dry::Inflector` class, the `markdown` package) that every test reaches, so every change selects every
+  test. That is sound and saves nothing; it is the same shape as chi/click/ufo above. FastRoute's
+  library is more modular and the static tier selects about two thirds.
+- **Recording is where unittest saves**: Python-Markdown drops from 100% to 23-28% selected with the
+  same zero misses. Ruby and PHP have no recorded tier, so only the static baseline exists for them.
+- The structural spot checks: the Ruby rename of the top-level `lib/dry-inflector.rb` survived the full
+  suite (nothing requires it by that name in the specs), so it says nothing about selection.
+
+Setup notes (all in `bench/bench.py`): the Ruby run needs `GEM_HOME` with rspec on `PATH`; FastRoute
+installs its runtime dependencies plus `nyholm/psr7` with composer (a full dev install pulls phpstan and
+others from source), regenerates the autoloader with `--dev`, and puts a `vendor/bin/phpunit` shim onto
+the phpunit phar with the composer autoloader as bootstrap; Python-Markdown needs `pyyaml` for one test
+module (without it the full suite has an import error and the bench refuses to start).
+
+Not run: **behave** (no cheap real repo: `behave-http` needs a live Flask test server and
+`flaskr-bdd` pins Flask 0.9 and compares bytes to `str`, so neither has a green baseline here;
+`behave/behave` itself was not attempted). Ruby and PHP recorded tiers do not exist. The Ruby/PHP
+samples are one repo per language and 15-30 faults, so zero misses is encouraging, not a proof.
