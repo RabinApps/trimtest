@@ -4,7 +4,137 @@ use std::path::Path;
 use trimtest_core::{hash_str, Adapter, Command, Covered, CoverageRun, Extracted, Index, Unit, UnitKind};
 use trimtest_graph::{python_imports, python_units, token_stream, Lang, RawKind};
 
+/// Which Python test runner a project uses. pytest is the default; the others are chosen by
+/// `detect_runner` (unittest/nose2) and by the behave markers.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PyRunner {
+    #[default]
+    Pytest,
+    Unittest,
+    Nose2,
+    Behave,
+}
+
+impl PyRunner {
+    /// `[runner]` config keys that set the command prefix, most specific first.
+    pub fn kinds(self) -> &'static [&'static str] {
+        match self {
+            PyRunner::Pytest => &["python", "pytest"],
+            PyRunner::Unittest => &["python", "unittest"],
+            PyRunner::Nose2 => &["python", "nose2"],
+            PyRunner::Behave => &["python", "behave"],
+        }
+    }
+}
+
+type Markers = std::collections::BTreeMap<String, Vec<String>>;
+
+/// Marker directories at or below `dir`.
+fn dirs_under<'a>(markers: &'a Markers, dir: &'a str) -> impl Iterator<Item = (&'a String, &'a Vec<String>)> {
+    markers.iter().filter(move |(d, _)| under_root(dir, d))
+}
+
+/// Pick the runner of the (non-behave) Python project at `dir`. pytest is the default and wins
+/// whenever anything mentions it (config, requirements, a conftest.py or a test importing it);
+/// unittest needs positive evidence (a `TestCase` in a test module), nose2 its config or dependency.
+/// Running unittest over a pytest suite would collect nothing and pass, so doubt means pytest.
+pub(crate) fn detect_runner(root: &Path, dir: &str, markers: &Markers) -> PyRunner {
+    let pytest_files = ["pytest.ini", ".pytest.ini", "pytest.toml", ".pytest.toml", "conftest.py"];
+    let mut nose2 = false;
+    let mut text = String::new();
+    for (d, names) in dirs_under(markers, dir) {
+        for n in names {
+            if pytest_files.contains(&n.as_str()) {
+                return PyRunner::Pytest;
+            }
+            if n == "unittest.cfg" || n == "nose2.cfg" {
+                nose2 = true;
+            }
+            let config = d == dir && matches!(n.as_str(), "pyproject.toml" | "setup.cfg" | "tox.ini" | "setup.py" | "Pipfile" | "noxfile.py");
+            let reqs = (n.ends_with(".txt") || n.ends_with(".in")) && n.contains("requirements");
+            if config || reqs {
+                text.push_str(&crate::read(root, d, n));
+                text.push('\n');
+            }
+        }
+    }
+    let text = text.to_lowercase();
+    if text.contains("pytest") {
+        return PyRunner::Pytest;
+    }
+    static PYTEST_IMPORT: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let pytest_import = PYTEST_IMPORT.get_or_init(|| regex::Regex::new(r"(?m)^\s*(?:import|from)\s+pytest\b").unwrap());
+    let mut testcase = false;
+    for (d, names) in dirs_under(markers, dir) {
+        for n in names.iter().filter(|n| n.ends_with(".py") && (n.starts_with("test") || n.ends_with("_test.py"))) {
+            let src = crate::read(root, d, n);
+            if pytest_import.is_match(&src) {
+                return PyRunner::Pytest;
+            }
+            testcase |= src.contains("unittest") && src.contains("TestCase");
+        }
+    }
+    if nose2 || text.contains("nose2") {
+        PyRunner::Nose2
+    } else if testcase {
+        PyRunner::Unittest
+    } else {
+        PyRunner::Pytest
+    }
+}
+
+/// Directories of projects that run Gherkin features with behave: those with `behave.ini`/`.behaverc`
+/// or a `[behave]` section, and the parent of every `features/steps/` directory of Python files.
+pub(crate) fn behave_dirs(root: &Path, markers: &Markers) -> Vec<String> {
+    let mut out = Vec::new();
+    for (dir, names) in markers {
+        let sectioned = || {
+            ["setup.cfg", "tox.ini", "pyproject.toml"].iter().filter(|n| names.iter().any(|x| x == *n)).any(|n| {
+                let t = crate::read(root, dir, n);
+                t.contains("[behave") || t.contains("[tool.behave")
+            })
+        };
+        if names.iter().any(|n| n == "behave.ini" || n == ".behaverc") || sectioned() {
+            out.push(dir.clone());
+        }
+        if names.iter().any(|f| f.ends_with(".py")) {
+            if let Some(project) = (dir == "features/steps").then_some("").or_else(|| dir.strip_suffix("/features/steps")) {
+                out.push(project.to_string());
+            }
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// Can `seg` be a segment of a dotted module name `python -m unittest` can import?
+fn is_identifier(seg: &str) -> bool {
+    let mut c = seg.chars();
+    c.next().is_some_and(|f| f == '_' || f.is_alphabetic()) && c.all(|x| x == '_' || x.is_alphanumeric())
+}
+
+/// `tests/test_a.py` -> `tests.test_a`, or None when a segment is not an identifier (`test-a.py`).
+fn dotted_module(rel: &str) -> Option<String> {
+    let segs: Vec<&str> = rel.strip_suffix(".py")?.split('/').collect();
+    segs.iter().all(|s| is_identifier(s)).then(|| segs.join("."))
+}
+
+/// `fnmatch` pattern that matches exactly this file name.
+fn glob_escape(name: &str) -> String {
+    name.chars().fold(String::new(), |mut a, c| {
+        match c {
+            '[' => a.push_str("[[]"),
+            '*' => a.push_str("[*]"),
+            '?' => a.push_str("[?]"),
+            c => a.push(c),
+        }
+        a
+    })
+}
+
 pub struct Python {
+    pub runner: PyRunner,
     pub root: String,
     /// Runner prefix (`uv run`, `poetry run`); empty = system `python3 -m pytest`.
     pub prefix: Vec<String>,
@@ -21,6 +151,76 @@ fn is_test_name(rel: &str) -> bool {
 }
 
 impl Python {
+    fn is_test_file(&self, rel: &str) -> bool {
+        let n = file_name(rel);
+        match self.runner {
+            PyRunner::Pytest => is_test_name(rel),
+            // `discover`'s default pattern.
+            PyRunner::Unittest | PyRunner::Nose2 => n.ends_with(".py") && n.starts_with("test"),
+            PyRunner::Behave => n.ends_with(".feature"),
+        }
+    }
+
+    /// Does this source load modules by a name only known at run time (`discover`, `loadTestsFromName`,
+    /// `import_module(var)`)? Its dependencies are then unknowable: it counts as depending on every file.
+    fn loads_dynamically(&self, src: &str) -> bool {
+        static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+        RE.get_or_init(|| regex::Regex::new(r"\.discover\(|\bloadTestsFromNames?\(|\bimport_module\(|\b__import__\(").unwrap()).is_match(src)
+    }
+
+    /// Program words in front of `-m <module>`: the project's runner wrapper when there is one.
+    fn python_m(&self) -> Vec<String> {
+        if self.prefix.is_empty() {
+            vec!["python3".into()]
+        } else {
+            self.prefix.iter().cloned().chain(["python".to_string()]).collect()
+        }
+    }
+
+    /// The `-m <module> ...` argument lists that run `tests` (everything when `all` or empty) for the
+    /// module-style runners; one entry per command. A test that cannot be named by a dotted module
+    /// (`test-a.py`) runs through `discover` (unittest) or its whole directory (nose2): more, never fewer.
+    fn module_invocations(&self, tests: &[String], all: bool) -> Vec<Vec<String>> {
+        let s = |x: &[&str]| x.iter().map(|v| v.to_string()).collect::<Vec<String>>();
+        let module = match self.runner {
+            PyRunner::Unittest => "unittest",
+            PyRunner::Nose2 => "nose2",
+            PyRunner::Behave => "behave",
+            PyRunner::Pytest => return Vec::new(),
+        };
+        if all || tests.is_empty() {
+            return vec![if self.runner == PyRunner::Unittest { s(&["-m", "unittest", "discover"]) } else { s(&["-m", module]) }];
+        }
+        let rels: Vec<&str> = tests.iter().map(|t| strip_root(&self.root, t)).collect();
+        if self.runner == PyRunner::Behave {
+            let mut a = s(&["-m", "behave"]);
+            a.extend(rels.iter().map(|r| r.to_string()));
+            return vec![a];
+        }
+        let mut dotted = s(&["-m", module]);
+        let mut rest: Vec<Vec<String>> = Vec::new();
+        for r in rels {
+            if let Some(m) = dotted_module(r) {
+                dotted.push(m);
+                continue;
+            }
+            let dir = match parent(r) {
+                "" => ".",
+                d => d,
+            };
+            let a = if self.runner == PyRunner::Unittest { vec!["-m".into(), "unittest".into(), "discover".into(), "-s".into(), dir.to_string(), "-p".into(), glob_escape(file_name(r))] } else { s(&["-m", "nose2", "-s", dir]) };
+            if !rest.contains(&a) {
+                rest.push(a);
+            }
+        }
+        let mut out = Vec::new();
+        if dotted.len() > 2 {
+            out.push(dotted);
+        }
+        out.extend(rest);
+        out
+    }
+
     /// Directories searched for absolute imports: the project root, `src/`, `lib/`, configured extra
     /// roots, and every ancestor directory of the importer with its `src/` and `lib/` (pytest's
     /// rootdir and conftest conventions put test directories on `sys.path`).
@@ -123,25 +323,56 @@ impl Python {
 
 impl Adapter for Python {
     fn name(&self) -> String {
-        if self.root.is_empty() { "pytest".into() } else { format!("pytest@{}", self.root) }
+        let kind = match self.runner {
+            PyRunner::Pytest => "pytest",
+            PyRunner::Unittest => "unittest",
+            PyRunner::Nose2 => "nose2",
+            PyRunner::Behave => "behave",
+        };
+        if self.root.is_empty() { kind.into() } else { format!("{kind}@{}", self.root) }
     }
     fn root(&self) -> &str {
         &self.root
     }
     fn owns(&self, rel: &str) -> bool {
-        ext(rel) == "py" && under_root(&self.root, rel)
+        (ext(rel) == "py" || (self.runner == PyRunner::Behave && ext(rel) == "feature")) && under_root(&self.root, rel)
     }
-    fn fingerprint(&self, _rel: &str, src: &str) -> String {
+    fn fingerprint(&self, rel: &str, src: &str) -> String {
+        // A feature file is the test itself: every character of it can change what runs.
+        if ext(rel) == "feature" {
+            return hash_str(src);
+        }
         match token_stream(Lang::Python, src) {
             Some(t) => hash_str(&t),
             None => hash_str(src),
         }
     }
     fn extract(&self, rel: &str, src: &str) -> Extracted {
-        let is_test = is_test_name(rel) || (self.doctest && src.contains(">>>"));
-        Extracted { imports: python_imports(src), provides: vec![], is_test, reads: vec![] }
+        if ext(rel) == "feature" {
+            // behave loads `<features dir>/environment.py` and every module in `<features dir>/steps/` for
+            // each feature: depend on those for every ancestor directory that could be the features dir.
+            let mut imports = Vec::new();
+            let mut dir = parent(rel).to_string();
+            while under_root(&self.root, &dir) {
+                imports.push(format!("feat:{dir}"));
+                if dir.is_empty() || dir == self.root {
+                    break;
+                }
+                dir = parent(&dir).to_string();
+            }
+            return Extracted { imports, provides: vec![], is_test: true, reads: vec![] };
+        }
+        let is_test = self.is_test_file(rel) || (self.doctest && src.contains(">>>"));
+        let mut imports = python_imports(src);
+        if matches!(self.runner, PyRunner::Unittest | PyRunner::Nose2) && self.loads_dynamically(src) {
+            imports.push("all:".to_string());
+        }
+        Extracted { imports, provides: vec![], is_test, reads: vec![] }
     }
-    fn units(&self, _rel: &str, src: &str) -> Option<Vec<Unit>> {
+    fn units(&self, rel: &str, src: &str) -> Option<Vec<Unit>> {
+        if ext(rel) != "py" {
+            return None;
+        }
         Some(
             python_units(src)?
                 .into_iter()
@@ -162,7 +393,15 @@ impl Adapter for Python {
     }
     fn resolve(&self, from: &str, spec: &str, idx: &Index) -> Vec<String> {
         let mut out = Vec::new();
-        if let Some(m) = spec.strip_prefix("abs:") {
+        if spec == "all:" {
+            out.extend(idx.files.iter().filter(|f| ext(f) == "py").cloned());
+        } else if let Some(dir) = spec.strip_prefix("feat:") {
+            out.extend(idx.under(&join(dir, "steps")).into_iter().filter(|f| ext(f) == "py"));
+            let env = join(dir, "environment.py");
+            if idx.has(&env) {
+                out.push(env);
+            }
+        } else if let Some(m) = spec.strip_prefix("abs:") {
             if m.is_empty() {
                 return out;
             }
@@ -206,15 +445,27 @@ impl Adapter for Python {
         out
     }
     fn full_run_triggers(&self) -> Vec<String> {
+        let extra: &[&str] = match self.runner {
+            PyRunner::Behave => &["behave.ini", ".behaverc"],
+            PyRunner::Nose2 => &["unittest.cfg", "nose2.cfg"],
+            _ => &[],
+        };
         ["pyproject.toml", "setup.py", "setup.cfg", "tox.ini", "pytest.ini", "noxfile.py", "requirements*.txt", "*.lock", "Pipfile", ".python-version", "constraints*.txt", "poetry.lock", "uv.lock"]
             .iter()
+            .chain(extra)
             .map(|s| s.to_string())
             .collect()
     }
     fn scope_dir(&self, rel: &str) -> Option<String> {
-        (file_name(rel) == "conftest.py").then(|| parent(rel).to_string())
+        // unittest/nose2 import a test through its packages, so a package `__init__.py` runs for every
+        // test below it (pytest's package-mode `__init__.py` is covered by its recordings).
+        let init = matches!(self.runner, PyRunner::Unittest | PyRunner::Nose2) && file_name(rel) == "__init__.py";
+        (file_name(rel) == "conftest.py" || init).then(|| parent(rel).to_string())
     }
     fn run_commands(&self, tests: &[String], all: bool) -> Vec<Command> {
+        if self.runner != PyRunner::Pytest {
+            return self.module_invocations(tests, all).into_iter().map(|inv| Command { cwd: self.root.clone(), argv: self.python_m().into_iter().chain(inv).collect() }).collect();
+        }
         let mut argv: Vec<String> = if self.prefix.is_empty() {
             ["python3", "-m", "pytest"].iter().map(|s| s.to_string()).collect()
         } else {
@@ -230,9 +481,10 @@ impl Adapter for Python {
         RE.get_or_init(|| regex::Regex::new(r"\bsubprocess\b|\bos\.(?:system|popen|exec\w*|spawn\w*|fork|forkpty)\(|\bmultiprocessing\b|\bpexpect\b|\basyncio\.create_subprocess_\w+|\bcreate_subprocess_(?:exec|shell)\b|\bProcessPoolExecutor\b|\bimport\s+pty\b|\bpty\.(?:spawn|fork)\b|\bconcurrent\.futures\b.*Process").unwrap()).is_match(src)
     }
     fn records_test_file(&self) -> bool {
-        true
+        // coverage.py measures Python only: a feature file is never in the data.
+        self.runner != PyRunner::Behave
     }
-        fn tool_version(&self, abs_root: &Path) -> String {
+    fn tool_version(&self, abs_root: &Path) -> String {
         let mut cov = self.interpreter(abs_root);
         cov.extend(["-m", "coverage", "--version"].map(String::from));
         let mut py = self.interpreter(abs_root);
@@ -263,8 +515,13 @@ impl Adapter for Python {
             format!("--data-file={}", data.display()),
             format!("--include={}/*", proj.display()),
             s("--omit=*/site-packages/*,*/.venv/*,*/venv/*"),
-            s("-m"), s("pytest"), s("-p"), s("no:xdist"), strip_root(&self.root, test).to_string(),
         ]);
+        if self.runner == PyRunner::Pytest {
+            argv.extend([s("-m"), s("pytest"), s("-p"), s("no:xdist"), strip_root(&self.root, test).to_string()]);
+        } else {
+            // `coverage run -m unittest tests.test_a` (or nose2 / behave): the same invocation the runner uses.
+            argv.extend(self.module_invocations(&[test.to_string()], false).remove(0));
+        }
         let run = cmd(argv);
         let mut rep = self.interpreter(abs_root);
         rep.extend([s("-m"), s("coverage"), s("json")]);
@@ -362,7 +619,7 @@ mod tests {
 
     fn steps_in(prefix: &[&str], repo: &Path) -> Vec<Vec<String>> {
         let scratch = tempfile::tempdir().unwrap();
-        let py = Python { root: String::new(), prefix: prefix.iter().map(|s| s.to_string()).collect(), extra_roots: vec![], doctest: false };
+        let py = Python { runner: PyRunner::Pytest, root: String::new(), prefix: prefix.iter().map(|s| s.to_string()).collect(), extra_roots: vec![], doctest: false };
         let run = py.coverage("tests/test_a.py", repo, scratch.path()).expect("a coverage run");
         run.steps.into_iter().map(|(c, _)| c.argv).collect()
     }
@@ -447,7 +704,7 @@ mod tests {
         let stale = venv_at(&repo.path().join(".venv"));
         let configured = venv_at(&repo.path().join("envs").join("ci"));
         let var = |k: &str| (k == UV_PROJECT_ENVIRONMENT).then(|| "envs/ci".to_string());
-        let py = |prefix: &[&str]| Python { root: String::new(), prefix: prefix.iter().map(|s| s.to_string()).collect(), extra_roots: vec![], doctest: false };
+        let py = |prefix: &[&str]| Python { runner: PyRunner::Pytest, root: String::new(), prefix: prefix.iter().map(|s| s.to_string()).collect(), extra_roots: vec![], doctest: false };
 
         // uv answers to the variable ...
         assert_eq!(py(&["uv", "run"]).venv_python_with(repo.path(), &var), Some(configured.display().to_string()));
@@ -464,7 +721,7 @@ mod tests {
 
     #[test]
     fn the_runner_program_is_recognised_by_its_name() {
-        let py = |prefix: &[&str]| Python { root: String::new(), prefix: prefix.iter().map(|s| s.to_string()).collect(), extra_roots: vec![], doctest: false };
+        let py = |prefix: &[&str]| Python { runner: PyRunner::Pytest, root: String::new(), prefix: prefix.iter().map(|s| s.to_string()).collect(), extra_roots: vec![], doctest: false };
         assert_eq!(py(&["uv", "run"]).runner_stem(), Some("uv"));
         assert_eq!(py(&["poetry", "run"]).runner_stem(), Some("poetry"));
         assert_eq!(py(&["sandbox", "run"]).runner_stem(), Some("sandbox"));
@@ -472,5 +729,235 @@ mod tests {
         // `uv` behind a full path is still uv, so it still answers to its environment override.
         #[cfg(windows)]
         assert_eq!(py(&[r"C:\tools\uv.exe", "run"]).runner_stem(), Some("uv"));
+    }
+
+    // ---- unittest / nose2 / behave ----------------------------------------------------------
+
+    fn write_all(dir: &Path, files: &[(&str, &str)]) {
+        for (rel, text) in files {
+            let p = dir.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, text).unwrap();
+        }
+    }
+
+    /// Names of the adapters `detect` builds for a repo made of `files`.
+    fn detected(files: &[(&str, &str)]) -> Vec<String> {
+        let repo = tempfile::tempdir().unwrap();
+        write_all(repo.path(), files);
+        crate::detect(repo.path(), &trimtest_core::config::Config::default()).iter().map(|a| a.name()).collect()
+    }
+
+    const UNITTEST_FILE: &str = "import unittest\n\nclass T(unittest.TestCase):\n    def test_a(self):\n        self.assertTrue(True)\n";
+
+    fn with_runner(runner: PyRunner) -> Python {
+        Python { runner, root: String::new(), prefix: vec![], extra_roots: vec![], doctest: false }
+    }
+
+    fn argvs(py: &Python, tests: &[&str]) -> Vec<Vec<String>> {
+        let tests: Vec<String> = tests.iter().map(|t| t.to_string()).collect();
+        py.run_commands(&tests, false).into_iter().map(|c| c.argv).collect()
+    }
+
+    fn strs(a: &[&str]) -> Vec<String> {
+        a.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn unittest_detected_when_nothing_says_pytest() {
+        let names = detected(&[("pyproject.toml", "[project]\nname = \"x\"\n"), ("tests/test_a.py", UNITTEST_FILE)]);
+        assert_eq!(names, ["unittest"]);
+    }
+
+    #[test]
+    fn unittest_not_claimed_when_pytest_ini_present() {
+        let names = detected(&[("pytest.ini", "[pytest]\n"), ("tests/test_a.py", UNITTEST_FILE)]);
+        assert_eq!(names, ["pytest"]);
+        // Any pytest marker wins: config text, conftest.py (even nested), a test importing pytest.
+        let pyproject_marker = detected(&[("pyproject.toml", "[tool.pytest.ini_options]\n"), ("tests/test_a.py", UNITTEST_FILE)]);
+        assert_eq!(pyproject_marker, ["pytest"]);
+        let requirements = detected(&[("setup.py", ""), ("requirements-dev.txt", "pytest>=7\n"), ("tests/test_a.py", UNITTEST_FILE)]);
+        assert_eq!(requirements, ["pytest"]);
+        let nested_conftest = detected(&[("setup.py", ""), ("tests/conftest.py", ""), ("tests/test_a.py", UNITTEST_FILE)]);
+        assert_eq!(nested_conftest, ["pytest"]);
+        let imports_pytest = detected(&[("setup.py", ""), ("tests/test_a.py", UNITTEST_FILE), ("tests/test_b.py", "import pytest\n\ndef test_b():\n    pass\n")]);
+        assert_eq!(imports_pytest, ["pytest"]);
+    }
+
+    #[test]
+    fn plain_function_tests_without_a_marker_stay_pytest() {
+        // No TestCase anywhere: nothing positively says unittest, so the long-standing default holds.
+        let names = detected(&[("setup.py", ""), ("tests/test_a.py", "def test_a():\n    assert True\n")]);
+        assert_eq!(names, ["pytest"]);
+    }
+
+    #[test]
+    fn nose2_detected_from_its_config() {
+        assert_eq!(detected(&[("unittest.cfg", "[unittest]\n"), ("tests/test_a.py", UNITTEST_FILE)]), ["nose2"]);
+        assert_eq!(detected(&[("setup.cfg", "[nose2]\nstart-dir = tests\n"), ("tests/test_a.py", UNITTEST_FILE)]), ["nose2"]);
+        assert_eq!(detected(&[("pyproject.toml", "[project]\ndependencies = [\"nose2\"]\n"), ("tests/test_a.py", UNITTEST_FILE)]), ["nose2"]);
+        // ... but a pytest marker still outranks it.
+        assert_eq!(detected(&[("unittest.cfg", ""), ("pytest.ini", "")]), ["pytest"]);
+    }
+
+    #[test]
+    fn behave_detected_from_features_steps_or_its_config() {
+        let feature = "Feature: f\n  Scenario: s\n    Given a thing\n";
+        let step = "from behave import given\n\n@given('a thing')\ndef step(context):\n    pass\n";
+        assert_eq!(detected(&[("features/a.feature", feature), ("features/steps/s.py", step)]), ["behave"]);
+        assert_eq!(detected(&[("behave.ini", "[behave]\n"), ("features/a.feature", feature)]), ["behave"]);
+        assert_eq!(detected(&[(".behaverc", "[behave]\n"), ("features/a.feature", feature)]), ["behave"]);
+        // A pytest suite next to the features keeps its own adapter; the features get theirs.
+        let both = detected(&[("pytest.ini", ""), ("tests/test_a.py", "def test_a():\n    pass\n"), ("features/a.feature", feature), ("features/steps/s.py", step)]);
+        assert_eq!(both, ["pytest", "behave"]);
+    }
+
+    #[test]
+    fn extract_marks_unittest_test_modules_not_pytest_names() {
+        let ut = with_runner(PyRunner::Unittest);
+        assert!(ut.extract("tests/test_a.py", UNITTEST_FILE).is_test);
+        assert!(ut.extract("tests/tests.py", UNITTEST_FILE).is_test, "unittest discovery's default pattern is test*.py");
+        assert!(ut.extract("tests/test-a.py", UNITTEST_FILE).is_test);
+        assert!(!ut.extract("tests/helpers.py", UNITTEST_FILE).is_test);
+        assert!(!ut.extract("tests/a_test.py", UNITTEST_FILE).is_test, "not matched by `discover`, so not a unit");
+        assert!(with_runner(PyRunner::Pytest).extract("tests/a_test.py", "").is_test);
+        let bh = with_runner(PyRunner::Behave);
+        assert!(bh.owns("features/a.feature") && bh.extract("features/a.feature", "Feature: f\n").is_test);
+        assert!(!bh.extract("features/steps/s.py", "").is_test);
+        assert!(!bh.extract("tests/test_a.py", "").is_test, "behave runs features, not test_*.py");
+        assert!(!with_runner(PyRunner::Pytest).owns("features/a.feature"));
+    }
+
+    #[test]
+    fn unittest_path_to_dotted_module() {
+        let py = with_runner(PyRunner::Unittest);
+        assert_eq!(argvs(&py, &["tests/test_a.py", "pkg/sub/test_b.py"]), [strs(&["python3", "-m", "unittest", "tests.test_a", "pkg.sub.test_b"])]);
+        let rooted = Python { root: "svc".into(), ..with_runner(PyRunner::Unittest) };
+        let cmds = rooted.run_commands(&strs(&["svc/tests/test_a.py"]), false);
+        assert_eq!((cmds[0].cwd.as_str(), cmds[0].argv.clone()), ("svc", strs(&["python3", "-m", "unittest", "tests.test_a"])));
+        let uv = Python { prefix: strs(&["uv", "run"]), ..with_runner(PyRunner::Unittest) };
+        assert_eq!(argvs(&uv, &["test_a.py"]), [strs(&["uv", "run", "python", "-m", "unittest", "test_a"])]);
+        assert_eq!(py.run_commands(&[], true)[0].argv, strs(&["python3", "-m", "unittest", "discover"]));
+    }
+
+    #[test]
+    fn unittest_hyphenated_name_uses_discover() {
+        let py = with_runner(PyRunner::Unittest);
+        let got = argvs(&py, &["tests/test_a.py", "tests/test-b.py", "my-pkg/test_c.py", "tests/test_1[x].py", "3d/test_d.py"]);
+        assert_eq!(
+            got,
+            [
+                strs(&["python3", "-m", "unittest", "tests.test_a"]),
+                strs(&["python3", "-m", "unittest", "discover", "-s", "tests", "-p", "test-b.py"]),
+                strs(&["python3", "-m", "unittest", "discover", "-s", "my-pkg", "-p", "test_c.py"]),
+                strs(&["python3", "-m", "unittest", "discover", "-s", "tests", "-p", "test_1[[]x].py"]),
+                strs(&["python3", "-m", "unittest", "discover", "-s", "3d", "-p", "test_d.py"]),
+            ]
+        );
+        // A test directly in the project root has no directory to start from.
+        assert_eq!(argvs(&py, &["test-top.py"]), [strs(&["python3", "-m", "unittest", "discover", "-s", ".", "-p", "test-top.py"])]);
+    }
+
+    #[test]
+    fn nose2_and_behave_commands() {
+        let n = with_runner(PyRunner::Nose2);
+        assert_eq!(argvs(&n, &["tests/test_a.py"]), [strs(&["python3", "-m", "nose2", "tests.test_a"])]);
+        // nose2 has no `discover`: a name it cannot import runs its whole directory (more, never fewer).
+        assert_eq!(argvs(&n, &["tests/test-b.py"]), [strs(&["python3", "-m", "nose2", "-s", "tests"])]);
+        assert_eq!(n.run_commands(&[], true)[0].argv, strs(&["python3", "-m", "nose2"]));
+        let b = Python { root: "app".into(), ..with_runner(PyRunner::Behave) };
+        let cmds = b.run_commands(&strs(&["app/features/a.feature", "app/features/x y.feature"]), false);
+        assert_eq!(cmds[0].argv, strs(&["python3", "-m", "behave", "features/a.feature", "features/x y.feature"]));
+        assert_eq!(b.run_commands(&[], true)[0].argv, strs(&["python3", "-m", "behave"]));
+        assert_eq!(b.name(), "behave@app");
+        assert_eq!(n.name(), "nose2");
+    }
+
+    #[test]
+    fn behave_feature_depends_on_all_steps() {
+        let b = with_runner(PyRunner::Behave);
+        let resolve_all = |from: &str, files: &[&str]| {
+            let mut idx = Index::default();
+            for f in files {
+                idx.files.insert(f.to_string());
+            }
+            let mut edges: Vec<String> = b.extract(from, "Feature: f\n").imports.iter().flat_map(|s| b.resolve(from, s, &idx)).collect();
+            edges.sort();
+            edges.dedup();
+            edges
+        };
+        let files = ["tests/features/a.feature", "tests/features/steps/one.py", "tests/features/steps/sub/two.py", "tests/features/environment.py", "tests/features/steps/notes.txt", "tests/other/steps/x.py", "src/app.py"];
+        assert_eq!(resolve_all("tests/features/a.feature", &files), ["tests/features/environment.py", "tests/features/steps/one.py", "tests/features/steps/sub/two.py"]);
+        // `steps/` beside a feature at the project root counts too.
+        assert_eq!(resolve_all("a.feature", &["a.feature", "steps/s.py", "environment.py"]), ["environment.py", "steps/s.py"]);
+    }
+
+    #[test]
+    fn unittest_dynamic_loading_depends_on_every_python_file() {
+        // `discover`, `loadTestsFromName(var)` and `import_module(var)` pull in modules the import graph
+        // cannot name: the test must run for a change anywhere (more tests, never fewer).
+        let py = with_runner(PyRunner::Unittest);
+        let mut idx = Index::default();
+        for f in ["tests/test_all.py", "tests/test_b.py", "src/app.py", "features/steps/s.py"] {
+            idx.files.insert(f.to_string());
+        }
+        let reach = |src: &str| -> Vec<String> {
+            let mut v: Vec<String> = py.extract("tests/test_all.py", src).imports.iter().flat_map(|s| py.resolve("tests/test_all.py", s, &idx)).collect();
+            v.sort();
+            v
+        };
+        let everything = ["features/steps/s.py", "src/app.py", "tests/test_all.py", "tests/test_b.py"];
+        for src in [
+            "import unittest\nsuite = unittest.defaultTestLoader.discover('tests')\n",
+            "import unittest\nsuite = unittest.TestLoader().loadTestsFromName(NAME)\n",
+            "import importlib\nm = importlib.import_module(name)\n",
+        ] {
+            assert_eq!(reach(src), everything, "{src}");
+        }
+        assert_eq!(reach("import unittest\n\nclass T(unittest.TestCase):\n    pass\n"), Vec::<String>::new());
+        // pytest keeps its (narrower) historical behaviour.
+        let pt = with_runner(PyRunner::Pytest);
+        assert!(pt.extract("tests/test_all.py", "x = loader.discover('t')\n").imports.iter().all(|s| s != "all:"));
+    }
+
+    #[test]
+    fn config_files_of_the_other_runners_are_full_run_triggers() {
+        let t = |r| with_runner(r).full_run_triggers();
+        assert!(t(PyRunner::Behave).iter().any(|g| g == "behave.ini") && t(PyRunner::Behave).iter().any(|g| g == ".behaverc"));
+        assert!(t(PyRunner::Nose2).iter().any(|g| g == "unittest.cfg") && t(PyRunner::Nose2).iter().any(|g| g == "nose2.cfg"));
+    }
+
+    #[test]
+    fn package_init_applies_to_every_unittest_below_it() {
+        assert_eq!(with_runner(PyRunner::Unittest).scope_dir("tests/__init__.py").as_deref(), Some("tests"));
+        assert_eq!(with_runner(PyRunner::Nose2).scope_dir("tests/__init__.py").as_deref(), Some("tests"));
+        assert_eq!(with_runner(PyRunner::Pytest).scope_dir("tests/__init__.py"), None);
+        assert_eq!(with_runner(PyRunner::Pytest).scope_dir("tests/conftest.py").as_deref(), Some("tests"));
+    }
+
+    #[test]
+    fn unittest_coverage_argv_uses_m_unittest() {
+        let repo = tempfile::tempdir().unwrap();
+        let scratch = tempfile::tempdir().unwrap();
+        let argv = |runner, test: &str| with_runner(runner).coverage(test, repo.path(), scratch.path()).expect("a coverage run").steps[0].0.argv.clone();
+        let tail = |v: Vec<String>, n: usize| v[v.len() - n..].to_vec();
+        assert_eq!(tail(argv(PyRunner::Unittest, "tests/test_a.py"), 3), strs(&["-m", "unittest", "tests.test_a"]));
+        assert_eq!(tail(argv(PyRunner::Unittest, "tests/test-a.py"), 7), strs(&["-m", "unittest", "discover", "-s", "tests", "-p", "test-a.py"]));
+        assert_eq!(tail(argv(PyRunner::Nose2, "tests/test_a.py"), 3), strs(&["-m", "nose2", "tests.test_a"]));
+        assert_eq!(tail(argv(PyRunner::Behave, "features/a.feature"), 3), strs(&["-m", "behave", "features/a.feature"]));
+        assert!(argv(PyRunner::Pytest, "tests/test_a.py").windows(2).any(|w| w == ["-m", "pytest"]));
+        // The coverage tool wraps the runner module (`coverage run ... -m unittest`).
+        let a = argv(PyRunner::Unittest, "tests/test_a.py");
+        assert_eq!(a[..3], ["python3", "-m", "coverage"]);
+        assert!(!a.iter().any(|x| x == "pytest" || x == "no:xdist"), "{a:?}");
+    }
+
+    #[test]
+    fn behave_recordings_do_not_need_the_feature_in_the_coverage_data() {
+        // coverage.py only measures .py files, so a feature file is never listed.
+        assert!(with_runner(PyRunner::Pytest).records_test_file());
+        assert!(with_runner(PyRunner::Unittest).records_test_file());
+        assert!(with_runner(PyRunner::Nose2).records_test_file());
+        assert!(!with_runner(PyRunner::Behave).records_test_file());
     }
 }

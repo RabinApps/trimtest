@@ -291,10 +291,12 @@ pub fn detect(root: &Path, cfg: &trimtest_core::config::Config) -> Vec<Box<dyn A
         let weak_py = !has(names, &["pyproject.toml", "pytest.ini", "setup.py", "setup.cfg", "tox.ini"]);
         let py_ok = has(names, &["pyproject.toml", "pytest.ini", "setup.py", "setup.cfg", "tox.ini"])
             || (names.iter().any(|n| n == "conftest.py") && weak_py && !strong_py.iter().any(|d| under_root(d, dir) || under_root(dir, d)));
+        let py_ok = py_ok || has(names, &["unittest.cfg", "nose2.cfg"]);
         if py_ok && claim("python", dir) {
             out.push(Box::new({
                 let (pythonpath, doctest) = pytest_config(root, dir, names);
-                python::Python { root: dir.clone(), prefix: runner_prefix(cfg, &["python", "pytest"], root, dir, &[("uv.lock", &["uv", "run"]), ("poetry.lock", &["poetry", "run"])]), extra_roots: cfg.import_roots.iter().cloned().chain(pythonpath).collect(), doctest }
+                let runner = python::detect_runner(root, dir, &markers);
+                python::Python { runner, root: dir.clone(), prefix: runner_prefix(cfg, runner.kinds(), root, dir, &[("uv.lock", &["uv", "run"]), ("poetry.lock", &["poetry", "run"])]), extra_roots: cfg.import_roots.iter().cloned().chain(pythonpath).collect(), doctest }
             }));
         }
         // JavaScript / TypeScript runners
@@ -390,6 +392,14 @@ pub fn detect(root: &Path, cfg: &trimtest_core::config::Config) -> Vec<Box<dyn A
         // Zig
         if names.iter().any(|n| n == "build.zig") && claim("zig", dir) {
             out.push(Box::new(zig::Zig { root: dir.clone() }));
+        }
+    }
+    // Behave: Gherkin features run by `python -m behave` (beside, or instead of, a pytest/unittest suite).
+    // A marker-less project root (only `features/steps/` below it) never shows up in the loop above.
+    for dir in python::behave_dirs(root, &markers) {
+        if claim("behave", &dir) {
+            let runner = python::PyRunner::Behave;
+            out.push(Box::new(python::Python { runner, prefix: runner_prefix(cfg, runner.kinds(), root, &dir, &[("uv.lock", &["uv", "run"]), ("poetry.lock", &["poetry", "run"])]), root: dir, extra_roots: cfg.import_roots.clone(), doctest: false }));
         }
     }
     out

@@ -1,0 +1,206 @@
+//! Python's unittest, nose2 and behave through their real runners.
+//!
+//! unittest ships with Python, so its tests always run (static tier). The recorded tier and the other
+//! two runners skip unless an environment variable names a virtualenv that has the tool plus
+//! `coverage`:
+//!   TRIMTEST_NOSE2_DIR=/path/to/venv   (nose2, coverage)
+//!   TRIMTEST_BEHAVE_DIR=/path/to/venv  (behave, coverage)
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+fn write(dir: &Path, rel: &str, content: &str) {
+    let p = dir.join(rel);
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    std::fs::write(p, content).unwrap();
+}
+
+fn repo(files: &[(&str, &str)]) -> tempfile::TempDir {
+    let d = tempfile::tempdir().unwrap();
+    for (p, c) in files {
+        write(d.path(), p, c);
+    }
+    d
+}
+
+/// The `bin`/`Scripts` directory of the virtualenv named by `var`, or None to skip.
+fn venv_bin(var: &str) -> Option<PathBuf> {
+    let dir = PathBuf::from(std::env::var_os(var)?).join(if cfg!(windows) { "Scripts" } else { "bin" });
+    let py = dir.join(if cfg!(windows) { "python.exe" } else { "python3" });
+    if py.exists() {
+        Some(dir)
+    } else {
+        eprintln!("skipping: {var} does not name a virtualenv");
+        None
+    }
+}
+
+struct Tm {
+    root: PathBuf,
+    path: Option<std::ffi::OsString>,
+}
+
+impl Tm {
+    fn new(d: &Path, venv: Option<PathBuf>) -> Tm {
+        let path = venv.map(|b| {
+            let mut parts = vec![b];
+            parts.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()));
+            std::env::join_paths(parts).unwrap()
+        });
+        Tm { root: d.to_path_buf(), path }
+    }
+    fn run(&self, args: &[&str]) -> std::process::Output {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_trimtest"));
+        // Edits that keep a file's size inside one second would be served from a stale `.pyc`.
+        c.arg("--root").arg(&self.root).args(args).env("PYTHONDONTWRITEBYTECODE", "1");
+        if let Some(p) = &self.path {
+            c.env("PATH", p);
+        }
+        c.output().unwrap()
+    }
+    fn ok(&self, args: &[&str]) {
+        let o = self.run(args);
+        assert!(o.status.success(), "{args:?}\n{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+    }
+    fn selected(&self) -> BTreeSet<String> {
+        String::from_utf8_lossy(&self.run(&["select", "--paths"]).stdout).lines().map(String::from).collect()
+    }
+}
+
+fn set(items: &[&str]) -> BTreeSet<String> {
+    items.iter().map(|s| s.to_string()).collect()
+}
+
+const UNITTEST_REPO: &[(&str, &str)] = &[
+    ("pyproject.toml", "[project]\nname = \"calc\"\nversion = \"0\"\n"),
+    ("app/__init__.py", ""),
+    ("app/math.py", "def add(a, b):\n    return a + b\n"),
+    ("app/text.py", "def shout(s):\n    return s.upper()\n"),
+    ("tests/test_math.py", "import unittest\nfrom app.math import add\n\n\nclass T(unittest.TestCase):\n    def test_add(self):\n        self.assertEqual(add(1, 2), 3)\n"),
+    ("tests/test-text.py", "import unittest\nfrom app.text import shout\n\n\nclass T(unittest.TestCase):\n    def test_shout(self):\n        self.assertEqual(shout('a'), 'A')\n"),
+    ("tests/test_other.py", "import unittest\n\n\nclass T(unittest.TestCase):\n    def test_one(self):\n        self.assertEqual(1, 1)\n"),
+];
+
+#[test]
+fn unittest_runs_dotted_modules_and_falls_back_to_discover_for_hyphenated_files() {
+    let d = repo(UNITTEST_REPO);
+    let tm = Tm::new(d.path(), None);
+    tm.ok(&["record"]);
+    let listing = String::from_utf8_lossy(&tm.run(&["detect"]).stdout).to_string();
+    assert!(listing.contains("unittest"), "{listing}");
+
+    // A dotted-module test: selected by the static graph, and the real runner reports its failure.
+    write(d.path(), "app/math.py", "def add(a, b):\n    return a - b\n");
+    assert_eq!(tm.selected(), set(&["tests/test_math.py"]));
+    assert_eq!(tm.run(&["run"]).status.code(), Some(1), "the broken add must fail the selected unittest");
+    write(d.path(), "app/math.py", "def add(a, b):\n    return a + b\n");
+    assert_eq!(tm.run(&["run"]).status.code(), Some(0));
+
+    // A hyphenated file is not importable as a module: `discover -s tests -p test-text.py` must reach it.
+    write(d.path(), "app/text.py", "def shout(s):\n    return s.lower()\n");
+    assert_eq!(tm.selected(), set(&["tests/test-text.py"]));
+    assert_eq!(tm.run(&["run"]).status.code(), Some(1), "the hyphenated test really ran through discover and failed");
+}
+
+#[test]
+fn a_package_init_change_runs_every_unittest_below_it() {
+    let mut files = UNITTEST_REPO.to_vec();
+    files.push(("tests/__init__.py", ""));
+    let d = repo(&files);
+    let tm = Tm::new(d.path(), None);
+    tm.ok(&["record"]);
+    write(d.path(), "tests/__init__.py", "import os\nos.environ['X'] = '1'\n");
+    assert_eq!(tm.selected(), set(&["tests/test-text.py", "tests/test_math.py", "tests/test_other.py"]));
+}
+
+#[test]
+fn unittest_recording_follows_what_the_test_executed() {
+    // `coverage` is not part of Python: borrow it from the nose2 or behave virtualenv.
+    let Some(bin) = venv_bin("TRIMTEST_NOSE2_DIR").or_else(|| venv_bin("TRIMTEST_BEHAVE_DIR")) else { return };
+    let d = repo(&[
+        ("pyproject.toml", "[project]\nname = \"calc\"\nversion = \"0\"\n"),
+        ("app/__init__.py", ""),
+        ("app/math.py", "def add(a, b):\n    return a + b\n\n\ndef mul(a, b):\n    return a * b\n"),
+        ("tests/test_add.py", "import unittest\nfrom app.math import add\n\n\nclass T(unittest.TestCase):\n    def test_add(self):\n        self.assertEqual(add(1, 2), 3)\n"),
+        ("tests/test_mul.py", "import unittest\nfrom app.math import mul\n\n\nclass T(unittest.TestCase):\n    def test_mul(self):\n        self.assertEqual(mul(2, 3), 6)\n"),
+    ]);
+    let tm = Tm::new(d.path(), Some(bin));
+    tm.ok(&["record", "--coverage"]);
+    write(d.path(), "app/math.py", "def add(a, b):\n    return a - b\n\n\ndef mul(a, b):\n    return a * b\n");
+    assert_eq!(tm.selected(), set(&["tests/test_add.py"]), "only the test that executed `add` is selected");
+    assert_eq!(tm.run(&["run"]).status.code(), Some(1));
+}
+
+#[test]
+fn nose2_runs_dotted_modules_and_records_coverage() {
+    let Some(bin) = venv_bin("TRIMTEST_NOSE2_DIR") else { return };
+    let mut files = UNITTEST_REPO.to_vec();
+    files.push(("unittest.cfg", "[unittest]\nstart-dir = tests\n"));
+    let d = repo(&files);
+    let tm = Tm::new(d.path(), Some(bin));
+    tm.ok(&["record", "--coverage"]);
+    let listing = String::from_utf8_lossy(&tm.run(&["detect"]).stdout).to_string();
+    assert!(listing.contains("nose2"), "{listing}");
+    write(d.path(), "app/math.py", "def add(a, b):\n    return a - b\n");
+    // nose2 cannot name `tests/test-text.py` as a module, so its measured run is the whole `tests/`
+    // directory: its recording also covers `app/math.py`, and it is selected too (more, never fewer).
+    assert_eq!(tm.selected(), set(&["tests/test-text.py", "tests/test_math.py"]));
+    assert_eq!(tm.run(&["run"]).status.code(), Some(1), "nose2 ran the broken test");
+    // The hyphenated file runs through its directory under nose2.
+    write(d.path(), "app/math.py", "def add(a, b):\n    return a + b\n");
+    write(d.path(), "app/text.py", "def shout(s):\n    return s.lower()\n");
+    // (`test_math.py` is only here because it failed in the previous run.)
+    assert!(tm.selected().contains("tests/test-text.py"));
+    assert_eq!(tm.run(&["run"]).status.code(), Some(1));
+    // unittest.cfg is a full-run trigger.
+    write(d.path(), "app/text.py", "def shout(s):\n    return s.upper()\n");
+    write(d.path(), "unittest.cfg", "[unittest]\nstart-dir = tests\n# changed\n");
+    assert_eq!(tm.selected().len(), 3, "a runner config change runs everything");
+}
+
+const BEHAVE_REPO: &[(&str, &str)] = &[
+    ("pyproject.toml", "[project]\nname = \"bdd\"\nversion = \"0\"\n"),
+    ("app/__init__.py", ""),
+    ("app/a.py", "def fa():\n    return 1\n"),
+    ("app/b.py", "def fb():\n    return 2\n"),
+    ("features/a.feature", "Feature: a\n  Scenario: a\n    Given step a\n"),
+    ("features/b.feature", "Feature: b\n  Scenario: b\n    Given step b\n"),
+    ("features/steps/a_steps.py", "from behave import given\nfrom app.a import fa\n\n\n@given('step a')\ndef step_a(context):\n    assert fa() == 1\n"),
+    ("features/steps/b_steps.py", "from behave import given\nfrom app.b import fb\n\n\n@given('step b')\ndef step_b(context):\n    assert fb() == 2\n"),
+];
+
+#[test]
+fn behave_features_depend_on_every_step_module() {
+    let Some(bin) = venv_bin("TRIMTEST_BEHAVE_DIR") else { return };
+    let d = repo(BEHAVE_REPO);
+    let tm = Tm::new(d.path(), Some(bin));
+    tm.ok(&["record"]);
+    let listing = String::from_utf8_lossy(&tm.run(&["detect"]).stdout).to_string();
+    assert!(listing.contains("behave"), "{listing}");
+
+    // Static tier: behave loads all steps for every feature, so a change below any step runs both.
+    write(d.path(), "app/b.py", "def fb():\n    return 3\n");
+    assert_eq!(tm.selected(), set(&["features/a.feature", "features/b.feature"]));
+    let o = tm.run(&["run"]);
+    assert_eq!(o.status.code(), Some(1), "{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+    write(d.path(), "app/b.py", "def fb():\n    return 2\n");
+    assert_eq!(tm.run(&["run"]).status.code(), Some(0));
+
+    // A changed feature runs alone.
+    write(d.path(), "features/a.feature", "Feature: a\n  Scenario: a again\n    Given step a\n");
+    assert_eq!(tm.selected(), set(&["features/a.feature"]));
+    // behave.ini is a full-run trigger.
+    write(d.path(), "behave.ini", "[behave]\n");
+    assert_eq!(tm.selected().len(), 2);
+}
+
+#[test]
+fn behave_recording_follows_the_step_functions_each_feature_executed() {
+    let Some(bin) = venv_bin("TRIMTEST_BEHAVE_DIR") else { return };
+    let d = repo(BEHAVE_REPO);
+    let tm = Tm::new(d.path(), Some(bin));
+    tm.ok(&["record", "--coverage"]);
+    write(d.path(), "app/b.py", "def fb():\n    return 3\n");
+    assert_eq!(tm.selected(), set(&["features/b.feature"]), "only the feature whose step called fb");
+    assert_eq!(tm.run(&["run"]).status.code(), Some(1));
+}
