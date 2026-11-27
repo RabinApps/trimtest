@@ -40,6 +40,15 @@ Re-recording keeps every recording whose test file and executed files are unchan
 | Dart, Flutter | yes | yes (`dart test --coverage`, `flutter test --coverage`) | yes |
 | Swift (SwiftPM) | yes | yes (`swift test --enable-code-coverage`) | yes |
 | Zig | yes | no | no |
+| Python (unittest, nose2, behave) | yes | yes (coverage.py) | yes |
+| Mocha, `node:test` | yes | yes (V8 coverage) | yes (by function name) |
+| Bun, Deno, Cypress, WebdriverIO | yes (`[map]` for E2E) | no | no |
+| Flutter Patrol | yes | no (needs a device) | no |
+| Maestro, Detox, Android instrumented | yes | no (needs a device) | no |
+| Ruby (RSpec, Minitest) | yes | no | no |
+| PHP (PHPUnit, Pest) | yes | no | no |
+| .NET (xUnit, NUnit, MSTest) | yes | no | no |
+| Elixir (ExUnit) | yes | no | no |
 
 ## What "falls back to the static graph" means
 

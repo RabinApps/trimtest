@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- New runners, all static unless noted: Flutter Patrol (`patrol test --target`, separate from `flutter test`),
+  Maestro, Detox and Android instrumented (`androidTest`, no longer handed to `gradle test`); Mocha and `node:test`
+  (recorded through V8 coverage), Bun, Deno, Cypress and WebdriverIO; Python unittest, nose2 and behave (recorded
+  through coverage.py); Ruby (RSpec, Minitest), PHP (PHPUnit, Pest), .NET (xUnit, NUnit, MSTest via `dotnet test`)
+  and Elixir (ExUnit via `mix test`). Config, lock files and native projects run everything; dynamic loading makes a
+  test depend on every project file, so more tests run, never fewer. New `[[project]] kind` values: `patrol`,
+  `maestro`, `detox`, `android-instrumented`, `dotnet`, `elixir`, `ruby`, `php`.
+- `bin/`, `obj/` (next to a `.csproj`) and `_build/`, `deps/` (next to `mix.exs`) are skipped as build output.
 - Recorded tier for Playwright (`record --coverage`, Chromium), file-level. A hook loaded into the Playwright worker
   collects Chromium JS coverage for every page, and trimtest maps the scripts to repository files through source
   maps (inline, `.map` files, `webpack://`, `/@fs/`, `?t=` URLs). It only adds to the static graph and `[map]`:

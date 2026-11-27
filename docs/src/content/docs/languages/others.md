@@ -25,8 +25,11 @@ killed by [`--timeout`](/guides/timeouts/) along with the `xctest` it started in
 ## Dart and Flutter
 
 Runners: `flutter test` or `dart test`. Edges come from `import`, `export` and `part` directives and `package:`
-URIs, including `package:` imports of path dependencies and pub workspace members. `integration_test/` is not
-treated as tests (it needs a device).
+URIs, including `package:` imports of path dependencies and pub workspace members. Plain `integration_test/` files are
+not run by trimtest. Files calling `patrolTest(` (or in `patrol_test/`) are Patrol tests, run with
+`patrol test --target <file>` on a device and selected from the static graph only; `android/`, `ios/`, `macos/`,
+`linux/`, `windows/`, `web/` and `.patrol.env` run everything. `[[project]] kind` accepts `patrol`, `maestro`,
+`detox`, `android-instrumented`, `dotnet`, `elixir`, `ruby` and `php` to force these adapters.
 
 With `record --coverage` (`flutter test --coverage`, `dart test --coverage`) selection is function-level: a
 `testWidgets` test that never builds a widget or calls a method is not selected when that code changes. Files

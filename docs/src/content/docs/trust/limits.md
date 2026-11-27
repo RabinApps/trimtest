@@ -32,6 +32,21 @@ Playwright end-to-end links.
   recording never replaces the static graph or `[map]` (it only adds files); route those through `[map]`.
   Web workers and service workers started by the page are not measured either, so such a spec depends on every
   project file. Scripts from a CDN or another origin are treated as third-party code and ignored.
+- Frameworks without a recording (Ruby, PHP, .NET, Elixir, Bun, Deno, Cypress, WebdriverIO, Patrol, Maestro, Detox,
+  Android instrumented) are never trimmed below their static graph. Their config, lock files and native projects run
+  everything, and dynamic loading (computed `require`/`import`, reflection, `eval`, Rails autoload, framework apps)
+  makes a test depend on every project file.
+- Patrol, Maestro and Android instrumented tests are reported as unrunnable (exit code 3) when no `adb` device or booted
+  simulator is found; that is a warning, not proof nothing can run (Patrol can fall back to Chrome). Detox follows
+  relative imports only. App code that no Maestro flow or Detox test imports is "unobserved": link it with `[map]` or
+  set `on_unobserved = "full"`.
+- Python: unittest and nose2 see only `test*.py`; a hyphenated test name runs `unittest discover` (nose2: its whole
+  directory). unittest is chosen only without a pytest marker and with a `TestCase` present.
+- Mocha with `spec` in `.mocharc` still runs the whole configured set, and flags that live only in `package.json`
+  scripts are not carried over (put them in `.mocharc`).
+- .NET: namespace-level granularity inside a project; only `.csproj` references are traced; a change in a referenced
+  project selects every dependent test. PHP test files are recognised by `Test.php`, `Tests.php` or `_test.php`
+  (use `[tests]` for others) and run one process per file. Pest was not run against a real install.
 
 ## Granularity
 

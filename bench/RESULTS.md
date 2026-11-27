@@ -427,3 +427,17 @@ An earlier static run in this session was discarded: a first invocation of the b
 the same work directory and the two runs mutated the same clone, producing spurious misses from `command_test.dart`.
 The numbers above are from runs where no other bench shared the directory.
 Not measured: goldens (`compass_app` has none), a second Flutter app, `build_runner` regeneration.
+
+## New static adapters (spot checks from the workers, not part of `bench.py`)
+
+Run from a scratch copy of `bench.py` outside the repo (no `REPOS` entries committed), static tier only, so they are
+not repeatable from the repo as it stands.
+
+| repo | mutations | caught by full suite | misses | mean selected |
+|---|---|---|---|---|
+| dry-rb/dry-inflector (Ruby, RSpec) | 8 | 8 | **0** | 100% (every spec depends on every file: `spec_helper` globs `support/**`) |
+| nikic/FastRoute (PHP, PHPUnit) | 12 | 9 | **0** | 67.5% |
+
+Not benched: Python unittest/nose2/behave, JS runners, .NET, Elixir, Patrol, Maestro, Detox, Android instrumented,
+Rails, Laravel, Pest, Minitest. Real-tool tests ran for node:test, Mocha, Bun, Deno, behave, nose2, patrol_cli
+(argument parsing only), RSpec, Minitest, PHPUnit, xUnit and ExUnit.

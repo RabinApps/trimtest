@@ -22,7 +22,7 @@ pub struct Config {
     /// Extra globs of files that are tests (for naming conventions trimtest does not know).
     #[serde(default)]
     pub tests: Vec<String>,
-    /// Command prefix per runner kind (`python`, `js`, `jest`, `vitest`, `playwright`), e.g.
+    /// Command prefix per runner kind (`python`, `unittest`, `nose2`, `behave`, `js`, `jest`, `vitest`, `playwright`, `mocha`, `node-test`, `bun`, `deno`, `cypress`, `wdio`, `patrol`, `ruby`, `rspec`, `minitest`, `php`, `phpunit`, `pest`), e.g.
     /// `python = "uv run"`, `js = "pnpm exec"`. Overrides what is detected from lockfiles.
     #[serde(default)]
     pub runner: BTreeMap<String, String>,
