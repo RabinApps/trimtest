@@ -9,6 +9,43 @@ use trimtest_graph::{swift_units, RawKind};
 
 const SWIFT_STYLE: Style = Style { line_comment: "//", block_comments: true, nested_blocks: true, backtick_strings: false, triple_quotes: true, rust_raw: false, zig_multiline: false, single_quote: SingleQuote::Char, keep_comment: keep_nothing };
 
+/// C, Objective-C and C++ sources: comments are `//` and `/* */`, a character literal is `'x'`.
+const C_STYLE: Style = Style { line_comment: "//", block_comments: true, nested_blocks: false, backtick_strings: false, triple_quotes: false, rust_raw: false, zig_multiline: false, single_quote: SingleQuote::Char, keep_comment: keep_nothing };
+
+/// Extensions of the C family a SwiftPM target can hold next to Swift (`.modulemap` is module metadata, not code).
+const NATIVE: &[&str] = &["c", "h", "m", "mm", "cpp", "hpp", "cc", "hh", "cxx", "hxx", "modulemap"];
+/// C++ family: raw string literals (`R"(..)"`) can hide a `//` or a quote, which the C scanner would misread.
+const CXX: &[&str] = &["mm", "cpp", "hpp", "cc", "hh", "cxx", "hxx"];
+
+/// Preprocessor directives end at the newline, so that newline is part of the program: `#define X 1` followed by a
+/// line `foo()` is not `#define X 1 foo()`. A sentinel after every directive (continued lines `\` included) keeps
+/// the line structure visible to a scanner that otherwise treats newlines as plain whitespace.
+fn mark_directives(src: &str) -> String {
+    let mut out = String::with_capacity(src.len() + 16);
+    let mut continued = false;
+    for line in src.split_inclusive('\n') {
+        let body = line.trim_end_matches(['\n', '\r']);
+        let directive = continued || body.trim_start().starts_with('#');
+        out.push_str(line);
+        continued = directive && body.ends_with('\\');
+        if directive && !continued {
+            if !line.ends_with('\n') {
+                out.push('\n');
+            }
+            out.push('\u{1}');
+        }
+    }
+    out
+}
+
+/// Fingerprint of a C-family file: comments and formatting do not count; strings, macros and line structure do.
+fn fp_native(rel: &str, src: &str) -> String {
+    if CXX.contains(&ext(rel)) && src.contains("R\"") {
+        return trimtest_core::hash_str(src);
+    }
+    fp_clike(&mark_directives(src), &C_STYLE)
+}
+
 /// A target declared in `Package.swift`.
 #[derive(Clone, Debug, Default)]
 pub struct SwiftTarget {
@@ -89,7 +126,50 @@ pub struct Swift {
     pub targets: Vec<SwiftTarget>,
 }
 
-const NATIVE: &[&str] = &["c", "h", "m", "mm", "cpp", "hpp", "cc"];
+/// Objective-C test methods: `- (void)testSomething`, in any spacing.
+fn objc_test_method() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| Regex::new(r"(?m)^\s*-\s*\(\s*void\s*\)\s*test\w*").unwrap())
+}
+
+/// A direct `XCTestCase` subclass whose name says it is a test (a base class is not).
+fn objc_named_test_case() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| Regex::new(r"@interface\s+\w*Tests?\s*:\s*XCTestCase\b").unwrap())
+}
+
+/// The classes an Objective-C file implements (categories, `@implementation Foo (Bar)`, are not classes).
+fn objc_classes(src: &str) -> Vec<String> {
+    static R: OnceLock<Regex> = OnceLock::new();
+    let r = R.get_or_init(|| Regex::new(r"(?m)^\s*@implementation\s+(\w+)\s*(?:\{|$|//|/\*)").unwrap());
+    r.captures_iter(src).map(|c| c[1].to_string()).collect()
+}
+
+/// Import specs of a C-family file: `mod:<Module>` for `@import M;` and `<M/Header.h>`, `hdr:<path>` for a header named
+/// by path (resolved against the including file and, by suffix, every header the package owns). The Swift-generated
+/// `<M>-Swift.h` is the module `M`.
+fn native_imports(src: &str) -> BTreeSet<String> {
+    static INC: OnceLock<Regex> = OnceLock::new();
+    static AT: OnceLock<Regex> = OnceLock::new();
+    let inc = INC.get_or_init(|| Regex::new(r#"(?m)^[ \t]*#[ \t]*(?:import|include|include_next)[ \t]+(?:<([^>\n]+)>|"([^"\n]+)")"#).unwrap());
+    let at = AT.get_or_init(|| Regex::new(r"(?m)^[ \t]*@import[ \t]+([A-Za-z_]\w*)").unwrap());
+    let mut out = BTreeSet::new();
+    for c in inc.captures_iter(src) {
+        let angle = c.get(1).is_some();
+        let path = c.get(1).or(c.get(2)).map(|m| m.as_str().trim()).unwrap_or("");
+        if let Some(stem) = path.rsplit('/').next().and_then(|n| n.strip_suffix("-Swift.h")) {
+            out.insert(format!("mod:{stem}"));
+        }
+        if angle {
+            if let Some((module, _)) = path.split_once('/') {
+                out.insert(format!("mod:{module}"));
+            }
+        }
+        out.insert(format!("hdr:{path}"));
+    }
+    out.extend(at.captures_iter(src).map(|c| format!("mod:{}", &c[1])));
+    out
+}
 
 impl Swift {
     /// (directory repo-relative, target name, is test target) of the target containing a file. With
@@ -126,7 +206,7 @@ impl Swift {
         for t in tests {
             let Some((_, target, _)) = self.target_info(t) else { continue };
             let src = std::fs::read_to_string(self.abs.join(strip_root(&self.root, t))).unwrap_or_default();
-            let names: Vec<String> = ty.captures_iter(&src).map(|c| c[1].to_string()).collect();
+            let names: Vec<String> = if matches!(ext(t), "m" | "mm") { objc_classes(&src) } else { ty.captures_iter(&src).map(|c| c[1].to_string()).collect() };
             let e = filters.entry(target).or_default();
             if names.is_empty() {
                 e.insert(String::new());
@@ -170,11 +250,21 @@ impl Adapter for Swift {
         }
     }
     fn fingerprint(&self, rel: &str, src: &str) -> String {
-        if ext(rel) == "swift" { fp_clike(src, &SWIFT_STYLE) } else { trimtest_core::hash_str(src) }
+        match ext(rel) {
+            "swift" => fp_clike(src, &SWIFT_STYLE),
+            "modulemap" => trimtest_core::hash_str(src),
+            _ => fp_native(rel, src),
+        }
     }
     fn extract(&self, rel: &str, src: &str) -> Extracted {
         if ext(rel) != "swift" {
-            return Extracted { imports: vec!["self:".into()], ..Default::default() };
+            // Every file of a target shares its module (`self:`); beyond that, what it imports from other targets.
+            let mut imports = native_imports(src);
+            imports.insert("self:".into());
+            // An Objective-C XCTest class: `- (void)testX` methods, in a test target.
+            let in_tests = matches!(self.target_info(rel), Some((_, _, true)));
+            let is_test = in_tests && matches!(ext(rel), "m" | "mm") && (objc_test_method().is_match(src) || objc_named_test_case().is_match(src));
+            return Extracted { imports: imports.into_iter().collect(), provides: vec![], is_test, reads: vec![] };
         }
         static IMP: OnceLock<Regex> = OnceLock::new();
         static MACRO: OnceLock<Regex> = OnceLock::new();
@@ -195,6 +285,19 @@ impl Adapter for Swift {
         if spec == "self:" {
             let Some((dir, _, _)) = self.target_info(from) else { return vec![] };
             return idx.under(&dir);
+        }
+        if let Some(path) = spec.strip_prefix("hdr:") {
+            let mut out: BTreeSet<String> = BTreeSet::new();
+            if let Some(p) = trimtest_core::adapter::normalize(&join(trimtest_core::adapter::parent(from), path)) {
+                if idx.has(&p) {
+                    out.insert(p);
+                }
+            }
+            // `#import "Core.h"` finds a dependency's public header, `<Core/Core.h>` its umbrella-directory copy:
+            // any owned file that ends in the written path may be the one.
+            let tail = format!("/{}", path.trim_start_matches("./"));
+            out.extend(idx.files.iter().filter(|f| f.ends_with(&tail) || f.as_str() == path).cloned());
+            return out.into_iter().collect();
         }
         let Some(m) = spec.strip_prefix("mod:") else { return vec![] };
         idx.under(&self.dir_of_target(m))
@@ -233,14 +336,14 @@ impl Adapter for Swift {
     }
     fn spawns_processes(&self, src: &str) -> bool {
         static RE: OnceLock<Regex> = OnceLock::new();
-        RE.get_or_init(|| Regex::new(r"\bProcess\(\)|\bNSTask\b|posix_spawn|\bPipe\(\)").unwrap()).is_match(src)
+        RE.get_or_init(|| Regex::new(r"\bProcess\(\)|\bNSTask\b|posix_spawn|\bPipe\(\)|\bNSPipe\b|\bpopen\(|\bsystem\(|\bfork\(|\bexecv[pe]?\(").unwrap()).is_match(src)
     }
     fn tool_version(&self, abs_root: &Path) -> String {
         tool_output(&["swift", "--version"], &abs_root.join(&self.root))
     }
     fn coverage(&self, test: &str, abs_root: &Path, _scratch: &Path) -> Option<CoverageRun> {
         let (_, _, is_test) = self.target_info(test)?;
-        if !is_test || ext(test) != "swift" {
+        if !is_test || !matches!(ext(test), "swift" | "m" | "mm") {
             return None;
         }
         let mut argv: Vec<String> = vec!["swift".into(), "test".into(), "--enable-code-coverage".into()];
@@ -327,5 +430,94 @@ let package = Package(name: "P", targets: [
         assert!(get("Feature").deps.contains(&"Core".to_string()));
         assert!(get("FeatureTests").test && get("FeatureTests").path == "Specs/Feature");
         assert_eq!(get("FeatureMacros").path, "Sources/FeatureMacros");
+    }
+
+    fn swift(targets: &str) -> Swift {
+        Swift { root: String::new(), abs: PathBuf::new(), targets: parse_package(targets) }
+    }
+
+    const PKG: &str = r#".target(name: "Core"), .target(name: "Feature", dependencies: ["Core"]), .testTarget(name: "FeatureTests", dependencies: ["Feature"])"#;
+
+    #[test]
+    fn objc_imports_cover_every_way_to_name_another_target() {
+        let src = "#import <Foundation/Foundation.h>\n#import <Core/Core.h>\n#include \"util/helpers.h\"\n  #  import \"Feature.h\"\n@import Core;\n@import Core.Sub;\n#import \"Core-Swift.h\"\n#import <Mixed/Mixed-Swift.h>\n// #import \"commented.h\"\n";
+        let got = native_imports(src);
+        for want in ["mod:Foundation", "mod:Core", "hdr:Core/Core.h", "hdr:util/helpers.h", "hdr:Feature.h", "mod:Mixed", "hdr:Core-Swift.h"] {
+            assert!(got.contains(want), "{want} in {got:?}");
+        }
+        assert!(!got.contains("mod:util"), "a quoted path is not a module");
+    }
+
+    #[test]
+    fn objc_test_files_are_found_by_their_methods() {
+        let a = swift(PKG);
+        let t = |rel: &str, src: &str| a.extract(rel, src).is_test;
+        let case = "@interface FeatureTests : XCTestCase\n@end\n@implementation FeatureTests\n- (void)testIt { }\n@end\n";
+        assert!(t("Tests/FeatureTests/A.m", case));
+        assert!(t("Tests/FeatureTests/A.mm", "@implementation X\n-(void)test_snake_case{}\n@end"));
+        assert!(t("Tests/FeatureTests/A.m", "@interface PayTests : BaseCase\n@end\n@implementation PayTests\n- ( void ) testPay\n{ }\n@end"));
+        // A named XCTestCase subclass counts even when the methods come from elsewhere; a base class does not.
+        assert!(t("Tests/FeatureTests/A.m", "@interface FooTests : XCTestCase\n@end\n@implementation FooTests\n@end"));
+        assert!(!t("Tests/FeatureTests/Base.m", "@interface BaseCase : XCTestCase\n@end\n@implementation BaseCase\n- (void)setUp {}\n@end"));
+        // Only inside a test target, and only a method that returns void and starts with `test`.
+        assert!(!t("Sources/Feature/A.m", case), "a source target holds no tests");
+        assert!(!t("Tests/FeatureTests/A.m", "@implementation X\n- (int)testValue { return 1; }\n- (void)contest {}\n@end"));
+    }
+
+    #[test]
+    fn objc_filters_name_the_implemented_classes_but_not_categories() {
+        let src = "@implementation A\n@end\n@implementation B {\n int x;\n}\n@end\n@implementation A (Extra)\n@end\n";
+        assert_eq!(objc_classes(src), vec!["A", "B"]);
+    }
+
+    #[test]
+    fn native_fingerprint_ignores_comments_but_not_strings_or_line_structure() {
+        let fp = |s: &str| fp_native("a.m", s);
+        assert_eq!(fp("// c\nint f(void) { return 1; } /* x */\n"), fp("int f(void)\n{\n    return 1;\n}\n"));
+        assert_ne!(fp("NSString *a = @\"x // y\";"), fp("NSString *a = @\"x\";"));
+        assert_ne!(fp("char c = '\"';"), fp("char c = 'x';"));
+        // A directive ends at its newline: joining the next line onto it changes the program, though the tokens match.
+        let two = "#define LIMIT 5\nint f(void) { return LIMIT; }\n";
+        let one = "#define LIMIT 5 int f(void) { return LIMIT; }\n";
+        assert_eq!(fp_clike(two, &C_STYLE), fp_clike(one, &C_STYLE), "a plain scanner cannot tell these apart");
+        assert_ne!(fp(two), fp(one));
+        // A continued directive is one line; a trailing comment does not hide the line end.
+        assert_eq!(fp("#define M(x) \\\n  ((x) + 1)\nint a;"), fp("#define M(x) \\\n  ((x) + 1) // note\nint a;"));
+        assert_ne!(fp("#define M 1 // note\nint a;"), fp("#define M 1 int a;"));
+        // Raw string literals in C++ confuse a C scanner, so those files hash their bytes.
+        assert_ne!(fp_native("a.mm", "auto s = R\"(say \"hi\" // x)\";"), fp_native("a.mm", "auto s = R\"(say \"hi\" // y)\";"));
+        let _ = fp("int x = '"); // an unterminated literal must not panic
+    }
+
+    #[test]
+    fn objc_headers_resolve_relative_and_by_suffix() {
+        let a = swift(PKG);
+        let mut idx = Index::default();
+        for f in ["Sources/Core/include/Core.h", "Sources/Core/Core.m", "Sources/Feature/Feature.m", "Sources/Feature/util/h.h", "Sources/Core/include/Core/Umbrella.h"] {
+            idx.files.insert(f.to_string());
+        }
+        assert_eq!(a.resolve("Sources/Feature/Feature.m", "hdr:Core.h", &idx), vec!["Sources/Core/include/Core.h"]);
+        assert_eq!(a.resolve("Sources/Feature/Feature.m", "hdr:util/h.h", &idx), vec!["Sources/Feature/util/h.h"]);
+        assert_eq!(a.resolve("Sources/Feature/Feature.m", "hdr:Core/Umbrella.h", &idx), vec!["Sources/Core/include/Core/Umbrella.h"]);
+        assert!(a.resolve("Sources/Feature/Feature.m", "hdr:Foundation/Foundation.h", &idx).is_empty(), "system headers are not files here");
+        assert_eq!(a.resolve("Sources/Feature/Feature.m", "mod:Core", &idx).len(), 3, "a module is every file of its target");
+    }
+
+    #[test]
+    fn modulemaps_and_cxx_sources_are_owned_inside_targets_only() {
+        let a = swift(PKG);
+        for f in ["Sources/Core/include/module.modulemap", "Sources/Core/x.hh", "Sources/Core/x.cxx"] {
+            assert!(a.owns(f), "{f}");
+        }
+        assert!(!a.owns("Other/x.m"), "outside any target");
+    }
+
+    #[test]
+    fn processes_started_from_objective_c_are_seen() {
+        let a = swift(PKG);
+        for src in ["NSTask *t = [NSTask new];", "FILE *f = popen(\"ls\", \"r\");", "system(\"ls\");", "NSPipe *p = [NSPipe pipe];"] {
+            assert!(a.spawns_processes(src), "{src}");
+        }
+        assert!(!a.spawns_processes("[self.system update]; int filesystem = 1;"));
     }
 }

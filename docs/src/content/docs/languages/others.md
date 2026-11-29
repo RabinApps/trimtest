@@ -19,7 +19,18 @@ Verified end to end against real `go test`.
 Runner: `swift test` (SwiftPM). Static selection is module-level, from the SwiftPM target layout. With
 `record --coverage`, each test file runs with `swift test --enable-code-coverage` and is selected by the functions
 it executed. Xcode-only projects
-without a `Package.swift` are not supported. Verified end to end against real `swift test`; a runner that hangs is
+without a `Package.swift` are not supported.
+
+**Objective-C** sits beside Swift in the same adapter: the `.m`, `.mm`, `.h`, `.c`, `.cpp`, `.hpp` and `.modulemap`
+files of a SwiftPM target are tracked, and an XCTest class written in Objective-C is a test when it is in a test target
+and has a `- (void)testX` method (or is a `*Tests : XCTestCase` class). Edges come from `@import Module;`,
+`#import <Module/Header.h>` (the module), `#import "path.h"` (the including file's directory, then any owned header
+that ends in that path, which is how a dependency's public headers are found) and `#import "Module-Swift.h"` (the
+Swift half of a module). A Swift file that imports an Objective-C target already reaches all of its files. Comments and
+formatting do not count as a change; strings, macros and the line structure of preprocessor directives do (joining the
+next line onto a `#define` is a change). A test run uses `--filter Target.Class` for each `@implementation`. With
+`record --coverage`, Objective-C tests are recorded like Swift ones but tracked per file, not per function. Not covered:
+Xcode projects and workspaces, `xcodebuild`, bridging headers of app targets, and CocoaPods or Carthage layouts. Verified end to end against real `swift test`; a runner that hangs is
 killed by [`--timeout`](/guides/timeouts/) along with the `xctest` it started in its own session.
 
 ## Dart and Flutter

@@ -39,6 +39,7 @@ Re-recording keeps every recording whose test file and executed files are unchan
 | Go | yes | yes (`go test -coverprofile`) | yes |
 | Dart, Flutter | yes | yes (`dart test --coverage`, `flutter test --coverage`) | yes |
 | Swift (SwiftPM) | yes | yes (`swift test --enable-code-coverage`) | yes |
+| Objective-C (SwiftPM targets) | yes | yes (same tool, file-level) | no |
 | Zig | yes | no | no |
 | Python (unittest, nose2, behave) | yes | yes (coverage.py) | yes |
 | Mocha, `node:test` | yes | yes (V8 coverage) | yes (by function name) |

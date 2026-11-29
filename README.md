@@ -14,7 +14,7 @@ language-agnostic core plus per-ecosystem adapters. When it cannot trace a chang
 | Go | go test | package = directory, module-path imports |
 | Dart/Flutter | flutter test / dart test | `import`/`export`/`part`, `package:` URIs |
 | Java, Kotlin | Gradle / Maven | `import`, wildcard, same-package references |
-| Swift | SwiftPM (`swift test`) | SwiftPM target layout (module-level) |
+| Swift, Objective-C | SwiftPM (`swift test`) | SwiftPM target layout (module-level), `import`, `@import`, `#import` |
 | Zig | `zig build test` | `@import("x.zig")`, inline `test` blocks |
 | SQL / PostgreSQL | pgTAP (`pg_prove`), plain `psql` scripts | object names (`create table users` ↔ `users`), `\i`/`\ir` includes |
 

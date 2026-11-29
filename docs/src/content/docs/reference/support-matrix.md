@@ -14,6 +14,7 @@ description: Which languages and runners trimtest supports on which tier, and wh
 | Go | yes | yes (`go test -coverprofile`) | yes |
 | Dart, Flutter | yes | yes (`dart test --coverage`, `flutter test --coverage`) | yes |
 | Swift (SwiftPM) | yes | yes (`swift test --enable-code-coverage`) | yes |
+| Objective-C (SwiftPM targets) | yes | yes (same tool, file-level) | no |
 | Zig | yes | no | no |
 | Python (unittest, nose2, behave) | yes | yes (coverage.py) | yes |
 | Mocha, `node:test` | yes | yes (V8 coverage) | yes (by function name) |
@@ -35,7 +36,7 @@ newest ones with matching care:
 |---|---|
 | Stable: run against the real tool and benchmarked on real repositories with zero misses | pytest, Jest, Vitest, `go test`, `cargo test`, Gradle and Maven (Java, Kotlin), `dart test`, `flutter test` (including a real Flutter app), SwiftPM, Playwright (Chromium) |
 | Beta: run against the real tool and benchmarked with zero misses, but on one small repository each (12 to 24 mutations) | Mocha, `node:test`, Deno, Python unittest, Ruby (RSpec), PHP (PHPUnit), .NET (xUnit), Elixir (ExUnit). Bun was benched on a repository with a single source file, so that run says little. nose2, behave and Minitest ran against the real tool but were not benched |
-| Experimental: not run against a real runner here (they need a device or browser, or the runner was unavailable), covered by unit and injected-recording tests only | Flutter Patrol, Maestro, Detox, Android instrumented, Cypress, WebdriverIO, Pest, NUnit, MSTest, Zig, SQL (pgTAP, psql) |
+| Experimental: not run against a real runner here (they need a device or browser, or the runner was unavailable), covered by unit and injected-recording tests only | Flutter Patrol, Maestro, Detox, Android instrumented, Cypress, WebdriverIO, Pest, NUnit, MSTest, Zig, SQL (pgTAP, psql), Objective-C (SwiftPM; needs macOS, not run here) |
 
 Experimental runners are still sound by construction: with no recording they are never trimmed below their static
 graph, and config, lock files and native projects run everything. What they lack is proof against real projects, so

@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Objective-C beside Swift in SwiftPM packages (same `swiftpm` adapter). XCTest classes written in `.m`/`.mm` are
+  recognised as tests; `@import`, `#import <Module/Header.h>`, `#import "path.h"` (by directory and by header-path
+  suffix) and `Module-Swift.h` become edges between targets, so an Objective-C-only target that uses another target is no
+  longer invisible to selection; `.modulemap`, `.hh`, `.cxx` and `.hxx` are tracked. C-family files now have a
+  comment-aware fingerprint (they were hashed byte for byte): comments and formatting select nothing, while strings,
+  macros and the line structure of preprocessor directives count. Test runs filter by `@implementation` class and
+  `record --coverage` records Objective-C tests (file-level). Static tests only: no Swift toolchain was available, so
+  `swift test` on Objective-C targets has not been run, and Xcode projects are still unsupported.
 - New adapter: SQL / PostgreSQL. pgTAP scripts run with `pg_prove`, plain scripts with
   `psql -X -v ON_ERROR_STOP=1 -f`, against the database the `PG*` variables describe (trimtest never creates one).
   Static tier only: a file provides the objects it creates, alters or writes to and depends on every name it mentions,
