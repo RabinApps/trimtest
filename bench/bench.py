@@ -9,7 +9,7 @@ A MISS is a fault the full suite catches but the selected subset does not. Savin
 selected/total test units. Usage: bench.py <repo-key>... [--mutations N] [--tier static|auto]
 [--coverage] [--seed S] [--workdir DIR]
 """
-import argparse, json, os, random, re, shutil, subprocess, sys, time
+import argparse, json, os, random, re, shutil, subprocess, sys, tempfile, time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -105,6 +105,12 @@ REPOS = {
     "nimbleoptions": dict(url="https://github.com/dashbitco/nimble_options", lang="ex", ref=None, path_env=["BENCH_EX_BIN"],
                           extra_env={"LANG": "C.UTF-8", "ELIXIR_ERL_OPTIONS": "+fnu"},
                           setup=[["mix", "local.hex", "--force"], ["mix", "local.rebar", "--force"], ["mix", "deps.get"]]),
+    # SQL needs no external repository: a small bundled project (bench/fixtures/sqlshop) of plain psql test scripts
+    # that `\ir` the sources they need and assert in DO blocks. `pg=True` means a reachable database is required:
+    # the usual PG* variables (PGHOST, PGUSER, ...) name it, the tests only open transactions and roll them back,
+    # and the repo is skipped with a message when `psql` cannot connect. A pgTAP project works the same way once
+    # `pg_prove` and the extension are installed: add an entry with `url=` and `pg=True`.
+    "sqlshop": dict(fixture="sqlshop", lang="sql", ref=None, setup=[], pg=True),
     "jacksonkt": dict(url="https://github.com/FasterXML/jackson-module-kotlin", lang="kotlin", ref="jackson-module-kotlin-2.17.2", setup=[], env="maven"),
 }
 
@@ -121,10 +127,11 @@ MUTATORS = {
     "kotlin": [(r" == ", " != "), (r" != ", " == "), (r" < ", " >= "), (r" > ", " <= "), (r" \+ ", " - "), (r"\btrue\b", "false"), (r" && ", " || "), (r"return 0\b", "return 1")],
     "cs": [(r" == ", " != "), (r" != ", " == "), (r" < ", " >= "), (r" > ", " <= "), (r" \+ ", " - "), (r"\btrue\b", "false"), (r" && ", " || "), (r"return 0;", "return 1;")],
     "ex": [(r" == ", " != "), (r" != ", " == "), (r" < ", " >= "), (r" > ", " <= "), (r" \+ ", " - "), (r"\btrue\b", "false"), (r" && ", " || "), (r" and ", " or ")],
+    "sql": [(r" = ", " <> "), (r" <> ", " = "), (r" < ", " >= "), (r" > ", " <= "), (r" \+ ", " - "), (r" \* ", " / "), (r"\btrue\b", "false"), (r"(?i) and ", " or ")],
     "ts": [(r" === ", " !== "), (r" !== ", " === "), (r" < ", " >= "), (r" > ", " <= "), (r" \+ ", " - "), (r"\btrue\b", "false"), (r" && ", " || "), (r"return 0\b", "return 1")],
 }
-EXT = {"cs": (".cs",), "ex": (".ex", ), "rb": (".rb",), "php": (".php",), "kotlin": (".kt",), "swift": (".swift",), "java": (".java",), "dart": (".dart",), "go": (".go",), "rs": (".rs",), "py": (".py",), "ts": (".ts", ".tsx", ".js", ".mjs")}
-COMMENT = ("//", "#", "*", "/*", "import ", "from ", "use ", "package ", "assert", "debug_assert")
+EXT = {"cs": (".cs",), "ex": (".ex", ), "sql": (".sql",), "rb": (".rb",), "php": (".php",), "kotlin": (".kt",), "swift": (".swift",), "java": (".java",), "dart": (".dart",), "go": (".go",), "rs": (".rs",), "py": (".py",), "ts": (".ts", ".tsx", ".js", ".mjs")}
+COMMENT = ("//", "--", "#", "*", "/*", "import ", "from ", "use ", "package ", "assert", "debug_assert")
 
 
 def is_test_path(lang, p):
@@ -137,7 +144,22 @@ def is_test_path(lang, p):
     if lang == "ex" and re.search(r"/(deps|_build)/", s):
         return True
     return (any(x in s for x in ("/test/", "/tests/", "/__tests__/", "/testdata/", "/examples/", "/docs/", "/node_modules/", "/.venv/", "/envs/", "/target/", "/benchmarks/", "/src/test/", "/.dart_tool/", "/integration_test/", "/Tests/", "/.build/", "/spec/", "/vendor/", "/bin/"))
-            or re.search(r"(\.test\.|\.spec\.)|(_test\.go|/test_[^/]*\.py|_test\.py|conftest\.py|_spec\.rb|Test\.php|_test\.dart|_test\.(ts|js)|/\.eslintrc\.[cm]?js|/build\.ts|\.config\.[cm]?[tj]s|Test\.java|Tests\.java|Test\.kt|Tests\.kt)$", s) is not None)
+            or re.search(r"(\.test\.|\.spec\.)|(_test\.go|/test_[^/]*\.py|_test\.py|conftest\.py|_spec\.rb|Test\.php|_test\.dart|_test\.(ts|js)|/\.eslintrc\.[cm]?js|/build\.ts|\.config\.[cm]?[tj]s|Test\.java|Tests\.java|Test\.kt|Tests\.kt|_tests?\.sql|/test_[^/]*\.sql)$", s) is not None)
+
+
+def materialize_fixture(name, dest, env):
+    """Copy a bundled fixture project to `dest` and make it a git repo: the bench puts a mutated file back
+    with `git checkout`, so a fixture needs a commit to restore from."""
+    shutil.copytree(HERE / "fixtures" / name, dest)
+    for cmd in (["git", "init", "-q"], ["git", "add", "-A"],
+                ["git", "-c", "user.name=bench", "-c", "user.email=bench@localhost", "commit", "-q", "-m", "fixture"]):
+        run(cmd, dest, env, check=True)
+
+
+def database_reachable(env):
+    """Can `psql` reach the database the PG* variables describe? (`None` when it can, else why not.)"""
+    rc, out, _ = run(["psql", "-X", "-qtAc", "select 1"], tempfile.gettempdir(), env, timeout=60)
+    return None if rc == 0 else out.strip()[-300:] or "psql is not installed"
 
 
 def sources(repo, lang):
@@ -400,7 +422,15 @@ def main():
                 env["JAVA_HOME"] = subprocess.run(["/usr/libexec/java_home", "-v", "17"], capture_output=True, text=True).stdout.strip()
             if os.environ.get("MVN_BIN"):
                 env["PATH"] = os.pathsep.join([os.environ["MVN_BIN"], env["PATH"]])
-        if not clone.exists():
+        if cfg.get("pg"):
+            why = database_reachable(env)
+            if why is not None:
+                print(f"   no reachable database, skipping {key} (set PGHOST/PGUSER/PGDATABASE...): {why}")
+                results.append(dict(repo=key, skipped="no database"))
+                continue
+        if not clone.exists() and cfg.get("fixture"):
+            materialize_fixture(cfg["fixture"], clone, env)
+        elif not clone.exists():
             run(["git", "clone", "-q", "--depth", "1"] + (["--branch", cfg["ref"]] if cfg.get("ref") else []) + [cfg["url"], str(clone)], work, env, check=True)
         # An older `--uv-env` layout kept the second environment inside the clone. Its installed
         # packages are still in the tree the project's runner scans (pytest collects them as project

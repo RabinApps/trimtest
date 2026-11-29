@@ -34,6 +34,32 @@ def source_selection_checks():
     print("ok: Windows-style paths are excluded from mutation candidates", flush=True)
 
 
+def sql_checks():
+    # Tests and fixtures are never mutated; sources are, including migrations and schema.
+    for p in ("/test/a.sql", "/db/tests/b.sql", "/sql/users_test.sql", "/sql/test_users.sql", "/sql/a.test.sql"):
+        assert bench.is_test_path("sql", p), f"{p} is a test, not a mutation candidate"
+    for p in ("/sql/users.sql", "/migrations/001_init.sql"):
+        assert not bench.is_test_path("sql", p), f"{p} is product source"
+    # The bundled fixture is a git repo after materializing (mutants are restored with `git checkout`), has
+    # mutable lines in its sources, and no `--` comment line is picked as a mutation.
+    with tempfile.TemporaryDirectory() as d:
+        dest = Path(d) / "sqlshop"
+        bench.materialize_fixture("sqlshop", dest, dict(os.environ))
+        tracked = subprocess.run(["git", "ls-files"], cwd=dest, capture_output=True, text=True).stdout.split()
+        assert "sql/pricing.sql" in tracked and "test/pricing_test.sql" in tracked, tracked
+        srcs = [p.relative_to(dest).as_posix() for p in bench.sources(dest, "sql")]
+        assert srcs == ["sql/pricing.sql", "sql/reports.sql", "sql/schema.sql", "sql/stock.sql"], srcs
+        _, cands = bench.candidates(dest / "sql" / "pricing.sql", "sql")
+        assert cands, "pricing.sql must offer at least one mutation"
+        (dest / "x.sql").write_text("-- a = b\nselect 1 = 1;\n")
+        lines, cands = bench.candidates(dest / "x.sql", "sql")
+        assert [i for i, *_ in cands] == [1], "a comment line is never mutated"
+    # A host with no database makes the probe say why instead of letting the baseline fail obscurely.
+    bad = dict(os.environ, PGHOST="/nonexistent-socket-dir", PGCONNECT_TIMEOUT="2")
+    assert bench.database_reachable(bad) is not None
+    print("ok: SQL sources, fixture and database probe", flush=True)
+
+
 def output_decoding_check():
     # pnpm and vitest write UTF-8 on a cp1252 console; decoding a child's output with the locale
     # codec raised UnicodeDecodeError inside the reader thread and killed the whole run.
@@ -107,6 +133,7 @@ def uv_environment_checks():
 
 def main():
     source_selection_checks()
+    sql_checks()
     uv_environment_checks()
     output_decoding_check()
     # Without the fix run() blocks forever on the orphaned child; fail instead of hanging.
