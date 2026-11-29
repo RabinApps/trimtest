@@ -12,7 +12,7 @@ fn write(dir: &Path, rel: &str, content: &str) {
 }
 
 fn path_env() -> std::ffi::OsString {
-    let mut dirs: Vec<std::path::PathBuf> = ["TRIMTEST_DART_BIN", "TRIMTEST_FLUTTER_BIN"].iter().filter_map(|k| std::env::var_os(k)).map(std::path::PathBuf::from).collect();
+    let mut dirs: Vec<std::path::PathBuf> = ["TRIMTEST_DART_BIN", "TRIMTEST_FLUTTER_BIN"].iter().filter_map(std::env::var_os).map(std::path::PathBuf::from).collect();
     dirs.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()));
     std::env::join_paths(dirs).unwrap()
 }

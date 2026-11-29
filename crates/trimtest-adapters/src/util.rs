@@ -181,6 +181,40 @@ pub fn keep_nothing(_: &str) -> bool {
     false
 }
 
+pub fn ext(rel: &str) -> &str {
+    match rel.rsplit_once('.') {
+        Some((_, e)) if !e.contains('/') => e,
+        _ => "",
+    }
+}
+
+pub fn file_name(rel: &str) -> &str {
+    rel.rsplit('/').next().unwrap_or(rel)
+}
+
+pub fn stem(rel: &str) -> &str {
+    let n = file_name(rel);
+    n.rsplit_once('.').map(|(s, _)| s).unwrap_or(n)
+}
+
+/// `relative_to_root` for command args.
+pub fn rel_args(root: &str, tests: &[String]) -> Vec<String> {
+    tests.iter().map(|t| trimtest_core::adapter::strip_root(root, t).to_string()).collect()
+}
+
+/// First line of a tool's `--version`-style output (empty when it cannot run).
+pub fn tool_output(argv: &[&str], cwd: &std::path::Path) -> String {
+    let argv: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
+    trimtest_core::proc::command(&argv, cwd)
+        .output()
+        .ok()
+        .map(|o| {
+            let t = String::from_utf8_lossy(if o.stdout.is_empty() { &o.stderr } else { &o.stdout }).to_string();
+            t.lines().next().unwrap_or("").trim().to_string()
+        })
+        .unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -231,38 +265,4 @@ mod tests {
         assert_ne!(fp_clike("fn f<'a>(x: &'a str) -> &'a str { x } // c\nfn g() { 1 }", &RUST), fp_clike("fn f<'a>(x: &'a str) -> &'a str { x } // c\nfn g() { 2 }", &RUST));
         assert_eq!(fp_clike("/** doc */ class A { /* x */ }", &KT), fp_clike("class A { }", &KT));
     }
-}
-
-pub fn ext(rel: &str) -> &str {
-    match rel.rsplit_once('.') {
-        Some((_, e)) if !e.contains('/') => e,
-        _ => "",
-    }
-}
-
-pub fn file_name(rel: &str) -> &str {
-    rel.rsplit('/').next().unwrap_or(rel)
-}
-
-pub fn stem(rel: &str) -> &str {
-    let n = file_name(rel);
-    n.rsplit_once('.').map(|(s, _)| s).unwrap_or(n)
-}
-
-/// `relative_to_root` for command args.
-pub fn rel_args(root: &str, tests: &[String]) -> Vec<String> {
-    tests.iter().map(|t| trimtest_core::adapter::strip_root(root, t).to_string()).collect()
-}
-
-/// First line of a tool's `--version`-style output (empty when it cannot run).
-pub fn tool_output(argv: &[&str], cwd: &std::path::Path) -> String {
-    let argv: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
-    trimtest_core::proc::command(&argv, cwd)
-        .output()
-        .ok()
-        .map(|o| {
-            let t = String::from_utf8_lossy(if o.stdout.is_empty() { &o.stderr } else { &o.stdout }).to_string();
-            t.lines().next().unwrap_or("").trim().to_string()
-        })
-        .unwrap_or_default()
 }
