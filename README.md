@@ -16,6 +16,7 @@ language-agnostic core plus per-ecosystem adapters. When it cannot trace a chang
 | Java, Kotlin | Gradle / Maven | `import`, wildcard, same-package references |
 | Swift | SwiftPM (`swift test`) | SwiftPM target layout (module-level) |
 | Zig | `zig build test` | `@import("x.zig")`, inline `test` blocks |
+| SQL / PostgreSQL | pgTAP (`pg_prove`), plain `psql` scripts | object names (`create table users` ↔ `users`), `\i`/`\ir` includes |
 
 ## Install
 

@@ -22,7 +22,7 @@ line of the file.
 | `max_depth = n` | how deep project markers are searched (default 6) |
 | `[full_run] extra = [globs]` | files that force a full run |
 | `[map] "api/**" = ["web/e2e/**"]` | changed glob → test globs (suites with no import link) |
-| `[runner] python = "uv run"` | command prefix per runner (`python`, `js`, `jest`, `vitest`, `playwright`); detected from lockfiles otherwise |
+| `[runner] python = "uv run"` | command prefix per runner (`python`, `js`, `jest`, `vitest`, `playwright`, `sql`, ...); detected from lockfiles otherwise |
 | `[[project]] kind = "python"`, `dir = "svc"` | force a project the markers cannot find |
 
 ## Example

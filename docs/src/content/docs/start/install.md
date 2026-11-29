@@ -39,6 +39,7 @@ trimtest drives your project's own runner and coverage tools; it installs none o
 | Rust | `cargo` | `cargo-llvm-cov` and `rustup component add llvm-tools-preview` |
 | Java/Kotlin | JDK + Gradle (or `./gradlew`) or Maven (or `./mvnw`) | same; JaCoCo is fetched by the build |
 | Go, Swift, Dart/Flutter, Zig | the language's own toolchain | no recorded tier |
+| SQL / PostgreSQL | `psql` (and `pg_prove` with pgTAP), plus a reachable database through the `PG*` variables | no recorded tier |
 
 Linux, macOS and Windows. On Windows use the PowerShell installer, `cargo binstall`, Scoop or winget; see the
 [Windows guide](/guides/windows/).

@@ -29,7 +29,7 @@
           "type": "string"
         },
         "kind": {
-          "description": "`python`, `js`, `rust`, `go`, `dart`, `jvm`, `swift` or `zig`.",
+          "description": "`python`, `js`, `rust`, `go`, `dart`, `jvm`, `swift`, `zig`, `ruby`, `php`, `dotnet`, `elixir` or `sql` (plus `patrol`, `maestro`, `detox`, `android-instrumented`).",
           "type": "string"
         }
       },
@@ -105,7 +105,7 @@
         "type": "string"
       },
       "default": {},
-      "description": "Command prefix per runner kind (`python`, `unittest`, `nose2`, `behave`, `js`, `jest`, `vitest`, `playwright`, `mocha`, `node-test`, `bun`, `deno`, `cypress`, `wdio`, `patrol`, `ruby`, `rspec`, `minitest`, `php`, `phpunit`, `pest`), e.g.\n`python = \"uv run\"`, `js = \"pnpm exec\"`. Overrides what is detected from lockfiles.",
+      "description": "Command prefix per runner kind (`python`, `unittest`, `nose2`, `behave`, `js`, `jest`, `vitest`, `playwright`, `mocha`, `node-test`, `bun`, `deno`, `cypress`, `wdio`, `patrol`, `ruby`, `rspec`, `minitest`, `php`, `phpunit`, `pest`, `sql`, `pg_prove`, `psql`), e.g.\n`python = \"uv run\"`, `js = \"pnpm exec\"`. Overrides what is detected from lockfiles.",
       "type": "object"
     },
     "tests": {

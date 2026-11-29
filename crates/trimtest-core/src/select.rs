@@ -545,7 +545,8 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
         }
 
         // 6. Non-code files (fixtures, snapshots, data): tests whose source mentions the file name.
-        for c in all_changed.iter().filter(|c| !adapters.iter().any(|x| x.owns(c))) {
+        // A file owned only by adapters that say it is also shared data (`.sql`) counts as non-code here too.
+        for c in all_changed.iter().filter(|c| !a.owns(c) && adapters.iter().all(|x| !x.owns(c) || x.shares_data(c))) {
             if handled.contains(c) {
                 continue;
             }

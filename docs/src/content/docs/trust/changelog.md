@@ -5,11 +5,28 @@ description: What changed in each trimtest release.
 
 ## Unreleased
 
+- New adapter: SQL / PostgreSQL. pgTAP scripts run with `pg_prove`, plain scripts with
+  `psql -X -v ON_ERROR_STOP=1 -f`, against the database the `PG*` variables describe (trimtest never creates one).
+  Static tier only: a file provides the objects it creates, alters or writes to and depends on every name it mentions,
+  so `alter table users` selects the tests that reference `users`; `\i`/`\ir` includes are file edges; `EXECUTE`,
+  `\gexec` and `\i :variable` make a file depend on every non-test file. Comments and whitespace do not count,
+  dollar-quoted bodies, strings and psql meta-commands do. Migrations, `sqitch.plan` and `schema.sql` run everything.
+  `[[project]] kind = "sql"` forces a project; `[runner] sql = "..."` prefixes the commands (`docker compose exec -T db`).
+- A file an adapter owns can now also be declared shared data (`Adapter::shares_data`, true for `.sql`), so other
+  projects' tests that name it (a Python test loading `db/seed.sql`) are still selected by the "mentions this file" rule.
+- Fix: `[runner]` keys for Ruby and PHP were reported as unused by `trimtest check`.
+
 - Fix: a test that loads code through a computed path was not traced in Jest, Vitest, Playwright, pytest, Java/Kotlin
   and Go, so editing the loaded file could select nothing. Such a test now depends on every non-test file of its
   project (one shared rule in `select::scan`, spec `trimtest:any`); literal loads stay precise. `require('./x/' + n)`
   and template literals with `${}` count as computed, as do `jest.requireActual`/`jest.mock`/`vi.mock` and
   `require.context`.
+- Fix (found by benching jshttp/negotiator and ai/nanoid): in the JS runners `require('..')` / `import '..'` of the
+  project root resolved to nothing, so a source file reached only through the package entry was "unobserved" and
+  selected no test; it now resolves to `index.*` (or, for a directory with a `package.json` and no index, to every
+  file below it). A JS test that starts child processes (`child_process`, `execa`, workers, ...) now depends on every
+  non-test file in the static tier, as the recorded tier already did, because the script it runs is not in the import
+  graph.
 - New runners, all static unless noted: Flutter Patrol (`patrol test --target`, separate from `flutter test`),
   Maestro, Detox and Android instrumented (`androidTest`, no longer handed to `gradle test`); Mocha and `node:test`
   (recorded through V8 coverage), Bun, Deno, Cypress and WebdriverIO; Python unittest, nose2 and behave (recorded

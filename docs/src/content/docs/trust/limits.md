@@ -38,7 +38,7 @@ Playwright end-to-end links.
   depends on every non-test file of its project and is selected for any change there. Only test files and only
   non-literal arguments count: `require('./a')` and `import_module('pkg.a')` stay precise. Loads in non-test code
   (a plugin loader in the library itself) are still not traced by name; recording (`--coverage`) sees them.
-- Frameworks without a recording (Ruby, PHP, .NET, Elixir, Bun, Deno, Cypress, WebdriverIO, Patrol, Maestro, Detox,
+- Frameworks without a recording (Ruby, PHP, .NET, Elixir, SQL, Bun, Deno, Cypress, WebdriverIO, Patrol, Maestro, Detox,
   Android instrumented) are never trimmed below their static graph. Their config, lock files and native projects run
   everything, and dynamic loading (computed `require`/`import`, reflection, `eval`, Rails autoload, framework apps)
   makes a test depend on every project file.

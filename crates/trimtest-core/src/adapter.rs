@@ -178,6 +178,12 @@ pub trait Adapter: Send + Sync {
     fn units(&self, _rel: &str, _src: &str) -> Option<Vec<Unit>> {
         None
     }
+    /// Is this owned file also plain data that other projects' tests may read by name (a `.sql` seed that a
+    /// Python test loads)? Owning it must not hide it from the "a test mentions this file" rule of the other
+    /// adapters, or their tests would be missed.
+    fn shares_data(&self, _rel: &str) -> bool {
+        false
+    }
     /// Resolve one import spec from `from` to files in `idx`.
     fn resolve(&self, from: &str, spec: &str, idx: &Index) -> Vec<String>;
     /// Globs (see `glob::matches`) that force a full run of this project when changed.

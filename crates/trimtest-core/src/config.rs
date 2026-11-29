@@ -22,7 +22,7 @@ pub struct Config {
     /// Extra globs of files that are tests (for naming conventions trimtest does not know).
     #[serde(default)]
     pub tests: Vec<String>,
-    /// Command prefix per runner kind (`python`, `unittest`, `nose2`, `behave`, `js`, `jest`, `vitest`, `playwright`, `mocha`, `node-test`, `bun`, `deno`, `cypress`, `wdio`, `patrol`, `ruby`, `rspec`, `minitest`, `php`, `phpunit`, `pest`), e.g.
+    /// Command prefix per runner kind (`python`, `unittest`, `nose2`, `behave`, `js`, `jest`, `vitest`, `playwright`, `mocha`, `node-test`, `bun`, `deno`, `cypress`, `wdio`, `patrol`, `ruby`, `rspec`, `minitest`, `php`, `phpunit`, `pest`, `sql`, `pg_prove`, `psql`), e.g.
     /// `python = "uv run"`, `js = "pnpm exec"`. Overrides what is detected from lockfiles.
     #[serde(default)]
     pub runner: BTreeMap<String, String>,
@@ -60,7 +60,7 @@ pub enum OnUnobserved {
 /// `[[project]]`: force an adapter of `kind` at `dir`.
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct Project {
-    /// `python`, `js`, `rust`, `go`, `dart`, `jvm`, `swift` or `zig`.
+    /// `python`, `js`, `rust`, `go`, `dart`, `jvm`, `swift`, `zig`, `ruby`, `php`, `dotnet`, `elixir` or `sql` (plus `patrol`, `maestro`, `detox`, `android-instrumented`).
     pub kind: String,
     pub dir: String,
 }

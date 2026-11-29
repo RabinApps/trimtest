@@ -29,7 +29,7 @@ URIs, including `package:` imports of path dependencies and pub workspace member
 not run by trimtest. Files calling `patrolTest(` (or in `patrol_test/`) are Patrol tests, run with
 `patrol test --target <file>` on a device and selected from the static graph only; `android/`, `ios/`, `macos/`,
 `linux/`, `windows/`, `web/` and `.patrol.env` run everything. `[[project]] kind` accepts `patrol`, `maestro`,
-`detox`, `android-instrumented`, `dotnet`, `elixir`, `ruby` and `php` to force these adapters.
+`detox`, `android-instrumented`, `dotnet`, `elixir`, `ruby`, `php` and `sql` to force these adapters.
 
 With `record --coverage` (`flutter test --coverage`, `dart test --coverage`) selection is function-level: a
 `testWidgets` test that never builds a widget or calls a method is not selected when that code changes. Files

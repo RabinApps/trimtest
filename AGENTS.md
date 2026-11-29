@@ -15,7 +15,7 @@ Rust workspace: `trimtest-core` (selection, fingerprints, map, config), `trimtes
   `TRIMTEST_PLAYWRIGHT_DIR`, `TRIMTEST_GRADLE_BIN`, `TRIMTEST_DART_BIN`, `TRIMTEST_FLUTTER_BIN`,
   `TRIMTEST_SWIFT_BIN`, `TRIMTEST_MOCHA_DIR`, `TRIMTEST_BUN_BIN`, `TRIMTEST_DENO_BIN`, `TRIMTEST_NOSE2_DIR`,
   `TRIMTEST_BEHAVE_DIR`, `TRIMTEST_PATROL_BIN`, `TRIMTEST_RUBY_BIN`, `TRIMTEST_PHP_BIN`, `TRIMTEST_PHPUNIT_PHAR`,
-  `TRIMTEST_DOTNET_BIN`, `TRIMTEST_MIX_BIN`.
+  `TRIMTEST_DOTNET_BIN`, `TRIMTEST_MIX_BIN`, `TRIMTEST_PSQL_BIN` (also needs a reachable database through the `PG*` variables).
 
 ## Using trimtest in another repository
 

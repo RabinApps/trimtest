@@ -24,6 +24,7 @@ description: Which languages and runners trimtest supports on which tier, and wh
 | PHP (PHPUnit, Pest) | yes | no | no |
 | .NET (xUnit, NUnit, MSTest) | yes | no | no |
 | Elixir (ExUnit) | yes | no | no |
+| SQL / PostgreSQL (pgTAP, psql scripts) | yes | no | no |
 
 ## Maturity
 
@@ -34,7 +35,7 @@ newest ones with matching care:
 |---|---|
 | Stable: run against the real tool and benchmarked on real repositories with zero misses | pytest, Jest, Vitest, `go test`, `cargo test`, Gradle and Maven (Java, Kotlin), `dart test`, `flutter test` (including a real Flutter app), SwiftPM, Playwright (Chromium) |
 | Beta: run against the real tool and benchmarked with zero misses, but on one small repository each (12 to 24 mutations) | Mocha, `node:test`, Deno, Python unittest, Ruby (RSpec), PHP (PHPUnit), .NET (xUnit), Elixir (ExUnit). Bun was benched on a repository with a single source file, so that run says little. nose2, behave and Minitest ran against the real tool but were not benched |
-| Experimental: not run against a real runner here (they need a device or browser, or the runner was unavailable), covered by unit and injected-recording tests only | Flutter Patrol, Maestro, Detox, Android instrumented, Cypress, WebdriverIO, Pest, NUnit, MSTest, Zig |
+| Experimental: not run against a real runner here (they need a device or browser, or the runner was unavailable), covered by unit and injected-recording tests only | Flutter Patrol, Maestro, Detox, Android instrumented, Cypress, WebdriverIO, Pest, NUnit, MSTest, Zig, SQL (pgTAP, psql) |
 
 Experimental runners are still sound by construction: with no recording they are never trimmed below their static
 graph, and config, lock files and native projects run everything. What they lack is proof against real projects, so

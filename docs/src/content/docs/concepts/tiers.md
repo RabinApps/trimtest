@@ -49,6 +49,7 @@ Re-recording keeps every recording whose test file and executed files are unchan
 | PHP (PHPUnit, Pest) | yes | no | no |
 | .NET (xUnit, NUnit, MSTest) | yes | no | no |
 | Elixir (ExUnit) | yes | no | no |
+| SQL / PostgreSQL (pgTAP, psql scripts) | yes | no | no |
 
 ## What "falls back to the static graph" means
 

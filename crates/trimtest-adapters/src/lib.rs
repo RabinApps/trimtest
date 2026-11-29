@@ -12,6 +12,7 @@ mod php;
 mod python;
 mod ruby;
 mod rust;
+mod sql;
 mod swift;
 mod util;
 mod zig;
@@ -270,8 +271,9 @@ pub fn detect(root: &Path, cfg: &trimtest_core::config::Config) -> Vec<Box<dyn A
             "elixir" => "mix.exs",
             "ruby" => "Gemfile",
             "php" => "composer.json",
+            "sql" => sql::MARKER,
             other => {
-                eprintln!("trimtest: warning: [[project]] kind `{other}` is not recognised (python, js, rust, go, dart, jvm, swift, zig, patrol, maestro, detox, android-instrumented, dotnet, elixir, ruby, php)");
+                eprintln!("trimtest: warning: [[project]] kind `{other}` is not recognised (python, js, rust, go, dart, jvm, swift, zig, patrol, maestro, detox, android-instrumented, dotnet, elixir, ruby, php, sql)");
                 continue;
             }
         };
@@ -506,6 +508,14 @@ pub fn detect(root: &Path, cfg: &trimtest_core::config::Config) -> Vec<Box<dyn A
     for dir in dotnet::roots(&markers, &|rel| std::fs::read_to_string(root.join(rel)).unwrap_or_default()) {
         if claim("dotnet", &dir) {
             out.push(Box::new(dotnet::Dotnet::load(root, &dir, &markers)));
+        }
+    }
+    // SQL (pgTAP, psql scripts): detected last, so a plain script folder only counts when no other project shares its root.
+    let others: Vec<String> = out.iter().map(|a| a.root().to_string()).collect();
+    for dir in sql::roots(root, &markers, &others) {
+        if claim("sql", &dir) {
+            let prefix = runner_prefix(cfg, &["sql", "pg_prove", "psql"], root, &dir, &[]);
+            out.push(Box::new(sql::Sql { root: dir, repo: root.to_path_buf(), prefix }));
         }
     }
     out
