@@ -11,7 +11,9 @@ description: What changed in each trimtest release.
   so `alter table users` selects the tests that reference `users`; `\i`/`\ir` includes are file edges; `EXECUTE`,
   `\gexec` and `\i :variable` make a file depend on every non-test file. Comments and whitespace do not count,
   dollar-quoted bodies, strings and psql meta-commands do. Migrations, `sqitch.plan` and `schema.sql` run everything.
-  `[[project]] kind = "sql"` forces a project; `[runner] sql = "..."` prefixes the commands (`docker compose exec -T db`).
+  `[[project]] kind = "sql"` forces a project; `[runner] sql = "..."` prefixes the commands (`docker compose exec -T db`). Verified against real `psql` and `pg_prove`
+  (PostgreSQL 16, pgTAP 1.3.2); a `begin; .. rollback;` test provides nothing, so pgTAP tests that all create the
+  extension do not select one another.
 - A file an adapter owns can now also be declared shared data (`Adapter::shares_data`, true for `.sql`), so other
   projects' tests that name it (a Python test loading `db/seed.sql`) are still selected by the "mentions this file" rule.
 - Fix: `[runner]` keys for Ruby and PHP were reported as unused by `trimtest check`.

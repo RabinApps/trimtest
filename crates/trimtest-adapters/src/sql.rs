@@ -296,25 +296,49 @@ fn obj_names(raw: &str) -> Vec<String> {
     v
 }
 
-fn provided_objects(cleaned: &str) -> BTreeSet<String> {
+/// Does the script run inside one transaction it rolls back (`begin; .. rollback;`, the pgTAP idiom)? Then nothing it
+/// creates outlives it, so no other file can depend on its objects. Leading psql meta-commands (`\set`, `\i`) run
+/// before `begin` and are not part of it; any `commit`, or work after the `rollback`, voids the guarantee.
+fn rolls_back(cleaned: &str) -> bool {
+    static COMMIT: OnceLock<Regex> = OnceLock::new();
+    let body = cleaned.lines().skip_while(|l| l.trim_start().starts_with('\\') || l.trim().is_empty()).collect::<Vec<_>>().join(" ");
+    let low = body.trim().to_lowercase();
+    let starts = low.starts_with("begin") || low.starts_with("start transaction");
+    let ends = low.trim_end_matches(';').trim_end().ends_with("rollback");
+    starts && ends && !re(&COMMIT, r"\b(?:commit|savepoint|rollback\s+to)\b").is_match(&low) && low.matches("rollback").count() == 1
+}
+
+fn provided_objects(cleaned: &str, is_test: bool) -> BTreeSet<String> {
+    if is_test && rolls_back(cleaned) {
+        return BTreeSet::new();
+    }
     static DDL: OnceLock<Regex> = OnceLock::new();
     static DML: OnceLock<Regex> = OnceLock::new();
     static ON: OnceLock<Regex> = OnceLock::new();
     static GRANT: OnceLock<Regex> = OnceLock::new();
-    let ddl = re(&DDL, &format!(r"(?i)\b(?:create(?:\s+or\s+replace)?|alter|drop)\s+(?:(?:temp|temporary|unlogged|global|local|materialized|recursive|trusted|procedural|unique|constraint|event|foreign|aggregate)\s+)*(?:function|procedure|table|view|type|trigger|index|schema|extension|sequence|domain|operator|role|policy|rule|publication|subscription|collation|language|cast)\s+(?:concurrently\s+)?(?:if\s+(?:not\s+)?exists\s+)?{NAME}"));
+    let ddl = re(&DDL, &format!(r"(?i)\b(?:create(?:\s+or\s+replace)?|alter|drop)\s+((?:(?:temp|temporary|unlogged|global|local|materialized|recursive|trusted|procedural|unique|constraint|event|foreign|aggregate)\s+)*)(function|procedure|table|view|type|trigger|index|schema|extension|sequence|domain|operator|role|policy|rule|publication|subscription|collation|language|cast)\s+(?:concurrently\s+)?(?:if\s+(?:not\s+)?exists\s+)?{NAME}"));
     let dml = re(&DML, &format!(r"(?i)\b(?:insert\s+into|delete\s+from|truncate(?:\s+table)?|copy|merge\s+into|update)\s+(?:only\s+)?{NAME}"));
     // `create index i on t`, `create trigger g .. on t`, `create policy p on t`, `comment on table t`
     let on = re(&ON, &format!(r"(?i)\b(?:create\s+(?:unique\s+)?(?:index|trigger|policy|rule)|alter\s+(?:table|policy)|comment\s+on\s+\w+(?:\s+\w+)?)\b[^;]*?\bon\s+(?:only\s+)?{NAME}"));
     let grant = re(&GRANT, &format!(r"(?i)\b(?:grant|revoke)\b[^;]*?\bon\s+(?:table\s+|function\s+|sequence\s+|schema\s+|type\s+)?{NAME}"));
     const STOP: &[&str] = &["set", "of", "nowait", "skip", "only", "from", "all", "to", "table", "select", "values", "locked", "cascade", "restrict", "no", "default", "null"];
     let mut out = BTreeSet::new();
-    for r in [ddl, dml, on, grant] {
+    let mut add = |raw: &str| {
+        let name = raw.to_lowercase();
+        if !STOP.contains(&name.as_str()) {
+            out.extend(obj_names(raw));
+        }
+    };
+    for c in ddl.captures_iter(cleaned) {
+        // Temp objects die with the session; an extension in a test is the environment it needs, not something it defines.
+        let temp = c[1].to_lowercase().split_whitespace().any(|m| matches!(m, "temp" | "temporary"));
+        if !temp && !(is_test && c[2].eq_ignore_ascii_case("extension")) {
+            add(&c[3]);
+        }
+    }
+    for r in [dml, on, grant] {
         for c in r.captures_iter(cleaned) {
-            let name = c[1].to_lowercase();
-            if STOP.contains(&name.as_str()) {
-                continue;
-            }
-            out.extend(obj_names(&c[1]));
+            add(&c[1]);
         }
     }
     out
@@ -391,7 +415,7 @@ impl Adapter for Sql {
         if dynamic(&cleaned) {
             imports.insert(ANY_SPEC.to_string());
         }
-        let provides: Vec<String> = provided_objects(&cleaned).into_iter().map(|o| format!("obj:{o}")).collect();
+        let provides: Vec<String> = provided_objects(&cleaned, is_test).into_iter().map(|o| format!("obj:{o}")).collect();
         let reads = copy_reads(&cleaned).into_iter().filter(|p| !p.starts_with('/')).filter_map(|p| normalize(&join(&self.root, &p))).collect();
         Extracted { imports: imports.into_iter().collect(), provides, is_test, reads }
     }
@@ -496,6 +520,23 @@ mod tests {
         assert!(!ex.provides.contains(&"obj:id".to_string()), "a column is not an object");
         assert!(ex.imports.contains(&"obj:orders".to_string()));
         assert!(!ex.is_test);
+    }
+
+    #[test]
+    fn temp_objects_and_rolled_back_scripts_provide_nothing() {
+        let a = sql();
+        assert!(a.extract("sql/a.sql", "create temp table scratch (id int); create temporary view v as select 1; create unlogged table kept (id int);").provides.iter().all(|p| p != "obj:scratch" && p != "obj:v"));
+        assert!(a.extract("sql/a.sql", "create unlogged table kept (id int);").provides.contains(&"obj:kept".to_string()));
+        let rolled = "\\set QUIET 1\nbegin;\ncreate extension if not exists pgtap;\ncreate table t (id int);\nselect plan(1);\nselect * from finish();\nrollback;\n";
+        assert!(a.extract("test/a_test.sql", rolled).provides.is_empty(), "a script that rolls everything back leaves nothing to depend on");
+        assert!(!a.extract("test/a_test.sql", rolled).imports.is_empty(), "it still depends on what it names");
+        // Anything else keeps its objects: no rollback, a commit, or work before `begin`.
+        for src in ["create table t (id int);\nselect 1;", "begin;\ncreate table t (id int);\ncommit;", "create table t (id int);\nbegin;\nselect 1;\nrollback;", "begin;\ncreate table t (id int);\nrollback;\ncreate table u (id int);"] {
+            assert!(!a.extract("test/a_test.sql", src).provides.is_empty(), "{src}");
+        }
+        // The extension is environment, not content, in a test that does not roll back.
+        assert!(!a.extract("test/a_test.sql", "create extension if not exists pgtap; create table t (id int);").provides.contains(&"obj:pgtap".to_string()));
+        assert!(a.extract("sql/ext.sql", "create extension if not exists pgcrypto;").provides.contains(&"obj:pgcrypto".to_string()), "a source file's extension still counts");
     }
 
     #[test]

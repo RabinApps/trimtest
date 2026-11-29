@@ -159,6 +159,34 @@ fn pgtap_repo_with_migrations() -> TempDir {
 }
 
 #[test]
+fn sql_rolled_back_tests_do_not_depend_on_each_other() {
+    // Every pgTAP test creates the extension; a test that runs in a transaction it rolls back leaves nothing behind,
+    // so one test must never be linked to another through it (answer.sql -> answer_test -> other_test).
+    let t = |inc: &str| format!("begin;\ncreate extension if not exists pgtap;\n\\ir ../sql/{inc}.sql\nselect plan(1);\nselect ok(true);\nselect * from finish();\nrollback;\n");
+    let d = repo(&[
+        ("sql/answer.sql", "create function answer() returns int language sql as $$ select 42 $$;\n"),
+        ("sql/other.sql", "create function other() returns int language sql as $$ select 1 $$;\n"),
+        ("test/answer_test.sql", &t("answer")),
+        ("test/other_test.sql", &t("other")),
+    ]);
+    write(d.path(), "sql/answer.sql", "create function answer() returns int language sql as $$ select 41 $$;\n");
+    assert_eq!(selected(&d), set(&["test/answer_test.sql"]));
+}
+
+#[test]
+fn sql_a_test_that_commits_its_objects_still_feeds_the_tests_that_use_them() {
+    // No rollback: what the script creates persists, so a test that names it depends on this script.
+    let d = repo(&[
+        ("sql/users.sql", USERS),
+        ("test/a_test.sql", "create table fixture_rows (id int);\nselect plan(1);\nselect ok(true);\nselect * from finish();\n"),
+        ("test/b_test.sql", &pgtap("select has_table('fixture_rows');")),
+        ("test/c_test.sql", &pgtap("select ok(true);")),
+    ]);
+    write(d.path(), "test/a_test.sql", "create table fixture_rows (id int, x int);\nselect plan(1);\nselect ok(true);\nselect * from finish();\n");
+    assert_eq!(selected(&d), set(&["test/a_test.sql", "test/b_test.sql"]));
+}
+
+#[test]
 fn sql_new_test_file_is_selected() {
     let d = pgtap_repo();
     write(d.path(), "test/new_test.sql", &pgtap("select ok(true);"));
@@ -253,4 +281,77 @@ fn sql_real_psql_run_fails_on_a_broken_function_and_passes_when_fixed() {
     write(d.path(), "sql/answer.sql", "create or replace function pg_temp.answer() returns int language sql as $$ select 42 $$;\n");
     let out = run(&d);
     assert!(out.status.success(), "fixed: {}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+}
+
+/// `pg_prove` on PATH (via `TRIMTEST_PGPROVE_BIN`, a directory) and a database with the pgTAP extension available.
+fn pgtap_ready(path: &std::ffi::OsString) -> bool {
+    let has_tool = Command::new("pg_prove").env("PATH", path).arg("--version").output().map(|o| o.status.success()).unwrap_or(false);
+    let has_ext = Command::new("psql")
+        .env("PATH", path)
+        .args(["-X", "-qtAc", "select 1 from pg_available_extensions where name = 'pgtap'"])
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim() == "1")
+        .unwrap_or(false);
+    has_tool && has_ext
+}
+
+#[test]
+fn sql_real_pg_prove_and_psql_run_together_and_report_failures() {
+    let Some(path) = path_with("TRIMTEST_PGPROVE_BIN") else {
+        eprintln!("skipping: TRIMTEST_PGPROVE_BIN is not set");
+        return;
+    };
+    if !psql_ready(&path) || !pgtap_ready(&path) {
+        eprintln!("skipping: pg_prove, psql, a database or the pgTAP extension is missing");
+        return;
+    }
+    let answer = |n: i32| format!("create function answer() returns int language sql as $$ select {n} $$;\n");
+    let d = repo(&[
+        ("sql/answer.sql", &answer(42)),
+        ("sql/other.sql", "create function other() returns int language sql as $$ select 1 $$;\n"),
+        (
+            "test/answer_test.sql",
+            "begin;\ncreate extension if not exists pgtap;\n\\ir ../sql/answer.sql\nselect plan(1);\nselect is(answer(), 42, 'the answer');\nselect * from finish();\nrollback;\n",
+        ),
+        ("test/plain_test.sql", "begin;\n\\ir ../sql/answer.sql\ndo $$ begin assert answer() = 42, 'plain answer'; end $$;\nrollback;\n"),
+        (
+            "test/other_test.sql",
+            "begin;\ncreate extension if not exists pgtap;\n\\ir ../sql/other.sql\nselect plan(1);\nselect is(other(), 1, 'other');\nselect * from finish();\nrollback;\n",
+        ),
+    ]);
+    let run = |d: &TempDir| bin().arg("--root").arg(d.path()).env("PATH", &path).arg("run").output().unwrap();
+    let all = bin().arg("--root").arg(d.path()).env("PATH", &path).args(["run", "--full"]).output().unwrap();
+    assert!(all.status.success(), "the clean tree passes: {}{}", String::from_utf8_lossy(&all.stdout), String::from_utf8_lossy(&all.stderr));
+
+    write(d.path(), "sql/answer.sql", &answer(41));
+    assert_eq!(selected(&d), set(&["test/answer_test.sql", "test/plain_test.sql"]), "other_test does not include answer.sql");
+    let out = run(&d);
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(1), "a failing pgTAP assertion and a failing plain script both fail the run:\n{text}");
+    assert!(text.contains("pg_prove test/answer_test.sql") && text.contains("-f test/plain_test.sql"), "{text}");
+    assert!(!text.contains("other_test.sql"), "the unrelated test was not run:\n{text}");
+
+    write(d.path(), "sql/answer.sql", &answer(42));
+    let out = run(&d);
+    assert!(out.status.success(), "fixed: {}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+}
+
+#[test]
+fn sql_real_pg_prove_alone_catches_a_failing_assertion() {
+    // The pgTAP half on its own: the plain script is out of the picture, so a pass or fail is pg_prove's verdict.
+    let Some(path) = path_with("TRIMTEST_PGPROVE_BIN") else {
+        eprintln!("skipping: TRIMTEST_PGPROVE_BIN is not set");
+        return;
+    };
+    if !psql_ready(&path) || !pgtap_ready(&path) {
+        eprintln!("skipping: pg_prove, psql, a database or the pgTAP extension is missing");
+        return;
+    }
+    let d = repo(&[
+        ("sql/f.sql", "create function f() returns int language sql as $$ select 1 $$;\n"),
+        ("test/f_test.sql", "begin;\ncreate extension if not exists pgtap;\n\\ir ../sql/f.sql\nselect plan(1);\nselect is(f(), 1, 'f');\nselect * from finish();\nrollback;\n"),
+    ]);
+    write(d.path(), "sql/f.sql", "create function f() returns int language sql as $$ select 2 $$;\n");
+    let out = bin().arg("--root").arg(d.path()).env("PATH", &path).arg("run").output().unwrap();
+    assert_eq!(out.status.code(), Some(1), "{}", String::from_utf8_lossy(&out.stdout));
 }

@@ -54,6 +54,8 @@ a view over the table).
 - `COPY .. FROM 'file'` and `\copy .. from 'file'` with a literal path make the script depend on that file.
 - Comments and whitespace do not count as a change. Strings, quoted identifiers, dollar-quoted bodies (`$$ .. $$`),
   psql meta-command lines and `/*+ hint */` comments do.
+- A script that runs as `begin; .. rollback;` (the pgTAP idiom) leaves nothing behind, so other files do not depend on
+  its objects. Temp objects are never providers, and a test that does not roll back still provides what it creates.
 - A new test always runs.
 
 ## What runs everything

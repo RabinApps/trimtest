@@ -560,20 +560,26 @@ mutations, so the zero-miss claim is as strong as that sample: the larger suites
 assembly; nimble_options 160 tests in three files) give selection almost no room to be wrong, and the
 Elixir and .NET static adapters selected every test on every mutation.
 
-## SQL / PostgreSQL (plain `psql` scripts, bundled fixture)
+## SQL / PostgreSQL (pgTAP and plain `psql` scripts, bundled fixture)
 
 `python3 bench/bench.py sqlshop` runs `bench/fixtures/sqlshop`: four source files (schema, pricing functions, stock
-functions, a view) and four test scripts that `\ir` what they need and assert in `DO` blocks, inside transactions that
-roll back. It needs a reachable PostgreSQL through the usual `PG*` variables (`psql` is probed first, and the repo is
-skipped with a message when it cannot connect). SQL mutators: `=` and `<>` swapped, `<` and `>` flipped, `+` to `-`,
-`*` to `/`, `true` to `false`, `AND` to `OR`; `--` comment lines are never mutated.
+functions, a view) and five test scripts, four plain `psql` scripts and one pgTAP script run by `pg_prove`. They `\ir`
+what they need and assert in `DO` blocks or with pgTAP, inside transactions that roll back. It needs a reachable
+PostgreSQL through the usual `PG*` variables (`psql` is probed first, and the repo is skipped with a message when it
+cannot connect) and, for the pgTAP script, `pg_prove` and the `pgtap` extension. SQL mutators: `=` and `<>` swapped, `<`
+and `>` flipped, `+` to `-`, `*` to `/`, `true` to `false`, `AND` to `OR`; `--` comment lines are never mutated.
 
 | Repo | Runner | Tier | Mutations | Caught by full suite | **Misses** | Mean tests selected | delete | rename |
 |---|---|---|---|---|---|---|---|---|
-| bench/fixtures/sqlshop | `psql` (PostgreSQL 16.15) | static | 24 (`--faults all`, seed 1) | 24 | 0 | 84% (3 or 4 of 4) | caught | caught |
+| bench/fixtures/sqlshop | `psql` + `pg_prove` (PostgreSQL 16.15, pgTAP 1.3.2, pg_prove 3.36) | static | 24 (`--faults all`, seed 1) | 24 | 0 | 50% (2 to 5 of 5) | caught | caught |
 
 Read this as a harness and soundness smoke test, not as evidence on real projects: the fixture is small and written for
-this adapter, and four tests leave selection little room to be wrong. A source file that only writes to a table
-(`update products ..`) counts as providing it, so editing `stock.sql` selects every test that names `products`
-(3 of 4); that over-selection is deliberate. Not run: pgTAP through `pg_prove` (the extension was not installed) and any
-real open-source SQL project. To bench one, add a `REPOS` entry with `url=`, `lang="sql"` and `pg=True`.
+this adapter, and five tests leave selection little room to be wrong. To bench a real open-source SQL project, add a
+`REPOS` entry with `url=`, `lang="sql"` and `pg=True`.
+
+Found by running `pg_prove` for real: every pgTAP test starts with `create extension if not exists pgtap`, so each test
+"provided" `pgtap` and every other test, which names it, depended on it, chaining all tests together (a change to one
+source selected all of them: 84% on the first fixture run, 50% after). A script written as `begin; .. rollback;` now
+provides nothing, since nothing it creates outlives it; temp objects are never provided; and a test that does not roll
+back still provides what it creates, minus extensions. Regression tests:
+`sql_rolled_back_tests_do_not_depend_on_each_other` and `sql_a_test_that_commits_its_objects_still_feeds_the_tests_that_use_them`.
