@@ -111,6 +111,11 @@ REPOS = {
     # and the repo is skipped with a message when `psql` cannot connect. A pgTAP project works the same way once
     # `pg_prove` and the extension are installed: add an entry with `url=` and `pg=True`.
     "sqlshop": dict(fixture="sqlshop", lang="sql", ref=None, setup=[], pg=True),
+    # An Xcode project, bundled like sqlshop: two frameworks, a host app and three test bundles (one with an
+    # Objective-C XCTest class), macOS only so no simulator is needed. `tool` is the program that must be on PATH,
+    # `macos` that the machine must be a Mac; the repo is skipped with a message otherwise. Shop.xcodeproj is
+    # generated from project.yml with `xcodegen generate` and committed, so the bench itself needs no xcodegen.
+    "xcodeshop": dict(fixture="xcodeshop", lang="swift", ref=None, setup=[], tool="xcodebuild", macos=True),
     "jacksonkt": dict(url="https://github.com/FasterXML/jackson-module-kotlin", lang="kotlin", ref="jackson-module-kotlin-2.17.2", setup=[], env="maven"),
 }
 
@@ -154,6 +159,18 @@ def materialize_fixture(name, dest, env):
     for cmd in (["git", "init", "-q"], ["git", "add", "-A"],
                 ["git", "-c", "user.name=bench", "-c", "user.email=bench@localhost", "commit", "-q", "-m", "fixture"]):
         run(cmd, dest, env, check=True)
+
+
+def missing_tool(cfg, env, system=None):
+    """Why a repo cannot run on this machine (`None` when it can): the program its `tool` names is not on PATH, or
+    it needs a Mac (`macos`) and this is not one."""
+    system = system or sys.platform
+    if cfg.get("macos") and system != "darwin":
+        return "needs macOS"
+    tool = cfg.get("tool")
+    if tool and shutil.which(tool, path=env.get("PATH")) is None:
+        return f"{tool} is not installed"
+    return None
 
 
 def database_reachable(env):
@@ -337,6 +354,7 @@ CONFIG_FILES = {  # file -> text appended to break the project (full suite must 
     "pubspec.yaml": "\n  : : bad\n\t- yaml\n",
     "pom.xml": "\n<unclosed",
     "Package.swift": "\nthis is not swift ((\n",
+    "Shop.xcodeproj/project.pbxproj": "\n{ objects = (\n",
 }
 BUILD_DIRS = ("build", "dist", "venv", "target")
 
@@ -358,7 +376,7 @@ def structural_faults(kinds, files, repo, lang, rng):
         cands = [repo / n for n in CONFIG_FILES if (repo / n).exists() and n in tracked]
         if cands:
             c = rng.choice(cands)
-            yield "config", f"break {rel(c)}", (lambda c=c: c.write_text(c.read_text() + CONFIG_FILES[c.name])), (lambda c=c: subprocess.run(["git", "checkout", "-q", "--", rel(c)], cwd=repo))
+            yield "config", f"break {rel(c)}", (lambda c=c: c.write_text(c.read_text() + CONFIG_FILES[rel(c)])), (lambda c=c: subprocess.run(["git", "checkout", "-q", "--", rel(c)], cwd=repo))
     if "builddir" in kinds:
         inside = [f for f in files if rel(f) in tracked and any(part in BUILD_DIRS for part in f.relative_to(repo).parts[:-1]) and "node_modules" not in rel(f)]
         if inside:
@@ -422,6 +440,11 @@ def main():
                 env["JAVA_HOME"] = subprocess.run(["/usr/libexec/java_home", "-v", "17"], capture_output=True, text=True).stdout.strip()
             if os.environ.get("MVN_BIN"):
                 env["PATH"] = os.pathsep.join([os.environ["MVN_BIN"], env["PATH"]])
+        why = missing_tool(cfg, env)
+        if why is not None:
+            print(f"   {why}, skipping {key}")
+            results.append(dict(repo=key, skipped=why))
+            continue
         if cfg.get("pg"):
             why = database_reachable(env)
             if why is not None:

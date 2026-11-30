@@ -43,6 +43,7 @@ Java/Maven, Dart/Flutter and Swift), on both the static and the recorded tier.
 | pallets/jinja | Python / pytest | recorded | 35% |
 | kentcdodds/kcd-scripts | JS / Jest | recorded | 33% |
 | apple/swift-algorithms | Swift (SwiftPM) | static | 100% (module-level) |
+| bundled xcodeshop (3 test bundles) | Swift + Objective-C / `xcodebuild test` | static → recorded | 60% → 30% |
 | flutter/samples (compass_app) | Dart / Flutter (`flutter test`) | static → recorded | 12% → 9% (25 test files) |
 
 The static tier is sound but saves little on tightly coupled code; **recording is where the savings come from**.

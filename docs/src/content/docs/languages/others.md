@@ -61,7 +61,7 @@ one first) for iOS, tvOS, watchOS and visionOS; set `TRIMTEST_XCODE_DESTINATION`
 With `record --coverage` each test file runs with `-enableCodeCoverage YES` and the result bundle is read with
 `xccov`: selection is function-level for Swift and file-level for Objective-C. Verified end to end against real
 `xcodebuild` (Xcode 27) on a macOS app with a hosted test bundle; iOS simulator destinations, UI tests and CocoaPods
-workspaces are built from the same code but were not run here. Not covered: cross-project references (a target
+workspaces are built from the same code but were not run here. The bundled `xcodeshop` bench project (2 frameworks, a host app, 3 test bundles) had zero misses over 12 mutations, a delete, a rename and a broken `project.pbxproj`, static and recorded. Not covered: cross-project references (a target
 that depends on another `.xcodeproj`), XCFramework or binary targets, and run-script phases that generate sources.
 
 ## Dart and Flutter

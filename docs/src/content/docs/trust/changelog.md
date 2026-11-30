@@ -5,6 +5,9 @@ description: What changed in each trimtest release.
 
 ## Unreleased
 
+- Bench: `xcodeshop`, a bundled Xcode project (two frameworks, a host app, three test bundles, one Objective-C test
+  class; macOS only) with zero misses, static and recorded. Repos can now declare a required `tool` and `macos`, and
+  are skipped with a reason when the machine lacks them.
 - New adapter: Xcode projects (`*.xcodeproj`). `project.pbxproj` is read for targets, the files each builds (build
   phases and Xcode 16 synchronised folders with their exceptions), target dependencies, test hosts and test bundles; a
   test depends on every target it is built after, hosted by or links, and an edit reaches the tests of those bundles.

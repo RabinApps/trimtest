@@ -1,0 +1,75 @@
+# Source of Shop.xcodeproj (`xcodegen generate`). The generated project is committed, so the bench needs no xcodegen.
+name: Shop
+options:
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: 5.0
+    CODE_SIGNING_ALLOWED: NO
+    MACOSX_DEPLOYMENT_TARGET: "14.0"
+    GENERATE_INFOPLIST_FILE: YES
+targets:
+  Core:
+    type: framework
+    platform: macOS
+    sources: [Core]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.example.shop.core
+  Inventory:
+    type: framework
+    platform: macOS
+    sources: [Inventory]
+    dependencies:
+      - target: Core
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.example.shop.inventory
+  Shop:
+    type: application
+    platform: macOS
+    sources: [Shop]
+    dependencies:
+      - target: Inventory
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.example.shop.app
+  CoreTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources: [Tests/CoreTests]
+    dependencies:
+      - target: Core
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.example.shop.coretests
+  InventoryTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources: [Tests/InventoryTests]
+    dependencies:
+      - target: Inventory
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.example.shop.inventorytests
+  ShopTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources: [Tests/ShopTests]
+    dependencies:
+      - target: Shop
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.example.shop.shoptests
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/Shop.app/Contents/MacOS/Shop"
+        BUNDLE_LOADER: "$(TEST_HOST)"
+schemes:
+  Shop:
+    build:
+      targets:
+        Shop: all
+        Core: all
+        Inventory: all
+    test:
+      targets: [CoreTests, InventoryTests, ShopTests]
+      gatherCoverageData: true

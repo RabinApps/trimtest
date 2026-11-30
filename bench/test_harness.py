@@ -131,9 +131,31 @@ def uv_environment_checks():
     print("ok: recordings are attributed to the environment that measured them", flush=True)
 
 
+def xcode_checks():
+    # Tests are never mutated (the bundles live under Tests/); the frameworks and the app are, and only their Swift.
+    for p in ("/Tests/CoreTests/MoneyTests.swift", "/Tests/InventoryTests/SkuTests.m"):
+        assert bench.is_test_path("swift", p), f"{p} is a test, not a mutation candidate"
+    with tempfile.TemporaryDirectory() as d:
+        dest = Path(d) / "xcodeshop"
+        bench.materialize_fixture("xcodeshop", dest, dict(os.environ))
+        tracked = subprocess.run(["git", "ls-files"], cwd=dest, capture_output=True, text=True).stdout.split()
+        assert "Shop.xcodeproj/project.pbxproj" in tracked and "Tests/ShopTests/CheckoutTests.swift" in tracked, tracked
+        srcs = [p.relative_to(dest).as_posix() for p in bench.sources(dest, "swift")]
+        assert srcs == ["Core/Money.swift", "Core/Tax.swift", "Inventory/Stock.swift", "Shop/Checkout.swift", "Shop/main.swift"], srcs
+        for f in ("Core/Money.swift", "Core/Tax.swift", "Inventory/Stock.swift", "Shop/Checkout.swift"):
+            assert bench.candidates(dest / f, "swift")[1], f"{f} must offer at least one mutation"
+    # A repo that needs a tool or a Mac is skipped with a reason instead of failing its baseline.
+    cfg = bench.REPOS["xcodeshop"]
+    assert bench.missing_tool(cfg, {"PATH": ""}, system="darwin") == "xcodebuild is not installed"
+    assert bench.missing_tool(cfg, {"PATH": os.environ["PATH"]}, system="linux") == "needs macOS"
+    assert bench.missing_tool(bench.REPOS["chi"], {"PATH": ""}) is None, "repos with no requirement always run"
+    print("ok: Xcode fixture and tool precondition", flush=True)
+
+
 def main():
     source_selection_checks()
     sql_checks()
+    xcode_checks()
     uv_environment_checks()
     output_decoding_check()
     # Without the fix run() blocks forever on the orphaned child; fail instead of hanging.

@@ -6,7 +6,7 @@ non-test source file, and compares `trimtest run --full` with `trimtest run` (th
 A **miss** is a fault the full suite catches and the subset does not. Faults the full suite does not
 catch say nothing about selection and are reported as "survived".
 
-Run it yourself: `python3 bench/bench.py <chi|semver|click|ufo|logrus|collection|dargs|dpath|pathe|aho|codec|jinja|dryinf|fastroute|markdown> [--coverage] [--mutations N] [--seed S]`
+Run it yourself: `python3 bench/bench.py <chi|semver|click|ufo|logrus|collection|dargs|dpath|pathe|aho|codec|jinja|dryinf|fastroute|markdown|xcodeshop> [--coverage] [--mutations N] [--seed S]`
 (needs the toolchain for the repo; clones go to `bench/work/`, which is git-ignored).
 
 ## Results (single machine, small samples)
@@ -559,6 +559,25 @@ available), a second xUnit/NUnit/MSTest repo, ExUnit with Ecto or Phoenix (datab
 mutations, so the zero-miss claim is as strong as that sample: the larger suites (GuardClauses 957 tests but one
 assembly; nimble_options 160 tests in three files) give selection almost no room to be wrong, and the
 Elixir and .NET static adapters selected every test on every mutation.
+
+## Xcode projects (`xcodebuild test`, bundled fixture)
+
+`python3 bench/bench.py xcodeshop` runs `bench/fixtures/xcodeshop`: two frameworks (`Core`; `Inventory`, which uses
+`Core` and has an Objective-C file), a host app (`Shop`, which uses `Inventory`) and three unit-test bundles
+(`CoreTests`, `InventoryTests` with an Objective-C XCTest class, `ShopTests` hosted by the app): 5 test files, 16 test
+methods, one shared scheme. macOS only, so no simulator is needed; the repo is skipped with a message when `xcodebuild`
+is missing or the machine is not a Mac. `Shop.xcodeproj` is generated from `project.yml` with `xcodegen generate` and
+committed. Swift mutators as for SwiftPM; the tests live under `Tests/` and are never mutated.
+
+| Repo | Runner | Tier | Mutations | Caught by full suite | **Misses** | Mean tests selected | delete | rename | config (`project.pbxproj`) |
+|---|---|---|---|---|---|---|---|---|---|
+| bench/fixtures/xcodeshop | `xcodebuild test` (Xcode 27.1, macOS) | static | 12 (`--faults all`, seed 1) | 12 | 0 | 60% (1 to 5 of 5) | caught | caught | caught (full run) |
+| bench/fixtures/xcodeshop | `xcodebuild test` (Xcode 27.1, macOS) | recorded + function-level | 12 (seed 1) | 12 | 0 | 30% | | | |
+
+A `Core` edit reaches all three bundles (they all build or link it), an `Inventory` edit two, a `Shop` edit one; the
+recorded tier then keeps only the tests that executed the edited function. Read this as a smoke test of the Xcode
+adapter on a small project written for it, not as evidence on real apps: iOS simulators, UI tests and CocoaPods are not
+covered. A full run took about 10 s per mutation, a selected run well under a second to a few seconds.
 
 ## SQL / PostgreSQL (pgTAP and plain `psql` scripts, bundled fixture)
 
