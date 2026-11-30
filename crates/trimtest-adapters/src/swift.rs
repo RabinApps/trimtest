@@ -7,13 +7,13 @@ use trimtest_core::adapter::{join, strip_root, under_root};
 use trimtest_core::{hash_str, Adapter, Command, Covered, CoverageRun, Extracted, Index, Unit, UnitKind};
 use trimtest_graph::{swift_units, RawKind};
 
-const SWIFT_STYLE: Style = Style { line_comment: "//", block_comments: true, nested_blocks: true, backtick_strings: false, triple_quotes: true, rust_raw: false, zig_multiline: false, single_quote: SingleQuote::Char, keep_comment: keep_nothing };
+pub(crate) const SWIFT_STYLE: Style = Style { line_comment: "//", block_comments: true, nested_blocks: true, backtick_strings: false, triple_quotes: true, rust_raw: false, zig_multiline: false, single_quote: SingleQuote::Char, keep_comment: keep_nothing };
 
 /// C, Objective-C and C++ sources: comments are `//` and `/* */`, a character literal is `'x'`.
 const C_STYLE: Style = Style { line_comment: "//", block_comments: true, nested_blocks: false, backtick_strings: false, triple_quotes: false, rust_raw: false, zig_multiline: false, single_quote: SingleQuote::Char, keep_comment: keep_nothing };
 
 /// Extensions of the C family a SwiftPM target can hold next to Swift (`.modulemap` is module metadata, not code).
-const NATIVE: &[&str] = &["c", "h", "m", "mm", "cpp", "hpp", "cc", "hh", "cxx", "hxx", "modulemap"];
+pub(crate) const NATIVE: &[&str] = &["c", "h", "m", "mm", "cpp", "hpp", "cc", "hh", "cxx", "hxx", "modulemap"];
 /// C++ family: raw string literals (`R"(..)"`) can hide a `//` or a quote, which the C scanner would misread.
 const CXX: &[&str] = &["mm", "cpp", "hpp", "cc", "hh", "cxx", "hxx"];
 
@@ -39,7 +39,7 @@ fn mark_directives(src: &str) -> String {
 }
 
 /// Fingerprint of a C-family file: comments and formatting do not count; strings, macros and line structure do.
-fn fp_native(rel: &str, src: &str) -> String {
+pub(crate) fn fp_native(rel: &str, src: &str) -> String {
     if CXX.contains(&ext(rel)) && src.contains("R\"") {
         return trimtest_core::hash_str(src);
     }
@@ -127,19 +127,19 @@ pub struct Swift {
 }
 
 /// Objective-C test methods: `- (void)testSomething`, in any spacing.
-fn objc_test_method() -> &'static Regex {
+pub(crate) fn objc_test_method() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     R.get_or_init(|| Regex::new(r"(?m)^\s*-\s*\(\s*void\s*\)\s*test\w*").unwrap())
 }
 
 /// A direct `XCTestCase` subclass whose name says it is a test (a base class is not).
-fn objc_named_test_case() -> &'static Regex {
+pub(crate) fn objc_named_test_case() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     R.get_or_init(|| Regex::new(r"@interface\s+\w*Tests?\s*:\s*XCTestCase\b").unwrap())
 }
 
 /// The classes an Objective-C file implements (categories, `@implementation Foo (Bar)`, are not classes).
-fn objc_classes(src: &str) -> Vec<String> {
+pub(crate) fn objc_classes(src: &str) -> Vec<String> {
     static R: OnceLock<Regex> = OnceLock::new();
     let r = R.get_or_init(|| Regex::new(r"(?m)^\s*@implementation\s+(\w+)\s*(?:\{|$|//|/\*)").unwrap());
     r.captures_iter(src).map(|c| c[1].to_string()).collect()
@@ -148,7 +148,7 @@ fn objc_classes(src: &str) -> Vec<String> {
 /// Import specs of a C-family file: `mod:<Module>` for `@import M;` and `<M/Header.h>`, `hdr:<path>` for a header named
 /// by path (resolved against the including file and, by suffix, every header the package owns). The Swift-generated
 /// `<M>-Swift.h` is the module `M`.
-fn native_imports(src: &str) -> BTreeSet<String> {
+pub(crate) fn native_imports(src: &str) -> BTreeSet<String> {
     static INC: OnceLock<Regex> = OnceLock::new();
     static AT: OnceLock<Regex> = OnceLock::new();
     let inc = INC.get_or_init(|| Regex::new(r#"(?m)^[ \t]*#[ \t]*(?:import|include|include_next)[ \t]+(?:<([^>\n]+)>|"([^"\n]+)")"#).unwrap());
@@ -169,6 +169,47 @@ fn native_imports(src: &str) -> BTreeSet<String> {
     }
     out.extend(at.captures_iter(src).map(|c| format!("mod:{}", &c[1])));
     out
+}
+
+/// Modules a Swift file imports (`mod:<Module>`), plus the target-wide `self:` visibility inside a SwiftPM target.
+/// `@testable`, `@_exported`, `@preconcurrency`, `public`/`package` access modifiers and `import struct Foo.Bar` forms count.
+pub(crate) fn swift_imports(src: &str) -> BTreeSet<String> {
+    static IMP: OnceLock<Regex> = OnceLock::new();
+    static MACRO: OnceLock<Regex> = OnceLock::new();
+    let imp = IMP.get_or_init(|| Regex::new(r"(?m)^[ \t]*(?:@\w+(?:\([^)]*\))?[ \t]+)*(?:(?:public|internal|package|private|fileprivate)[ \t]+)?import[ \t]+(?:(?:class|struct|enum|protocol|typealias|func|var|let)[ \t]+)?([A-Za-z_]\w*)").unwrap());
+    let mac = MACRO.get_or_init(|| Regex::new(r#"#externalMacro\(\s*module:\s*"([^"]+)""#).unwrap());
+    let mut imports: BTreeSet<String> = imp.captures_iter(src).map(|c| format!("mod:{}", &c[1])).collect();
+    imports.extend(mac.captures_iter(src).map(|c| format!("mod:{}", &c[1])));
+    // Everything inside a SwiftPM target sees the rest of the target without imports.
+    imports.insert("self:".into());
+    imports
+}
+
+/// Does a Swift file declare XCTest or Swift Testing tests?
+pub(crate) fn swift_is_test(src: &str) -> bool {
+    static TEST: OnceLock<Regex> = OnceLock::new();
+    TEST.get_or_init(|| Regex::new(r"XCTestCase|@Test\b|@Suite\b|import\s+Testing").unwrap()).is_match(src)
+}
+
+/// The class and struct names a Swift file declares: what `--filter` / `-only-testing` name a test by.
+pub(crate) fn swift_types(src: &str) -> Vec<String> {
+    static TYPE: OnceLock<Regex> = OnceLock::new();
+    let ty = TYPE.get_or_init(|| Regex::new(r"(?m)^\s*(?:@\w+(?:\([^)]*\))?\s+)*(?:final\s+|public\s+|open\s+)*(?:class|struct)\s+(\w+)").unwrap());
+    ty.captures_iter(src).map(|c| c[1].to_string()).collect()
+}
+
+/// Files a `#import "path.h"` / `<Module/path.h>` may name: relative to the including file first, then any owned file
+/// that ends in the written path (how a dependency's public headers are found).
+pub(crate) fn resolve_header(from: &str, path: &str, idx: &Index) -> Vec<String> {
+    let mut out: BTreeSet<String> = BTreeSet::new();
+    if let Some(p) = trimtest_core::adapter::normalize(&join(trimtest_core::adapter::parent(from), path)) {
+        if idx.has(&p) {
+            out.insert(p);
+        }
+    }
+    let tail = format!("/{}", path.trim_start_matches("./"));
+    out.extend(idx.files.iter().filter(|f| f.ends_with(&tail) || f.as_str() == path).cloned());
+    out.into_iter().collect()
 }
 
 impl Swift {
@@ -200,13 +241,11 @@ impl Swift {
     /// `--filter Target.Type` arguments selecting the XCTest classes and Swift Testing suites declared in `tests`.
     /// A file with no recognisable type selects its whole target, which is more than needed and so still sound.
     fn filter_args(&self, tests: &[String]) -> Vec<String> {
-        static TYPE: OnceLock<Regex> = OnceLock::new();
-        let ty = TYPE.get_or_init(|| Regex::new(r"(?m)^\s*(?:@\w+(?:\([^)]*\))?\s+)*(?:final\s+|public\s+|open\s+)*(?:class|struct)\s+(\w+)").unwrap());
         let mut filters: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         for t in tests {
             let Some((_, target, _)) = self.target_info(t) else { continue };
             let src = std::fs::read_to_string(self.abs.join(strip_root(&self.root, t))).unwrap_or_default();
-            let names: Vec<String> = if matches!(ext(t), "m" | "mm") { objc_classes(&src) } else { ty.captures_iter(&src).map(|c| c[1].to_string()).collect() };
+            let names: Vec<String> = if matches!(ext(t), "m" | "mm") { objc_classes(&src) } else { swift_types(&src) };
             let e = filters.entry(target).or_default();
             if names.is_empty() {
                 e.insert(String::new());
@@ -266,19 +305,8 @@ impl Adapter for Swift {
             let is_test = in_tests && matches!(ext(rel), "m" | "mm") && (objc_test_method().is_match(src) || objc_named_test_case().is_match(src));
             return Extracted { imports: imports.into_iter().collect(), provides: vec![], is_test, reads: vec![] };
         }
-        static IMP: OnceLock<Regex> = OnceLock::new();
-        static MACRO: OnceLock<Regex> = OnceLock::new();
-        static TEST: OnceLock<Regex> = OnceLock::new();
-        // `@testable`, `@_exported`, `@preconcurrency`, `public`/`package` access modifiers and
-        // `import struct Foo.Bar` forms.
-        let imp = IMP.get_or_init(|| Regex::new(r"(?m)^[ \t]*(?:@\w+(?:\([^)]*\))?[ \t]+)*(?:(?:public|internal|package|private|fileprivate)[ \t]+)?import[ \t]+(?:(?:class|struct|enum|protocol|typealias|func|var|let)[ \t]+)?([A-Za-z_]\w*)").unwrap());
-        let mac = MACRO.get_or_init(|| Regex::new(r#"#externalMacro\(\s*module:\s*"([^"]+)""#).unwrap());
-        let test = TEST.get_or_init(|| Regex::new(r"XCTestCase|@Test\b|@Suite\b|import\s+Testing").unwrap());
-        let mut imports: BTreeSet<String> = imp.captures_iter(src).map(|c| format!("mod:{}", &c[1])).collect();
-        imports.extend(mac.captures_iter(src).map(|c| format!("mod:{}", &c[1])));
-        // Everything inside a SwiftPM target sees the rest of the target without imports.
-        imports.insert("self:".into());
-        let is_test = matches!(self.target_info(rel), Some((_, _, true))) && test.is_match(src);
+        let imports = swift_imports(src);
+        let is_test = matches!(self.target_info(rel), Some((_, _, true))) && swift_is_test(src);
         Extracted { imports: imports.into_iter().collect(), provides: vec![], is_test, reads: vec![] }
     }
     fn resolve(&self, from: &str, spec: &str, idx: &Index) -> Vec<String> {
@@ -287,17 +315,7 @@ impl Adapter for Swift {
             return idx.under(&dir);
         }
         if let Some(path) = spec.strip_prefix("hdr:") {
-            let mut out: BTreeSet<String> = BTreeSet::new();
-            if let Some(p) = trimtest_core::adapter::normalize(&join(trimtest_core::adapter::parent(from), path)) {
-                if idx.has(&p) {
-                    out.insert(p);
-                }
-            }
-            // `#import "Core.h"` finds a dependency's public header, `<Core/Core.h>` its umbrella-directory copy:
-            // any owned file that ends in the written path may be the one.
-            let tail = format!("/{}", path.trim_start_matches("./"));
-            out.extend(idx.files.iter().filter(|f| f.ends_with(&tail) || f.as_str() == path).cloned());
-            return out.into_iter().collect();
+            return resolve_header(from, path, idx);
         }
         let Some(m) = spec.strip_prefix("mod:") else { return vec![] };
         idx.under(&self.dir_of_target(m))

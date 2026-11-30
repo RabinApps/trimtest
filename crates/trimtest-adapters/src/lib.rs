@@ -13,7 +13,9 @@ mod python;
 mod ruby;
 mod rust;
 mod sql;
+mod pbxproj;
 mod swift;
+mod xcode;
 mod util;
 mod zig;
 mod android_instr;
@@ -461,6 +463,15 @@ pub fn detect(root: &Path, cfg: &trimtest_core::config::Config) -> Vec<Box<dyn A
         // SwiftPM
         if names.iter().any(|n| n == "Package.swift") && claim("swift", dir) {
             out.push(Box::new(swift::Swift { root: dir.clone(), abs: root.join(dir), targets: swift::parse_package(&read(root, dir, "Package.swift")) }));
+        }
+        // Xcode projects: `Foo.xcodeproj/project.pbxproj`, one adapter per project bundle.
+        if dir.ends_with(".xcodeproj") && names.iter().any(|n| n == "project.pbxproj") && !dir.split('/').any(|c| matches!(c, "Carthage" | "Pods" | "SourcePackages" | "DerivedData")) && claim("xcode", dir) {
+            let prefix = runner_prefix(cfg, &["xcode", "xcodebuild"], root, trimtest_core::adapter::parent(dir), &[]);
+            let destination = std::env::var("TRIMTEST_XCODE_DESTINATION").ok().filter(|d| !d.trim().is_empty());
+            match xcode::Xcode::load(root, dir, &markers, prefix, destination) {
+                Some(x) => out.push(Box::new(x)),
+                None => eprintln!("trimtest: warning: could not read `{dir}/project.pbxproj`; its tests are not tracked"),
+            }
         }
         // Zig
         if names.iter().any(|n| n == "build.zig") && claim("zig", dir) {

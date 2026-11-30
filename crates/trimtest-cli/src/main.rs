@@ -236,8 +236,8 @@ fn check(root: &Path) -> Result<()> {
         println!("  {}", a.name());
     }
     for (k, v) in &cfg.runner {
-        if !["python", "js", "jest", "vitest", "playwright", "mocha", "node-test", "bun", "deno", "cypress", "wdio", "ruby", "rspec", "minitest", "php", "phpunit", "pest", "sql", "pg_prove", "psql"].contains(&k.as_str()) {
-            eprintln!("trimtest: warning: [runner] key `{k}` is not used (python, js, jest, vitest, playwright, mocha, node-test, bun, deno, cypress, wdio, ruby, rspec, minitest, php, phpunit, pest, sql, pg_prove, psql); value `{v}` ignored");
+        if !["python", "js", "jest", "vitest", "playwright", "mocha", "node-test", "bun", "deno", "cypress", "wdio", "ruby", "rspec", "minitest", "php", "phpunit", "pest", "sql", "pg_prove", "psql", "xcode", "xcodebuild"].contains(&k.as_str()) {
+            eprintln!("trimtest: warning: [runner] key `{k}` is not used (python, js, jest, vitest, playwright, mocha, node-test, bun, deno, cypress, wdio, ruby, rspec, minitest, php, phpunit, pest, sql, pg_prove, psql, xcode, xcodebuild); value `{v}` ignored");
         }
     }
     Ok(())
@@ -309,7 +309,7 @@ fn compute(root: &Path, base: Option<String>, full: bool, tier: Tier, scope: &Sc
     let cfg = Config::load(root)?;
     let adapters = trimtest_adapters::detect(root, &cfg);
     if adapters.is_empty() {
-        bail!("no supported test project found under {} (looked for pytest, jest, vitest, playwright, mocha, node:test, bun, deno, cypress, webdriverio, cargo, go, flutter/dart, gradle/maven, swiftpm, zig, pgTAP/psql scripts)", root.display());
+        bail!("no supported test project found under {} (looked for pytest, jest, vitest, playwright, mocha, node:test, bun, deno, cypress, webdriverio, cargo, go, flutter/dart, gradle/maven, swiftpm, Xcode projects, zig, pgTAP/psql scripts)", root.display());
     }
     let map = Map::load(root)?;
     warn_if_stale(root, map.as_ref());

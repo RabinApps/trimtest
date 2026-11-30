@@ -5,6 +5,15 @@ description: What changed in each trimtest release.
 
 ## Unreleased
 
+- New adapter: Xcode projects (`*.xcodeproj`). `project.pbxproj` is read for targets, the files each builds (build
+  phases and Xcode 16 synchronised folders with their exceptions), target dependencies, test hosts and test bundles; a
+  test depends on every target it is built after, hosted by or links, and an edit reaches the tests of those bundles.
+  Tests run with `xcodebuild test -scheme S -destination D -only-testing:Bundle/Class` through a shared scheme or test
+  plan (a test no scheme runs is reported unrunnable); `TRIMTEST_XCODE_DESTINATION` picks the destination and
+  `[runner] xcode` prefixes the command. `record --coverage` uses `-enableCodeCoverage` and `xccov`: function-level for
+  Swift, file-level for Objective-C. `project.pbxproj`, xcconfig, test plans, schemes, `Info.plist`, entitlements,
+  `Podfile.lock`, `Package.resolved` and local Swift packages run everything. Verified against real `xcodebuild`
+  (Xcode 27, macOS app with a hosted test bundle); iOS simulators, UI tests and CocoaPods were not run.
 - Objective-C beside Swift in SwiftPM packages (same `swiftpm` adapter). XCTest classes written in `.m`/`.mm` are
   recognised as tests; `@import`, `#import <Module/Header.h>`, `#import "path.h"` (by directory and by header-path
   suffix) and `Module-Swift.h` become edges between targets, so an Objective-C-only target that uses another target is no
@@ -12,7 +21,7 @@ description: What changed in each trimtest release.
   comment-aware fingerprint (they were hashed byte for byte): comments and formatting select nothing, while strings,
   macros and the line structure of preprocessor directives count. Test runs filter by `@implementation` class and
   `record --coverage` records Objective-C tests (file-level). Static tests only: no Swift toolchain was available, so
-  `swift test` on Objective-C targets has not been run, and Xcode projects are still unsupported.
+  `swift test` on Objective-C targets has not been run, and Xcode projects are supported by their own adapter (see the entry above).
 - New adapter: SQL / PostgreSQL. pgTAP scripts run with `pg_prove`, plain scripts with
   `psql -X -v ON_ERROR_STOP=1 -f`, against the database the `PG*` variables describe (trimtest never creates one).
   Static tier only: a file provides the objects it creates, alters or writes to and depends on every name it mentions,

@@ -18,8 +18,7 @@ Verified end to end against real `go test`.
 
 Runner: `swift test` (SwiftPM). Static selection is module-level, from the SwiftPM target layout. With
 `record --coverage`, each test file runs with `swift test --enable-code-coverage` and is selected by the functions
-it executed. Xcode-only projects
-without a `Package.swift` are not supported.
+it executed. Xcode projects (`*.xcodeproj`) are a separate adapter, described below.
 
 **Objective-C** sits beside Swift in the same adapter: the `.m`, `.mm`, `.h`, `.c`, `.cpp`, `.hpp` and `.modulemap`
 files of a SwiftPM target are tracked, and an XCTest class written in Objective-C is a test when it is in a test target
@@ -30,8 +29,40 @@ Swift half of a module). A Swift file that imports an Objective-C target already
 formatting do not count as a change; strings, macros and the line structure of preprocessor directives do (joining the
 next line onto a `#define` is a change). A test run uses `--filter Target.Class` for each `@implementation`. With
 `record --coverage`, Objective-C tests are recorded like Swift ones but tracked per file, not per function. Not covered:
-Xcode projects and workspaces, `xcodebuild`, bridging headers of app targets, and CocoaPods or Carthage layouts. Verified end to end against real `swift test`; a runner that hangs is
+bridging headers of SwiftPM app targets, and Carthage layouts. Verified end to end against real `swift test`; a runner that hangs is
 killed by [`--timeout`](/guides/timeouts/) along with the `xctest` it started in its own session.
+
+### Xcode projects
+
+Runner: `xcodebuild test`. Each `Foo.xcodeproj` is its own project (`xcode@Foo.xcodeproj`), read from
+`project.pbxproj`: the targets, the files each one builds (build phases, resources, and Xcode 16 synchronised
+folders with their exception lists), and how targets relate. A unit or UI test bundle (`bundle.unit-test`,
+`bundle.ui-testing`) holds the tests; XCTest and Swift Testing in Swift and XCTest in Objective-C are recognised the
+same way as in SwiftPM.
+
+Selection is target-level, like SwiftPM's. A test file depends on every file of its own target and of everything that
+target is built after, hosted by (`TEST_HOST`, `BUNDLE_LOADER`), drives (`TEST_TARGET_NAME`) or links, so an edit to
+any of those selects the test bundle's tests. A source file reaches the tests through the modules and headers it is
+imported from. A file that no target builds cannot affect a test and selects nothing. Comments and formatting do not
+count; the Swift and Objective-C fingerprints are the SwiftPM ones.
+
+These run the whole project, because they change how targets build and cannot be traced to a file: `project.pbxproj`
+(adding a file to a target is such a change), `*.xcconfig`, `*.xctestplan`, `*.xcscheme`, `Info.plist`,
+`*.entitlements`, `Podfile.lock`, `Package.resolved`, and anything inside a local Swift package the project uses.
+
+A test is run through a shared scheme whose test action (or test plan) lists its bundle, as
+`xcodebuild test -project Foo.xcodeproj -scheme S -destination ... -only-testing:Bundle/Class`, one command per
+scheme. A test that no shared scheme runs is reported as unrunnable instead of being dropped: share the scheme
+(Product > Scheme > Manage Schemes > Shared). With a CocoaPods `Podfile` and a workspace of the same name, the
+workspace is built instead. The destination is this Mac for macOS targets and the newest installed simulator (a booted
+one first) for iOS, tvOS, watchOS and visionOS; set `TRIMTEST_XCODE_DESTINATION` (for example
+`platform=iOS Simulator,name=iPhone 16`) to choose one. `[runner] xcode = "..."` prefixes the command.
+
+With `record --coverage` each test file runs with `-enableCodeCoverage YES` and the result bundle is read with
+`xccov`: selection is function-level for Swift and file-level for Objective-C. Verified end to end against real
+`xcodebuild` (Xcode 27) on a macOS app with a hosted test bundle; iOS simulator destinations, UI tests and CocoaPods
+workspaces are built from the same code but were not run here. Not covered: cross-project references (a target
+that depends on another `.xcodeproj`), XCFramework or binary targets, and run-script phases that generate sources.
 
 ## Dart and Flutter
 
