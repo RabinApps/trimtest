@@ -149,13 +149,49 @@ def xcode_checks():
     assert bench.missing_tool(cfg, {"PATH": ""}, system="darwin") == "xcodebuild is not installed"
     assert bench.missing_tool(cfg, {"PATH": os.environ["PATH"]}, system="linux") == "needs macOS"
     assert bench.missing_tool(bench.REPOS["chi"], {"PATH": ""}) is None, "repos with no requirement always run"
+    # The iOS twin is the same project on a simulator: same sources, a simulator requirement.
+    ios = bench.REPOS["xcodeshopios"]
+    assert ios["simulator"] == "iPhone" and ios["fixture"] == "xcodeshop-ios"
+    assert bench.missing_tool(dict(ios, simulator="NoSuchDevice"), dict(os.environ), system="darwin") in (None, "no NoSuchDevice simulator is installed")
+    with tempfile.TemporaryDirectory() as d:
+        dest = Path(d) / "ios"
+        bench.materialize_fixture("xcodeshop-ios", dest, dict(os.environ))
+        srcs = {p.relative_to(dest).as_posix() for p in bench.sources(dest, "swift")}
+        assert {"Core/Money.swift", "Shop/Checkout.swift", "Shop/ShopApp.swift"} <= srcs and not any(s.startswith("Tests/") for s in srcs), srcs
     print("ok: Xcode fixture and tool precondition", flush=True)
+
+
+def guard_checks():
+    # A runner that stalls is cut off after the attempt budget, the device is reset, and the retry gets through.
+    with tempfile.TemporaryDirectory() as d:
+        mark = Path(d) / "first"
+        script = f"import os,sys,time\nm=sys.argv[1]\nif not os.path.exists(m):\n    open(m,'w').close()\n    time.sleep(60)\nprint('ok')\n"
+        (Path(d) / "s.py").write_text(script)
+        cmd = [sys.executable, str(Path(d) / "s.py"), str(mark)]
+        resets = []
+        rc, out, spent = bench.guarded_run(cmd, d, dict(os.environ), timeout=120, attempt_timeout=2, reset=lambda env: resets.append(1))
+        assert rc == 0 and out.strip() == "ok" and resets == [1] and spent < 30, (rc, out, resets, spent)
+        # Hanging every time ends with rc 124 after exactly `attempts` tries, never the long timeout.
+        hang = [sys.executable, "-c", "import time; time.sleep(60)"]
+        resets.clear()
+        rc, out, spent = bench.guarded_run(hang, d, dict(os.environ), timeout=120, attempt_timeout=1, attempts=2, reset=lambda env: resets.append(1))
+        assert rc == 124 and resets == [1] and spent < 30, (rc, resets, spent)
+        # An ordinary failure is returned at once, not retried; without a budget it is the plain `run()`.
+        rc, _, _ = bench.guarded_run([sys.executable, "-c", "raise SystemExit(3)"], d, dict(os.environ), attempt_timeout=5, reset=lambda env: resets.append(2))
+        assert rc == 3 and resets == [1]
+        assert bench.guarded_run([sys.executable, "-c", "print(1)"], d, dict(os.environ))[0] == 0
+    # A guarded repo's stalled run is inconclusive, never a catch (the loop in main() decides, so check the source).
+    src = Path(bench.__file__).read_text()
+    assert 'cfg.get("attempt_timeout") and 124 in (rc_full, rc_sub)' in src and '"INCONCLUSIVE"' in src
+    assert bench.REPOS["xcodeshopios"]["attempt_timeout"] == 300 and "attempt_timeout" not in bench.REPOS["xcodeshop"]
+    print("ok: a stalled runner is reset and retried, then given up on", flush=True)
 
 
 def main():
     source_selection_checks()
     sql_checks()
     xcode_checks()
+    guard_checks()
     uv_environment_checks()
     output_decoding_check()
     # Without the fix run() blocks forever on the orphaned child; fail instead of hanging.

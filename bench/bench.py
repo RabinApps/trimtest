@@ -116,6 +116,12 @@ REPOS = {
     # `macos` that the machine must be a Mac; the repo is skipped with a message otherwise. Shop.xcodeproj is
     # generated from project.yml with `xcodegen generate` and committed, so the bench itself needs no xcodegen.
     "xcodeshop": dict(fixture="xcodeshop", lang="swift", ref=None, setup=[], tool="xcodebuild", macos=True),
+    # The same project built for iOS and run on an iOS Simulator (an installed iPhone simulator is required;
+    # trimtest picks a booted one, else the newest runtime). The host app is SwiftUI, which supplies the scene
+    # lifecycle current iOS SDKs demand of a launched app.
+    "xcodeshopios": dict(fixture="xcodeshop-ios", lang="swift", ref=None, setup=[], tool="xcodebuild", macos=True, simulator="iPhone",
+                     # A full run takes about 70 s; a stalled simulator never finishes. Give up after 5 minutes, reset, retry once.
+                     attempt_timeout=300),
     "jacksonkt": dict(url="https://github.com/FasterXML/jackson-module-kotlin", lang="kotlin", ref="jackson-module-kotlin-2.17.2", setup=[], env="maven"),
 }
 
@@ -170,7 +176,20 @@ def missing_tool(cfg, env, system=None):
     tool = cfg.get("tool")
     if tool and shutil.which(tool, path=env.get("PATH")) is None:
         return f"{tool} is not installed"
+    sim = cfg.get("simulator")
+    if sim and not simulator_installed(sim, env):
+        return f"no {sim} simulator is installed"
     return None
+
+
+def simulator_installed(prefix, env):
+    """Is an available simulator device whose name starts with `prefix` installed? (`xcrun simctl`)"""
+    rc, out, _ = run(["xcrun", "simctl", "list", "devices", "available", "-j"], tempfile.gettempdir(), env, timeout=120)
+    try:
+        devices = json.loads(out)["devices"]
+    except (ValueError, KeyError):
+        return False
+    return rc == 0 and any(d["name"].startswith(prefix) for ds in devices.values() for d in ds)
 
 
 def database_reachable(env):
@@ -250,6 +269,38 @@ def run(cmd, cwd, env, timeout=900, check=False):
     if check and rc != 0:
         raise SystemExit(f"command failed ({rc}): {' '.join(cmd)}\n{out[-2000:]}")
     return rc, out, time.time() - t
+
+
+def reset_simulators(env):
+    """Shut every booted simulator down, so the next attempt boots a clean one. `xcodebuild test` on a simulator
+    sometimes stalls for good after many launches (it starts `simctl diagnose` and then waits on it); the run's
+    process tree is already killed by `run()`, which leaves the device in an unknown state. This does not erase any
+    data, but it does stop simulators you may have open."""
+    run(["xcrun", "simctl", "shutdown", "all"], tempfile.gettempdir(), env, timeout=120)
+
+
+def guarded_run(cmd, cwd, env, timeout=900, attempt_timeout=None, attempts=2, reset=None, check=False):
+    """`run()` for a runner that can hang for reasons unrelated to the code under test. Each attempt gets at most
+    `attempt_timeout` seconds (and never more than `timeout` in all); after a timeout `reset` runs and the command
+    is tried again, up to `attempts` times. A command that fails for any other reason is returned as it is, and one
+    that times out every time is returned with rc 124, like a mutant that loops forever."""
+    if not attempt_timeout:
+        return run(cmd, cwd, env, timeout=timeout, check=check)
+    spent, rc, out = 0.0, 124, "timeout"
+    for n in range(attempts):
+        budget = min(attempt_timeout, timeout - spent)
+        if budget <= 0:
+            break
+        rc, out, secs = run(cmd, cwd, env, timeout=budget, check=False)
+        spent += secs
+        if rc != 124:
+            break
+        print(f"   attempt {n + 1}/{attempts} of `{' '.join(cmd[-3:])}` timed out after {secs:.0f}s" + ("; resetting and retrying" if n + 1 < attempts else ""))
+        if reset and n + 1 < attempts:
+            reset(env)
+    if check and rc != 0:
+        raise SystemExit(f"command failed ({rc}): {' '.join(cmd)}\n{out[-2000:]}")
+    return rc, out, spent
 
 
 def alt_env_path(repo, key):
@@ -513,6 +564,7 @@ def main():
                 # Without two distinct versions the stamps below cannot tell the environments apart,
                 # and a stale `.venv` measuring the tests would look exactly like success.
                 raise SystemExit(f"--uv-env: {value} must see coverage {UV_ENV_COVERAGE} and .venv another version (got {alt_ver} and {venv_ver})")
+        xrun = lambda cmd, cwd, env, timeout=900: guarded_run(cmd, cwd, env, timeout=timeout, attempt_timeout=cfg.get("attempt_timeout"), reset=reset_simulators if cfg.get("simulator") else None)
         tt = lambda *args: [TRIMTEST, "--root", str(repo), *args,
                             *(["--timeout", str(a.test_timeout)] if a.test_timeout and args[0] == "run" else [])]
         # A reused clone may hold a map recorded by an older binary: its cached extraction would hide a rule
@@ -521,7 +573,9 @@ def main():
         rc, out, secs = run(tt("detect"), repo, env)
         print(f"== {key}: {out.strip()}")
         base_cmd = tt("record", "--coverage", "--lenient") if a.coverage else tt("record", "--run")
-        rc, out, secs = run(base_cmd, repo, env, timeout=a.baseline_timeout)
+        # The baseline measures every test unit one after another, so its budget per attempt is a multiple of one run's.
+        rc, out, secs = guarded_run(base_cmd, repo, env, timeout=a.baseline_timeout, attempt_timeout=(cfg["attempt_timeout"] * 6 if cfg.get("attempt_timeout") else None),
+                                    reset=reset_simulators if cfg.get("simulator") else None)
         if rc != 0:
             print(f"   baseline not green, skipping {key}:\n{out[-1500:]}")
             results.append(dict(repo=key, skipped="baseline failed"))
@@ -547,7 +601,7 @@ def main():
                 raise SystemExit(f"--stale-recordings: {key} has no recording to restamp; run with --coverage")
         # The unmodified tree must pass the full suite, otherwise every comparison below is
         # meaningless (--lenient recording tolerates failures, so check explicitly).
-        rc, out, _ = run(tt("run", "--full"), repo, env, timeout=3600)
+        rc, out, _ = xrun(tt("run", "--full"), repo, env, timeout=3600)
         (repo / ".trimtest" / "lastfailed.json").unlink(missing_ok=True)
         if rc != 0:
             print(f"   full suite is not green on the unmodified tree, skipping {key}:\n{out[-1200:]}")
@@ -587,10 +641,10 @@ def main():
                 if a.coverage:
                     stats["recorded_tier_tests"] += sum(1 for x in s["adapters"] for t in x["selected"] if t.get("tier") == "recorded")
                 (repo / ".trimtest" / "lastfailed.json").unlink(missing_ok=True)
-                rc_full, out_full, tf = run(tt("run", "--full"), repo, env, timeout=1800)
+                rc_full, out_full, tf = xrun(tt("run", "--full"), repo, env, timeout=1800)
                 (repo / ".trimtest" / "lastfailed.json").unlink(missing_ok=True)
                 if n_sel:
-                    rc_sub, out_sub, _ = run(tt("run", "--tier", a.tier), repo, env, timeout=1800)
+                    rc_sub, out_sub, _ = xrun(tt("run", "--tier", a.tier), repo, env, timeout=1800)
                 else:
                     rc_sub, out_sub = 0, ""
                 (repo / ".trimtest" / "lastfailed.json").unlink(missing_ok=True)
@@ -602,7 +656,12 @@ def main():
             stats["full_runs"] += int(full_trigger)
             stats["selected_frac"].append(n_sel / max(total, 1))
             verdict = "survived"
-            if rc_full != 0:
+            if cfg.get("attempt_timeout") and 124 in (rc_full, rc_sub):
+                # The guard gave up on a stalled runner. A run that never finished says nothing about the fault, so it
+                # is neither a catch nor a miss: counting it as "caught" would hide a miss behind a stalled simulator.
+                verdict = "INCONCLUSIVE"
+                stats["inconclusive"] = stats.get("inconclusive", 0) + 1
+            elif rc_full != 0:
                 stats["caught_full"] += 1
                 verdict = "caught" if rc_sub != 0 else "MISS"
                 if rc_sub == 0 and n_sel:
@@ -610,7 +669,7 @@ def main():
                     # run (caches, flaky test), not a selection miss.
                     f.write_text("\n".join(lines) + trailing)
                     (repo / ".trimtest" / "lastfailed.json").unlink(missing_ok=True)
-                    rc_retry, _, _ = run(tt("run", "--tier", a.tier), repo, env, timeout=1800)
+                    rc_retry, _, _ = xrun(tt("run", "--tier", a.tier), repo, env, timeout=1800)
                     (repo / ".trimtest" / "lastfailed.json").unlink(missing_ok=True)
                     subprocess.run(["git", "checkout", "-q", "--", rel], cwd=repo)
                     if rc_retry != 0:
@@ -637,12 +696,12 @@ def main():
                         n_sel = sum(len(x["selected"]) for x in s["adapters"])
                         full_trigger = any(x["full"] for x in s["adapters"])
                         selected_tests = [t["test"] for x in s["adapters"] for t in x["selected"]]
-                    rc_full, out_full, _ = run(tt("run", "--full"), repo, env, timeout=1800)
+                    rc_full, out_full, _ = xrun(tt("run", "--full"), repo, env, timeout=1800)
                     (repo / ".trimtest" / "lastfailed.json").unlink(missing_ok=True)
                     if rc != 0:
                         rc_sub = 2
                     elif n_sel:
-                        rc_sub, out_sub, _ = run(tt("run", "--tier", a.tier), repo, env, timeout=1800)
+                        rc_sub, out_sub, _ = xrun(tt("run", "--tier", a.tier), repo, env, timeout=1800)
                     else:
                         rc_sub, out_sub = 0, ""
                     (repo / ".trimtest" / "lastfailed.json").unlink(missing_ok=True)

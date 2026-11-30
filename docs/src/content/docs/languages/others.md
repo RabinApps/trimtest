@@ -56,7 +56,7 @@ scheme. A test that no shared scheme runs is reported as unrunnable instead of b
 (Product > Scheme > Manage Schemes > Shared). With a CocoaPods `Podfile` and a workspace of the same name, the
 workspace is built instead. The destination is this Mac for macOS targets and the newest installed simulator (a booted
 one first) for iOS, tvOS, watchOS and visionOS; set `TRIMTEST_XCODE_DESTINATION` (for example
-`platform=iOS Simulator,name=iPhone 16`) to choose one. `[runner] xcode = "..."` prefixes the command.
+`platform=iOS Simulator,name=iPhone 16`) to choose one. `[runner] xcode = "..."` prefixes the command. Runs pass `-collect-test-diagnostics never`: after a failing test `xcodebuild` otherwise spends up to ten minutes collecting simulator diagnostics (`simctl diagnose`), and a failing test is the normal result of a run that found a change's effect. Set `TRIMTEST_XCODE_DIAGNOSTICS=on-failure` to restore it, or empty to pass nothing.
 
 With `record --coverage` each test file runs with `-enableCodeCoverage YES` and the result bundle is read with
 `xccov`: selection is function-level for Swift and file-level for Objective-C. Verified end to end against real

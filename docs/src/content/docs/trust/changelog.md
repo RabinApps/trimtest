@@ -5,6 +5,10 @@ description: What changed in each trimtest release.
 
 ## Unreleased
 
+- Xcode: test runs pass `-collect-test-diagnostics never`. On an iOS Simulator a failing test made `xcodebuild` collect
+  diagnostics for up to ten minutes (a 6 s failing run took 200 s or more, which looked like a hang); `TRIMTEST_XCODE_DIAGNOSTICS`
+  overrides it. Bench: a guarded runner (`attempt_timeout`) is reset and retried once, and a run it gives up on is
+  reported as inconclusive instead of caught.
 - Bench: `xcodeshop`, a bundled Xcode project (two frameworks, a host app, three test bundles, one Objective-C test
   class; macOS only) with zero misses, static and recorded. Repos can now declare a required `tool` and `macos`, and
   are skipped with a reason when the machine lacks them.

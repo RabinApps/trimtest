@@ -573,11 +573,25 @@ committed. Swift mutators as for SwiftPM; the tests live under `Tests/` and are 
 |---|---|---|---|---|---|---|---|---|---|
 | bench/fixtures/xcodeshop | `xcodebuild test` (Xcode 27.1, macOS) | static | 12 (`--faults all`, seed 1) | 12 | 0 | 60% (1 to 5 of 5) | caught | caught | caught (full run) |
 | bench/fixtures/xcodeshop | `xcodebuild test` (Xcode 27.1, macOS) | recorded + function-level | 12 (seed 1) | 12 | 0 | 30% | | | |
+| bench/fixtures/xcodeshop-ios | `xcodebuild test` (Xcode 27.1, iOS 27 Simulator) | static | 12 (`--faults all`, seed 1) | 12 | 0 | 60% (1 to 5 of 5) | caught | caught | caught (full run) |
+| bench/fixtures/xcodeshop-ios | `xcodebuild test` (Xcode 27.1, iOS 27 Simulator) | recorded + function-level | 12 (seed 1) | 12 | 0 | 30% | | | |
 
 A `Core` edit reaches all three bundles (they all build or link it), an `Inventory` edit two, a `Shop` edit one; the
 recorded tier then keeps only the tests that executed the edited function. Read this as a smoke test of the Xcode
 adapter on a small project written for it, not as evidence on real apps: iOS simulators, UI tests and CocoaPods are not
 covered. A full run took about 10 s per mutation, a selected run well under a second to a few seconds.
+
+`python3 bench/bench.py xcodeshopios` is the same project built for iOS and run on an iPhone simulator (the host app is
+SwiftUI: current iOS SDKs refuse to launch a UIKit app without the scene lifecycle). It needs an installed iPhone
+simulator and is skipped otherwise. Two things found by running it:
+
+- After a failing test `xcodebuild` collects simulator diagnostics (`simctl diagnose`, allowed ten minutes), so a
+  failing run that takes 6 s took 200 s or more on some runs. That looked like a hung simulator, and a first recorded-tier
+  run spent 4160 s in full runs. trimtest now passes `-collect-test-diagnostics never`; the same recorded-tier run then
+  needed 82 s of full runs.
+- The bench counted a run that timed out as "caught by the full suite", which would hide a miss behind a stall. A repo
+  with `attempt_timeout` (the iOS entry) now gets that limit per attempt, a reset of the simulators and one retry, and a
+  run it still gives up on is reported as INCONCLUSIVE, neither caught nor a miss. None were inconclusive in the runs above.
 
 ## SQL / PostgreSQL (pgTAP and plain `psql` scripts, bundled fixture)
 

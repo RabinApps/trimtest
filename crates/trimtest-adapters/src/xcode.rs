@@ -77,6 +77,26 @@ pub struct Xcode {
     pub destination: Option<String>,
     /// The repository's absolute path, to read test sources when naming the classes to run.
     pub abs: PathBuf,
+    /// `-collect-test-diagnostics ...`, or nothing (see [`diagnostics_args`]).
+    pub diagnostics: Vec<String>,
+}
+
+/// After a failing test `xcodebuild` collects simulator diagnostics (`simctl diagnose`, which it allows ten minutes), and a
+/// failing test is the normal outcome of a run that has found a change's effect: on a simulator that turned a 6 s failing run
+/// into one of up to 10 minutes. trimtest reads the log and the result bundle, not those diagnostics, so it asks for none.
+/// `TRIMTEST_XCODE_DIAGNOSTICS` (`on-failure`, `never`; empty = pass nothing) overrides it. `help` is `xcodebuild -help`:
+/// Xcode 14 and older do not know the flag and would refuse every run.
+pub fn diagnostics_args(env: Option<&str>, help: &str) -> Vec<String> {
+    let value = match env {
+        Some(v) if v.trim().is_empty() => return vec![],
+        Some(v) => v.trim(),
+        None => "never",
+    };
+    if help.contains("-collect-test-diagnostics") {
+        vec!["-collect-test-diagnostics".into(), value.into()]
+    } else {
+        vec![]
+    }
 }
 
 fn is_under(dir: &str, rel: &str) -> bool {
@@ -112,7 +132,9 @@ impl Xcode {
                 schemes.push(Scheme { name: f.trim_end_matches(".xcscheme").to_string(), container: container.clone(), tests });
             }
         }
-        Some(Xcode { root, proj: proj.to_string(), project, schemes, workspace, prefix, destination, abs: abs_root.to_path_buf() })
+        let help = std::process::Command::new("xcodebuild").arg("-help").output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr)).unwrap_or_default();
+        let diagnostics = diagnostics_args(std::env::var("TRIMTEST_XCODE_DIAGNOSTICS").ok().as_deref(), &help);
+        Some(Xcode { root, proj: proj.to_string(), project, schemes, workspace, prefix, destination, abs: abs_root.to_path_buf(), diagnostics })
     }
 
     fn member(t: &Target, rel: &str) -> bool {
@@ -221,6 +243,7 @@ impl Xcode {
                         argv.extend(filters.iter().cloned());
                     }
                 }
+                argv.extend(self.diagnostics.iter().cloned());
                 argv.extend(extra.iter().cloned());
                 Command { cwd: self.root.clone(), argv }
             })
@@ -421,7 +444,7 @@ mod tests {
     use super::*;
 
     fn xcode(targets: Vec<Target>) -> Xcode {
-        Xcode { root: String::new(), proj: "App.xcodeproj".into(), project: pbxproj::Project { targets, local_packages: vec![] }, schemes: vec![], workspace: None, prefix: vec![], destination: None, abs: PathBuf::new() }
+        Xcode { root: String::new(), proj: "App.xcodeproj".into(), project: pbxproj::Project { targets, local_packages: vec![] }, schemes: vec![], workspace: None, prefix: vec![], destination: None, abs: PathBuf::new(), diagnostics: vec![] }
     }
 
     fn target(name: &str, files: &[&str], deps: &[&str], test: bool) -> Target {
@@ -516,6 +539,23 @@ mod tests {
         let all = x.commands(&[], true, &[]);
         assert_eq!(all.len(), 2);
         assert!(all.iter().all(|c| !c.argv.iter().any(|a| a.starts_with("-only-testing"))));
+    }
+
+    #[test]
+    fn failing_runs_do_not_wait_for_simulator_diagnostics() {
+        let help = "  -collect-test-diagnostics on-failure|never|always";
+        assert_eq!(diagnostics_args(None, help), ["-collect-test-diagnostics", "never"]);
+        assert_eq!(diagnostics_args(Some("on-failure"), help), ["-collect-test-diagnostics", "on-failure"], "the override wins");
+        assert!(diagnostics_args(Some(""), help).is_empty(), "an empty override passes nothing");
+        assert!(diagnostics_args(None, "Usage: xcodebuild [-project name]").is_empty(), "an Xcode that lacks the flag would refuse the run");
+        // The flag rides on every command, after the destination and filters.
+        let mut x = xcode(vec![target("T", &["T/a.swift"], &[], true)]);
+        x.schemes = vec![scheme("S", &["T"])];
+        x.destination = Some("platform=macOS".into());
+        x.diagnostics = diagnostics_args(None, help);
+        let argv = &x.commands(&["T/a.swift".to_string()], false, &["-enableCodeCoverage".to_string(), "YES".to_string()])[0].argv;
+        let at = |a: &str| argv.iter().position(|x| x == a).unwrap();
+        assert!(at("-collect-test-diagnostics") > at("-only-testing:T") && at("-collect-test-diagnostics") < at("-enableCodeCoverage"), "{argv:?}");
     }
 
     #[test]
