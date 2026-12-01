@@ -1,0 +1,4 @@
+# The tree was never run through rustfmt; this is the closest config (still ~186 hunks off), so CI runs
+# `cargo fmt --check` as advisory only. Do not mass-reformat without agreeing it as its own commit.
+max_width = 200
+use_small_heuristics = "Max"
