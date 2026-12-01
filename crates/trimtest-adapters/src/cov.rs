@@ -978,6 +978,17 @@ mod tests {
 
     // ---- browser coverage ----
 
+    /// The path part of a `file://` URL (and of Vite's `/@fs` URLs) for an absolute directory: `/tmp/x` on Unix,
+    /// `/C:/Users/x` on Windows, which is what Chromium reports. `root.display()` would give `C:\Users\x`.
+    fn url_path(root: &Path) -> String {
+        let s = root.to_string_lossy().replace('\\', "/");
+        if s.starts_with('/') {
+            s
+        } else {
+            format!("/{s}")
+        }
+    }
+
     fn repo_with(files: &[&str]) -> tempfile::TempDir {
         let d = tempfile::tempdir().unwrap();
         for f in files {
@@ -1029,8 +1040,8 @@ mod tests {
     fn a_script_loaded_from_a_file_url_is_that_file() {
         let d = repo_with(&["public/used.js", "public/unused.js", "public/index.html"]);
         let root = d.path();
-        let url = format!("file://{}/public/used.js", root.display());
-        let doc = format!("file://{}/public/index.html", root.display());
+        let url = format!("file://{}/public/used.js", url_path(root));
+        let doc = format!("file://{}/public/index.html", url_path(root));
         let got = browser_files(root, root, &[page(&[&doc], vec![script(&url)])]);
         assert_eq!(got, BrowserFiles { files: set(&["public/used.js", "public/index.html"]), unmapped: false, ..Default::default() });
     }
@@ -1065,7 +1076,7 @@ mod tests {
         let root = d.path();
         let map = format!(
             r#"{{"version":3,"sources":["webpack://app/./src/a.ts","webpack-internal:///(app-pages-browser)/./src/b.ts","/@fs{}/src/c.ts","turbopack:///[project]/src/d.ts","webpack://app/./node_modules/react/index.js","webpack://app/webpack/runtime/hot","webpack://app/../../node_modules/@acme/shared/src/s.ts"],"mappings":""}}"#,
-            root.display()
+            url_path(root)
         );
         let got = browser_files(root, root, &[page(&["http://localhost:3000/"], vec![with_map("http://localhost:3000/static/js/bundle.js", &map)])]);
         let mut want = vec!["src/a.ts", "src/b.ts", "src/c.ts", "src/d.ts"];
@@ -1082,7 +1093,7 @@ mod tests {
         // `/@fs/<abs>/src/x.ts` whose inline map lists just `x.ts`.
         let d = repo_with(&["src/events.ts", "src/style/lib.scss", "test/browser/html/margins.html", "test/browser/html/other.html"]);
         let root = d.path();
-        let fs_url = |p: &str| format!("http://localhost:3000/@fs{}/{p}", root.display());
+        let fs_url = |p: &str| format!("http://localhost:3000/@fs{}/{p}", url_path(root));
         let page = page(
             &["http://localhost:3000/html/margins.html"],
             vec![
@@ -1106,7 +1117,7 @@ mod tests {
         let d = repo_with(&["src/x.ts", "dist/app.js"]);
         std::fs::write(d.path().join("dist/app.js.map"), r#"{"version":3,"sources":["../src/x.ts"],"mappings":""}"#).unwrap();
         let root = d.path();
-        let s = PwScript { url: format!("file://{}/dist/app.js", root.display()), source_mapping_url: Some("app.js.map".into()), source_map_text: None };
+        let s = PwScript { url: format!("file://{}/dist/app.js", url_path(root)), source_mapping_url: Some("app.js.map".into()), source_map_text: None };
         let got = browser_files(root, root, &[page(&[], vec![s])]);
         assert_eq!(got, BrowserFiles { files: set(&["src/x.ts"]), unmapped: false, ..Default::default() });
     }

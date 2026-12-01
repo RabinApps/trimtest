@@ -82,7 +82,8 @@ fn child_pom(m: &str) -> String {
 /// `@Test` method, which surefire never runs, so its `-Dtest` pattern matches nothing and Maven exits 0.
 #[test]
 fn real_maven_reactor_verifies_a_real_test_and_flags_one_that_matched_nothing() {
-    let have = Command::new("mvn").arg("--version").output().map(|o| o.status.success()).unwrap_or(false);
+    // `proc::command` resolves `mvn.cmd` on Windows, which `Command::new("mvn")` does not.
+    let have = trimtest_core::proc::command(&["mvn".to_string(), "--version".to_string()], Path::new(".")).output().map(|o| o.status.success()).unwrap_or(false);
     if !have {
         common::skip_or_fail("maven", "mvn not installed");
         return;

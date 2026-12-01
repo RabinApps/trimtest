@@ -603,7 +603,8 @@ mod tests {
         assert!(!get("TRIMTEST_PW_COV_DIR").is_empty());
         let hook = scratch.path().join("pw-hook.cjs");
         assert!(hook.is_file(), "the hook is generated into the scratch directory");
-        assert!(get("NODE_OPTIONS").contains(&*hook.to_string_lossy()), "{env:?}");
+        // NODE_OPTIONS quotes the path, so a Windows path has its backslashes doubled.
+        assert!(get("NODE_OPTIONS").contains(&*hook.to_string_lossy().replace('\\', "\\\\")), "{env:?}");
     }
 
     fn record(d: &tempfile::TempDir, scratch: &Path, pages: &[(&str, &[&str])], marks: &[&str]) -> Covered {

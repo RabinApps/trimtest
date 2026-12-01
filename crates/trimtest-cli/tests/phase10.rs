@@ -201,7 +201,11 @@ fn maven_recording_is_function_level_for_kotlin() {
     write(d.path(), "pom.xml", KOTLIN_POM);
     write(d.path(), "src/main/kotlin/demo/Calc.kt", calc);
     write(d.path(), "src/test/kotlin/demo/CalcTest.kt", test);
-    let probe = Command::new("mvn").arg("-B").arg("-q").arg("-f").arg(d.path().join("pom.xml")).arg("dependency:resolve-plugins").output();
+    let probe = trimtest_core::proc::command(
+        &["mvn".to_string(), "-B".to_string(), "-q".to_string(), "-f".to_string(), d.path().join("pom.xml").to_string_lossy().into_owned(), "dependency:resolve-plugins".to_string()],
+        Path::new("."),
+    )
+    .output();
     if !probe.map(|o| o.status.success()).unwrap_or(false) {
         common::skip_or_fail("maven", "the Kotlin Maven plugin could not be resolved (no network?)");
         return;
