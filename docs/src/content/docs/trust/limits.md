@@ -69,3 +69,23 @@ Windows sample is smaller). See the [Windows guide](/guides/windows/).
 
 The [soundness bench](/trust/soundness/) mutates real projects and counts misses. Zero misses so far is
 encouraging, not a proof.
+
+## What CI proves
+
+Every adapter has selection tests that run everywhere with no tool installed: they build a small repository,
+record, edit, and assert exactly which tests are selected. Separate end-to-end tests drive the real test runner
+(jest, gradle, dart, psql and so on). Those skip themselves when the tool is missing, so a green run alone does not
+say the real tool was exercised.
+
+CI sets `TRIMTEST_REQUIRE_TOOLS` in the jobs that provision a tool, which turns a missing tool into a failure
+rather than a skip. The real-runner tests are enforced for:
+
+- **Python** (pytest and coverage.py), **Rust** (`cargo llvm-cov`), **Jest** and **Playwright** on Linux, and
+  Python, Rust, Jest, **Maven** and **Gradle** on Windows;
+- **Go**, **Ruby** (minitest and RSpec), **PHP** (PHPUnit), **.NET** (xunit) and **Elixir** (`mix test`), each in
+  its own Linux job.
+
+Not enforced, so their real-runner tests run only where a contributor has the tool: Dart, Flutter and Patrol,
+SwiftPM and Xcode, Mocha, `node:test`, Bun, Deno, nose2, behave, and the PostgreSQL adapters (`psql`, pgTAP). Those
+adapters are covered by the selection tests and by the [soundness bench](/trust/soundness/), not by a mandatory
+real-tool run in CI. See `CONTRIBUTING.md` in the repository for how to run them yourself.
