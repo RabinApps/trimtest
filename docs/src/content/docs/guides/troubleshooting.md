@@ -33,7 +33,8 @@ coverage tool version changed, or when you compare against another `--base` (a w
 ## Exit code 3
 
 Selection is uncertain: a selected test cannot be run by the runner. Run the full suite (`trimtest run --full`)
-and check which test was skipped in the warning above the summary.
+and check which test was skipped in the warning above the summary. `trimtest select --exit-code` also exits `3`
+when nothing is selected but a changed file is not known to affect any test.
 
 ## The baseline looks old
 
