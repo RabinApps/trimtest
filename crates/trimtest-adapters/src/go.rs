@@ -4,8 +4,8 @@ use std::collections::BTreeSet;
 use std::sync::OnceLock;
 use trimtest_core::adapter::{join, parent, under_root};
 use trimtest_core::adapter::strip_root;
-use trimtest_core::{hash_str, Unit, UnitKind};
-use trimtest_graph::{go_units, RawKind};
+use trimtest_core::Unit;
+use trimtest_graph::go_units;
 use trimtest_core::{Adapter, Command, Covered, CoverageRun, Extracted, Index};
 
 const GO_STYLE: Style = Style {
@@ -158,24 +158,13 @@ impl Adapter for Go {
         Some(
             go_units(src)?
                 .into_iter()
-                .map(|u| Unit {
-                    key: u.key,
-                    kind: match u.kind {
-                        RawKind::Func => UnitKind::Func,
-                        RawKind::Class => UnitKind::Class,
-                        RawKind::Stmt => UnitKind::Stmt,
-                    },
-                    hash: hash_str(&u.tokens),
-                    names: u.names,
-                    refs: u.refs,
-                    lines: u.body,
-                })
+                .map(crate::util::raw_unit)
                 .collect(),
         )
     }
     fn spawns_processes(&self, src: &str) -> bool {
-        static RE: OnceLock<Regex> = OnceLock::new();
-        RE.get_or_init(|| Regex::new(r"exec\.Command|os/exec|os\.StartProcess|syscall\.Exec").unwrap()).is_match(src)
+        static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+        crate::util::re(&RE, r"exec\.Command|os/exec|os\.StartProcess|syscall\.Exec").is_match(src)
     }
     fn tool_version(&self, abs_root: &std::path::Path) -> String {
         tool_output(&["go", "version"], &abs_root.join(&self.root))

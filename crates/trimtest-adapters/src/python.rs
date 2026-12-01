@@ -1,8 +1,8 @@
 use crate::util::*;
 use trimtest_core::adapter::{join, normalize, parent, strip_root, under_root};
 use std::path::Path;
-use trimtest_core::{hash_str, Adapter, Command, Covered, CoverageRun, Extracted, Index, Unit, UnitKind};
-use trimtest_graph::{python_imports, python_units, token_stream, Lang, RawKind};
+use trimtest_core::{hash_str, Adapter, Command, Covered, CoverageRun, Extracted, Index, Unit};
+use trimtest_graph::{python_imports, python_units, token_stream, Lang};
 
 /// Which Python test runner a project uses. pytest is the default; the others are chosen by
 /// `detect_runner` (unittest/nose2) and by the behave markers.
@@ -412,18 +412,7 @@ impl Adapter for Python {
         Some(
             python_units(src)?
                 .into_iter()
-                .map(|u| Unit {
-                    key: u.key,
-                    kind: match u.kind {
-                        RawKind::Func => UnitKind::Func,
-                        RawKind::Class => UnitKind::Class,
-                        RawKind::Stmt => UnitKind::Stmt,
-                    },
-                    hash: hash_str(&u.tokens),
-                    names: u.names,
-                    refs: u.refs,
-                    lines: u.body,
-                })
+                .map(crate::util::raw_unit)
                 .collect(),
         )
     }
@@ -514,7 +503,7 @@ impl Adapter for Python {
     }
     fn spawns_processes(&self, src: &str) -> bool {
         static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-        RE.get_or_init(|| regex::Regex::new(r"\bsubprocess\b|\bos\.(?:system|popen|exec\w*|spawn\w*|fork|forkpty)\(|\bmultiprocessing\b|\bpexpect\b|\basyncio\.create_subprocess_\w+|\bcreate_subprocess_(?:exec|shell)\b|\bProcessPoolExecutor\b|\bimport\s+pty\b|\bpty\.(?:spawn|fork)\b|\bconcurrent\.futures\b.*Process").unwrap()).is_match(src)
+        crate::util::re(&RE, r"\bsubprocess\b|\bos\.(?:system|popen|exec\w*|spawn\w*|fork|forkpty)\(|\bmultiprocessing\b|\bpexpect\b|\basyncio\.create_subprocess_\w+|\bcreate_subprocess_(?:exec|shell)\b|\bProcessPoolExecutor\b|\bimport\s+pty\b|\bpty\.(?:spawn|fork)\b|\bconcurrent\.futures\b.*Process").is_match(src)
     }
     fn records_test_file(&self) -> bool {
         // coverage.py measures Python only: a feature file is never in the data.

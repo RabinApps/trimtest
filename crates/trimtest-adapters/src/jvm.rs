@@ -4,8 +4,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 use trimtest_core::adapter::{strip_root, under_root};
-use trimtest_core::{hash_str, Adapter, Command, Covered, CoverageRun, EnvVars, Extracted, Index, Unit, UnitKind};
-use trimtest_graph::{java_units, kotlin_units, RawKind};
+use trimtest_core::{Adapter, Command, Covered, CoverageRun, EnvVars, Extracted, Index, Unit};
+use trimtest_graph::{java_units, kotlin_units};
 
 impl Jvm {
     /// Does the Maven build already run the JaCoCo agent? The project's own `pom.xml` may not say so: the agent
@@ -291,18 +291,7 @@ impl Adapter for Jvm {
         Some(
             raw
                 .into_iter()
-                .map(|u| Unit {
-                    key: u.key,
-                    kind: match u.kind {
-                        RawKind::Func => UnitKind::Func,
-                        RawKind::Class => UnitKind::Class,
-                        RawKind::Stmt => UnitKind::Stmt,
-                    },
-                    hash: hash_str(&u.tokens),
-                    names: u.names,
-                    refs: u.refs,
-                    lines: u.body,
-                })
+                .map(crate::util::raw_unit)
                 .collect(),
         )
     }
@@ -393,8 +382,8 @@ impl Adapter for Jvm {
         tests.iter().filter(|t| self.test_ref(t).is_none()).cloned().collect()
     }
     fn spawns_processes(&self, src: &str) -> bool {
-        static RE: OnceLock<Regex> = OnceLock::new();
-        RE.get_or_init(|| Regex::new(r"\bProcessBuilder\b|Runtime\.getRuntime\(\)\.exec|\bProcessHandle\b").unwrap()).is_match(src)
+        static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+        crate::util::re(&RE, r"\bProcessBuilder\b|Runtime\.getRuntime\(\)\.exec|\bProcessHandle\b").is_match(src)
     }
     fn coverage(&self, test: &str, abs_root: &Path, scratch: &Path) -> Option<CoverageRun> {
         let tr = self.test_ref(test)?;
@@ -536,6 +525,7 @@ fn find_reports(dir: &Path, suffix: &str) -> Vec<std::path::PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use trimtest_core::UnitKind;
 
     fn jvm() -> Jvm {
         Jvm { root: String::new(), gradle: true, wrapper: false, abs: Default::default(), project_dirs: Default::default(), files: Default::default(), opaque: Default::default(), own_agent: Default::default() }

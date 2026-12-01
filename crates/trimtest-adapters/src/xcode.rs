@@ -11,8 +11,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use trimtest_core::adapter::{join, normalize, parent};
-use trimtest_core::{hash_str, Adapter, Command, Covered, CoverageRun, Extracted, Index, Unit, UnitKind};
-use trimtest_graph::{swift_units, RawKind};
+use trimtest_core::{hash_str, Adapter, Command, Covered, CoverageRun, Extracted, Index, Unit};
+use trimtest_graph::swift_units;
 
 /// Where a scheme lives, which decides the `xcodebuild` container flag.
 #[derive(Clone, Debug, PartialEq)]
@@ -372,24 +372,13 @@ impl Adapter for Xcode {
         Some(
             swift_units(src)?
                 .into_iter()
-                .map(|u| Unit {
-                    key: u.key,
-                    kind: match u.kind {
-                        RawKind::Func => UnitKind::Func,
-                        RawKind::Class => UnitKind::Class,
-                        RawKind::Stmt => UnitKind::Stmt,
-                    },
-                    hash: hash_str(&u.tokens),
-                    names: u.names,
-                    refs: u.refs,
-                    lines: u.body,
-                })
+                .map(crate::util::raw_unit)
                 .collect(),
         )
     }
     fn spawns_processes(&self, src: &str) -> bool {
-        static RE: OnceLock<Regex> = OnceLock::new();
-        RE.get_or_init(|| Regex::new(r"\bProcess\(\)|\bNSTask\b|posix_spawn|\bPipe\(\)|\bNSPipe\b|\bpopen\(|\bsystem\(|\bfork\(|\bexecv[pe]?\(").unwrap()).is_match(src)
+        static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+        crate::util::re(&RE, r"\bProcess\(\)|\bNSTask\b|posix_spawn|\bPipe\(\)|\bNSPipe\b|\bpopen\(|\bsystem\(|\bfork\(|\bexecv[pe]?\(").is_match(src)
     }
     fn tool_version(&self, abs_root: &Path) -> String {
         tool_output(&["xcodebuild", "-version"], &abs_root.join(&self.root))

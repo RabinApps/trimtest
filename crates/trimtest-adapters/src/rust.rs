@@ -4,8 +4,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 use trimtest_core::adapter::{join, normalize, parent, strip_root, under_root};
-use trimtest_core::{hash_str, Adapter, Command, Covered, CoverageRun, Extracted, Index, Unit, UnitKind};
-use trimtest_graph::{rust_units, RawKind};
+use crate::util::re;
+use trimtest_core::{Adapter, Command, Covered, CoverageRun, Extracted, Index, Unit};
+use trimtest_graph::rust_units;
 
 /// What matters from one `Cargo.toml`.
 #[derive(Clone, Debug, Default)]
@@ -136,10 +137,6 @@ fn inline_tests(src: &str) -> bool {
 fn doc_tests(src: &str) -> bool {
     static DOC: OnceLock<Regex> = OnceLock::new();
     re(&DOC, r"(?m)^\s*//[/!]\s*```\s*(?:rust|no_run|should_panic|edition\d+|,)*\s*$").is_match(src)
-}
-
-fn re(cell: &'static OnceLock<Regex>, pat: &str) -> &'static Regex {
-    cell.get_or_init(|| Regex::new(pat).unwrap())
 }
 
 /// Expand `a::{b::C, d as e, self}` into full paths.
@@ -383,18 +380,7 @@ impl Adapter for Rust {
         Some(
             rust_units(src)?
                 .into_iter()
-                .map(|u| Unit {
-                    key: u.key,
-                    kind: match u.kind {
-                        RawKind::Func => UnitKind::Func,
-                        RawKind::Class => UnitKind::Class,
-                        RawKind::Stmt => UnitKind::Stmt,
-                    },
-                    hash: hash_str(&u.tokens),
-                    names: u.names,
-                    refs: u.refs,
-                    lines: u.body,
-                })
+                .map(crate::util::raw_unit)
                 .collect(),
         )
     }

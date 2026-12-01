@@ -1,0 +1,8 @@
+//! One module per subcommand; `shared` holds what several of them use.
+
+pub(crate) mod init;
+pub(crate) mod inspect;
+pub(crate) mod record;
+pub(crate) mod run;
+pub(crate) mod select;
+pub(crate) mod shared;

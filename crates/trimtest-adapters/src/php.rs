@@ -14,6 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use trimtest_core::adapter::{join, normalize, parent, under_root};
+use crate::util::re;
 use trimtest_core::{hash_str, Adapter, Command, Extracted, Index};
 
 pub struct Php {
@@ -223,10 +224,6 @@ pub fn fp_php(src: &str) -> String {
 fn test_name(rel: &str) -> bool {
     let n = file_name(rel);
     n.ends_with("Test.php") || n.ends_with("Tests.php") || n.ends_with("_test.php")
-}
-
-fn re(cell: &'static OnceLock<Regex>, p: &str) -> &'static Regex {
-    cell.get_or_init(|| Regex::new(p).unwrap())
 }
 
 /// Constant key: lower-cased namespace, case-sensitive name.

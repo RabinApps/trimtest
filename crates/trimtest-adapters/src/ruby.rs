@@ -12,6 +12,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::OnceLock;
 use trimtest_core::adapter::{join, normalize, parent, strip_root, under_root};
+use crate::util::re;
 use trimtest_core::{hash_str, Adapter, Command, Extracted, Index};
 
 pub struct Ruby {
@@ -234,10 +235,6 @@ fn collapse_ws(s: &str) -> String {
         }
     }
     out
-}
-
-fn re(cell: &'static OnceLock<Regex>, p: &str) -> &'static Regex {
-    cell.get_or_init(|| Regex::new(p).unwrap())
 }
 
 /// Classify the argument of a `require*`: `Some(name)` when it is one plain string literal.
