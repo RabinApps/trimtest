@@ -213,6 +213,55 @@ impl Group {
     }
 }
 
+impl Drop for Group {
+    /// A group dropped while its command is still running (an early `?` return, a panic) must not leave
+    /// the runner and its workers behind.
+    fn drop(&mut self) {
+        if matches!(self.child.try_wait(), Ok(None)) {
+            self.kill_tree();
+        }
+    }
+}
+
+/// Like [`Command::output`], but gives up after `timeout`: the command and everything it started are
+/// killed and an `ErrorKind::TimedOut` error is returned. Use it for probes (`--version`, `simctl list`)
+/// that must never hang a run. Stdin is closed; stdout and stderr are captured.
+pub fn output_with_timeout(cmd: &mut Command, timeout: std::time::Duration) -> io::Result<std::process::Output> {
+    use std::io::Read;
+    use std::process::Stdio;
+    use std::sync::mpsc;
+    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut g = Group::spawn(cmd)?;
+    fn drain<R: Read + Send + 'static>(r: Option<R>) -> mpsc::Receiver<Vec<u8>> {
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            if let Some(mut r) = r {
+                let _ = r.read_to_end(&mut buf);
+            }
+            let _ = tx.send(buf);
+        });
+        rx
+    }
+    let (out, err) = (drain(g.take_stdout()), drain(g.take_stderr()));
+    let deadline = std::time::Instant::now() + timeout;
+    let status = loop {
+        if let Some(st) = g.try_wait()? {
+            break st;
+        }
+        if std::time::Instant::now() >= deadline {
+            g.kill_tree();
+            return Err(io::Error::new(io::ErrorKind::TimedOut, format!("command did not finish within {}s and was killed", timeout.as_secs_f32())));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    };
+    // A daemon the command left behind may keep the pipes open; do not wait for it forever.
+    let grace = std::time::Duration::from_secs(2);
+    let stdout = out.recv_timeout(grace).unwrap_or_default();
+    let stderr = err.recv_timeout(grace).unwrap_or_default();
+    Ok(std::process::Output { status, stdout, stderr })
+}
+
 /// SIGKILL a process and all its descendants, children first. Walks `pgrep -P` because runners such
 /// as `swift test` start their workers in a session of their own, out of reach of a group kill.
 #[cfg(not(windows))]
@@ -340,6 +389,56 @@ mod tests {
         // `child` has not been waited on: it is a zombie now.
         assert!(!pid_alive(pid));
         child.wait().unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dropping_a_group_kills_the_child() {
+        let mut cmd = std::process::Command::new("sleep");
+        cmd.arg("600");
+        let g = Group::spawn(&mut cmd).unwrap();
+        let pid = g.id();
+        assert!(pid_alive(pid));
+        drop(g);
+        assert!(!pid_alive(pid), "an early return must not orphan the runner");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_group_that_finished_is_dropped_quietly() {
+        let mut cmd = std::process::Command::new("true");
+        let mut g = Group::spawn(&mut cmd).unwrap();
+        assert!(g.wait().unwrap().success());
+        drop(g);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn output_with_timeout_returns_output_of_a_quick_command() {
+        let mut c = std::process::Command::new("sh");
+        c.args(["-c", "echo out; echo err >&2"]);
+        let o = output_with_timeout(&mut c, std::time::Duration::from_secs(20)).unwrap();
+        assert!(o.status.success());
+        assert_eq!(String::from_utf8_lossy(&o.stdout).trim(), "out");
+        assert_eq!(String::from_utf8_lossy(&o.stderr).trim(), "err");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn output_with_timeout_kills_a_hung_command() {
+        let mut c = std::process::Command::new("sh");
+        c.args(["-c", "sleep 600 & wait"]);
+        let started = std::time::Instant::now();
+        let e = output_with_timeout(&mut c, std::time::Duration::from_millis(500)).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::TimedOut);
+        assert!(started.elapsed() < std::time::Duration::from_secs(30));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn output_with_timeout_reports_a_missing_program() {
+        let e = output_with_timeout(&mut std::process::Command::new("trimtest-no-such-program"), std::time::Duration::from_secs(5)).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::NotFound);
     }
 
     fn s(v: &[&str]) -> Vec<String> {
