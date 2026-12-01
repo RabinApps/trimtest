@@ -42,7 +42,7 @@ tree-sitter-go = "0.25"
 tree-sitter-kotlin-ng = "1.1"
 tempfile = "3"
 toml = "0.8"
-quick-xml = "0.37"
+quick-xml = "0.42"
 globset = "0.4"
 
 [profile.release]
