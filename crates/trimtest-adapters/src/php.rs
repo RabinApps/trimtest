@@ -616,7 +616,7 @@ impl Adapter for Php {
             return vec![mk(vec![])];
         }
         // PHPUnit takes a single path: one process per test file.
-        rel_args(&self.root, tests).into_iter().map(|t| mk(vec![if t.starts_with('-') { format!("./{t}") } else { t }])).collect()
+        rel_args(&self.root, tests).into_iter().map(|t| mk(vec![safe_arg(&t)])).collect()
     }
 }
 

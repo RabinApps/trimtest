@@ -767,6 +767,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "dunce",
+ "globset",
  "ignore",
  "quick-xml",
  "regex",

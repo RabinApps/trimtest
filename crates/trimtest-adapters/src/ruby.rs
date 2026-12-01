@@ -339,7 +339,7 @@ impl Ruby {
             None => self.bin(&["ruby", "-Itest", "-Ilib", "-e", "Dir['test/**/*_test.rb'].sort.each { |f| require File.expand_path(f) }"], vec![]),
             Some(f) => {
                 let mut args = vec!["--".to_string()];
-                args.extend(f);
+                args.extend(f.iter().map(|p| crate::util::safe_arg(p)));
                 self.bin(&["ruby", "-Itest", "-Ilib", "-Ispec", "-e", "fs = ARGV.dup; ARGV.clear; fs.each { |f| require File.expand_path(f) }"], args)
             }
         }

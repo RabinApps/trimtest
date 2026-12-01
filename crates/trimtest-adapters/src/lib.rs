@@ -556,3 +556,181 @@ fn detox_config_text(root: &Path, dir: &str, names: &[String], pkg: &serde_json:
     }
     text
 }
+
+#[cfg(test)]
+mod arg_safety {
+    //! A test file named like an option (`-x_test.py`, `--foo.test.js`) must never be read as one.
+    use super::*;
+    use crate::js::{Flavor, Js};
+    use trimtest_core::Command;
+
+    /// No argument that carries the file's name may start with a dash, and the name must appear at all.
+    fn assert_safe(cmds: &[Command], what: &str) {
+        assert!(!cmds.is_empty(), "{what}: no command");
+        let mut seen = false;
+        for c in cmds {
+            for a in &c.argv {
+                if a.contains("dashx") {
+                    seen = true;
+                    assert!(!a.starts_with('-'), "{what}: `{a}` would be read as an option in {:?}", c.argv);
+                }
+            }
+        }
+        assert!(seen, "{what}: file name missing from {cmds:?}");
+    }
+
+    fn s(v: &[&str]) -> Vec<String> {
+        v.iter().map(|x| x.to_string()).collect()
+    }
+
+    fn js(flavor: Flavor) -> Js {
+        Js { root: String::new(), flavor, e2e_dirs: vec![], aliases: vec![], peer_unit_runner: false, prefix: vec![], base_url: None, workspace: vec![], extra_dirs: vec![], test_globs: vec![], setup_files: vec![], peers: Default::default(), exact_imports: vec![] }
+    }
+
+    fn py(runner: python::PyRunner) -> python::Python {
+        python::Python { runner, root: String::new(), prefix: vec![], extra_roots: vec![], doctest: false }
+    }
+
+    #[test]
+    fn js_runners_never_read_a_test_file_as_an_option() {
+        for (f, name) in [
+            (Flavor::Jest, "-dashx.test.js"),
+            (Flavor::Vitest, "--dashx.test.ts"),
+            (Flavor::Playwright, "-dashx.spec.ts"),
+            (Flavor::Mocha, "-dashx.test.js"),
+            (Flavor::NodeTest, "-dashx.test.js"),
+            (Flavor::Bun, "-dashx.test.ts"),
+            (Flavor::Deno, "-dashx_test.ts"),
+            (Flavor::Cypress, "-dashx.cy.js"),
+            (Flavor::Wdio, "-dashx.e2e.js"),
+        ] {
+            assert_safe(&js(f).run_commands(&s(&[name]), false), &format!("{f:?}"));
+        }
+    }
+
+    #[test]
+    fn python_runners_never_read_a_test_file_as_an_option() {
+        use python::PyRunner;
+        for (runner, name) in [
+            (PyRunner::Pytest, "-dashx_test.py"),
+            (PyRunner::Pytest, "--dashx_test.py"),
+            (PyRunner::Unittest, "-dashx_test.py"),
+            (PyRunner::Unittest, "--dashx_test.py"),
+            (PyRunner::Behave, "-dashx.feature"),
+        ] {
+            assert_safe(&py(runner).run_commands(&s(&[name]), false), &format!("{runner:?} {name}"));
+        }
+        // A directory that starts with a dash, for the runners that take `-s <dir>`.
+        for runner in [PyRunner::Unittest, PyRunner::Nose2] {
+            assert_safe(&py(runner).run_commands(&s(&["-dashx/test a.py"]), false), &format!("{runner:?} dir"));
+        }
+    }
+
+    #[test]
+    fn python_coverage_never_reads_a_test_file_as_an_option() {
+        let scratch = tempfile::tempdir().unwrap();
+        let repo = tempfile::tempdir().unwrap();
+        let run = py(python::PyRunner::Pytest).coverage("-dashx_test.py", repo.path(), scratch.path()).unwrap();
+        let cmds: Vec<Command> = run.steps.into_iter().map(|(c, _)| c).collect();
+        assert_safe(&cmds[..1], "pytest coverage");
+    }
+
+    #[test]
+    fn go_dart_patrol_ruby_php_elixir_never_read_a_test_file_as_an_option() {
+        let go = go::Go { root: String::new(), module: "m".into(), local_modules: vec![] };
+        assert_safe(&go.run_commands(&s(&["-dashx/a_test.go"]), false), "go");
+
+        for flutter in [false, true] {
+            let d = dart::Dart { root: String::new(), package: "p".into(), flutter, local_packages: vec![], assets: vec![], patrol: None };
+            assert_safe(&d.run_commands(&s(&["-dashx_test.dart"]), false), "dart");
+            let p = dart::DartPatrol { dart: d, prefix: vec![] };
+            assert_safe(&p.run_commands(&s(&["-dashx_test.dart"]), false), "patrol");
+        }
+
+        let rb = ruby::Ruby { root: String::new(), rspec: true, minitest: true, rails: false, has_rakefile: true, prefix: vec![], implicit: vec![] };
+        assert_safe(&rb.run_commands(&s(&["-dashx_spec.rb", "-dashx_test.rb"]), false), "ruby");
+
+        let php = php::Php { root: String::new(), abs: "/nonexistent".into(), pest: false, framework: false, prefix: vec![], extra_triggers: vec![] };
+        assert_safe(&php.run_commands(&s(&["-dashxTest.php"]), false), "php");
+
+        let ex = elixir::Elixir::from_texts("", &[(String::new(), "defmodule M.MixProject do\n  def project, do: [app: :m]\nend\n".into())]);
+        assert_safe(&ex.run_commands(&s(&["test/-dashx_test.exs"]), false), "elixir (nested)");
+        assert_safe(&ex.run_commands(&s(&["-dashx_test.exs"]), false), "elixir");
+    }
+
+    #[test]
+    fn dotnet_sql_maestro_detox_never_read_a_test_file_as_an_option() {
+        use std::collections::BTreeMap;
+        let proj = dotnet::Proj { dir: String::new(), refs: vec![], test: true, opaque: false, linked: vec![], usings: vec![] };
+        let dn = dotnet::Dotnet { root: String::new(), abs: "/nonexistent".into(), projects: BTreeMap::from([("-dashx.csproj".to_string(), proj)]), solutions: vec![] };
+        assert_safe(&dn.run_commands(&s(&["T.cs"]), false), "dotnet");
+        assert_safe(&dn.run_commands(&[], true), "dotnet all");
+
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("-dashx.sql"), "select 1;\n").unwrap();
+        let sql = sql::Sql { root: String::new(), repo: d.path().to_path_buf(), prefix: vec![] };
+        assert_safe(&sql.run_commands(&s(&["-dashx.sql"]), false), "sql plain");
+        std::fs::write(d.path().join("-dashx.sql"), "select plan(1);\n").unwrap();
+        assert_safe(&sql.run_commands(&s(&["-dashx.sql"]), false), "sql pgtap");
+
+        assert_safe(&maestro::Maestro { root: String::new() }.run_commands(&s(&["-dashx.yaml"]), false), "maestro");
+        assert_safe(&detox::Detox { root: String::new(), e2e_dirs: vec!["e2e".into()], prefix: vec![] }.run_commands(&s(&["-dashx.test.js"]), false), "detox");
+    }
+
+    #[test]
+    fn names_with_spaces_and_brackets_stay_one_argument() {
+        let c = py(python::PyRunner::Pytest).run_commands(&s(&["tests/a b[1].py"]), false);
+        assert_eq!(c[0].argv.last().unwrap(), "tests/a b[1].py");
+    }
+
+    /// Mirrors how core compiles a trigger (`trimtest_core::glob`), with globset directly.
+    fn compiles(pattern: &str) -> Result<(), String> {
+        let pat = if let Some(dir) = pattern.strip_suffix('/') {
+            format!("**/{}/**", dir.trim_start_matches("./"))
+        } else if pattern.contains('/') {
+            pattern.trim_start_matches("./").to_string()
+        } else {
+            pattern.to_string()
+        };
+        globset::GlobBuilder::new(&pat).literal_separator(false).backslash_escape(true).build().map(|_| ()).map_err(|e| e.to_string())
+    }
+
+    #[test]
+    fn every_adapters_full_run_triggers_are_valid_globs() {
+        let d = tempfile::tempdir().unwrap();
+        let mut all: Vec<Box<dyn Adapter>> = Vec::new();
+        for f in [Flavor::Jest, Flavor::Vitest, Flavor::Playwright, Flavor::Mocha, Flavor::NodeTest, Flavor::Bun, Flavor::Deno, Flavor::Cypress, Flavor::Wdio] {
+            all.push(Box::new(js(f)));
+        }
+        for r in [python::PyRunner::Pytest, python::PyRunner::Unittest, python::PyRunner::Nose2, python::PyRunner::Behave] {
+            all.push(Box::new(py(r)));
+        }
+        all.push(Box::new(go::Go { root: "g".into(), module: "m".into(), local_modules: vec![] }));
+        all.push(Box::new(dart::Dart { root: "d".into(), package: "p".into(), flutter: true, local_packages: vec![], assets: vec!["assets/**".into()], patrol: None }));
+        all.push(Box::new(ruby::Ruby { root: "r".into(), rspec: true, minitest: true, rails: false, has_rakefile: true, prefix: vec![], implicit: vec![] }));
+        all.push(Box::new(php::Php { root: "x".into(), abs: d.path().into(), pest: false, framework: false, prefix: vec![], extra_triggers: vec![] }));
+        all.push(Box::new(elixir::Elixir::from_texts("e", &[("e".into(), "def project, do: [app: :m]".into())])));
+        all.push(Box::new(dotnet::Dotnet { root: "n".into(), abs: d.path().into(), projects: Default::default(), solutions: vec![] }));
+        all.push(Box::new(sql::Sql { root: "q".into(), repo: d.path().into(), prefix: vec![] }));
+        all.push(Box::new(maestro::Maestro { root: "m".into() }));
+        all.push(Box::new(detox::Detox { root: "t".into(), e2e_dirs: vec!["t/e2e".into()], prefix: vec![] }));
+        all.push(Box::new(rust::Rust { root: "u".into(), crates: Default::default(), opaque: Default::default(), expr: Default::default() }));
+        for gradle in [true, false] {
+            all.push(Box::new(jvm::Jvm { root: "j".into(), gradle, wrapper: false, abs: d.path().into(), project_dirs: Default::default(), files: Default::default(), opaque: Default::default(), own_agent: Default::default() }));
+        }
+        // Whatever `detect` builds for a repo holding every marker file, on top of the hand-built ones.
+        for m in ["package.json", "pyproject.toml", "go.mod", "pubspec.yaml", "Gemfile", "composer.json", "mix.exs", "pom.xml", "build.gradle", "Cargo.toml", "Package.swift", "build.zig"] {
+            let sub = d.path().join(m.replace('.', "_"));
+            std::fs::create_dir_all(&sub).unwrap();
+            std::fs::write(sub.join(m), "").unwrap();
+        }
+        all.extend(detect(d.path(), &trimtest_core::config::Config::default()));
+        for a in &all {
+            for g in a.full_run_triggers() {
+                if let Err(e) = compiles(&g) {
+                    panic!("{}: trigger glob `{g}` does not compile: {e}", a.name());
+                }
+            }
+        }
+    }
+}

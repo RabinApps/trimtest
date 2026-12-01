@@ -106,10 +106,7 @@ pub fn glob_escape(s: &str) -> String {
     out
 }
 
-/// A path as a command-line argument that can never be read as an option.
-pub fn safe_arg(p: &str) -> String {
-    if p.starts_with('-') { format!("./{p}") } else { p.to_string() }
-}
+pub use crate::util::safe_arg;
 
 /// `./path`: Bun reads a bare argument as a name filter, `./` makes it a path; Deno wants a path too.
 pub fn dot_slash(p: &str) -> String {
