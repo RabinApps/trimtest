@@ -2,6 +2,7 @@
 //! points at a directory whose `node_modules` has the tool:
 //!   TRIMTEST_JEST_DIR=/path/with/node_modules (jest@29)
 //!   TRIMTEST_PLAYWRIGHT_DIR=/path/with/node_modules (@playwright/test, browsers installed)
+mod common;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -19,7 +20,7 @@ fn write(dir: &Path, rel: &str, content: &str) {
 /// A temp repo whose node_modules is a symlink to the shared install, or None to skip.
 fn repo_with_tools(var: &str, files: &[(&str, &str)]) -> Option<tempfile::TempDir> {
     let Some(dir) = std::env::var_os(var).map(PathBuf::from).filter(|d| d.join("node_modules").exists()) else {
-        eprintln!("skipping: {var} not set");
+        common::skip_or_fail(if var.contains("JEST") { "jest" } else { "playwright" }, &format!("{var} is not set or has no node_modules"));
         return None;
     };
     let d = tempfile::tempdir().unwrap();

@@ -5,6 +5,7 @@
 //! `coverage`:
 //!   TRIMTEST_NOSE2_DIR=/path/to/venv   (nose2, coverage)
 //!   TRIMTEST_BEHAVE_DIR=/path/to/venv  (behave, coverage)
+mod common;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -25,12 +26,17 @@ fn repo(files: &[(&str, &str)]) -> tempfile::TempDir {
 
 /// The `bin`/`Scripts` directory of the virtualenv named by `var`, or None to skip.
 fn venv_bin(var: &str) -> Option<PathBuf> {
-    let dir = PathBuf::from(std::env::var_os(var)?).join(if cfg!(windows) { "Scripts" } else { "bin" });
+    let tool = if var.contains("NOSE2") { "nose2" } else { "behave" };
+    let Some(root) = std::env::var_os(var) else {
+        common::skip_or_fail(tool, &format!("{var} is not set"));
+        return None;
+    };
+    let dir = PathBuf::from(root).join(if cfg!(windows) { "Scripts" } else { "bin" });
     let py = dir.join(if cfg!(windows) { "python.exe" } else { "python3" });
     if py.exists() {
         Some(dir)
     } else {
-        eprintln!("skipping: {var} does not name a virtualenv");
+        common::skip_or_fail(tool, &format!("{var} does not name a virtualenv"));
         None
     }
 }
@@ -116,7 +122,7 @@ fn a_package_init_change_runs_every_unittest_below_it() {
 #[test]
 fn unittest_recording_follows_what_the_test_executed() {
     // `coverage` is not part of Python: borrow it from the nose2 or behave virtualenv.
-    let Some(bin) = venv_bin("TRIMTEST_NOSE2_DIR").or_else(|| venv_bin("TRIMTEST_BEHAVE_DIR")) else { return };
+    let Some(bin) = (if std::env::var_os("TRIMTEST_NOSE2_DIR").is_some() { venv_bin("TRIMTEST_NOSE2_DIR") } else { venv_bin("TRIMTEST_BEHAVE_DIR") }) else { return };
     let d = repo(&[
         ("pyproject.toml", "[project]\nname = \"calc\"\nversion = \"0\"\n"),
         ("app/__init__.py", ""),

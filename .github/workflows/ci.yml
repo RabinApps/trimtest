@@ -109,7 +109,12 @@ jobs:
           test -n "$installed" || { echo "::error::could not install Playwright Chromium"; exit 1; }
           echo "TRIMTEST_JEST_DIR=$RUNNER_TEMP/jest" >> "$GITHUB_ENV"
           echo "TRIMTEST_PLAYWRIGHT_DIR=$RUNNER_TEMP/pw" >> "$GITHUB_ENV"
+      # TRIMTEST_REQUIRE_TOOLS turns "skipping: tool missing" into a failure for exactly the tools this job
+      # provisions above, so a broken install cannot quietly turn their tests into no-ops. Node here is 20, so the
+      # Node 22+ tests (node:test) are not required.
       - run: cargo test --workspace --locked -- --nocapture
+        env:
+          TRIMTEST_REQUIRE_TOOLS: cargo-llvm-cov,python,node,jest,playwright
 
   # macOS: the same suite, so Darwin-only differences (paths, process groups, sed/BSD tools in the
   # fixtures) show up here. Real-tool tests skip when a tool is missing. GitHub-hosted, because the
@@ -220,6 +225,10 @@ jobs:
           echo "TRIMTEST_GRADLE_BIN=$(dirname "$(which gradle)")" >> "$GITHUB_ENV"
       - name: Integration tests with the real tools, one binary at a time
         shell: bash
+        # Only what this job installs: Python+pytest+coverage, cargo-llvm-cov, Node (Node 20, so not the 22+
+        # tests), Jest, Maven and Gradle. A missing one fails its test instead of skipping it.
+        env:
+          TRIMTEST_REQUIRE_TOOLS: cargo-llvm-cov,python,node,jest,maven,gradle
         run: |
           failed=""
           if ! cargo test --workspace --locked --lib; then
@@ -237,3 +246,74 @@ jobs:
             echo "::endgroup::"
           done
           test -z "$failed" || { echo "failed:$failed"; exit 1; }
+
+  # One job per extra toolchain, so a failing install or test names the toolchain and cannot hide behind the
+  # others. GitHub-hosted runners (fork pull requests are safe), and each runs only the tests that need its tool,
+  # with that tool required. The language setup actions put the tool on PATH, which is all the tests look at.
+  real-tools-go:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-go@v6
+        with:
+          go-version: stable
+      - run: cargo test -p trimtest --locked --test e2e -- go_recording_with_real_go --nocapture
+        env:
+          TRIMTEST_REQUIRE_TOOLS: go
+
+  real-tools-ruby:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.3"
+      # minitest ships with Ruby; the test also runs its rspec half when `rspec/core` loads.
+      - run: gem install rspec --no-document
+      - run: cargo test -p trimtest --locked --test ruby_php -- ruby_real_rspec_and_minitest --nocapture
+        env:
+          TRIMTEST_REQUIRE_TOOLS: ruby,rspec
+
+  real-tools-php:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.3"
+      - name: Download PHPUnit (the test wraps the phar as vendor/bin/phpunit)
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/phpunit.phar" https://phar.phpunit.de/phpunit-11.phar
+          echo "TRIMTEST_PHPUNIT_PHAR=$RUNNER_TEMP/phpunit.phar" >> "$GITHUB_ENV"
+      - run: cargo test -p trimtest --locked --test ruby_php -- php_real_phpunit_phar --nocapture
+        env:
+          TRIMTEST_REQUIRE_TOOLS: php
+
+  real-tools-dotnet:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 8.0.x
+      # The test restores xunit from nuget.org.
+      - run: cargo test -p trimtest --locked --test dotnet_elixir -- dotnet_real_tool --nocapture
+        env:
+          TRIMTEST_REQUIRE_TOOLS: dotnet
+
+  real-tools-elixir:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: erlef/setup-beam@v1
+        with:
+          otp-version: "27"
+          elixir-version: "1.17"
+      - run: cargo test -p trimtest --locked --test dotnet_elixir -- mix_real_tool --nocapture
+        env:
+          TRIMTEST_REQUIRE_TOOLS: mix

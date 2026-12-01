@@ -4,6 +4,7 @@
 //!   TRIMTEST_BUN_BIN=/dir/containing/bun   (or `bun` on PATH)
 //!   TRIMTEST_DENO_BIN=/dir/containing/deno (or `deno` on PATH)
 //! Cypress and WebdriverIO need a browser; they are covered by adapter unit tests only.
+mod common;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -53,7 +54,7 @@ const MATH: &str = "function add(a, b) { return a + b; }\nfunction mul(a, b) { r
 fn node_test_recording_selects_by_executed_function_and_runs_escaped_paths() {
     // `node --test` takes glob arguments from Node 21; the recorded tier needs nothing else.
     if node_major().map(|m| m < 22).unwrap_or(true) {
-        eprintln!("skipping: node 22+ not available");
+        common::skip_or_fail("node22", "node 22+ not available");
         return;
     }
     let d = tempfile::tempdir().unwrap();
@@ -106,7 +107,7 @@ fn node_test_and_jest_style_files_do_not_collide() {
 #[test]
 fn mocha_recording_selects_by_executed_function() {
     let Some(dir) = std::env::var_os("TRIMTEST_MOCHA_DIR").map(PathBuf::from).filter(|d| d.join("node_modules").exists()) else {
-        eprintln!("skipping: TRIMTEST_MOCHA_DIR not set");
+        common::skip_or_fail("mocha", "TRIMTEST_MOCHA_DIR not set");
         return;
     };
     let d = tempfile::tempdir().unwrap();
@@ -138,7 +139,7 @@ fn mocha_recording_selects_by_executed_function() {
 #[test]
 fn bun_static_graph_selects_importers_and_runs_dot_slash_paths() {
     if !have("bun") {
-        eprintln!("skipping: bun not available (set TRIMTEST_BUN_BIN)");
+        common::skip_or_fail("bun", "bun not available (set TRIMTEST_BUN_BIN)");
         return;
     }
     let d = tempfile::tempdir().unwrap();
@@ -160,7 +161,7 @@ fn bun_static_graph_selects_importers_and_runs_dot_slash_paths() {
 #[test]
 fn deno_static_graph_selects_importers_and_runs_with_the_tasks_permissions() {
     if !have("deno") {
-        eprintln!("skipping: deno not available (set TRIMTEST_DENO_BIN)");
+        common::skip_or_fail("deno", "deno not available (set TRIMTEST_DENO_BIN)");
         return;
     }
     let d = tempfile::tempdir().unwrap();

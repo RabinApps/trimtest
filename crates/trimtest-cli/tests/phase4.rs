@@ -1,4 +1,5 @@
 //! Recorded-tier regression tests.
+mod common;
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::process::Command;
@@ -62,7 +63,7 @@ fn recording_from_a_different_coverage_tool_is_ignored() {
 fn unmeasurable_units_do_not_abort_recording_of_the_rest() {
     let ok = Command::new("cargo").args(["llvm-cov", "--version"]).output().map(|o| o.status.success()).unwrap_or(false);
     if !ok {
-        eprintln!("skipping: cargo-llvm-cov not available");
+        common::skip_or_fail("cargo-llvm-cov", "cargo-llvm-cov not available");
         return;
     }
     let d = tempfile::tempdir().unwrap();
@@ -87,7 +88,7 @@ fn unmeasurable_units_do_not_abort_recording_of_the_rest() {
 fn coveragerc_source_does_not_narrow_the_recording() {
     let has = |m: &str| trimtest_core::proc::command(&["python3".to_string(), "-c".to_string(), format!("import {m}")], std::path::Path::new(".")).output().map(|o| o.status.success()).unwrap_or(false);
     if !has("pytest") || !has("coverage") {
-        eprintln!("skipping: python3 with pytest and coverage not available");
+        common::skip_or_fail("python", "python3 with pytest and coverage not available");
         return;
     }
     let d = tempfile::tempdir().unwrap();

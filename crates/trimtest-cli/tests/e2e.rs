@@ -1,5 +1,6 @@
 //! End-to-end checks: build a tiny repo per ecosystem, record a baseline, apply scripted
 //! edits, and assert exactly which tests are selected.
+mod common;
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::process::Command;
@@ -305,7 +306,7 @@ fn function_level_selection() {
 fn function_level_with_real_coverage() {
     let ok = |m: &str| trimtest_core::proc::command(&["python3".to_string(), "-c".to_string(), format!("import {m}")], std::path::Path::new(".")).output().map(|o| o.status.success()).unwrap_or(false);
     if !ok("pytest") || !ok("coverage") {
-        eprintln!("skipping: python3 with pytest and coverage not available");
+        common::skip_or_fail("python", "python3 with pytest and coverage not available");
         return;
     }
     let d = tempfile::tempdir().unwrap();
@@ -329,7 +330,7 @@ fn function_level_with_real_coverage() {
 fn rust_recording_with_real_llvm_cov() {
     let ok = Command::new("cargo").args(["llvm-cov", "--version"]).output().map(|o| o.status.success()).unwrap_or(false);
     if !ok {
-        eprintln!("skipping: cargo-llvm-cov not available");
+        common::skip_or_fail("cargo-llvm-cov", "cargo-llvm-cov not available");
         return;
     }
     let d = tempfile::tempdir().unwrap();
@@ -622,7 +623,7 @@ fn kotlin_function_level_selection() {
 fn go_recording_with_real_go() {
     let ok = Command::new("go").arg("version").output().map(|o| o.status.success()).unwrap_or(false);
     if !ok {
-        eprintln!("skipping: go not available");
+        common::skip_or_fail("go", "go not available");
         return;
     }
     let d = tempfile::tempdir().unwrap();
@@ -842,7 +843,7 @@ if (page) fs.writeFileSync(path.join(dir, 'page-1-0.json'), JSON.stringify(page)
 
 fn playwright_repo(extra: &[(&str, &str)]) -> Option<TempDir> {
     if Command::new("node").arg("--version").output().map(|o| !o.status.success()).unwrap_or(true) {
-        eprintln!("skipping: node is not installed");
+        common::skip_or_fail("node", "node is not installed");
         return None;
     }
     let d = tempfile::tempdir().unwrap();

@@ -1,4 +1,5 @@
 //! Hung runners during `record`, uncertainty reported by `select`, and failure-list save errors.
+mod common;
 use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -95,6 +96,8 @@ fn maestro_repo() -> tempfile::TempDir {
 #[test]
 fn select_json_marks_an_unrunnable_selection_uncertain() {
     if adb_present() {
+        // The maestro adapter is only unrunnable without `adb`; the inverse of the usual missing-tool skip.
+        common::skip_or_fail("adb-absent", "adb is installed, so a maestro flow is runnable here");
         return;
     }
     let d = maestro_repo();
@@ -107,6 +110,8 @@ fn select_json_marks_an_unrunnable_selection_uncertain() {
 #[test]
 fn select_exit_code_is_1_for_a_selection_even_when_uncertain() {
     if adb_present() {
+        // The maestro adapter is only unrunnable without `adb`; the inverse of the usual missing-tool skip.
+        common::skip_or_fail("adb-absent", "adb is installed, so a maestro flow is runnable here");
         return;
     }
     let d = maestro_repo();

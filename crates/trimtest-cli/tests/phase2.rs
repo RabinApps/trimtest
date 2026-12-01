@@ -1,4 +1,5 @@
 //! Regression tests for runner correctness: command lines, runner prefixes, exit codes.
+mod common;
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::process::{Command, Output};
@@ -259,7 +260,7 @@ fn long_selections_are_split_into_batches() {
 fn interrupted_coverage_recording_resumes() {
     let ok = |m: &str| trimtest_core::proc::command(&["python3".to_string(), "-c".to_string(), format!("import {m}")], std::path::Path::new(".")).output().map(|o| o.status.success()).unwrap_or(false);
     if !ok("pytest") || !ok("coverage") {
-        eprintln!("skipping: python3 with pytest and coverage not available");
+        common::skip_or_fail("python", "python3 with pytest and coverage not available");
         return;
     }
     let d = tempfile::tempdir().unwrap();

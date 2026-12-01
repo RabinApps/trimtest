@@ -1,5 +1,6 @@
 //! SwiftPM through the real `swift test` with code coverage. Skips when `swift` is missing: put it on PATH or set
 //! `TRIMTEST_SWIFT_BIN=/path/to/swift/usr/bin`.
+mod common;
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::process::Command;
@@ -41,7 +42,7 @@ fn xctest(class: &str, body: &str) -> String {
 fn swift_recording_with_real_swift_test() {
     let have = Command::new("swift").arg("--version").env("PATH", path_env()).output().map(|o| o.status.success()).unwrap_or(false);
     if !have {
-        eprintln!("skipping: swift not available");
+        common::skip_or_fail("swift", "swift not available");
         return;
     }
     let d = tempfile::tempdir().unwrap();
