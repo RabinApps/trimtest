@@ -1,6 +1,7 @@
 //! Dart and Flutter through their real runners. Each test skips when its tool is missing: `dart` on PATH (or
 //! `TRIMTEST_DART_BIN=/path/to/dart-sdk/bin`), `flutter` on PATH (or `TRIMTEST_FLUTTER_BIN=/path/to/flutter/bin`).
 //! Both download packages from pub.dev on first use.
+mod common;
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::process::Command;
@@ -67,14 +68,14 @@ fn pkg_of(d: &Path) -> String {
 #[test]
 fn dart_recording_with_real_dart_test() {
     if !have("dart") {
-        eprintln!("skipping: dart not available");
+        common::skip_or_fail("dart", "dart not available");
         return;
     }
     let d = tempfile::tempdir().unwrap();
     write(d.path(), "pubspec.yaml", "name: dpk\nenvironment:\n  sdk: ^3.0.0\ndev_dependencies:\n  test: ^1.25.0\n");
     let o = Command::new("dart").arg("pub").arg("get").current_dir(d.path()).env("PATH", path_env()).output().unwrap();
     if !o.status.success() {
-        eprintln!("skipping: dart pub get failed (no network?): {}", String::from_utf8_lossy(&o.stderr));
+        common::skip_or_fail("dart", &format!("dart pub get failed (no network?): {}", String::from_utf8_lossy(&o.stderr)));
         return;
     }
     check(d.path(), "package:test/test.dart");
@@ -83,14 +84,14 @@ fn dart_recording_with_real_dart_test() {
 #[test]
 fn flutter_recording_with_real_flutter_test() {
     if !have("flutter") {
-        eprintln!("skipping: flutter not available");
+        common::skip_or_fail("flutter", "flutter not available");
         return;
     }
     let d = tempfile::tempdir().unwrap();
     write(d.path(), "pubspec.yaml", "name: fpk\nenvironment:\n  sdk: ^3.0.0\ndependencies:\n  flutter:\n    sdk: flutter\ndev_dependencies:\n  flutter_test:\n    sdk: flutter\n");
     let o = Command::new("flutter").arg("pub").arg("get").current_dir(d.path()).env("PATH", path_env()).env("CI", "true").output().unwrap();
     if !o.status.success() {
-        eprintln!("skipping: flutter pub get failed (no network?): {}", String::from_utf8_lossy(&o.stderr));
+        common::skip_or_fail("flutter", &format!("flutter pub get failed (no network?): {}", String::from_utf8_lossy(&o.stderr)));
         return;
     }
     check(d.path(), "package:flutter_test/flutter_test.dart");
@@ -101,7 +102,7 @@ const WIDGETS: &str = "import 'package:flutter/material.dart';\n\nclass Counter 
 #[test]
 fn flutter_recording_with_testwidgets() {
     if !have("flutter") {
-        eprintln!("skipping: flutter not available");
+        common::skip_or_fail("flutter", "flutter not available");
         return;
     }
     let d = tempfile::tempdir().unwrap();
@@ -109,7 +110,7 @@ fn flutter_recording_with_testwidgets() {
     write(d, "pubspec.yaml", "name: wpk\nenvironment:\n  sdk: ^3.0.0\ndependencies:\n  flutter:\n    sdk: flutter\ndev_dependencies:\n  flutter_test:\n    sdk: flutter\n");
     let o = Command::new("flutter").arg("pub").arg("get").current_dir(d).env("PATH", path_env()).env("CI", "true").output().unwrap();
     if !o.status.success() {
-        eprintln!("skipping: flutter pub get failed (no network?): {}", String::from_utf8_lossy(&o.stderr));
+        common::skip_or_fail("flutter", &format!("flutter pub get failed (no network?): {}", String::from_utf8_lossy(&o.stderr)));
         return;
     }
     write(d, "lib/widgets.dart", WIDGETS);

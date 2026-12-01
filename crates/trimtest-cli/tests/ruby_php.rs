@@ -2,6 +2,7 @@
 //! assert exactly which tests are selected. The real-tool tests at the bottom run `trimtest run` with the real
 //! `rspec` / `ruby` / `phpunit` and skip themselves when the tool is missing (`TRIMTEST_RUBY_BIN`,
 //! `TRIMTEST_PHP_BIN` name a directory to add to PATH; `TRIMTEST_PHPUNIT_PHAR` a phpunit.phar).
+mod common;
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::process::Command;
@@ -258,7 +259,7 @@ fn tm(d: &Path, path: &std::ffi::OsString, args: &[&str]) -> std::process::Outpu
 fn ruby_real_rspec_and_minitest() {
     let path = path_with("TRIMTEST_RUBY_BIN");
     if !works(&path, &["ruby", "--version"]) {
-        eprintln!("skipping: ruby not available");
+        common::skip_or_fail("ruby", "ruby not available");
         return;
     }
     let have_rspec = works(&path, &["ruby", "-e", "require 'rspec/core'"]);
@@ -275,7 +276,7 @@ fn ruby_real_rspec_and_minitest() {
         write(r, "spec/a_spec.rb", "$LOAD_PATH.unshift File.expand_path('../lib', __dir__)\nrequire 'a'\nRSpec.describe A do\n  it('v') { expect(A.v).to eq 1 }\nend\n");
         write(r, "spec/c_spec.rb", "$LOAD_PATH.unshift File.expand_path('../lib', __dir__)\nrequire 'c'\nRSpec.describe C do\n  it('v') { expect(C.v).to eq 3 }\nend\n");
     } else {
-        eprintln!("rspec not installed: the rspec half is skipped (minitest still runs)");
+        common::skip_or_fail("rspec", "rspec not installed: the rspec half is skipped (minitest still runs)");
     }
     assert!(tm(r, &path, &["record"]).status.success());
     // Break lib/a.rb: only the tests that reach it run, and they fail.
@@ -300,7 +301,7 @@ fn php_real_phpunit_phar() {
     let path = path_with("TRIMTEST_PHP_BIN");
     let phar = std::env::var("TRIMTEST_PHPUNIT_PHAR").ok().filter(|p| Path::new(p).exists());
     if !works(&path, &["php", "--version"]) || phar.is_none() {
-        eprintln!("skipping: php or TRIMTEST_PHPUNIT_PHAR not available");
+        common::skip_or_fail("php", "php or TRIMTEST_PHPUNIT_PHAR not available");
         return;
     }
     let d = tempfile::tempdir().unwrap();

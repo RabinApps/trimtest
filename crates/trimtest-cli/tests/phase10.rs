@@ -1,6 +1,7 @@
 //! Maven and Gradle through their real runners with JaCoCo. Each test skips when its tool is missing:
 //! `mvn` on PATH for Maven; for Gradle, `gradle` on PATH or `TRIMTEST_GRADLE_BIN=/path/to/gradle/bin`.
 //! Both download JUnit and JaCoCo from Maven Central on first use.
+mod common;
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::process::Command;
@@ -133,7 +134,7 @@ fn record_select_and_run(d: &Path) {
 #[test]
 fn maven_recording_with_real_jacoco_selects_one_test_and_the_runner_reports_failure() {
     if !have("mvn") {
-        eprintln!("skipping: mvn not installed");
+        common::skip_or_fail("maven", "mvn not installed");
         return;
     }
     record_select_and_run(repo(&[("pom.xml", POM)]).path());
@@ -142,7 +143,7 @@ fn maven_recording_with_real_jacoco_selects_one_test_and_the_runner_reports_fail
 #[test]
 fn gradle_recording_with_real_jacoco_selects_one_test_and_the_runner_reports_failure() {
     if !have("gradle") {
-        eprintln!("skipping: gradle not on PATH (set TRIMTEST_GRADLE_BIN)");
+        common::skip_or_fail("gradle", "gradle not on PATH (set TRIMTEST_GRADLE_BIN)");
         return;
     }
     record_select_and_run(repo(&[("settings.gradle", "rootProject.name = 'demo'\n"), ("build.gradle", BUILD_GRADLE)]).path());
@@ -152,7 +153,7 @@ fn gradle_recording_with_real_jacoco_selects_one_test_and_the_runner_reports_fai
 #[test]
 fn maven_recording_is_function_level_for_java() {
     if !have("mvn") {
-        eprintln!("skipping: mvn not installed");
+        common::skip_or_fail("maven", "mvn not installed");
         return;
     }
     let calc = "package demo;\npublic class Calc {\n    public int add(int a, int b) {\n        return a + b;\n    }\n\n    public int sub(int a, int b) {\n        return a - b;\n    }\n}\n";
@@ -189,7 +190,7 @@ const KOTLIN_POM: &str = r#"<project xmlns="http://maven.apache.org/POM/4.0.0"><
 #[test]
 fn maven_recording_is_function_level_for_kotlin() {
     if !have("mvn") {
-        eprintln!("skipping: mvn not installed");
+        common::skip_or_fail("maven", "mvn not installed");
         return;
     }
     let calc = "package demo\n\nclass Calc {\n    val base = 0\n\n    fun add(a: Int, b: Int): Int {\n        return a + b + base\n    }\n\n    fun sub(a: Int, b: Int): Int {\n        return a - b\n    }\n\n    inline fun twice(f: () -> Int): Int = f() + f()\n}\n";
@@ -200,7 +201,7 @@ fn maven_recording_is_function_level_for_kotlin() {
     write(d.path(), "src/test/kotlin/demo/CalcTest.kt", test);
     let probe = Command::new("mvn").arg("-B").arg("-q").arg("-f").arg(d.path().join("pom.xml")).arg("dependency:resolve-plugins").output();
     if !probe.map(|o| o.status.success()).unwrap_or(false) {
-        eprintln!("skipping: the Kotlin Maven plugin could not be resolved (no network?)");
+        common::skip_or_fail("maven", "the Kotlin Maven plugin could not be resolved (no network?)");
         return;
     }
     let o = tm(d.path(), &["record", "--coverage"]);
@@ -223,7 +224,7 @@ fn maven_recording_is_function_level_for_kotlin() {
 #[test]
 fn maven_project_with_its_own_jacoco_agent_still_records() {
     if !have("mvn") {
-        eprintln!("skipping: mvn not installed");
+        common::skip_or_fail("maven", "mvn not installed");
         return;
     }
     let pom = POM.replace(
@@ -245,7 +246,7 @@ fn maven_project_with_its_own_jacoco_agent_still_records() {
 #[test]
 fn maven_project_with_a_jacoco_agent_from_its_parent_pom_still_records() {
     if !have("mvn") {
-        eprintln!("skipping: mvn not installed");
+        common::skip_or_fail("maven", "mvn not installed");
         return;
     }
     let parent = POM

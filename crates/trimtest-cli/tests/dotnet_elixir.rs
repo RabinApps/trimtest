@@ -3,6 +3,7 @@
 //! Selection tests run everywhere. The real-tool tests skip themselves when the tool is missing: `dotnet` on PATH (or
 //! `TRIMTEST_DOTNET_BIN=/path/to/dotnet-dir`; restores xunit from nuget.org), `mix` on PATH (or
 //! `TRIMTEST_MIX_BIN=/path/to/elixir/bin`; Erlang/OTP must be installed).
+mod common;
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::process::Command;
@@ -151,7 +152,7 @@ fn elixir_umbrella_runs_each_test_from_its_app() {
 #[test]
 fn dotnet_real_tool_runs_only_the_selected_class() {
     if !have("dotnet") {
-        eprintln!("skipping: dotnet not available");
+        common::skip_or_fail("dotnet", "dotnet not available");
         return;
     }
     let d = tempfile::tempdir().unwrap();
@@ -186,7 +187,7 @@ fn dotnet_real_tool_runs_only_the_selected_class() {
 #[test]
 fn mix_real_tool_runs_only_the_selected_test() {
     if !have("mix") {
-        eprintln!("skipping: mix not available");
+        common::skip_or_fail("mix", "mix not available");
         return;
     }
     let d = tempfile::tempdir().unwrap();

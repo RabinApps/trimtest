@@ -1,5 +1,6 @@
 //! Device-bound test frameworks (Flutter Patrol, Maestro, Detox, Android instrumented tests): static graph only,
 //! native code and configuration are full-run triggers. None of these run here (no device); only selection is checked.
+mod common;
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::process::Command;
@@ -153,7 +154,7 @@ fn patrol_is_detected_from_a_patrol_test_call_without_the_dependency() {
 #[test]
 fn real_patrol_cli_accepts_the_command_trimtest_builds() {
     let Some(bin) = std::env::var_os("TRIMTEST_PATROL_BIN") else {
-        eprintln!("skipped: TRIMTEST_PATROL_BIN not set");
+        common::skip_or_fail("patrol", "TRIMTEST_PATROL_BIN not set");
         return;
     };
     let mut dirs: Vec<std::path::PathBuf> = vec![bin.into()];
@@ -163,7 +164,7 @@ fn real_patrol_cli_accepts_the_command_trimtest_builds() {
     // patrol shells out to `flutter` (or PATROL_FLUTTER_COMMAND) before it reads the command line.
     let have_flutter = Command::new("flutter").arg("--version").env("PATH", &path).env("CI", "true").output().map(|o| o.status.success()).unwrap_or(false);
     if !have_flutter {
-        eprintln!("skipped: no flutter on PATH or in TRIMTEST_FLUTTER_BIN");
+        common::skip_or_fail("flutter", "no flutter on PATH or in TRIMTEST_FLUTTER_BIN");
         return;
     }
     let d = tempfile::tempdir().unwrap();

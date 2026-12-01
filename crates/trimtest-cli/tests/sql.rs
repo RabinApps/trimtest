@@ -2,6 +2,7 @@
 //! edit, and assert exactly which tests are selected. The real-tool test at the bottom runs `trimtest run` against a
 //! live database and skips itself when `psql` or the connection is missing (`TRIMTEST_PSQL_BIN` names a directory to
 //! add to PATH; the connection comes from the usual `PG*` variables).
+mod common;
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::process::Command;
@@ -261,11 +262,11 @@ fn psql_ready(path: &std::ffi::OsString) -> bool {
 #[test]
 fn sql_real_psql_run_fails_on_a_broken_function_and_passes_when_fixed() {
     let Some(path) = path_with("TRIMTEST_PSQL_BIN") else {
-        eprintln!("skipping: TRIMTEST_PSQL_BIN is not set");
+        common::skip_or_fail("psql", "TRIMTEST_PSQL_BIN is not set");
         return;
     };
     if !psql_ready(&path) {
-        eprintln!("skipping: psql cannot connect (set PGHOST/PGDATABASE/...)");
+        common::skip_or_fail("psql", "psql cannot connect (set PGHOST/PGDATABASE/...)");
         return;
     }
     let d = repo(&[
@@ -298,11 +299,11 @@ fn pgtap_ready(path: &std::ffi::OsString) -> bool {
 #[test]
 fn sql_real_pg_prove_and_psql_run_together_and_report_failures() {
     let Some(path) = path_with("TRIMTEST_PGPROVE_BIN") else {
-        eprintln!("skipping: TRIMTEST_PGPROVE_BIN is not set");
+        common::skip_or_fail("pgprove", "TRIMTEST_PGPROVE_BIN is not set");
         return;
     };
     if !psql_ready(&path) || !pgtap_ready(&path) {
-        eprintln!("skipping: pg_prove, psql, a database or the pgTAP extension is missing");
+        common::skip_or_fail("pgprove", "pg_prove, psql, a database or the pgTAP extension is missing");
         return;
     }
     let answer = |n: i32| format!("create function answer() returns int language sql as $$ select {n} $$;\n");
@@ -340,11 +341,11 @@ fn sql_real_pg_prove_and_psql_run_together_and_report_failures() {
 fn sql_real_pg_prove_alone_catches_a_failing_assertion() {
     // The pgTAP half on its own: the plain script is out of the picture, so a pass or fail is pg_prove's verdict.
     let Some(path) = path_with("TRIMTEST_PGPROVE_BIN") else {
-        eprintln!("skipping: TRIMTEST_PGPROVE_BIN is not set");
+        common::skip_or_fail("pgprove", "TRIMTEST_PGPROVE_BIN is not set");
         return;
     };
     if !psql_ready(&path) || !pgtap_ready(&path) {
-        eprintln!("skipping: pg_prove, psql, a database or the pgTAP extension is missing");
+        common::skip_or_fail("pgprove", "pg_prove, psql, a database or the pgTAP extension is missing");
         return;
     }
     let d = repo(&[

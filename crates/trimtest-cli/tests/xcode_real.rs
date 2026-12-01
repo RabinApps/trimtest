@@ -1,5 +1,6 @@
 //! Xcode projects through the real `xcodebuild test` with code coverage. Skips when `xcodebuild` or `xcodegen` (which
 //! writes the project) is missing, so it runs on a Mac with Xcode only. A macOS app hosts the tests: no simulator needed.
+mod common;
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::process::Command;
@@ -72,7 +73,7 @@ const MORE_TESTS: &str = "import XCTest\n\nfinal class MoreTests: XCTestCase {\n
 #[test]
 fn xcode_recording_with_real_xcodebuild() {
     if !ok("xcodebuild", &["-version"]) || !ok("xcodegen", &["--version"]) {
-        eprintln!("skipping: xcodebuild or xcodegen not available");
+        common::skip_or_fail("xcodebuild", "xcodebuild or xcodegen not available");
         return;
     }
     let d = tempfile::tempdir().unwrap();
