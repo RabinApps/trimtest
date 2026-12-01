@@ -22,7 +22,9 @@ A project with no tests runs nothing.
 ## Unobserved changes
 
 A changed file that nothing is known to depend on is reported as `unobserved`. By default that is a warning; set
-`on_unobserved = "full"` (or pass `--strict`) to run everything instead.
+`on_unobserved = "full"` (or pass `--strict`) to run everything instead. Under the default, such a change selects
+nothing by itself, so it can under-select: `select --json` reports it as `uncertain`, and `select --exit-code`
+exits `3` when nothing else is selected.
 
 ## Why it is built this way
 

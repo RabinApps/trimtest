@@ -49,6 +49,9 @@ pub struct Jvm {
     pub own_agent: OnceLock<bool>,
 }
 
+/// Surefire fails a run whose `-Dtest` matches nothing, which is what stops a vacuous pass. A reactor build
+/// (`-pl x -am`, or a root with `<modules>`) builds modules that have no such test, so only there is it relaxed.
+const LENIENT_MATCH: &str = "-Dsurefire.failIfNoSpecifiedTests=false";
 const JACOCO_VERSION: &str = "0.8.12";
 /// Gradle's daemon watches the file system to skip rescanning, and that watcher misses an edit made
 /// shortly after a build (about 1 in 3 fresh projects on macOS): `compileJava` is then UP-TO-DATE, the
@@ -77,25 +80,6 @@ gradle.projectsEvaluated {
     }
 }
 "#;
-
-fn remove_exec_files(dir: &Path, depth: usize) {
-    if depth > 7 {
-        return;
-    }
-    let Ok(rd) = std::fs::read_dir(dir) else { return };
-    for e in rd.flatten() {
-        let p = e.path();
-        let name = e.file_name().to_string_lossy().to_string();
-        if p.is_dir() {
-            if matches!(name.as_str(), ".git" | "node_modules" | "src" | ".gradle") {
-                continue;
-            }
-            remove_exec_files(&p, depth + 1);
-        } else if name.ends_with(".exec") && p.to_string_lossy().contains("jacoco") {
-            let _ = std::fs::remove_file(&p);
-        }
-    }
-}
 
 /// `src/androidTest/...`: instrumented tests, run on a device by `connectedAndroidTest`, never by `gradle test`.
 pub(crate) fn is_android_test(rel: &str) -> bool {
@@ -194,6 +178,12 @@ impl Jvm {
             classes.push(from_path);
         }
         Some(TestRef { module, source_set, classes })
+    }
+
+    /// Does this Maven run build modules besides the one holding the test? Then surefire must tolerate them
+    /// matching nothing, at the cost of a run whose pattern matches no test anywhere still exiting 0.
+    fn maven_needs_lenient_match(&self, module: &str) -> bool {
+        !module.is_empty() || std::fs::read_to_string(self.abs.join("pom.xml")).map(|p| p.contains("<modules>")).unwrap_or(true)
     }
 
     /// Gradle project path for a module directory (`a/b` -> `:a:b`, honouring projectDir overrides).
@@ -391,7 +381,9 @@ impl Adapter for Jvm {
                 }
                 let patterns: Vec<String> = classes.iter().flat_map(|cl| [cl.clone(), format!("{cl}$*")]).collect();
                 argv.push(format!("-Dtest={}", patterns.join(",")));
-                argv.push("-Dsurefire.failIfNoSpecifiedTests=false".into());
+                if self.maven_needs_lenient_match(&module) {
+                    argv.push(LENIENT_MATCH.into());
+                }
             }
             cmds.push(c(argv));
         }
@@ -412,6 +404,9 @@ impl Adapter for Jvm {
         let mut cmds: Vec<Vec<String>> = Vec::new();
         // Where reports land: Gradle writes one per module (the init script makes each cover every
         // module); Maven writes one per module and each only covers that module's classes.
+        // Only a file trimtest itself directs a run to write is ever deleted; the user's own JaCoCo output is not ours.
+        // (Gradle's `cleanTest` already drops its exec file, and stale data there only over-approximates coverage.)
+        let mut exec_to_clear: Option<std::path::PathBuf> = None;
         let report_glob: &str = if self.gradle {
             let init = scratch.join("jacoco.init.gradle");
             std::fs::write(&init, INIT_SCRIPT).ok()?;
@@ -445,12 +440,16 @@ impl Adapter for Jvm {
             if !own_agent {
                 run.push(goal("prepare-agent"));
             }
-            run.extend(["test".to_string(), format!("-Dtest={}", classes.iter().flat_map(|cl| [cl.clone(), format!("{cl}$*")]).collect::<Vec<_>>().join(",")), "-Dsurefire.failIfNoSpecifiedTests=false".into(), format!("-Djacoco.destFile={}", exec.display())]);
+            run.extend(["test".to_string(), format!("-Dtest={}", classes.iter().flat_map(|cl| [cl.clone(), format!("{cl}$*")]).collect::<Vec<_>>().join(",")), format!("-Djacoco.destFile={}", exec.display())]);
+            if self.maven_needs_lenient_match(&module) {
+                run.push(LENIENT_MATCH.into());
+            }
             run.extend(scope.clone());
             let mut report = vec![tool.to_string(), goal("report"), format!("-Djacoco.dataFile={}", exec.display())];
             report.extend(scope);
             cmds.push(run);
             cmds.push(report);
+            exec_to_clear = Some(exec);
             "target/site/jacoco/jacoco.xml"
         };
         let steps: Vec<(Command, EnvVars)> = cmds.into_iter().map(|argv| (Command { cwd: self.root.clone(), argv }, vec![])).collect();
@@ -461,7 +460,9 @@ impl Adapter for Jvm {
             before: Box::new({
                 let (proj, glob) = (proj.clone(), glob.clone());
                 move || {
-                    remove_exec_files(&proj, 0);
+                    if let Some(e) = &exec_to_clear {
+                        let _ = std::fs::remove_file(e);
+                    }
                     for r in find_reports(&proj, &glob) {
                         let _ = std::fs::remove_file(r);
                     }
@@ -566,5 +567,60 @@ mod tests {
         let src = "/** Lines starting with '/*' start a comment. */\nclass A { int f() { return 1; } }\n";
         let j = jvm();
         assert_ne!(j.fingerprint("A.java", src), j.fingerprint("A.java", &src.replace("return 1", "return 2")));
+    }
+
+    fn maven_at(abs: &Path) -> Jvm {
+        Jvm { root: String::new(), gradle: false, wrapper: false, abs: abs.to_path_buf(), project_dirs: Default::default(), files: Default::default(), opaque: Default::default(), own_agent: Default::default() }
+    }
+
+    fn maven_test(abs: &Path, module: &str) {
+        let dir = if module.is_empty() { abs.to_path_buf() } else { abs.join(module) };
+        let t = dir.join("src/test/java/p");
+        std::fs::create_dir_all(&t).unwrap();
+        std::fs::write(t.join("ATest.java"), "package p;\nclass ATest { @Test void t() {} }\n").unwrap();
+    }
+
+    #[test]
+    fn maven_single_module_does_not_pass_when_no_test_matches() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("pom.xml"), "<project><artifactId>a</artifactId></project>").unwrap();
+        maven_test(d.path(), "");
+        let cmds = maven_at(d.path()).run_commands(&["src/test/java/p/ATest.java".into()], false);
+        assert_eq!(cmds.len(), 1);
+        assert!(!cmds[0].argv.iter().any(|a| a.contains("failIfNoSpecifiedTests")), "{:?}", cmds[0].argv);
+    }
+
+    #[test]
+    fn maven_reactor_keeps_the_flag_other_modules_have_no_match() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("pom.xml"), "<project><modules><module>m</module></modules></project>").unwrap();
+        maven_test(d.path(), "");
+        let cmds = maven_at(d.path()).run_commands(&["src/test/java/p/ATest.java".into()], false);
+        assert!(cmds[0].argv.iter().any(|a| a == "-Dsurefire.failIfNoSpecifiedTests=false"));
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("pom.xml"), "<project/>").unwrap();
+        maven_test(d.path(), "m");
+        let cmds = maven_at(d.path()).run_commands(&["m/src/test/java/p/ATest.java".into()], false);
+        assert!(cmds[0].argv.iter().any(|a| a == "-am") && cmds[0].argv.iter().any(|a| a == "-Dsurefire.failIfNoSpecifiedTests=false"));
+    }
+
+    #[test]
+    fn coverage_cleanup_leaves_a_users_own_jacoco_exec_alone() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("pom.xml"), "<project><artifactId>a</artifactId></project>").unwrap();
+        maven_test(d.path(), "");
+        let user = d.path().join("target/jacoco.exec");
+        std::fs::create_dir_all(user.parent().unwrap()).unwrap();
+        std::fs::write(&user, "users").unwrap();
+        let scratch = d.path().join("scratch");
+        std::fs::create_dir_all(&scratch).unwrap();
+        let ours = scratch.join("jacoco.exec");
+        std::fs::write(&ours, "stale").unwrap();
+        let j = maven_at(d.path());
+        j.own_agent.set(true).unwrap();
+        let run = j.coverage("src/test/java/p/ATest.java", d.path(), &scratch).unwrap();
+        (run.before)();
+        assert!(user.exists(), "user's exec file was deleted");
+        assert!(!ours.exists(), "trimtest's own stale exec file survived");
     }
 }

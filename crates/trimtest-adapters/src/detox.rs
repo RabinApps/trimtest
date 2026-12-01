@@ -108,7 +108,7 @@ impl Adapter for Detox {
         if !all {
             // Positional arguments reach Jest, which treats them as regular expressions. The configuration comes from
             // `DETOX_CONFIGURATION` or the config's only entry.
-            argv.extend(rel_args(&self.root, tests).iter().map(|t| regex_escape(t)));
+            argv.extend(rel_args(&self.root, tests).iter().map(|t| safe_regex_arg(regex_escape(t))));
         }
         vec![Command { cwd: self.root.clone(), argv }]
     }

@@ -126,13 +126,34 @@ struct Failed {
 
 /// Tests that failed the last time they ran against this baseline. Failures seen against another
 /// baseline say nothing about this one.
+///
+/// `None` means the record exists but cannot be read or parsed, so what failed last time is
+/// unknown (a warning is printed): callers that must not skip a failing test should run everything.
+/// A missing file or another baseline is `Some(vec![])`: there is nothing to carry over.
+pub fn load_failed_checked(root: &Path, base: &str) -> Option<Vec<String>> {
+    let path = Map::dir(root).join("lastfailed.json");
+    let text = match std::fs::read_to_string(&path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(Vec::new()),
+        Err(e) => {
+            eprintln!("trimtest: warning: cannot read {}: {e}; last run's failures are unknown", path.display());
+            return None;
+        }
+    };
+    match serde_json::from_str::<Failed>(&text) {
+        Ok(f) if f.base == base => Some(f.tests),
+        Ok(_) => Some(Vec::new()),
+        Err(e) => {
+            eprintln!("trimtest: warning: {} is corrupt ({e}); last run's failures are unknown", path.display());
+            None
+        }
+    }
+}
+
+/// Like [`load_failed_checked`], treating an unreadable record as no failures (the warning is still
+/// printed). Prefer `load_failed_checked` where an unknown state can be handled.
 pub fn load_failed(root: &Path, base: &str) -> Vec<String> {
-    std::fs::read_to_string(Map::dir(root).join("lastfailed.json"))
-        .ok()
-        .and_then(|s| serde_json::from_str::<Failed>(&s).ok())
-        .filter(|f| f.base == base)
-        .map(|f| f.tests)
-        .unwrap_or_default()
+    load_failed_checked(root, base).unwrap_or_default()
 }
 
 pub fn save_failed(root: &Path, base: &str, failed: &[String]) -> Result<()> {
@@ -161,5 +182,17 @@ mod tests {
         assert!(load_failed(d.path(), "other").is_empty());
         let leftovers: Vec<_> = std::fs::read_dir(Map::dir(d.path())).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().ends_with(".tmp")).collect();
         assert!(leftovers.is_empty());
+    }
+
+    #[test]
+    fn corrupt_failed_file_is_unknown_not_empty() {
+        let d = tempfile::tempdir().unwrap();
+        assert_eq!(load_failed_checked(d.path(), "abc"), Some(vec![]), "no file: nothing failed");
+        std::fs::create_dir_all(Map::dir(d.path())).unwrap();
+        std::fs::write(Map::dir(d.path()).join("lastfailed.json"), "{ not json").unwrap();
+        assert_eq!(load_failed_checked(d.path(), "abc"), None);
+        save_failed(d.path(), "abc", &["t1".to_string()]).unwrap();
+        assert_eq!(load_failed_checked(d.path(), "abc"), Some(vec!["t1".to_string()]));
+        assert_eq!(load_failed_checked(d.path(), "zzz"), Some(vec![]));
     }
 }

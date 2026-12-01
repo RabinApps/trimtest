@@ -430,10 +430,10 @@ impl Adapter for Dotnet {
             // lists nothing it can restore, which would read as a green run of zero tests.
             let flagged: Vec<&String> = self.projects.iter().filter(|(_, p)| p.test).map(|(k, _)| k).collect();
             if !flagged.is_empty() {
-                return flagged.into_iter().map(|k| dotnet(&[strip_root(&self.root, k).to_string()])).collect();
+                return flagged.into_iter().map(|k| dotnet(&[safe_arg(strip_root(&self.root, k))])).collect();
             }
             if self.solutions.len() == 1 {
-                return vec![dotnet(&[strip_root(&self.root, &self.solutions[0]).to_string()])];
+                return vec![dotnet(&[safe_arg(strip_root(&self.root, &self.solutions[0]))])];
             }
             return vec![dotnet(&[])];
         }
@@ -449,7 +449,7 @@ impl Adapter for Dotnet {
         }
         let mut out = Vec::new();
         for (key, (names, whole)) in groups {
-            let mut base: Vec<String> = key.iter().map(|k| strip_root(&self.root, k).to_string()).collect();
+            let mut base: Vec<String> = key.iter().map(|k| safe_arg(strip_root(&self.root, k))).collect();
             if whole || names.is_empty() {
                 out.push(dotnet(&base));
                 continue;

@@ -96,15 +96,16 @@ Record the current tree as the baseline (optionally after a full green run)
 Usage: trimtest record [OPTIONS]
 
 Options:
-      --root <ROOT>      Repository root (default: current directory)
-      --run              Run the full test suites first and only record when they pass
-      --coverage         Also measure what each test executes (per-test coverage) for precise selection. Implies running every test unit individually; fails if any test fails
-      --verbose          Print more: the changed files and per-test timing
-      --lenient          With --coverage: keep going when a test unit fails when run alone (order-dependent tests, for example). Those units are not measured and keep using the static graph
-      --quiet            Print less: only the summary lines
-      --remeasure        Measure every test again instead of keeping recordings that are still valid
-      --update-if-green  Run the affected tests first and re-record only if they all pass
-  -h, --help             Print help
+      --root <ROOT>        Repository root (default: current directory)
+      --run                Run the full test suites first and only record when they pass
+      --coverage           Also measure what each test executes (per-test coverage) for precise selection. Implies running every test unit individually; fails if any test fails
+      --verbose            Print more: the changed files and per-test timing
+      --lenient            With --coverage: keep going when a test unit fails when run alone (order-dependent tests, for example). Those units are not measured and keep using the static graph
+      --quiet              Print less: only the summary lines
+      --remeasure          Measure every test again instead of keeping recordings that are still valid
+      --update-if-green    Run the affected tests first and re-record only if they all pass
+      --timeout <SECONDS>  Kill a runner command (and everything it started) after this many seconds. A test whose measurement times out is not recorded and keeps using the static graph. Overrides `timeout` in trimtest.toml; 0 means no limit
+  -h, --help               Print help
 ```
 
 ## trimtest select
@@ -152,7 +153,7 @@ Options:
           [default: text]
 
       --exit-code
-          Exit 1 when any test is selected and 0 when none is (like `git diff --exit-code`)
+          Exit 1 when any test is selected; else 3 when the selection is uncertain (a selected test cannot be run, or a changed file is not known to affect any test); else 0. Like `git diff --exit-code`
 
       --project <PROJECT>
           Only these projects (substring of the name shown by `detect`, e.g. `pytest@api`); repeatable
