@@ -74,6 +74,17 @@ fn absolute_form(base: &str, raw: &str, windows: bool) -> String {
     }
 }
 
+/// Where the source map named by `smu` sits for a script loaded from a `file://` URL: next to the script.
+/// Goes through `absolute_form` so `file:///C:/x/app.js` becomes `C:/x/app.js` on Windows, not `/C:/x/app.js`.
+fn sibling_map_path(script_url: &str, smu: &str, windows: bool) -> Option<String> {
+    if !script_url.starts_with("file://") {
+        return None;
+    }
+    let path = absolute_form("", script_url.split('?').next().unwrap_or(""), windows);
+    let dir = path.rsplit_once('/')?.0;
+    Some(format!("{}/{}", dir, percent_decode(smu.split('?').next().unwrap_or(""))))
+}
+
 /// Separators to `/` and verbatim prefixes removed (Windows only; on Unix a backslash is a filename character).
 fn normalize_path(s: &str, windows: bool) -> String {
     if !windows {
@@ -740,9 +751,7 @@ fn trace_script(abs_root: &Path, project: &Path, finder: &Finder, sc: &PwScript)
         if smu.starts_with("data:") {
             return decode_data_uri(smu);
         }
-        let local = sc.url.strip_prefix("file://")?;
-        let dir = percent_decode(local.split('?').next().unwrap_or("")).rsplit_once('/').map(|x| x.0.to_string())?;
-        std::fs::read_to_string(format!("{}/{}", dir, percent_decode(smu.split('?').next().unwrap_or("")))).ok()
+        std::fs::read_to_string(sibling_map_path(&sc.url, smu, cfg!(windows))?).ok()
     });
     if let Some(sources) = map_text.as_deref().and_then(source_map_sources) {
         let mut files = Vec::new();
@@ -1110,6 +1119,13 @@ mod tests {
         let got = browser_files(root, root, &[page]);
         assert_eq!(got.files, set(&["src/events.ts", "src/style/lib.scss", "test/browser/html/margins.html"]));
         assert!(!got.unmapped, "{got:?}");
+    }
+
+    #[test]
+    fn a_sibling_map_path_drops_the_slash_before_a_windows_drive_letter() {
+        assert_eq!(sibling_map_path("file:///C:/Repo/dist/app.js?t=1", "app.js.map", true).as_deref(), Some("C:/Repo/dist/app.js.map"));
+        assert_eq!(sibling_map_path("file:///tmp/r/dist/a%20b.js", "a%20b.js.map", false).as_deref(), Some("/tmp/r/dist/a b.js.map"));
+        assert_eq!(sibling_map_path("http://localhost/x.js", "x.js.map", false), None);
     }
 
     #[test]
