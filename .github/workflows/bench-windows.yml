@@ -36,7 +36,7 @@ jobs:
     timeout-minutes: 240
     steps:
       - run: git config --system core.longpaths true
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: llvm-tools-preview
