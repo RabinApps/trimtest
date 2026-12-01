@@ -1,0 +1,258 @@
+//! `trimtest record`: baseline the tree, optionally measuring what each test executes.
+
+use anyhow::{bail, Context, Result};
+use std::path::Path;
+use trimtest_core::config::Config;
+use trimtest_core::map::RecEntry;
+use trimtest_core::select::{full_selection, scan, Tier};
+use trimtest_core::{Adapter, Map};
+
+use super::run::{run_selection, RunOpts};
+use super::shared::{compute, limit, print_selection, run_process, Outcome};
+use crate::{Level, Scope};
+
+/// The flags of `trimtest record`.
+pub(crate) struct RecordOpts {
+    pub(crate) run_first: bool,
+    pub(crate) coverage: bool,
+    pub(crate) lenient: bool,
+    pub(crate) remeasure: bool,
+    pub(crate) update_if_green: bool,
+    pub(crate) timeout: Option<u64>,
+}
+
+pub(crate) fn record(root: &Path, o: RecordOpts, level: Level) -> Result<()> {
+    let RecordOpts { run_first, coverage, lenient, remeasure, update_if_green, timeout } = o;
+    let cfg = Config::load(root)?;
+    let adapters = trimtest_adapters::detect(root, &cfg);
+    if adapters.is_empty() {
+        bail!("no supported test project found under {}", root.display());
+    }
+    let old = Map::load(root)?;
+    let timeout = limit(timeout.or(cfg.timeout));
+    let mut run_first = run_first;
+    if update_if_green {
+        if old.is_some() {
+            // Only the affected tests need to pass for the new baseline to be trustworthy.
+            let c = compute(root, None, false, Tier::Auto, &Scope::default())?;
+            print_selection(&c.sel, level);
+            let code = run_selection(&RunOpts { root, adapters: &c.adapters, sel: &c.sel, dry_run: false, base_id: &c.base_id, partial: false, level, timeout, total: limit(cfg.total_timeout) })?;
+            if code != 0 {
+                bail!("the affected tests did not all pass (exit {code}); baseline not updated");
+            }
+        } else {
+            run_first = true; // nothing recorded yet: a full green run is the baseline
+        }
+    }
+    let sc = scan(root, &adapters, &cfg, old.as_ref())?;
+    // `--coverage` runs every test (under measurement), so a separate full run would be redundant.
+    if run_first && !coverage {
+        let sel = full_selection(&sc, &adapters, "recording baseline");
+        let code = run_selection(&RunOpts { root, adapters: &adapters, sel: &sel, dry_run: false, base_id: "", partial: false, level, timeout, total: limit(cfg.total_timeout) })?;
+        if code != 0 {
+            bail!("tests failed; baseline not recorded");
+        }
+    }
+    // Recordings stay valid while the test file and every file it executed are unchanged (same
+    // inputs, same execution), so re-baselining only re-measures what changed.
+    // Progress from an interrupted `record --coverage` counts too (same validity rule).
+    let progress: Option<Progress> = std::fs::read_to_string(Map::dir(root).join("rec-progress.json")).ok().and_then(|t| serde_json::from_str(&t).ok());
+    let mut reused: Recorded = Default::default();
+    if !remeasure {
+        if let Some(o) = old.as_ref() {
+            merge_recorded(&mut reused, reuse_recordings(&o.snap, &o.rec, &adapters, &sc));
+        }
+        if let Some(p) = &progress {
+            merge_recorded(&mut reused, reuse_recordings(&p.snap, &p.rec, &adapters, &sc));
+        }
+    }
+    let kept: usize = reused.values().map(|m| m.len()).sum();
+    let rec = if coverage {
+        // Save every finished measurement as we go: a long run (minutes per suite) that is
+        // interrupted or fails resumes instead of starting over. The baseline map itself is only
+        // replaced when everything succeeded.
+        let mut checkpoint = |r: &Recorded| {
+            let p = Progress { snap: sc.snap.clone(), rec: r.clone() };
+            if let Ok(json) = serde_json::to_string(&p) {
+                let _ = trimtest_core::map::write_atomic(&Map::dir(root).join("rec-progress.json"), json.as_bytes());
+            }
+        };
+        record_coverage(root, &adapters, &sc, lenient, timeout, reused, &mut checkpoint)?
+    } else {
+        reused
+    };
+    let _ = std::fs::remove_file(Map::dir(root).join("rec-progress.json"));
+    // Running tests can create files (Cargo.lock, caches); baseline the tree as it is now so those
+    // do not look like changes on the next `select`.
+    let sc = if run_first || coverage { scan(root, &adapters, &cfg, old.as_ref())? } else { sc };
+    let mut map = sc.to_map(&adapters);
+    map.rec = rec;
+    map.save(root)?;
+    let tests: usize = sc.graphs.iter().map(|g| g.values().filter(|e| e.ex.is_test).count()).sum();
+    let measured: usize = map.rec.values().map(|m| m.len()).sum();
+    println!("recorded baseline: {} files, {} test units across {} project(s); {} measured ({} kept from the previous recording)", map.snap.len(), tests, adapters.len(), measured, kept);
+    Ok(())
+}
+
+pub(crate) type Recorded = std::collections::BTreeMap<String, std::collections::BTreeMap<String, RecEntry>>;
+
+/// Run each test unit alone under its ecosystem's coverage tooling and keep the executed files.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(crate) struct Progress {
+    pub(crate) snap: std::collections::BTreeMap<String, String>,
+    pub(crate) rec: Recorded,
+}
+
+pub(crate) fn merge_recorded(into: &mut Recorded, from: Recorded) {
+    for (adapter, tests) in from {
+        into.entry(adapter).or_default().extend(tests);
+    }
+}
+
+/// Recordings from an earlier snapshot (`snap`, `rec`) that are still valid for the current tree:
+/// the test file and every file it executed are unchanged.
+pub(crate) fn reuse_recordings(snap: &std::collections::BTreeMap<String, String>, rec: &Recorded, adapters: &[Box<dyn Adapter>], sc: &trimtest_core::select::Scan) -> Recorded {
+    let mut out: Recorded = Default::default();
+    for (a, graph) in adapters.iter().zip(&sc.graphs) {
+        let Some(recs) = rec.get(&a.name()) else { continue };
+        let tool = a.tool_version(&sc.root);
+        for (test, e) in recs {
+            let unchanged_test = graph.get(test).map(|g| g.ex.is_test && g.fp == e.fp).unwrap_or(false) && (e.tool.is_empty() || e.tool == tool);
+            let unchanged_deps = e.files.iter().all(|f| snap.contains_key(f) && snap.get(f) == sc.snap.get(f));
+            if unchanged_test && unchanged_deps {
+                out.entry(a.name()).or_default().insert(test.clone(), e.clone());
+            }
+        }
+    }
+    out
+}
+
+pub(crate) fn record_coverage(root: &Path, adapters: &[Box<dyn Adapter>], sc: &trimtest_core::select::Scan, lenient: bool, timeout: Option<std::time::Duration>, reused: Recorded, checkpoint: &mut dyn FnMut(&Recorded)) -> Result<Recorded> {
+    let scratch_root = Map::dir(root).join("tmp");
+    let mut out: Recorded = reused;
+    let mut failed: Vec<String> = Vec::new();
+    for (a, graph) in adapters.iter().zip(&sc.graphs) {
+        let tests: Vec<(&String, &trimtest_core::map::CacheEntry)> = graph.iter().filter(|(_, e)| e.ex.is_test).collect();
+        let mut supported = false;
+        let tool = a.tool_version(root);
+        for (i, (test, entry)) in tests.iter().enumerate() {
+            if out.get(&a.name()).map(|m| m.contains_key(*test)).unwrap_or(false) {
+                println!("[{}/{}] {} {} (recording still valid)", i + 1, tests.len(), a.name(), test);
+                continue;
+            }
+            let scratch = scratch_root.join(format!("{}-{}", a.name().replace(['/', '\\', '@', ':', '*', '?', '"', '<', '>', '|'], "_"), i));
+            let _ = std::fs::remove_dir_all(&scratch);
+            std::fs::create_dir_all(&scratch)?;
+            // A unit with nothing to measure (doctest-only file, unsupported runner) keeps the static graph;
+            // the others of this adapter are still measured.
+            let Some(run) = a.coverage(test, root, &scratch) else { continue };
+            supported = true;
+            println!("[{}/{}] {} {}", i + 1, tests.len(), a.name(), test);
+            (run.before)();
+            let mut ok = true;
+            let mut timed_out = false;
+            for (cmd, env) in &run.steps {
+                let dir = root.join(&cmd.cwd);
+                let outcome = run_process(trimtest_core::proc::command(&cmd.argv, &dir).envs(env.iter().map(|(k, v)| (k, v))), timeout).with_context(|| format!("failed to start `{}` (is it installed?)", cmd.argv[0]))?;
+                match outcome {
+                    Outcome::Passed => {}
+                    Outcome::Failed => {
+                        ok = false;
+                        break;
+                    }
+                    Outcome::TimedOut => {
+                        timed_out = true;
+                        break;
+                    }
+                }
+            }
+            if timed_out {
+                // Not a success and not a failure of the test: there is no measurement, so the static graph
+                // (which selects at least as much) keeps covering it.
+                eprintln!("trimtest: measuring {test} ran longer than {}s and was killed (with everything it started); it is not recorded and keeps using the static graph", timeout.map(|t| t.as_secs()).unwrap_or(0));
+                continue;
+            }
+            if !ok {
+                failed.push((*test).clone());
+                continue;
+            }
+            let mut covered = (run.parse)().with_context(|| format!("reading coverage for {test}"))?;
+            if sc.sources.get(*test).map(|src| a.spawns_processes(src)).unwrap_or(false) {
+                // Children are invisible to the measurement: depend on the whole project instead.
+                println!("  {test} starts other processes; recording it as depending on every project file");
+                covered.files = graph.keys().cloned().collect();
+                covered.lines.clear();
+                covered.funcs.clear();
+            }
+            let mut files = covered.files;
+            // Opaque files (constants, inline code, test helpers) can't be proven by coverage, so
+            // keep the ones the test statically depends on. A measurement that can only add to the
+            // static graph (browser coverage) keeps all of them.
+            if covered.unmapped {
+                println!("  {test} ran code that coverage cannot trace; recording it as depending on every project file");
+                files = graph.keys().cloned().collect();
+                covered.lines.clear();
+                covered.funcs.clear();
+            } else if !covered.opaque.is_empty() || (covered.extends_static && !files.is_empty()) {
+                let mut seen: std::collections::BTreeSet<&str> = Default::default();
+                let mut stack: Vec<&str> = vec![test.as_str()];
+                while let Some(n) = stack.pop() {
+                    if let Some(e) = graph.get(n) {
+                        for d in &e.edges {
+                            if seen.insert(d.as_str()) {
+                                stack.push(d.as_str());
+                            }
+                        }
+                    }
+                }
+                let keep_all = covered.extends_static;
+                files.extend(seen.into_iter().filter(|f| keep_all || covered.opaque.contains(*f)).map(String::from));
+            }
+            // Function-level: which function bodies ran, using this snapshot's unit line ranges.
+            let mut exec: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+            for (f, lines) in &covered.lines {
+                if let Some(units) = graph.get(f).and_then(|g| g.units.as_ref()) {
+                    exec.insert(f.clone(), trimtest_core::executed_units(units, lines));
+                }
+            }
+            // JS: no line data, but function names tell which units ran.
+            for (f, names) in &covered.funcs {
+                if let Some(units) = graph.get(f).and_then(|g| g.units.as_ref()) {
+                    if let Some(keys) = trimtest_core::executed_by_name(units, names) {
+                        exec.insert(f.clone(), keys);
+                    }
+                }
+            }
+            if files.is_empty() {
+                eprintln!("  warning: no executed files recorded for {test}; it keeps using the static graph");
+                continue;
+            }
+            if a.records_test_file() && !files.contains(test.as_str()) {
+                eprintln!("  warning: the measurement of {test} does not include the test file itself (it did not run under coverage); it keeps using the static graph");
+                continue;
+            }
+            out.entry(a.name()).or_default().insert((*test).clone(), RecEntry { fp: entry.fp.clone(), files: files.into_iter().collect(), exec, tool: tool.clone() });
+            checkpoint(&out);
+        }
+        if !supported && !tests.is_empty() {
+            println!("{}: no coverage support yet; using the static graph", a.name());
+        }
+    }
+    let _ = std::fs::remove_dir_all(&scratch_root);
+    if !failed.is_empty() {
+        if lenient {
+            eprintln!(
+                "warning: {} test unit(s) failed when run alone (order-dependent or broken); they are not measured and use the static graph: {}",
+                failed.len(),
+                failed.join(", ")
+            );
+        } else {
+            bail!(
+                "{} test unit(s) failed under measurement, baseline not recorded: {}\n(if they pass in the full suite they probably depend on test order; rerun with --lenient to skip measuring them)",
+                failed.len(),
+                failed.join(", ")
+            );
+        }
+    }
+    Ok(out)
+}

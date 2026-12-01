@@ -1,0 +1,198 @@
+//! Pieces shared by the subcommands: computing a selection, printing it, running a runner command.
+
+use anyhow::{bail, Context, Result};
+use std::path::Path;
+use std::process::Command as Proc;
+use trimtest_core::config::Config;
+use trimtest_core::map::load_failed_checked;
+use trimtest_core::select::{full_selection, git_changes, scan, select, Baseline, Tier};
+use trimtest_core::{Adapter, Map, Selection};
+
+use crate::{Level, Scope};
+
+/// Selected tests per runner invocation; keeps command lines far below OS limits.
+pub(crate) const CHUNK: usize = 100;
+
+/// Keep only adapters matching `--project`, then split the selected tests into `--shard i/n`.
+pub(crate) fn narrow(adapters: Vec<Box<dyn Adapter>>, mut sel: Selection, scope: &Scope) -> Result<(Vec<Box<dyn Adapter>>, Selection)> {
+    let mut adapters = adapters;
+    if !scope.project.is_empty() {
+        let keep: Vec<bool> = adapters.iter().map(|a| scope.project.iter().any(|p| a.name().contains(p.as_str()))).collect();
+        if !keep.iter().any(|k| *k) {
+            bail!("--project {:?} matches none of: {}", scope.project, adapters.iter().map(|a| a.name()).collect::<Vec<_>>().join(", "));
+        }
+        let mut it = keep.iter();
+        adapters.retain(|_| *it.next().unwrap());
+        let mut it = keep.iter();
+        sel.adapters.retain(|_| *it.next().unwrap());
+    }
+    if let Some(spec) = &scope.shard {
+        let (i, n) = spec.split_once('/').and_then(|(i, n)| Some((i.trim().parse::<usize>().ok()?, n.trim().parse::<usize>().ok()?))).filter(|(i, n)| *n >= 1 && *i >= 1 && i <= n).with_context(|| format!("--shard expects `i/n` with 1 <= i <= n, got `{spec}`"))?;
+        for a in &mut sel.adapters {
+            // A shard lists its tests explicitly; a full run becomes the explicit list of every test.
+            a.full = None;
+            a.selected.retain(|t| (trimtest_core::hash_str(&t.test).bytes().fold(0usize, |h, b| h.wrapping_mul(31).wrapping_add(b as usize))) % n == i - 1);
+        }
+    }
+    Ok((adapters, sel))
+}
+
+/// Selection plus the baseline id failures are scoped to.
+pub(crate) struct Computed {
+    pub(crate) adapters: Vec<Box<dyn Adapter>>,
+    pub(crate) sel: Selection,
+    pub(crate) base_id: String,
+}
+
+pub(crate) fn compute(root: &Path, base: Option<String>, full: bool, tier: Tier, scope: &Scope) -> Result<Computed> {
+    let cfg = Config::load(root)?;
+    let adapters = trimtest_adapters::detect(root, &cfg);
+    if adapters.is_empty() {
+        bail!("no supported test project found under {} (looked for pytest, jest, vitest, playwright, mocha, node:test, bun, deno, cypress, webdriverio, cargo, go, flutter/dart, gradle/maven, swiftpm, Xcode projects, zig, pgTAP/psql scripts)", root.display());
+    }
+    let map = Map::load(root)?;
+    warn_if_stale(root, map.as_ref());
+    let sc = scan(root, &adapters, &cfg, map.as_ref())?;
+    let (sel, base_id) = if full {
+        (full_selection(&sc, &adapters, "--full requested"), "full".to_string())
+    } else if let Some(b) = base {
+        let baseline = git_changes(root, &b)?;
+        let (merge_base, recorded) = match (&baseline, map.as_ref()) {
+            // A recording describes execution at the commit it was made; against another base it can
+            // miss dependencies added since. Use it only when the base is exactly that commit.
+            (Baseline::Git { merge_base, .. }, Some(m)) if m.commit == *merge_base => (merge_base.clone(), Some(m)),
+            (Baseline::Git { merge_base, .. }, Some(m)) => {
+                if !m.rec.is_empty() {
+                    eprintln!("trimtest: warning: recordings were made at {} but the base is {}; using the static graph", m.commit.chars().take(10).collect::<String>(), merge_base.chars().take(10).collect::<String>());
+                }
+                (merge_base.clone(), None)
+            }
+            (Baseline::Git { merge_base, .. }, None) => (merge_base.clone(), None),
+            _ => (String::new(), None),
+        };
+        match load_failed_checked(root, &merge_base) {
+            Some(failed) => (select(&sc, &adapters, &cfg, &baseline, &failed, recorded, tier)?, merge_base),
+            // The record of last run's failures is unreadable: a failing test could be skipped, so run everything.
+            None => (full_selection(&sc, &adapters, "the failed-test record is unreadable"), merge_base),
+        }
+    } else if let Some(m) = &map {
+        match load_failed_checked(root, &m.commit) {
+            Some(failed) => (select(&sc, &adapters, &cfg, &Baseline::Map(m), &failed, map.as_ref(), tier)?, m.commit.clone()),
+            None => (full_selection(&sc, &adapters, "the failed-test record is unreadable"), m.commit.clone()),
+        }
+    } else {
+        (full_selection(&sc, &adapters, "no baseline: run `trimtest record` (or pass --base <ref>)"), String::new())
+    };
+    // Strict mode: a changed file nobody is known to reach is uncertainty, so run everything.
+    let (mut sel, mut base_id) = (sel, base_id);
+    if (scope.strict || cfg.on_unobserved == trimtest_core::config::OnUnobserved::Full) && !sel.unobserved.is_empty() && sel.adapters.iter().all(|a| a.full.is_none()) {
+        eprintln!("trimtest: strict: {} changed file(s) are not known to affect any test (e.g. {}); running everything", sel.unobserved.len(), sel.unobserved[0]);
+        let mut all = full_selection(&sc, &adapters, "strict: a change is not known to affect any test");
+        all.changed = sel.changed.clone();
+        all.unobserved = sel.unobserved.clone();
+        sel = all;
+        if base_id.is_empty() {
+            base_id = "full".to_string();
+        }
+    }
+    let (adapters, sel) = narrow(adapters, sel, scope)?;
+    Ok(Computed { adapters, sel, base_id })
+}
+
+/// A map recorded long before HEAD describes a very different tree; say so once.
+pub(crate) fn warn_if_stale(root: &Path, map: Option<&Map>) {
+    let Some(m) = map else { return };
+    if m.commit.is_empty() {
+        return;
+    }
+    let out = Proc::new("git").arg("-C").arg(root).args(["rev-list", "--count", &format!("{}..HEAD", m.commit)]).output();
+    if let Ok(o) = out {
+        if let Ok(n) = String::from_utf8_lossy(&o.stdout).trim().parse::<usize>() {
+            if n >= 100 {
+                eprintln!("trimtest: warning: the baseline was recorded {n} commits ago; consider `trimtest record` (a stale baseline selects more, never less)");
+            }
+        }
+    }
+}
+
+/// Remember the selection for `explain`. Best effort: a read-only checkout must not break `select`.
+pub(crate) fn write_last(root: &Path, sel: &Selection) {
+    if let Ok(json) = serde_json::to_string_pretty(sel) {
+        let _ = trimtest_core::map::write_atomic(&Map::dir(root).join("last-selection.json"), json.as_bytes());
+    }
+}
+
+pub(crate) fn print_selection(sel: &Selection, level: Level) {
+    println!("trimtest: baseline {} · {} changed file(s)", sel.baseline, sel.changed.len());
+    if level == Level::Verbose {
+        for c in &sel.changed {
+            println!("  changed: {c}");
+        }
+    }
+    for a in &sel.adapters {
+        match &a.full {
+            Some(r) => println!("\n{}: FULL RUN, {} tests ({r})", a.adapter, a.total_tests),
+            None => {
+                println!("\n{}: {} of {} tests selected", a.adapter, a.selected.len(), a.total_tests);
+                if level != Level::Quiet {
+                    for t in &a.selected {
+                        println!("  {}  [{}]", t.test, t.reason);
+                    }
+                }
+            }
+        }
+    }
+    if !sel.unobserved.is_empty() && level != Level::Quiet {
+        println!("\nchanged files no test is known to reach:");
+        for u in &sel.unobserved {
+            println!("  {u}");
+        }
+    }
+}
+
+/// `0` and unset both mean "no limit".
+pub(crate) fn limit(secs: Option<u64>) -> Option<std::time::Duration> {
+    secs.filter(|s| *s > 0).map(std::time::Duration::from_secs)
+}
+
+pub(crate) enum Outcome {
+    Passed,
+    Failed,
+    TimedOut,
+}
+
+/// Run one runner command, killing it and everything it started once `timeout` passes. The child stays
+/// in our process group (Unix) or console (Windows) so Ctrl-C still reaches it.
+pub(crate) fn run_command(argv: &[String], dir: &Path, timeout: Option<std::time::Duration>) -> std::io::Result<Outcome> {
+    run_process(&mut trimtest_core::proc::command(argv, dir), timeout)
+}
+
+pub(crate) fn run_process(cmd: &mut Proc, timeout: Option<std::time::Duration>) -> std::io::Result<Outcome> {
+    let mut child = trimtest_core::proc::Group::spawn(cmd)?;
+    let Some(limit) = timeout else {
+        return Ok(if child.wait()?.success() { Outcome::Passed } else { Outcome::Failed });
+    };
+    let deadline = std::time::Instant::now() + limit;
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(if status.success() { Outcome::Passed } else { Outcome::Failed });
+        }
+        if std::time::Instant::now() >= deadline {
+            child.kill_tree();
+            return Ok(Outcome::TimedOut);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zero_or_unset_timeout_means_no_limit() {
+        assert_eq!(limit(None), None);
+        assert_eq!(limit(Some(0)), None);
+        assert_eq!(limit(Some(30)), Some(std::time::Duration::from_secs(30)));
+    }
+}
