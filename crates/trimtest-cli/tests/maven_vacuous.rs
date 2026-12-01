@@ -1,5 +1,7 @@
 //! A Maven reactor run must tolerate modules that match no `-Dtest` pattern, so surefire exits 0 even when the
 //! selected test ran nowhere. `trimtest run` must not call that a pass: it checks the surefire reports.
+// The fake `mvn` scripts are unix-only, so on Windows most helpers here are unused.
+#![cfg_attr(not(unix), allow(dead_code, unused_imports))]
 mod common;
 use std::path::Path;
 use std::process::Command;

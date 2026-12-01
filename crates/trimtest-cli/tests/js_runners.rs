@@ -119,6 +119,8 @@ fn mocha_recording_selects_by_executed_function() {
     write(p, "test/other.js", "describe('other', () => it('ok', () => {}));\n");
     #[cfg(unix)]
     std::os::unix::fs::symlink(dir.join("node_modules"), p.join("node_modules")).unwrap();
+    #[cfg(not(unix))]
+    let _ = &dir;
     let o = tm(p, &["record", "--coverage"]);
     assert!(o.status.success() && out(&o).contains("3 measured"), "{}", out(&o));
     write(p, "src/math.js", &MATH.replace("a + b", "a - b"));
