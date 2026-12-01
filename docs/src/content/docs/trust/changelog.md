@@ -3,7 +3,9 @@ title: Changelog
 description: What changed in each trimtest release.
 ---
 
-## Unreleased
+## 0.1.0 - 2026-12-01
+
+First release.
 
 - Xcode: test runs pass `-collect-test-diagnostics never`. On an iOS Simulator a failing test made `xcodebuild` collect
   diagnostics for up to ten minutes (a 6 s failing run took 200 s or more, which looked like a hang); `TRIMTEST_XCODE_DIAGNOSTICS`
@@ -108,10 +110,6 @@ description: What changed in each trimtest release.
 - Fixed Java fingerprints: a `/*` inside a comment (for example `'/*'` in Javadoc) was read as a nested comment
   and hid every later edit in the file, so those edits selected nothing. Kotlin still nests comments.
 - Fixed a panic fingerprinting Java, Kotlin, Rust, Go or Zig files with non-ASCII text inside a block comment.
-
-## 0.1.0
-
-First release.
 
 - Static selection for Python (pytest), JS/TS (Jest, Vitest, Playwright), Rust, Go, Dart/Flutter,
   Java/Kotlin (Gradle, Maven), Swift (SwiftPM) and Zig, from a semantic-fingerprint baseline or `--base <ref>`.
