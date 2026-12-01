@@ -301,6 +301,316 @@ pub enum Tier {
     Static,
 }
 
+impl SelectedTest {
+    /// A test picked because the whole adapter runs (`tier` is `full`).
+    fn full(test: &str, reason: &str) -> SelectedTest {
+        SelectedTest { test: test.to_string(), reason: reason.to_string(), rank: 2, reasons: vec![reason.to_string()], tier: "full".into() }
+    }
+}
+
+/// The tests picked so far for one adapter, keyed by path. Only files the graph marks as tests count.
+struct Chosen<'a> {
+    graph: &'a BTreeMap<String, CacheEntry>,
+    picked: BTreeMap<String, SelectedTest>,
+}
+
+impl Chosen<'_> {
+    fn add(&mut self, t: &str, reason: String, rank: u8, tier: &str) {
+        if !self.graph.get(t).map(|e| e.ex.is_test).unwrap_or(false) {
+            return;
+        }
+        self.picked
+            .entry(t.to_string())
+            .and_modify(|s| {
+                s.rank = s.rank.min(rank);
+                if !s.reasons.contains(&reason) {
+                    s.reasons.push(reason.clone());
+                }
+            })
+            .or_insert(SelectedTest { test: t.to_string(), reason: reason.clone(), rank, reasons: vec![reason], tier: tier.to_string() });
+    }
+}
+
+/// What one run of `select` knows about the change, shared by every adapter.
+struct Change<'a> {
+    scan: &'a Scan,
+    adapters: &'a [Box<dyn Adapter>],
+    cfg: &'a Config,
+    /// Changed files followed by deleted ones.
+    all_changed: &'a [String],
+    deleted: &'a [String],
+    /// The map the change is measured against (`None` for a git baseline).
+    old_map: Option<&'a Map>,
+    /// The map that holds recordings (`None` when none was given).
+    recorded: Option<&'a Map>,
+    tier: Tier,
+}
+
+/// Selection state for one adapter once the full-run triggers did not fire.
+struct Pass<'a> {
+    ch: &'a Change<'a>,
+    a: &'a dyn Adapter,
+    graph: &'a BTreeMap<String, CacheEntry>,
+    tests: &'a [&'a String],
+    /// Reverse dependency graph: importee -> importers.
+    rev: HashMap<&'a str, Vec<&'a str>>,
+    /// Recordings usable for this adapter (`None` on the static tier).
+    rec: Option<&'a BTreeMap<String, RecEntry>>,
+    cur_tool: String,
+    /// Changed files some valid recording executed.
+    rec_hit: BTreeSet<&'a str>,
+}
+
+/// Stage 1: why this adapter must run everything, if it must.
+fn full_run_reason(ch: &Change, a: &dyn Adapter, force_full: &Option<String>, handled: &mut BTreeSet<String>) -> Option<String> {
+    let triggers = a.full_run_triggers();
+    let extra = ch.cfg.full_run.extra.clone();
+    let mut full_reason = force_full.clone();
+    for c in ch.all_changed {
+        if full_reason.is_some() {
+            break;
+        }
+        let t_hit = trigger_applies(a.root(), c) && triggers.iter().any(|g| glob::matches_trigger(g, c));
+        if t_hit || extra.iter().any(|g| glob::matches_trigger(g, c)) {
+            full_reason = Some(format!("{c} is a full-run trigger"));
+            handled.insert(c.clone());
+            break;
+        }
+    }
+    // Deleting a tracked source file we cannot trace without a map edge -> be conservative.
+    if full_reason.is_none() && ch.old_map.is_none() {
+        if let Some(d) = ch.deleted.iter().find(|d| a.owns(d)) {
+            full_reason = Some(format!("{d} was deleted and there is no map to trace its dependents"));
+        }
+    }
+    full_reason
+}
+
+/// Stage 2: reverse dependency graph: current edges plus edges recorded in the map (covers deletions).
+fn reverse_graph<'a>(graph: &'a BTreeMap<String, CacheEntry>, old_cache: Option<&'a BTreeMap<String, CacheEntry>>) -> HashMap<&'a str, Vec<&'a str>> {
+    let mut rev: HashMap<&str, Vec<&str>> = HashMap::new();
+    for (p, e) in graph {
+        for t in &e.edges {
+            rev.entry(t.as_str()).or_default().push(p.as_str());
+        }
+    }
+    if let Some(old_cache) = old_cache {
+        for (p, e) in old_cache {
+            if !graph.contains_key(p) {
+                continue;
+            }
+            for t in &e.edges {
+                rev.entry(t.as_str()).or_default().push(p.as_str());
+            }
+        }
+    }
+    rev
+}
+
+impl<'a> Pass<'a> {
+    fn new(ch: &'a Change<'a>, a: &'a dyn Adapter, graph: &'a BTreeMap<String, CacheEntry>, tests: &'a [&'a String]) -> Pass<'a> {
+        let rev = reverse_graph(graph, ch.old_map.and_then(|m| m.cache.get(&a.name())));
+        // Recorded tier: only trust a recording made against the current version of the test file.
+        let rec: Option<&BTreeMap<String, RecEntry>> = if ch.tier == Tier::Auto { ch.recorded.and_then(|m| m.rec.get(&a.name())) } else { None };
+        // A recording is also stale when the coverage tool changed since it was made.
+        let cur_tool = if rec.is_some() { a.tool_version(&ch.scan.root) } else { String::new() };
+        let mut pass = Pass { ch, a, graph, tests, rev, rec, cur_tool, rec_hit: BTreeSet::new() };
+        if let Some(r) = rec {
+            for (t, e) in r {
+                if pass.valid_rec(t).is_some() {
+                    for c in ch.all_changed {
+                        if e.files.contains(c) {
+                            pass.rec_hit.insert(c.as_str());
+                        }
+                    }
+                }
+            }
+        }
+        pass
+    }
+
+    fn valid_rec(&self, t: &str) -> Option<&'a RecEntry> {
+        self.rec.and_then(|r| r.get(t)).filter(|e| self.graph.get(t).map(|g| g.fp == e.fp).unwrap_or(false) && (e.tool.is_empty() || e.tool == self.cur_tool))
+    }
+
+    /// Stage 3: propagate each owned change through the reverse graph. Returns the reason to run
+    /// everything when a deleted file turned out to be an orphan.
+    fn reach(&self, chosen: &mut Chosen, handled: &mut BTreeSet<String>, unobserved: &mut BTreeSet<String>) -> Option<String> {
+        let (a, graph, tests, rev) = (self.a, self.graph, self.tests, &self.rev);
+        let all_changed = self.ch.all_changed;
+        let deleted = self.ch.deleted;
+        // Seeds: changed files this adapter owns, plus files that read a changed file at build or run
+        // time without importing it (`//go:embed`, `include_str!`).
+        let mut seeds: Vec<(String, Option<String>)> = all_changed.iter().filter(|c| a.owns(c)).map(|c| (c.clone(), None)).collect();
+        for c in all_changed {
+            for (f, e) in graph.iter() {
+                if e.ex.reads.iter().any(|g| glob::matches(g, c)) {
+                    seeds.push((f.clone(), Some(c.clone())));
+                    handled.insert(c.clone());
+                }
+            }
+        }
+        let mut orphan_deleted: Option<String> = None;
+        for (seed, via) in &seeds {
+            if via.is_none() {
+                handled.insert(seed.clone());
+            }
+            let mut parent: HashMap<&str, &str> = HashMap::new();
+            let mut seen: BTreeSet<&str> = BTreeSet::new();
+            let mut queue: VecDeque<&str> = VecDeque::new();
+            seen.insert(seed.as_str());
+            queue.push_back(seed.as_str());
+            let mut reached_test = false;
+            while let Some(n) = queue.pop_front() {
+                if let Some(importers) = rev.get(n) {
+                    for &imp in importers {
+                        if seen.insert(imp) {
+                            parent.insert(imp, n);
+                            queue.push_back(imp);
+                        }
+                    }
+                }
+            }
+            for &r in &seen {
+                if !graph.get(r).map(|e| e.ex.is_test).unwrap_or(false) {
+                    continue;
+                }
+                if r != seed.as_str() {
+                    if let Some(e) = self.valid_rec(r) {
+                        // Measured execution replaces the static guess for this test (see below). A changed data
+                        // file is not code, so it never shows up in the recording: if the test ran the file that
+                        // reads it, that is the only evidence there is and the test is selected.
+                        if via.is_none() || !e.files.iter().any(|f| f == seed) {
+                            continue;
+                        }
+                    }
+                }
+                reached_test = true;
+                if r == seed {
+                    chosen.add(r, match via { Some(v) => format!("reads {v}"), None => "test changed".to_string() }, 1, "static");
+                } else {
+                    let mut chain = vec![r];
+                    let mut cur = r;
+                    while let Some(&p) = parent.get(cur) {
+                        chain.push(p);
+                        cur = p;
+                    }
+                    let hops: Vec<&str> = chain.iter().rev().cloned().collect();
+                    chosen.add(r, hops.join(" -> "), 2, "static");
+                }
+            }
+            if via.is_none() && !reached_test && !self.rec_hit.contains(seed.as_str()) && !deleted.contains(seed) {
+                unobserved.insert(seed.clone());
+            }
+            // A deleted file nothing is known to depend on can still break the build (a bench or
+            // example target the manifest declares, a file pulled in by a macro): run everything.
+            if via.is_none() && !reached_test && deleted.contains(seed) && !tests.contains(&seed) {
+                orphan_deleted.get_or_insert_with(|| format!("{seed} was deleted and no test is known to depend on it"));
+            }
+            // Scope files (conftest.py etc.) affect everything beneath their directory, whether
+            // they changed themselves or something they import did.
+            for &r in &seen {
+                if let Some(dir) = a.scope_dir(r) {
+                    for t in tests {
+                        // A valid recording already includes everything conftest-style files ran for
+                        // this test, so the measured set decides (see 3b).
+                        if under_root(&dir, t) && self.valid_rec(t).is_none() {
+                            chosen.add(t, if r == seed.as_str() { format!("{seed} changed (applies to {dir}/)") } else { format!("{r} imports a changed file (applies to {dir}/)") }, 1, "static");
+                        }
+                    }
+                }
+            }
+        }
+        orphan_deleted
+    }
+
+    /// Stage 3b. Recorded tier: tests that actually executed a changed file, narrowed to the
+    /// changed functions/statements when line-level data is available.
+    fn narrow_by_recording(&self, chosen: &mut Chosen) {
+        let Some(r) = self.rec else { return };
+        let a = self.a;
+        let graph = self.graph;
+        let rev = &self.rev;
+        let old_cache = self.ch.recorded.and_then(|m| m.cache.get(&a.name()));
+        for (t, e) in r {
+            if self.valid_rec(t).is_none() {
+                continue;
+            }
+            for f in self.ch.all_changed.iter().filter(|c| e.files.contains(c)) {
+                let new_units = graph.get(f.as_str()).and_then(|g| g.units.as_ref());
+                let old_units = old_cache.and_then(|c| c.get(f.as_str())).and_then(|c| c.units.as_ref());
+                let reason = match (new_units, old_units, e.exec.get(f)) {
+                    (Some(n), Some(o), Some(exec)) => {
+                        let importers: Vec<&str> = rev.get(f.as_str()).map(|v| v.iter().copied().filter(|g| e.files.iter().any(|x| x == g)).collect()).unwrap_or_default();
+                        unit_decision(f, o, n, exec, e, &importers, old_cache)
+                    }
+                    // No line-level data or no parse: the whole file counts.
+                    _ => Some(format!("executes {f} (recorded)")),
+                };
+                if let Some(reason) = reason {
+                    chosen.add(t, reason, 2, "recorded");
+                    break;
+                }
+            }
+        }
+    }
+
+    /// Stage 4. New tests (not seen when the map was recorded) always run.
+    fn new_tests(&self, chosen: &mut Chosen) {
+        if let Some(old_cache) = self.ch.old_map.and_then(|m| m.cache.get(&self.a.name())) {
+            for t in self.tests {
+                if !old_cache.contains_key(*t) {
+                    chosen.add(t, "new test".to_string(), 1, "rule");
+                }
+            }
+        }
+    }
+
+    /// Stage 5. User-declared path mappings (E2E suites with no import link to app code).
+    fn user_mappings(&self, chosen: &mut Chosen, handled: &mut BTreeSet<String>) {
+        for c in self.ch.all_changed {
+            for (pat, targets) in &self.ch.cfg.map {
+                if glob::matches(pat, c) {
+                    handled.insert(c.clone());
+                    for t in self.tests {
+                        if targets.iter().any(|g| glob::matches(g, t)) {
+                            chosen.add(t, format!("mapped from {c} via [{pat}]"), 2, "rule");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Stage 6. Non-code files (fixtures, snapshots, data): tests whose source mentions the file name.
+    /// A file owned only by adapters that say it is also shared data (`.sql`) counts as non-code here too.
+    fn non_code_files(&self, chosen: &mut Chosen, handled: &mut BTreeSet<String>) {
+        let (a, adapters) = (self.a, self.ch.adapters);
+        for c in self.ch.all_changed.iter().filter(|c| !a.owns(c) && adapters.iter().all(|x| !x.owns(c) || x.shares_data(c))) {
+            if handled.contains(c) {
+                continue;
+            }
+            let base = c.rsplit('/').next().unwrap_or(c);
+            let mut hit = false;
+            if let Some(owner) = snapshot_owner(c) {
+                if self.tests.iter().any(|t| **t == owner) {
+                    chosen.add(&owner, format!("snapshot {base} changed"), 2, "rule");
+                    hit = true;
+                }
+            }
+            for t in self.tests {
+                if self.ch.scan.sources.get(*t).map(|s| s.contains(base)).unwrap_or(false) {
+                    chosen.add(t, format!("mentions {base}"), 2, "rule");
+                    hit = true;
+                }
+            }
+            if hit {
+                handled.insert(c.clone());
+            }
+        }
+    }
+}
+
 pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline: &Baseline, failed: &[String], recorded: Option<&Map>, tier: Tier) -> Result<Selection> {
     let mut force_full: Option<String> = None;
     // Changes reported under ignored or skipped paths: never traced, so reported as unobserved.
@@ -340,6 +650,7 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
         }
     };
     let all_changed: Vec<String> = changed.iter().chain(deleted.iter()).cloned().collect();
+    let ch = Change { scan, adapters, cfg, all_changed: &all_changed, deleted: &deleted, old_map, recorded, tier };
 
     let mut out = Vec::new();
     let mut handled: BTreeSet<String> = BTreeSet::new();
@@ -350,259 +661,35 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
         let tests: Vec<&String> = graph.iter().filter(|(_, e)| e.ex.is_test).map(|(p, _)| p).collect();
         let mut sel = AdapterSelection { adapter: a.name(), full: None, total_tests: tests.len(), selected: Vec::new() };
 
-        // 1. Full-run triggers.
-        let triggers = a.full_run_triggers();
-        let extra = cfg.full_run.extra.clone();
-        let mut full_reason = force_full.clone();
-        for c in &all_changed {
-            if full_reason.is_some() {
-                break;
-            }
-            let t_hit = trigger_applies(a.root(), c) && triggers.iter().any(|g| glob::matches_trigger(g, c));
-            if t_hit || extra.iter().any(|g| glob::matches_trigger(g, c)) {
-                full_reason = Some(format!("{c} is a full-run trigger"));
-                handled.insert(c.clone());
-                break;
-            }
-        }
-        // Deleting a tracked source file we cannot trace without a map edge -> be conservative.
-        if full_reason.is_none() && old_map.is_none() {
-            if let Some(d) = deleted.iter().find(|d| a.owns(d)) {
-                full_reason = Some(format!("{d} was deleted and there is no map to trace its dependents"));
-            }
-        }
-        if let Some(r) = full_reason {
-            sel.selected = tests.iter().map(|t| SelectedTest { test: (*t).clone(), reason: r.clone(), rank: 2, reasons: vec![r.clone()], tier: "full".into() }).collect();
+        if let Some(r) = full_run_reason(&ch, a.as_ref(), &force_full, &mut handled) {
+            sel.selected = tests.iter().map(|t| SelectedTest::full(t, &r)).collect();
             sel.full = Some(r);
             out.push(sel);
             continue;
         }
 
-        // 2. Reverse dependency graph: current edges plus edges recorded in the map (covers deletions).
-        let mut rev: HashMap<&str, Vec<&str>> = HashMap::new();
-        for (p, e) in graph {
-            for t in &e.edges {
-                rev.entry(t.as_str()).or_default().push(p.as_str());
-            }
-        }
-        if let Some(old_cache) = old_map.and_then(|m| m.cache.get(&a.name())) {
-            for (p, e) in old_cache {
-                if !graph.contains_key(p) {
-                    continue;
-                }
-                for t in &e.edges {
-                    rev.entry(t.as_str()).or_default().push(p.as_str());
-                }
-            }
-        }
-
-        // Recorded tier: only trust a recording made against the current version of the test file.
-        let rec: Option<&BTreeMap<String, RecEntry>> = if tier == Tier::Auto { recorded.and_then(|m| m.rec.get(&a.name())) } else { None };
-        // A recording is also stale when the coverage tool changed since it was made.
-        let cur_tool = if rec.is_some() { a.tool_version(&scan.root) } else { String::new() };
-        let valid_rec = |t: &str| -> Option<&RecEntry> { rec.and_then(|r| r.get(t)).filter(|e| graph.get(t).map(|g| g.fp == e.fp).unwrap_or(false) && (e.tool.is_empty() || e.tool == cur_tool)) };
-        let mut rec_hit: BTreeSet<&str> = BTreeSet::new();
-        if let Some(r) = rec {
-            for (t, e) in r {
-                if valid_rec(t).is_some() {
-                    for c in &all_changed {
-                        if e.files.contains(c) {
-                            rec_hit.insert(c.as_str());
-                        }
-                    }
-                }
-            }
-        }
-
-        let mut chosen: BTreeMap<String, SelectedTest> = BTreeMap::new();
-        let mut add = |t: &str, reason: String, rank: u8, tier: &str| {
-            if !graph.get(t).map(|e| e.ex.is_test).unwrap_or(false) {
-                return;
-            }
-            chosen
-                .entry(t.to_string())
-                .and_modify(|s| {
-                    s.rank = s.rank.min(rank);
-                    if !s.reasons.contains(&reason) {
-                        s.reasons.push(reason.clone());
-                    }
-                })
-                .or_insert(SelectedTest { test: t.to_string(), reason: reason.clone(), rank, reasons: vec![reason], tier: tier.to_string() });
-        };
-
-        // 3. Propagate each owned change through the reverse graph.
-        // Seeds: changed files this adapter owns, plus files that read a changed file at build or run
-        // time without importing it (`//go:embed`, `include_str!`).
-        let mut seeds: Vec<(String, Option<String>)> = all_changed.iter().filter(|c| a.owns(c)).map(|c| (c.clone(), None)).collect();
-        for c in &all_changed {
-            for (f, e) in graph.iter() {
-                if e.ex.reads.iter().any(|g| glob::matches(g, c)) {
-                    seeds.push((f.clone(), Some(c.clone())));
-                    handled.insert(c.clone());
-                }
-            }
-        }
-        let mut orphan_deleted: Option<String> = None;
-        for (seed, via) in &seeds {
-            if via.is_none() {
-                handled.insert(seed.clone());
-            }
-            let mut parent: HashMap<&str, &str> = HashMap::new();
-            let mut seen: BTreeSet<&str> = BTreeSet::new();
-            let mut queue: VecDeque<&str> = VecDeque::new();
-            seen.insert(seed.as_str());
-            queue.push_back(seed.as_str());
-            let mut reached_test = false;
-            while let Some(n) = queue.pop_front() {
-                if let Some(importers) = rev.get(n) {
-                    for &imp in importers {
-                        if seen.insert(imp) {
-                            parent.insert(imp, n);
-                            queue.push_back(imp);
-                        }
-                    }
-                }
-            }
-            for &r in &seen {
-                if !graph.get(r).map(|e| e.ex.is_test).unwrap_or(false) {
-                    continue;
-                }
-                if r != seed.as_str() {
-                    if let Some(e) = valid_rec(r) {
-                        // Measured execution replaces the static guess for this test (see below). A changed data
-                        // file is not code, so it never shows up in the recording: if the test ran the file that
-                        // reads it, that is the only evidence there is and the test is selected.
-                        if via.is_none() || !e.files.iter().any(|f| f == seed) {
-                            continue;
-                        }
-                    }
-                }
-                reached_test = true;
-                if r == seed {
-                    add(r, match via { Some(v) => format!("reads {v}"), None => "test changed".to_string() }, 1, "static");
-                } else {
-                    let mut chain = vec![r];
-                    let mut cur = r;
-                    while let Some(&p) = parent.get(cur) {
-                        chain.push(p);
-                        cur = p;
-                    }
-                    let hops: Vec<&str> = chain.iter().rev().cloned().collect();
-                    add(r, hops.join(" -> "), 2, "static");
-                }
-            }
-            if via.is_none() && !reached_test && !rec_hit.contains(seed.as_str()) && !deleted.contains(seed) {
-                unobserved.insert(seed.clone());
-            }
-            // A deleted file nothing is known to depend on can still break the build (a bench or
-            // example target the manifest declares, a file pulled in by a macro): run everything.
-            if via.is_none() && !reached_test && deleted.contains(seed) && !tests.contains(&seed) {
-                orphan_deleted.get_or_insert_with(|| format!("{seed} was deleted and no test is known to depend on it"));
-            }
-            // Scope files (conftest.py etc.) affect everything beneath their directory, whether
-            // they changed themselves or something they import did.
-            for &r in &seen {
-                if let Some(dir) = a.scope_dir(r) {
-                    for t in &tests {
-                        // A valid recording already includes everything conftest-style files ran for
-                        // this test, so the measured set decides (see 3b).
-                        if under_root(&dir, t) && valid_rec(t).is_none() {
-                            add(t, if r == seed.as_str() { format!("{seed} changed (applies to {dir}/)") } else { format!("{r} imports a changed file (applies to {dir}/)") }, 1, "static");
-                        }
-                    }
-                }
-            }
-        }
-
-        // 3b. Recorded tier: tests that actually executed a changed file, narrowed to the
-        // changed functions/statements when line-level data is available.
-        if let Some(r) = rec {
-            let old_cache = recorded.and_then(|m| m.cache.get(&a.name()));
-            for (t, e) in r {
-                if valid_rec(t).is_none() {
-                    continue;
-                }
-                for f in all_changed.iter().filter(|c| e.files.contains(c)) {
-                    let new_units = graph.get(f.as_str()).and_then(|g| g.units.as_ref());
-                    let old_units = old_cache.and_then(|c| c.get(f.as_str())).and_then(|c| c.units.as_ref());
-                    let reason = match (new_units, old_units, e.exec.get(f)) {
-                        (Some(n), Some(o), Some(exec)) => {
-                            let importers: Vec<&str> = rev.get(f.as_str()).map(|v| v.iter().copied().filter(|g| e.files.iter().any(|x| x == g)).collect()).unwrap_or_default();
-                            unit_decision(f, o, n, exec, e, &importers, old_cache)
-                        }
-                        // No line-level data or no parse: the whole file counts.
-                        _ => Some(format!("executes {f} (recorded)")),
-                    };
-                    if let Some(reason) = reason {
-                        add(t, reason, 2, "recorded");
-                        break;
-                    }
-                }
-            }
-        }
-
-        // 4. New tests (not seen when the map was recorded) always run.
-        if let Some(old_cache) = old_map.and_then(|m| m.cache.get(&a.name())) {
-            for t in &tests {
-                if !old_cache.contains_key(*t) {
-                    add(t, "new test".to_string(), 1, "rule");
-                }
-            }
-        }
-
-        // 5. User-declared path mappings (E2E suites with no import link to app code).
-        for c in &all_changed {
-            for (pat, targets) in &cfg.map {
-                if glob::matches(pat, c) {
-                    handled.insert(c.clone());
-                    for t in &tests {
-                        if targets.iter().any(|g| glob::matches(g, t)) {
-                            add(t, format!("mapped from {c} via [{pat}]"), 2, "rule");
-                        }
-                    }
-                }
-            }
-        }
-
-        // 6. Non-code files (fixtures, snapshots, data): tests whose source mentions the file name.
-        // A file owned only by adapters that say it is also shared data (`.sql`) counts as non-code here too.
-        for c in all_changed.iter().filter(|c| !a.owns(c) && adapters.iter().all(|x| !x.owns(c) || x.shares_data(c))) {
-            if handled.contains(c) {
-                continue;
-            }
-            let base = c.rsplit('/').next().unwrap_or(c);
-            let mut hit = false;
-            if let Some(owner) = snapshot_owner(c) {
-                if tests.iter().any(|t| **t == owner) {
-                    add(&owner, format!("snapshot {base} changed"), 2, "rule");
-                    hit = true;
-                }
-            }
-            for t in &tests {
-                if scan.sources.get(*t).map(|s| s.contains(base)).unwrap_or(false) {
-                    add(t, format!("mentions {base}"), 2, "rule");
-                    hit = true;
-                }
-            }
-            if hit {
-                handled.insert(c.clone());
-            }
-        }
+        let pass = Pass::new(&ch, a.as_ref(), graph, &tests);
+        let mut chosen = Chosen { graph, picked: BTreeMap::new() };
+        let orphan_deleted = pass.reach(&mut chosen, &mut handled, &mut unobserved);
+        pass.narrow_by_recording(&mut chosen);
+        pass.new_tests(&mut chosen);
+        pass.user_mappings(&mut chosen, &mut handled);
+        pass.non_code_files(&mut chosen, &mut handled);
 
         // 7. Failed last time.
         for f in failed {
             if graph.contains_key(f) {
-                add(f, "failed last run".to_string(), 0, "rule");
+                chosen.add(f, "failed last run".to_string(), 0, "rule");
             }
         }
 
         if let Some(r) = orphan_deleted {
-            sel.selected = tests.iter().map(|t| SelectedTest { test: (*t).clone(), reason: r.clone(), rank: 2, reasons: vec![r.clone()], tier: "full".into() }).collect();
+            sel.selected = tests.iter().map(|t| SelectedTest::full(t, &r)).collect();
             sel.full = Some(r);
             out.push(sel);
             continue;
         }
-        let mut v: Vec<SelectedTest> = chosen.into_values().collect();
+        let mut v: Vec<SelectedTest> = chosen.picked.into_values().collect();
         v.sort_by(|x, y| x.rank.cmp(&y.rank).then(x.test.cmp(&y.test)));
         sel.selected = v;
         out.push(sel);
@@ -621,6 +708,7 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
 
     let mut all_changed = all_changed;
     all_changed.extend(untraced);
+
     Ok(Selection { baseline: label, changed: all_changed, unobserved: unobserved.into_iter().collect(), adapters: out })
 }
 
@@ -678,7 +766,7 @@ pub fn full_selection(scan: &Scan, adapters: &[Box<dyn Adapter>], reason: &str) 
         .iter()
         .zip(&scan.graphs)
         .map(|(a, g)| {
-            let selected: Vec<SelectedTest> = g.iter().filter(|(_, e)| e.ex.is_test).map(|(p, _)| SelectedTest { test: p.clone(), reason: reason.to_string(), rank: 2, reasons: vec![reason.to_string()], tier: "full".into() }).collect();
+            let selected: Vec<SelectedTest> = g.iter().filter(|(_, e)| e.ex.is_test).map(|(p, _)| SelectedTest::full(p, reason)).collect();
             AdapterSelection { adapter: a.name(), full: Some(reason.to_string()), total_tests: selected.len(), selected }
         })
         .collect();
