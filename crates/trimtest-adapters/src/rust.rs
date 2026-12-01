@@ -56,12 +56,12 @@ fn inline_mod_depths(src: &str) -> Vec<u8> {
     let mut i = 0;
     while i < n {
         let c = b[i];
-        if src[i..].starts_with("//") {
+        if b[i..].starts_with(b"//") {
             while i < n && b[i] != b'\n' {
                 i += 1;
             }
-        } else if src[i..].starts_with("/*") {
-            let end = src[i + 2..].find("*/").map(|e| i + 2 + e + 2).unwrap_or(n);
+        } else if b[i..].starts_with(b"/*") {
+            let end = b[i + 2..].windows(2).position(|w| w == b"*/").map(|e| i + 2 + e + 2).unwrap_or(n);
             i = end;
         } else if c == b'"' {
             i += 1;
@@ -579,6 +579,21 @@ pub fn parse_crate(cargo_toml: &str) -> Option<CrateInfo> {
 
 #[cfg(test)]
 mod tests {
+    /// Non-ASCII text in comments, strings and code must not panic the scanner (it used to slice at a
+    /// byte offset inside a multi-byte character).
+    #[test]
+    fn inline_mod_depths_handles_non_ascii_source() {
+        let src = "// caf\u{e9}\n/* \u{e9}\u{e9} */ mod m { fn f() { let s = \"\u{e9}\\\u{e9}\"; } }\nfn g() { let c = '\u{e9}'; }\n";
+        let d = inline_mod_depths(src);
+        assert_eq!(d.len(), src.len());
+        let inside = src.find("fn f").unwrap();
+        assert_eq!(d[inside], 1, "inside the inline mod");
+        assert_eq!(d[src.find("fn g").unwrap()], 0);
+        // a comment ending at the very end, and a lone multi-byte char after `/*`
+        let _ = inline_mod_depths("/* \u{e9}");
+        let _ = inline_mod_depths("\"\u{e9}");
+    }
+
     use super::*;
     #[test]
     fn use_trees() {
