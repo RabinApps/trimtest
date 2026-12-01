@@ -112,6 +112,10 @@ pub struct Scan {
     /// Sources of files owned by at least one adapter.
     pub sources: BTreeMap<String, String>,
     pub commit: String,
+    /// Files matched by `cfg.ignore`: path -> content fingerprint (empty when truncated).
+    pub ignored: BTreeMap<String, String>,
+    /// More than `MAX_IGNORED_TRACKED` ignored files, so none were fingerprinted.
+    pub ignored_truncated: bool,
 }
 
 pub fn scan(root: &Path, adapters: &[Box<dyn Adapter>], cfg: &Config, old: Option<&Map>) -> Result<Scan> {
@@ -119,6 +123,7 @@ pub fn scan(root: &Path, adapters: &[Box<dyn Adapter>], cfg: &Config, old: Optio
     let mut sources = BTreeMap::new();
     let mut paths: Vec<String> = Vec::new();
     let mut skipped: Vec<String> = Vec::new();
+    let mut ignored_paths: Vec<String> = Vec::new();
 
     let gi = cfg.respect_gitignore;
     let walker = WalkBuilder::new(root)
@@ -149,6 +154,7 @@ pub fn scan(root: &Path, adapters: &[Box<dyn Adapter>], cfg: &Config, old: Optio
         };
         let rel = crate::adapter::norm_slashes(rel);
         if cfg.ignore.iter().any(|g| glob::matches(g, &rel)) {
+            ignored_paths.push(rel);
             continue;
         }
         paths.push(rel);
@@ -184,6 +190,28 @@ pub fn scan(root: &Path, adapters: &[Box<dyn Adapter>], cfg: &Config, old: Optio
             sources.insert(rel.clone(), text);
         }
         snap.insert(rel.clone(), fp);
+    }
+
+    // `ignore`-matched files never enter the graph; only their content fingerprints are kept so a
+    // Map baseline can report an edit as unobserved. Too many and nothing is stored.
+    let mut ignored = BTreeMap::new();
+    let ignored_truncated = ignored_paths.len() > crate::map::MAX_IGNORED_TRACKED;
+    if !ignored_truncated {
+        for rel in ignored_paths {
+            let abs = root.join(&rel);
+            let fp = match std::fs::metadata(&abs).map(|m| m.len()) {
+                Err(_) => unreadable_fp(),
+                Ok(n) if n > MAX_PARSE_BYTES => hash_file_streaming(&abs).unwrap_or_else(|_| unreadable_fp()),
+                Ok(_) => match std::fs::read(&abs) {
+                    Err(_) => unreadable_fp(),
+                    Ok(bytes) => match std::str::from_utf8(&bytes) {
+                        Ok(text) => hash_bytes(crate::adapter::normalize_eol(text).as_bytes()),
+                        Err(_) => hash_bytes(&bytes),
+                    },
+                },
+            };
+            ignored.insert(rel, fp);
+        }
     }
 
     // Cached extractions are only trusted when the same trimtest version wrote them.
@@ -231,7 +259,7 @@ pub fn scan(root: &Path, adapters: &[Box<dyn Adapter>], cfg: &Config, old: Optio
         graphs.push(entries);
     }
 
-    Ok(Scan { root: root.to_path_buf(), snap, graphs, sources, commit: git_head(root) })
+    Ok(Scan { root: root.to_path_buf(), snap, graphs, sources, commit: git_head(root), ignored, ignored_truncated })
 }
 
 impl Scan {
@@ -248,6 +276,8 @@ impl Scan {
             snap: self.snap.clone(),
             cache,
             rec: BTreeMap::new(),
+            ignored: self.ignored.clone(),
+            ignored_truncated: self.ignored_truncated,
         }
     }
 }
@@ -615,6 +645,7 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
     let mut force_full: Option<String> = None;
     // Changes reported under ignored or skipped paths: never traced, so reported as unobserved.
     let mut untraced: Vec<String> = Vec::new();
+    let mut too_many_ignored = false;
     let (changed, deleted, old_map, label): (Vec<String>, Vec<String>, Option<&Map>, String) = match baseline {
         Baseline::Map(m) => {
             let mut changed = Vec::new();
@@ -628,6 +659,16 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
                 if !scan.snap.contains_key(p) {
                     deleted.push(p.clone());
                 }
+            }
+            // `ignore`d files are fingerprinted apart from the snapshot; any difference is untraced.
+            for (p, fp) in &scan.ignored {
+                if m.ignored.get(p) != Some(fp) {
+                    untraced.push(p.clone());
+                }
+            }
+            untraced.extend(m.ignored.keys().filter(|p| !scan.ignored.contains_key(*p)).cloned());
+            if m.ignored_truncated || scan.ignored_truncated {
+                too_many_ignored = true;
             }
             (changed, deleted, Some(*m), format!("map {}", short(&m.commit)))
         }
@@ -702,6 +743,9 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
     }
     for c in &untraced {
         unobserved.insert(c.clone());
+    }
+    if too_many_ignored {
+        unobserved.insert("(ignored paths too many to track)".to_string());
     }
     // trimtest's own state and VCS metadata are never test input.
     unobserved.retain(|c| !c.split('/').any(|p| p == ".trimtest" || p == ".git"));
@@ -934,10 +978,96 @@ mod tests {
         std::fs::write(p.join("gen/g.py"), "1").unwrap();
         let mut cfg = cfg_default();
         cfg.ignore = vec!["gen/".to_string()];
-        let sc = Scan { root: p.to_path_buf(), snap: BTreeMap::new(), graphs: vec![], sources: BTreeMap::new(), commit: String::new() };
+        let sc = Scan { root: p.to_path_buf(), snap: BTreeMap::new(), graphs: vec![], sources: BTreeMap::new(), commit: String::new(), ignored: BTreeMap::new(), ignored_truncated: false };
         let base = Baseline::Git { changed: vec!["node_modules/x/i.js".into(), "gen/g.py".into(), ".trimtest/map.json".into()], deleted: vec![], label: "git x".into(), merge_base: "x".into() };
         let sel = select(&sc, &[], &cfg, &base, &[], None, Tier::Auto).unwrap();
         assert_eq!(sel.unobserved, vec!["gen/g.py".to_string(), "node_modules/x/i.js".to_string()]);
+    }
+
+    fn ignoring_cfg() -> Config {
+        let mut cfg = cfg_default();
+        cfg.ignore = vec!["gen/**".to_string()];
+        cfg
+    }
+
+    fn ignored_fixture() -> (tempfile::TempDir, Config, Map) {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d.path().join("gen")).unwrap();
+        std::fs::write(d.path().join("gen/a.txt"), "one\n").unwrap();
+        std::fs::write(d.path().join("gen/b.txt"), "two\n").unwrap();
+        let cfg = ignoring_cfg();
+        let map = scan(d.path(), &[], &cfg, None).unwrap().to_map(&[]);
+        (d, cfg, map)
+    }
+
+    fn map_unobserved(d: &Path, cfg: &Config, map: &Map) -> Vec<String> {
+        let sc = scan(d, &[], cfg, Some(map)).unwrap();
+        select(&sc, &[], cfg, &Baseline::Map(map), &[], None, Tier::Auto).unwrap().unobserved
+    }
+
+    #[test]
+    fn map_baseline_reports_edited_ignored_file() {
+        let (d, cfg, map) = ignored_fixture();
+        assert!(map_unobserved(d.path(), &cfg, &map).is_empty(), "unchanged ignored files are silent");
+        std::fs::write(d.path().join("gen/a.txt"), "changed\n").unwrap();
+        assert_eq!(map_unobserved(d.path(), &cfg, &map), vec!["gen/a.txt".to_string()]);
+    }
+
+    #[test]
+    fn map_baseline_ignored_fingerprint_normalises_crlf() {
+        let (d, cfg, map) = ignored_fixture();
+        std::fs::write(d.path().join("gen/a.txt"), "one\r\n").unwrap();
+        assert!(map_unobserved(d.path(), &cfg, &map).is_empty());
+    }
+
+    #[test]
+    fn map_baseline_reports_deleted_and_new_ignored_files() {
+        let (d, cfg, map) = ignored_fixture();
+        std::fs::remove_file(d.path().join("gen/b.txt")).unwrap();
+        std::fs::write(d.path().join("gen/c.txt"), "new").unwrap();
+        assert_eq!(map_unobserved(d.path(), &cfg, &map), vec!["gen/b.txt".to_string(), "gen/c.txt".to_string()]);
+    }
+
+    #[test]
+    fn ignored_files_stay_out_of_the_snapshot() {
+        let (_d, _cfg, map) = ignored_fixture();
+        assert!(map.snap.keys().all(|k| !k.starts_with("gen/")));
+        assert_eq!(map.ignored.len(), 2);
+    }
+
+    #[test]
+    fn too_many_ignored_files_are_marked_truncated_and_reported() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d.path().join("gen")).unwrap();
+        for i in 0..crate::map::MAX_IGNORED_TRACKED + 1 {
+            std::fs::write(d.path().join(format!("gen/f{i}.txt")), "x").unwrap();
+        }
+        let cfg = ignoring_cfg();
+        let map = scan(d.path(), &[], &cfg, None).unwrap().to_map(&[]);
+        assert!(map.ignored_truncated && map.ignored.is_empty());
+        assert_eq!(map_unobserved(d.path(), &cfg, &map), vec!["(ignored paths too many to track)".to_string()]);
+    }
+
+    #[test]
+    fn gitignored_file_edits_are_not_reported_documented_limit() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join(".gitignore"), "secret.txt\n").unwrap();
+        std::fs::write(d.path().join("secret.txt"), "1").unwrap();
+        let cfg = cfg_default();
+        let map = scan(d.path(), &[], &cfg, None).unwrap().to_map(&[]);
+        std::fs::write(d.path().join("secret.txt"), "2").unwrap();
+        assert!(map_unobserved(d.path(), &cfg, &map).is_empty());
+    }
+
+    #[test]
+    fn older_version_map_loads_as_no_map() {
+        let (d, _cfg, mut map) = ignored_fixture();
+        map.version = crate::map::MAP_VERSION - 1;
+        map.save(d.path()).unwrap();
+        assert!(Map::load(d.path()).unwrap().is_none());
+        map.version = crate::map::MAP_VERSION;
+        map.save(d.path()).unwrap();
+        assert!(Map::load(d.path()).unwrap().is_some());
     }
 
     #[test]
@@ -947,7 +1077,7 @@ mod tests {
         assert!(is_doc_noise("pkg/CHANGELOG.md"));
         assert!(!is_doc_noise("src/assets/logo.png"), "media next to code can be loaded by a test");
         assert!(!is_doc_noise("src/notes.txt"));
-        let sc = Scan { root: std::path::PathBuf::from("."), snap: BTreeMap::from([("src/logo.png".into(), "1".into()), ("README.md".into(), "1".into())]), graphs: vec![], sources: BTreeMap::new(), commit: String::new() };
+        let sc = Scan { root: std::path::PathBuf::from("."), snap: BTreeMap::from([("src/logo.png".into(), "1".into()), ("README.md".into(), "1".into())]), graphs: vec![], sources: BTreeMap::new(), commit: String::new(), ignored: BTreeMap::new(), ignored_truncated: false };
         let base = Baseline::Git { changed: vec!["src/logo.png".into(), "README.md".into()], deleted: vec![], label: "git x".into(), merge_base: "x".into() };
         let sel = select(&sc, &[], &cfg_default(), &base, &[], None, Tier::Auto).unwrap();
         assert_eq!(sel.unobserved, vec!["src/logo.png".to_string()]);

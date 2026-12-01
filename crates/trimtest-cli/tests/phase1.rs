@@ -282,5 +282,5 @@ fn ignore_config_accepts_directory_patterns() {
     assert_eq!(selected(&d), set(&[]));
     let out = bin().arg("--root").arg(d.path()).args(["select", "--json"]).output().unwrap();
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert!(v["unobserved"].as_array().unwrap().is_empty(), "ignored files are not even reported");
+    assert_eq!(v["unobserved"], serde_json::json!(["vendor/lib/x.py"]), "an edit under `ignore` selects nothing but is reported");
 }

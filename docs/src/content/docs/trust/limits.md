@@ -20,6 +20,17 @@ genuinely untested, but it means an edit to a file linked to tests only in a way
 generated code, a file read by name) will not be caught by the selection. In CI, use `--strict` so an unobserved change
 runs everything. See [safety rules](/concepts/safety-rules/#unobserved-changes).
 
+## Ignored and gitignored paths
+
+Files matched by `ignore` globs are never traced: they are not part of the dependency graph and select no tests. Their
+content is fingerprinted when the map is recorded (up to 20,000 files; beyond that nothing is stored and every
+map-based `select` reports `(ignored paths too many to track)`), so against the map baseline an edit, addition or
+deletion of one is reported as `unobserved` (and `--strict` or `on_unobserved = "full"` runs everything). Files that
+are gitignored (when `respect_gitignore` is on) and directories such as `node_modules`, `target`, build output and
+virtualenvs are not hashed at all, since they are large and are not source: an edit there is invisible to the map
+baseline. With a git baseline, changes under those paths are reported as `unobserved`. `select --verbose` does not list
+this blind spot yet.
+
 ## Where it errs toward running more
 
 - Hub modules: when one module imports everything, most changes reach most tests, so the static tier can select
