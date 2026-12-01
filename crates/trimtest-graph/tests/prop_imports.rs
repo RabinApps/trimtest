@@ -1,10 +1,10 @@
 //! Import / unit extraction properties: never panic on garbage or truncated files, and every
 //! generated import is found (a missed import is a missed test).
 //!
-//! The `ANY_SPEC` ("trimtest:any") wildcard is not produced by this crate: adapters add it (see
-//! `trimtest-adapters`), so "parse error implies wildcard" cannot be asserted here.
+//! `ANY_SPEC` must be present whenever the parse has errors (or more than 400 dotted strings are
+//! seen) and absent for clean files.
 use proptest::prelude::*;
-use trimtest_graph::{dart_units, go_units, java_units, js_imports, js_units, kotlin_units, python_imports, python_units, rust_units, swift_units, Lang};
+use trimtest_graph::{token_stream, ANY_SPEC, dart_units, go_units, java_units, js_imports, js_units, kotlin_units, python_imports, python_units, rust_units, swift_units, Lang};
 
 const JS_LANGS: [Lang; 3] = [Lang::JavaScript, Lang::TypeScript, Lang::Tsx];
 
@@ -117,6 +117,7 @@ proptest! {
         for w in &want {
             prop_assert!(got.contains(w), "missing {w} in {got:?} for\n{src}");
         }
+        prop_assert!(!got.contains(&ANY_SPEC.to_string()), "clean file got the wildcard:\n{}", src);
         prop_assert!(python_units(&src).is_some(), "valid file must split into units:\n{}", src);
     }
 
@@ -127,6 +128,7 @@ proptest! {
         for (_, p) in &forms {
             prop_assert!(got.contains(p), "missing {p} in {got:?} for\n{src}");
         }
+        prop_assert!(!got.contains(&ANY_SPEC.to_string()), "clean file got the wildcard:\n{}", src);
         prop_assert!(js_units(l, &src).is_some(), "valid file must split into units:\n{}", src);
     }
 
@@ -145,4 +147,32 @@ proptest! {
         let src = format!("import {m}\nclass C:\n    def f(self):\n        return {tail}(");
         prop_assert!(python_imports(&src).contains(&format!("abs:{m}")), "import before a syntax error was lost");
     }
+
+    /// Any source that does not parse cleanly (garbage or a truncated file) carries the wildcard.
+    #[test]
+    fn parse_errors_carry_the_wildcard(src in any::<String>(), v in proptest::collection::vec(py_import(), 0..5), forms in proptest::collection::vec((js_form(), "[a-z]{1,4}"), 0..5), at in 0usize..400) {
+        let any = ANY_SPEC.to_string();
+        let (py, _) = py_src(&v);
+        let js: String = forms.iter().map(|(f, p)| js_line(*f, p)).collect();
+        let (py, js) = (cut(&py, at).to_string(), cut(&js, at).to_string());
+        let py_garbage = format!("{src}\ndef (:");
+        for s in [&src, &py, &py_garbage] {
+            prop_assert_eq!(token_stream(Lang::Python, s).is_none(), python_imports(s).contains(&any), "python:\n{:?}", s);
+        }
+        for l in JS_LANGS {
+            for s in [&src, &js] {
+                prop_assert_eq!(token_stream(l, s).is_none(), js_imports(l, s).contains(&any), "{:?}:\n{:?}", l, s);
+            }
+        }
+    }
+}
+
+/// Past 400 dotted-path strings the cap drops references, so the wildcard must appear instead.
+#[test]
+fn many_dotted_strings_add_the_wildcard() {
+    let any = ANY_SPEC.to_string();
+    let few: String = (0..300).map(|i| format!("x{i} = \"pkg.m{i}\"\n")).collect();
+    assert!(!python_imports(&few).contains(&any));
+    let many: String = (0..450).map(|i| format!("x{i} = \"pkg.m{i}\"\n")).collect();
+    assert!(python_imports(&many).contains(&any));
 }

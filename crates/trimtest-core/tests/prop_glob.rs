@@ -1,10 +1,7 @@
 //! Property tests for `trimtest_core::glob`.
 //!
-//! Note: there is no `matches_trigger` in the public API (an invalid pattern matches nothing under
-//! `matches`; config loading rejects invalid patterns through `validate`), so these properties cover
-//! `matches` and `validate`.
 use proptest::prelude::*;
-use trimtest_core::glob::{matches, validate};
+use trimtest_core::glob::{matches, matches_trigger, validate};
 
 proptest! {
     #![proptest_config(ProptestConfig { cases: 256, ..ProptestConfig::default() })]
@@ -16,6 +13,26 @@ proptest! {
         let m = matches(&pat, &path);
         if !ok {
             assert!(!m, "invalid pattern {pat:?} matched {path:?}");
+        }
+    }
+
+    /// `matches_trigger` is a superset of `matches`, and an uncompilable pattern matches everything.
+    #[test]
+    fn trigger_is_superset(pat in any::<String>(), path in any::<String>()) {
+        if matches(&pat, &path) {
+            assert!(matches_trigger(&pat, &path));
+        }
+        if validate(&pat).is_err() {
+            assert!(matches_trigger(&pat, &path));
+        } else {
+            assert_eq!(matches_trigger(&pat, &path), matches(&pat, &path));
+        }
+    }
+
+    #[test]
+    fn trigger_superset_metachars(pat in "[a-z*?\\[\\]{},!/.\\\\ -]{0,12}", path in "[a-z/. -]{0,16}") {
+        if matches(&pat, &path) || validate(&pat).is_err() {
+            assert!(matches_trigger(&pat, &path));
         }
     }
 

@@ -136,10 +136,7 @@ proptest! {
     #![proptest_config(ProptestConfig { cases: 24, max_shrink_iters: 0, failure_persistence: None, ..ProptestConfig::default() })]
 
     /// root = a subdirectory of the repository: paths must be root-relative and confined to it.
-    /// KNOWN BUG: `git diff --name-status` prints top-relative paths, so tracked edits outside the
-    /// root leak in and tracked edits inside it are not root-relative (untracked ones are, via ls-files).
     #[test]
-    #[ignore = "known bug: git_changes with a subdirectory root reports repo-top-relative diff paths (needs src fix: git diff --relative)"]
     fn subdirectory_root((tracked, fresh, pick) in inputs()) {
         check(tracked, fresh, pick, true)?;
     }
