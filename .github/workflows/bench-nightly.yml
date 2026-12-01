@@ -1,0 +1,104 @@
+# Nightly soundness check: mutate a few small real repositories on Linux and fail on any miss
+# (a fault the full suite catches but the selected subset does not). Runs on GitHub-hosted runners
+# because it clones and executes third-party code. The full bench stays manual; see bench/RESULTS.md.
+name: bench-nightly
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+    inputs:
+      mutations:
+        description: "Mutations per repo"
+        default: "8"
+      seed:
+        description: "Random seed (empty: the day of the year, so each night samples differently)"
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bench-nightly
+  cancel-in-progress: true
+
+jobs:
+  bench:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { repo: chi, flags: "" }
+          - { repo: logrus, flags: "" }
+          - { repo: semver, flags: "--coverage" }
+          - { repo: aho, flags: "--coverage" }
+          - { repo: ufo, flags: "" }
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: llvm-tools-preview
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@cargo-llvm-cov
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 20
+      - uses: actions/setup-go@v7
+        with:
+          go-version: stable
+      - run: cargo build --release --locked -p trimtest
+      - name: Cache the cloned repositories
+        uses: actions/cache@v4
+        with:
+          path: bench/work
+          key: bench-work-${{ matrix.repo }}-${{ github.run_id }}
+          restore-keys: bench-work-${{ matrix.repo }}-
+      - name: The harness itself works
+        run: python3 bench/test_harness.py
+      - name: Run the bench
+        shell: bash
+        run: |
+          seed="${{ inputs.seed }}"
+          if [ -z "$seed" ]; then seed=$(date +%j | sed 's/^0*//'); fi
+          echo "seed=$seed"
+          python3 bench/bench.py "${{ matrix.repo }}" --mutations "${{ inputs.mutations || '8' }}" \
+            --seed "$seed" --test-timeout 300 ${{ matrix.flags }} \
+            --out "bench/results-${{ matrix.repo }}.json" 2>&1 | tee "bench-${{ matrix.repo }}.log"
+      # bench.py reports misses in its JSON but exits 0 unless a recorded run fell back to the static
+      # graph, so gate on the JSON: any miss (operator or structural), or a repo that was skipped
+      # (missing tool, failed setup or a red baseline), fails the job instead of passing silently.
+      - name: Fail on any miss or skipped repository
+        if: always()
+        shell: bash
+        run: |
+          python3 - "bench/results-${{ matrix.repo }}.json" <<'PY'
+          import json, sys
+          try:
+              results = json.load(open(sys.argv[1]))
+          except FileNotFoundError:
+              sys.exit("::error::no results file: the bench did not finish")
+          bad = False
+          for r in results:
+              if "skipped" in r:
+                  print(f"::error::{r['repo']} was skipped: {r['skipped']}")
+                  bad = True
+                  continue
+              misses = list(r.get("misses", [])) + list(r.get("structural", {}).get("misses", []))
+              print(f"{r['repo']}: {r['mutations']} mutations, {len(misses)} miss(es), {r['mean_selected_pct']}% selected")
+              for m in misses:
+                  print("::error::MISS", json.dumps({k: m.get(k) for k in ("file", "line", "kind", "fault", "selected")}))
+                  bad = True
+          sys.exit(1 if bad else 0)
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bench-nightly-${{ matrix.repo }}
+          path: |
+            bench-*.log
+            bench/results-*.json
+          if-no-files-found: warn

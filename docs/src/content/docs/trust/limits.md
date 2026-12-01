@@ -11,6 +11,15 @@ Keep a scheduled full run (`trimtest run --full`) as a safety net. Selection is 
 is weak: the static graph cannot see reflection, dependency injection, `eval`, macros, named Zig modules or
 Playwright end-to-end links.
 
+## Unobserved files only warn by default
+
+If a changed file is one that no test is known to reach, `trimtest select` and `trimtest run` report it as
+`unobserved` and, unless you pass `--strict` or set `on_unobserved = "full"`, only print a warning: those tests are
+not added and no full run is triggered. That is the default because most such files (docs, scripts, examples) are
+genuinely untested, but it means an edit to a file linked to tests only in a way trimtest cannot see (reflection,
+generated code, a file read by name) will not be caught by the selection. In CI, use `--strict` so an unobserved change
+runs everything. See [safety rules](/concepts/safety-rules/#unobserved-changes).
+
 ## Where it errs toward running more
 
 - Hub modules: when one module imports everything, most changes reach most tests, so the static tier can select
@@ -62,8 +71,10 @@ that do not parse stay at file level.
 
 ## Platform
 
-Linux, macOS and Windows are supported, and the soundness bench has been run on all three with zero misses (the
-Windows sample is smaller). See the [Windows guide](/guides/windows/).
+Linux, macOS and Windows are supported. The soundness bench (`bench/RESULTS.md`) has been run on all three with no
+misses observed: most runs are on Linux and macOS, and Windows has its own section (9 repositories, 10 mutations each, from the
+`bench-windows` workflow), which is a smaller sample. Windows results are copied into `RESULTS.md` by hand after each
+run, so they can lag the current binary. See the [Windows guide](/guides/windows/).
 
 ## Measuring it
 

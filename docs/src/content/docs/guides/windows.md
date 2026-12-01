@@ -4,8 +4,8 @@ description: Installing and running trimtest natively on Windows 10 and 11 (x64 
 ---
 
 trimtest runs natively on Windows 10 and 11, x86_64 and arm64. Windows is supported alongside Linux and macOS: the
-test suite runs on Windows in CI on every push, and the [soundness bench](/trust/soundness/) has been run there with
-zero misses (`bench/RESULTS.md` in the repository). WSL also works and behaves exactly like Linux.
+test suite runs on Windows in CI on every push, and the [soundness bench](/trust/soundness/) has been run there (9 repositories, 10 mutations each) with
+no misses observed (`bench/RESULTS.md` in the repository). WSL also works and behaves exactly like Linux.
 
 ## Install
 

@@ -26,8 +26,8 @@ python3 bench/bench.py <chi|semver|click|ufo|logrus|collection|pathe|aho|codec|j
 
 ## Results
 
-**Zero misses in the final runs across 12 repositories** (Go, Rust, Python, TypeScript/Vitest, JavaScript/Jest,
-Java/Maven, Dart/Flutter and Swift), on both the static and the recorded tier.
+**No misses observed in the final runs across the 13 open-source repositories and one bundled fixture** in the table below (Go, Rust, Python, TypeScript/Vitest, JavaScript/Jest,
+Java/Maven, Dart/Flutter and Swift/Objective-C). The other runners (Kotlin, Mocha, Deno, Ruby, PHP, .NET, Elixir and more) are benched on one small repository each; see the [support matrix](/reference/support-matrix/), on both the static and the recorded tier.
 
 | Repo | Language / runner | Tier | Mean tests selected |
 |---|---|---|---|
@@ -51,7 +51,7 @@ The best case is commons-codec, many small independent classes, at 12% of tests 
 
 ## Caveats
 
-- Samples are small (12–15 faults per repository, one repository per tier per language). Zero misses is
+- Samples are small (12–15 faults per repository, one repository per tier per language). No misses observed is
   encouraging, not a proof. Simple operator mutations under-represent faults that only show in rarely run paths.
 - Single machine; selection percentages vary by seed.
 - The full write-up, including every fix the bench led to, is in

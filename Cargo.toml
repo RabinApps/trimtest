@@ -8,6 +8,9 @@ exclude = ["bench/work", "bench/work/*"]
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
+# Newest dependency requirement is 1.90 (tree-sitter-language); CI builds on exactly this version. Member
+# crates must opt in with `rust-version.workspace = true` for cargo to enforce it.
+rust-version = "1.90"
 license = "Apache-2.0"
 repository = "https://github.com/RabinApps/trimtest"
 homepage = "https://trimtest.rabinapps.com"
@@ -41,3 +44,8 @@ tempfile = "3"
 toml = "0.8"
 quick-xml = "0.37"
 globset = "0.4"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
