@@ -6,7 +6,7 @@ non-test source file, and compares `trimtest run --full` with `trimtest run` (th
 A **miss** is a fault the full suite catches and the subset does not. Faults the full suite does not
 catch say nothing about selection and are reported as "survived".
 
-Run it yourself: `python3 bench/bench.py <chi|semver|click|ufo|logrus|collection|dargs|dpath|pathe|aho|codec|jinja|dryinf|fastroute|markdown|xcodeshop> [--coverage] [--mutations N] [--seed S]`
+Run it yourself: `python3 bench/bench.py <chi|semver|click|ufo|logrus|collection|dargs|dpath|pathe|aho|codec|jinja|dryinf|fastroute|markdown|xcodeshop|xcodeshopios> [--coverage] [--mutations N] [--seed S]`
 (needs the toolchain for the repo; clones go to `bench/work/`, which is git-ignored).
 
 ## Results (single machine, small samples)
@@ -574,12 +574,15 @@ committed. Swift mutators as for SwiftPM; the tests live under `Tests/` and are 
 | bench/fixtures/xcodeshop | `xcodebuild test` (Xcode 27.1, macOS) | static | 12 (`--faults all`, seed 1) | 12 | 0 | 60% (1 to 5 of 5) | caught | caught | caught (full run) |
 | bench/fixtures/xcodeshop | `xcodebuild test` (Xcode 27.1, macOS) | recorded + function-level | 12 (seed 1) | 12 | 0 | 30% | | | |
 | bench/fixtures/xcodeshop-ios | `xcodebuild test` (Xcode 27.1, iOS 27 Simulator) | static | 12 (`--faults all`, seed 1) | 12 | 0 | 60% (1 to 5 of 5) | caught | caught | caught (full run) |
-| bench/fixtures/xcodeshop-ios | `xcodebuild test` (Xcode 27.1, iOS 27 Simulator) | recorded + function-level | 12 (seed 1) | 12 | 0 | 30% | | | |
+| bench/fixtures/xcodeshop-ios | `xcodebuild test` (Xcode 27.1, iOS 27 Simulator) | recorded + function-level | 12 (`--faults all`, seed 1) | 12 | 0 | 30% (1 to 2 of 5) | caught (full run) | caught (full run) | caught (full run) |
 
 A `Core` edit reaches all three bundles (they all build or link it), an `Inventory` edit two, a `Shop` edit one; the
 recorded tier then keeps only the tests that executed the edited function. Read this as a smoke test of the Xcode
 adapter on a small project written for it, not as evidence on real apps: iOS simulators, UI tests and CocoaPods are not
-covered. A full run took about 10 s per mutation, a selected run well under a second to a few seconds.
+covered. A full run took about 10 s per mutation, a selected run well under a second to a few seconds. Re-run after the
+unittest and source-map fixes (the macOS rows are unaffected by them): 0 misses on every row, the iOS recorded run with
+0 timeouts and 0 inconclusive (101 s of full runs, 10 s of selected runs). With recorded data, deleting or renaming a
+source file runs everything; the static tier narrows a delete to the one bundle that built it.
 
 `python3 bench/bench.py xcodeshopios` is the same project built for iOS and run on an iPhone simulator (the host app is
 SwiftUI: current iOS SDKs refuse to launch a UIKit app without the scene lifecycle). It needs an installed iPhone
