@@ -17,11 +17,21 @@ impl Jvm {
                 return true;
             }
             let out = scratch.join("effective-pom.xml");
-            let argv = vec![tool.to_string(), "-B".to_string(), "-q".to_string(), "help:effective-pom".to_string(), format!("-Doutput={}", out.display())];
-            let ok = trimtest_core::proc::command(&argv, proj_abs).output().map(|o| o.status.success()).unwrap_or(false);
-            ok && pom_runs_jacoco_agent(&std::fs::read_to_string(&out).unwrap_or_default())
+            effective_pom_runs_agent(tool, proj_abs, &out, EFFECTIVE_POM_TIMEOUT)
         })
     }
+}
+
+/// A Maven that cannot resolve plugins (offline, a stuck repository) must not hang the recording.
+const EFFECTIVE_POM_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(180);
+
+/// Ask Maven for the effective pom and look for the agent in it. Any failure, including a timeout, counts as
+/// "the project does not run the agent".
+fn effective_pom_runs_agent(tool: &str, proj_abs: &Path, out: &Path, timeout: std::time::Duration) -> bool {
+    let argv = vec![tool.to_string(), "-B".to_string(), "-q".to_string(), "help:effective-pom".to_string(), format!("-Doutput={}", out.display())];
+    let mut cmd = trimtest_core::proc::command(&argv, proj_abs);
+    let ok = trimtest_core::proc::output_with_timeout(&mut cmd, timeout).map(|o| o.status.success()).unwrap_or(false);
+    ok && pom_runs_jacoco_agent(&std::fs::read_to_string(out).unwrap_or_default())
 }
 
 /// Does this `pom.xml` already run the JaCoCo agent (`jacoco-maven-plugin` with a `prepare-agent` goal)?
@@ -381,6 +391,26 @@ impl Adapter for Jvm {
     fn unrunnable(&self, tests: &[String]) -> Vec<String> {
         tests.iter().filter(|t| self.test_ref(t).is_none()).cloned().collect()
     }
+    // Gradle needs no check here: `--tests` that matches nothing fails the build ("No tests found for given
+    // includes"), so a vacuous pass cannot happen. Only a Maven run relaxed by LENIENT_MATCH can.
+    fn verify_ran(&self, tests: &[String], started: std::time::SystemTime) -> Vec<String> {
+        if self.gradle {
+            return Vec::new();
+        }
+        let checked: Vec<(&String, Vec<String>)> = tests
+            .iter()
+            .filter_map(|t| self.test_ref(t).filter(|tr| self.maven_needs_lenient_match(&tr.module)).map(|tr| (t, tr.classes)))
+            .collect();
+        if checked.is_empty() {
+            return Vec::new();
+        }
+        let ran = fresh_report_classes(&self.abs.join(&self.root), started);
+        checked
+            .into_iter()
+            .filter(|(_, classes)| !classes.iter().any(|c| ran.iter().any(|r| r == c || r.strip_prefix(c.as_str()).is_some_and(|rest| rest.starts_with('$')))))
+            .map(|(t, _)| t.clone())
+            .collect()
+    }
     fn spawns_processes(&self, src: &str) -> bool {
         static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
         crate::util::re(&RE, r"\bProcessBuilder\b|Runtime\.getRuntime\(\)\.exec|\bProcessHandle\b").is_match(src)
@@ -522,6 +552,79 @@ fn find_reports(dir: &Path, suffix: &str) -> Vec<std::path::PathBuf> {
     out
 }
 
+/// Classes that a fresh surefire/failsafe report shows ran at least one test (skipped ones count), by report
+/// file name and by the `classname` of its test cases (TestNG writes one suite file for everything).
+fn fresh_report_classes(root: &Path, started: std::time::SystemTime) -> BTreeSet<String> {
+    // Coarse file system clocks (1-2 s) must not make a report from this very run look stale.
+    let since = started.checked_sub(std::time::Duration::from_secs(2)).unwrap_or(started);
+    let mut out = BTreeSet::new();
+    walk_reports(root, 0, since, &mut out);
+    out
+}
+
+fn walk_reports(dir: &Path, depth: usize, since: std::time::SystemTime, out: &mut BTreeSet<String>) {
+    const MAX_DEPTH: usize = 12;
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    let name = dir.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    if name == "surefire-reports" || name == "failsafe-reports" {
+        for e in rd.flatten() {
+            let p = e.path();
+            let f = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            let Some(cls) = f.strip_prefix("TEST-").and_then(|r| r.strip_suffix(".xml")) else { continue };
+            if !e.metadata().and_then(|m| m.modified()).is_ok_and(|m| m >= since) {
+                continue;
+            }
+            if let Some(cases) = report_cases(&p) {
+                out.insert(cls.to_string());
+                out.extend(cases);
+            }
+        }
+        return;
+    }
+    if depth >= MAX_DEPTH {
+        return;
+    }
+    for e in rd.flatten() {
+        let n = e.file_name();
+        let n = n.to_string_lossy();
+        if matches!(n.as_ref(), "src" | ".git" | "node_modules" | "classes" | "test-classes" | "generated-sources" | "generated-test-sources" | "maven-status" | "maven-archiver") {
+            continue;
+        }
+        if e.file_type().is_ok_and(|t| t.is_dir()) {
+            walk_reports(&e.path(), depth + 1, since, out);
+        }
+    }
+}
+
+/// `Some(classnames of the test cases)` when the report's `<testsuite>` ran at least one test, else `None`.
+fn report_cases(path: &Path) -> Option<BTreeSet<String>> {
+    use quick_xml::events::Event;
+    let mut r = quick_xml::Reader::from_file(path).ok()?;
+    let mut buf = Vec::new();
+    let mut cases = BTreeSet::new();
+    let mut ran = false;
+    loop {
+        match r.read_event_into(&mut buf) {
+            Ok(Event::Start(e)) | Ok(Event::Empty(e)) => {
+                let attr = |k: &[u8]| e.attributes().flatten().find(|a| a.key.as_ref() == k).and_then(|a| a.unescape_value().ok().map(|v| v.into_owned()));
+                match e.name().as_ref() {
+                    b"testsuite" => ran |= attr(b"tests").and_then(|v| v.trim().parse::<u64>().ok()).is_some_and(|n| n > 0),
+                    b"testcase" => {
+                        if let Some(c) = attr(b"classname") {
+                            cases.insert(c);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+        buf.clear();
+    }
+    ran.then_some(cases)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -612,5 +715,114 @@ mod tests {
         (run.before)();
         assert!(user.exists(), "user's exec file was deleted");
         assert!(!ours.exists(), "trimtest's own stale exec file survived");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_hanging_effective_pom_probe_is_killed_and_counts_as_no_agent() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let fake = d.path().join("mvn");
+        std::fs::write(&fake, "#!/bin/sh\nsleep 60\n").unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let t = std::time::Instant::now();
+        let ok = effective_pom_runs_agent(fake.to_str().unwrap(), d.path(), &d.path().join("eff.xml"), std::time::Duration::from_millis(500));
+        assert!(!ok);
+        assert!(t.elapsed() < std::time::Duration::from_secs(20), "probe was not bounded: {:?}", t.elapsed());
+    }
+
+    fn report(abs: &Path, module: &str, name: &str, xml: &str, age_secs: u64) {
+        let dir = if module.is_empty() { abs.join("target/surefire-reports") } else { abs.join(module).join("target/surefire-reports") };
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join(name);
+        std::fs::write(&f, xml).unwrap();
+        let when = std::time::SystemTime::now() - std::time::Duration::from_secs(age_secs);
+        std::fs::File::options().write(true).open(&f).unwrap().set_modified(when).unwrap();
+    }
+
+    fn reactor(module: &str) -> (tempfile::TempDir, Jvm, String) {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("pom.xml"), "<project><modules><module>m</module></modules></project>").unwrap();
+        maven_test(d.path(), module);
+        let t = if module.is_empty() { "src/test/java/p/ATest.java".to_string() } else { format!("{module}/src/test/java/p/ATest.java") };
+        let j = maven_at(d.path());
+        (d, j, t)
+    }
+
+    const SUITE: &str = "<?xml version=\"1.0\"?><testsuite name=\"p.ATest\" tests=\"3\" errors=\"0\" skipped=\"0\" failures=\"0\"><testcase classname=\"p.ATest\" name=\"t\"/></testsuite>";
+
+    fn started() -> std::time::SystemTime {
+        std::time::SystemTime::now() - std::time::Duration::from_secs(60)
+    }
+
+    #[test]
+    fn verify_ran_accepts_a_fresh_report_with_tests() {
+        let (d, j, t) = reactor("");
+        report(d.path(), "", "TEST-p.ATest.xml", SUITE, 0);
+        assert!(j.verify_ran(&[t], started()).is_empty());
+    }
+
+    #[test]
+    fn verify_ran_flags_a_missing_report() {
+        let (_d, j, t) = reactor("");
+        assert_eq!(j.verify_ran(std::slice::from_ref(&t), started()), vec![t]);
+    }
+
+    #[test]
+    fn verify_ran_flags_a_stale_report() {
+        let (d, j, t) = reactor("");
+        report(d.path(), "", "TEST-p.ATest.xml", SUITE, 3600);
+        assert_eq!(j.verify_ran(std::slice::from_ref(&t), started()), vec![t]);
+    }
+
+    #[test]
+    fn verify_ran_flags_a_report_with_zero_tests() {
+        let (d, j, t) = reactor("");
+        report(d.path(), "", "TEST-p.ATest.xml", "<testsuite name=\"p.ATest\" tests=\"0\"/>", 0);
+        assert_eq!(j.verify_ran(std::slice::from_ref(&t), started()), vec![t]);
+    }
+
+    #[test]
+    fn verify_ran_finds_the_report_in_a_nested_module() {
+        let (d, j, t) = reactor("m");
+        report(d.path(), "m", "TEST-p.ATest.xml", SUITE, 0);
+        assert!(j.verify_ran(std::slice::from_ref(&t), started()).is_empty());
+        // The same report in another module does not vouch for a test that is flagged by name only there.
+        let (_d2, j2, t2) = reactor("m");
+        assert_eq!(j2.verify_ran(std::slice::from_ref(&t2), started()), vec![t2]);
+    }
+
+    #[test]
+    fn verify_ran_accepts_a_report_for_a_nested_class_only() {
+        let (d, j, t) = reactor("");
+        report(d.path(), "", "TEST-p.ATest$Inner.xml", &SUITE.replace("p.ATest", "p.ATest$Inner"), 0);
+        assert!(j.verify_ran(&[t], started()).is_empty());
+    }
+
+    #[test]
+    fn verify_ran_counts_an_all_skipped_suite_as_ran() {
+        let (d, j, t) = reactor("");
+        report(d.path(), "", "TEST-p.ATest.xml", "<testsuite name=\"p.ATest\" tests=\"2\" skipped=\"2\"><testcase classname=\"p.ATest\" name=\"a\"><skipped/></testcase></testsuite>", 0);
+        assert!(j.verify_ran(&[t], started()).is_empty());
+    }
+
+    #[test]
+    fn verify_ran_accepts_a_suite_report_that_names_the_class_in_its_testcases() {
+        // TestNG writes one `TEST-TestSuite.xml` for everything.
+        let (d, j, t) = reactor("");
+        report(d.path(), "", "TEST-TestSuite.xml", "<testsuite name=\"TestSuite\" tests=\"1\"><testcase classname=\"p.ATest\" name=\"t\"/></testsuite>", 0);
+        assert!(j.verify_ran(&[t], started()).is_empty());
+    }
+
+    #[test]
+    fn verify_ran_does_nothing_for_gradle_and_for_strict_single_module_maven() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("pom.xml"), "<project/>").unwrap();
+        maven_test(d.path(), "");
+        let t = "src/test/java/p/ATest.java".to_string();
+        assert!(maven_at(d.path()).verify_ran(std::slice::from_ref(&t), started()).is_empty());
+        let mut g = maven_at(d.path());
+        g.gradle = true;
+        assert!(g.verify_ran(&[t], started()).is_empty());
     }
 }

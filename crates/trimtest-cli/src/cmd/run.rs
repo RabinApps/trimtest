@@ -77,6 +77,8 @@ pub(crate) fn run_selection(o: &RunOpts) -> Result<i32> {
         let batches: Vec<Vec<String>> = if full { vec![Vec::new()] } else { tests.chunks(CHUNK).map(|c| c.to_vec()).collect() };
         for batch in batches {
             let ran: &[String] = if full { &tests } else { &batch };
+            let batch_clock = std::time::SystemTime::now();
+            let fails_before = failed_tests.len();
             for c in a.run_commands(&batch, full) {
                 let dir = root.join(join("", &c.cwd));
                 println!("\n$ (cd {}) {}", if c.cwd.is_empty() { "." } else { &c.cwd }, c.argv.join(" "));
@@ -112,6 +114,17 @@ pub(crate) fn run_selection(o: &RunOpts) -> Result<i32> {
                         any_fail = true;
                         failed_tests.extend(ran.iter().cloned());
                     }
+                }
+            }
+            // Every command of the batch exited 0. A runner may do that when its filter matched nothing
+            // (Maven reactor builds must allow it), so ask the adapter for proof the tests ran.
+            if !dry_run && !full && failed_tests.len() == fails_before {
+                let none_ran = a.verify_ran(&batch, batch_clock);
+                if !none_ran.is_empty() {
+                    eprintln!("trimtest: uncertain: {} selected test(s) ran no tests: {}", none_ran.len(), none_ran.join(", "));
+                    uncertain = true;
+                    // Not a pass: retry these first next time.
+                    failed_tests.extend(none_ran);
                 }
             }
         }

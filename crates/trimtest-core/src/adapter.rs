@@ -199,6 +199,13 @@ pub trait Adapter: Send + Sync {
     fn unrunnable(&self, _tests: &[String]) -> Vec<String> {
         Vec::new()
     }
+    /// After a runner command exited 0: the selected `tests` that provably did not run anything. Some runners
+    /// exit 0 when a filter matches nothing (a Maven reactor build must tolerate that); the result is then
+    /// uncertain, never a pass. `started` is when the commands were launched, so output older than that is
+    /// not evidence. Default: no check (the runner itself fails on an empty match).
+    fn verify_ran(&self, _tests: &[String], _started: std::time::SystemTime) -> Vec<String> {
+        Vec::new()
+    }
     /// Does this test source start other processes (CLI binaries, scripts)? Coverage of the test
     /// process cannot see what children execute, so such a test is recorded as depending on
     /// every file of the project rather than on the measured subset.

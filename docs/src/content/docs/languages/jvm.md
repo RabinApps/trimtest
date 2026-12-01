@@ -19,6 +19,13 @@ Each test class runs alone under JaCoCo and the executed source files are kept.
   collects the whole reactor (`-pl <module> -am`) and a report is produced per module, so a test executing code in a
   dependency module is still seen.
 
+**Vacuous passes.** A Maven reactor build (`-pl <module> -am`, or a root pom with `<modules>`) must let modules
+without a matching test pass, so surefire exits 0 even when the selected test ran nowhere (an abstract class, a
+renamed class). After such a run trimtest looks for a fresh `surefire-reports/TEST-<class>.xml` (or
+`failsafe-reports`) with at least one test for every selected class, and prints
+`trimtest: uncertain: <n> selected test(s) ran no tests: ...` with exit code 3 when it is missing. A suite whose
+tests were all skipped still counts as having run. Gradle needs no check: `--tests` matching nothing fails the build.
+
 This catches reflection, `Class.forName`, service loaders and DI-created classes that the import graph cannot see.
 Verified with a multi-module Gradle 8 build (Java and Kotlin) and Maven builds on JDK 17.
 
