@@ -89,7 +89,7 @@ jobs:
           try { ./install.ps1 } catch { $refused = $true; Write-Host "refused as expected: $($_.Exception.Message)" }
           if (-not $refused) { throw 'install.ps1 accepted a tampered archive' }
           if (Test-Path (Join-Path $env:TRIMTEST_INSTALL_DIR 'trimtest.exe')) { throw 'a tampered install left a binary behind' }
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: trimtest-${{ matrix.target }}
           path: |

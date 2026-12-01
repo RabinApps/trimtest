@@ -50,7 +50,7 @@ jobs:
           for f in llms.txt llms-full.txt schema/trimtest.schema.json skill/SKILL.md sitemap-index.xml CNAME start/quick-start.md; do
             test -s "dist/$f" || { echo "::error::dist/$f is missing or empty"; exit 1; }
           done
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: docs-site
           path: docs/dist
