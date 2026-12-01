@@ -1,5 +1,7 @@
 //! tree-sitter backed parsing helpers: semantic fingerprints and import extraction.
 
+#![forbid(unsafe_code)]
+
 use tree_sitter::{Language, Node, Parser, Tree};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,6 +51,10 @@ impl Lang {
         }
     }
 }
+
+/// Wildcard import: the file may reach any project file. Must equal `trimtest_core::adapter::ANY_SPEC`
+/// (this crate does not depend on core). Emitted when the extraction cannot be trusted to be complete.
+pub const ANY_SPEC: &str = "trimtest:any";
 
 fn parse(lang: Lang, src: &str) -> Option<Tree> {
     let mut parser = Parser::new();
@@ -111,21 +117,32 @@ fn string_value(node: Node, src: &[u8]) -> Option<String> {
 /// Import specs for Python: `abs:a.b.c` or `rel:<dots>:<module>`.
 pub fn python_imports(src: &str) -> Vec<String> {
     let mut out = Vec::new();
-    let Some(tree) = parse(Lang::Python, src) else { return out };
+    let Some(tree) = parse(Lang::Python, src) else { return vec![ANY_SPEC.to_string()] };
+    if tree.root_node().has_error() {
+        out.push(ANY_SPEC.to_string());
+    }
     let bytes = src.as_bytes();
-    let dotted = regex::Regex::new(r"^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+$").unwrap();
+    static DOTTED: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let dotted = DOTTED.get_or_init(|| regex::Regex::new(r"^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+$").unwrap());
     let mut strings = 0usize;
+    let mut capped = false;
     walk(tree.root_node(), &mut |node| match node.kind() {
         // `mock.patch("app.services.send")`, `import_module("a.b")`, `INSTALLED_APPS = ["app.core"]`:
         // a string that is exactly a dotted path may name a module (over-approximation).
-        "string" if strings < 400 => {
+        "string" => {
             let mut c = node.walk();
             let content: Vec<Node> = node.children(&mut c).filter(|n| n.kind() == "string_content").collect();
             if let [only] = content.as_slice() {
                 let t = text(*only, bytes);
                 if t.len() < 200 && dotted.is_match(t) {
-                    strings += 1;
-                    out.push(format!("str:{t}"));
+                    if strings < 400 {
+                        strings += 1;
+                        out.push(format!("str:{t}"));
+                    } else if !capped {
+                        // Past the cap later references would be dropped: reach everything instead.
+                        capped = true;
+                        out.push(ANY_SPEC.to_string());
+                    }
                 }
             }
         }
@@ -215,7 +232,10 @@ const JS_CALLS: &[&str] = &[
 /// `require`, dynamic `import()`, and `jest.mock`/`vi.mock` targets).
 pub fn js_imports(lang: Lang, src: &str) -> Vec<String> {
     let mut out = Vec::new();
-    let Some(tree) = parse(lang, src) else { return out };
+    let Some(tree) = parse(lang, src) else { return vec![ANY_SPEC.to_string()] };
+    if tree.root_node().has_error() {
+        out.push(ANY_SPEC.to_string());
+    }
     let bytes = src.as_bytes();
     walk(tree.root_node(), &mut |node| match node.kind() {
         "import_statement" | "export_statement" => {
@@ -2417,5 +2437,40 @@ func (s *Stack[T]) Push(x T) {
     fn go_detached_directives_count() {
         let units = go_units("package p\n\n//go:linkname f runtime.f\n\nfunc g() { h() }\n").unwrap();
         assert!(units.iter().any(|u| u.kind == RawKind::Stmt && u.tokens.contains("linkname")));
+    }
+
+    const ANY: &str = "trimtest:any";
+
+    #[test]
+    fn broken_python_reaches_everything() {
+        let imps = python_imports("import a\ndef f(:\n    pass\n");
+        assert!(imps.contains(&ANY.to_string()), "{imps:?}");
+        assert!(imps.contains(&"abs:a".to_string()));
+    }
+
+    #[test]
+    fn valid_python_has_no_wildcard() {
+        assert!(!python_imports("import a\nfrom . import b\n").contains(&ANY.to_string()));
+    }
+
+    #[test]
+    fn broken_js_reaches_everything() {
+        for lang in [Lang::JavaScript, Lang::TypeScript, Lang::Tsx] {
+            let imps = js_imports(lang, "import a from './a';\nfunction f( {\n");
+            assert!(imps.contains(&ANY.to_string()), "{lang:?} {imps:?}");
+        }
+    }
+
+    #[test]
+    fn valid_js_has_no_wildcard() {
+        assert!(!js_imports(Lang::TypeScript, "import a from './a';\nexport const x = 1;\n").contains(&ANY.to_string()));
+    }
+
+    #[test]
+    fn python_string_cap_reaches_everything() {
+        let few: String = (0..400).map(|i| format!("x = 'a.m{i}'\n")).collect();
+        assert!(!python_imports(&few).contains(&ANY.to_string()));
+        let many: String = (0..401).map(|i| format!("x = 'a.m{i}'\n")).collect();
+        assert!(python_imports(&many).contains(&ANY.to_string()));
     }
 }

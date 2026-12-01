@@ -91,7 +91,7 @@ impl Adapter for Maestro {
         if all {
             argv.push(".maestro".into());
         } else {
-            argv.extend(rel_args(&self.root, tests));
+            argv.extend(rel_args(&self.root, tests).iter().map(|t| safe_arg(t)));
         }
         vec![Command { cwd: self.root.clone(), argv }]
     }

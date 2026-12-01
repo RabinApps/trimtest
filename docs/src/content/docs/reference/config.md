@@ -16,7 +16,7 @@ line of the file.
 | `tests = [globs]` | extra files that are tests |
 | `import_roots = [dirs]` | extra Python import roots |
 | `respect_gitignore = false` | also track gitignored files |
-| `on_unobserved = "full"` | run everything when a changed file reaches no test (default `"warn"`) |
+| `on_unobserved = "full"` | what to do with a changed file no test is known to reach: `"warn"` (the default) lists it and runs only the selected tests, `"full"` runs everything |
 | `timeout = secs` | kill a runner command that runs longer (and its descendants); its tests count as failed. `run --timeout` overrides; 0 = no limit |
 | `total_timeout = secs` | stop the whole run after this long: the running command is killed (with its descendants), the rest are not started, and their tests count as failed. `run --total-timeout` overrides; 0 = no limit |
 | `max_depth = n` | how deep project markers are searched (default 6) |

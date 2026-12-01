@@ -170,6 +170,17 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let c = Config::load(d.path()).unwrap();
         assert!(c.respect_gitignore && c.ignore.is_empty() && c.on_unobserved == OnUnobserved::Warn);
+        assert!(c.timeout.is_none() && c.total_timeout.is_none());
+    }
+
+    /// Documents the current default. Changing it to `full` is an owner decision: update the docs
+    /// (reference/config, concepts/safety-rules, trust/limits) and the `trimtest init` template with it.
+    #[test]
+    fn on_unobserved_defaults_to_warn_and_full_is_opt_in() {
+        assert_eq!(Config::default().on_unobserved, OnUnobserved::Warn);
+        assert_eq!(load("").unwrap().on_unobserved, OnUnobserved::Warn);
+        assert_eq!(load("on_unobserved = \"warn\"\n").unwrap().on_unobserved, OnUnobserved::Warn);
+        assert_eq!(load("on_unobserved = \"full\"\n").unwrap().on_unobserved, OnUnobserved::Full);
     }
 
     #[test]

@@ -45,7 +45,7 @@ for this clone, hence 100%. The old 32% recorded figure was likewise a different
 
 ## What this shows
 
-- **No misses in any final run.** Across the 12 repos above (Go, Rust, Python, TS/Vitest, JS/Jest, Java/Maven, Dart, Swift) the selected subset caught every fault the
+- **No misses in any final run.** Across the 15 rows above (13 distinct repositories; ufo and click appear on both tiers: Go, Rust, Python, TS/Vitest, JS/Jest, Java/Maven, Kotlin/Maven, Dart, Swift) the selected subset caught every fault the
   full suite caught.
 - **The static tier is sound but gives little saving on tightly coupled code** (chi, click, ufo all
   select 75-100%): one hub module imports everything, so most changes reach most tests.

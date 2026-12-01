@@ -404,7 +404,7 @@ impl Adapter for Elixir {
         ["mix.exs", "mix.lock", "**/config/*.exs", "test_helper.exs", "**/priv/repo/migrations/*.exs", "**/priv/repo/structure.sql", "rebar.config", "rebar.lock", ".tool-versions"].iter().map(|s| s.to_string()).collect()
     }
     fn run_commands(&self, tests: &[String], all: bool) -> Vec<Command> {
-        let mix = |cwd: &str, files: &[String]| Command { cwd: cwd.to_string(), argv: ["mix".to_string(), "test".to_string()].into_iter().chain(files.iter().cloned()).collect() };
+        let mix = |cwd: &str, files: &[String]| Command { cwd: cwd.to_string(), argv: ["mix".to_string(), "test".to_string()].into_iter().chain(files.iter().map(|f| safe_arg(f))).collect() };
         if all {
             // An umbrella root runs every child; separate projects each need their own run.
             if self.umbrella || self.apps.len() == 1 {

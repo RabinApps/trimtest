@@ -6,6 +6,37 @@ on: [push, pull_request]
 # repository is missing) use GitHub-hosted runners; pushes and same-repo branches use the pools.
 # Also set "Require approval for all outside collaborators" under Settings -> Actions.
 jobs:
+  # Advisory for now: the tree was never run through rustfmt (58 files differ even with the closest
+  # rustfmt.toml), so this reports the drift without blocking. Make it required after a one-off
+  # `cargo fmt --all` commit.
+  fmt:
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - run: cargo fmt --all --check
+
+  # The minimum supported Rust version (workspace `rust-version`): the newest `rust-version` among the
+  # dependencies is 1.90 (tree-sitter-language), and the workspace builds and type-checks on 1.90.0.
+  msrv:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@1.90.0
+      - run: cargo check --workspace --all-targets --locked
+
+  # Licenses, advisories, duplicate versions and registries, per deny.toml.
+  deny:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check
+
   test:
     runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || 'kinhin-container' }}
     # The kinhin container pool runs jobs side by side and they shared /root/.rustup, so two jobs
@@ -27,8 +58,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
-      - run: cargo clippy --workspace
-      - run: cargo test --workspace
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
 
   # The e2e tests that drive real coverage tools skip themselves when a tool is missing, so install
   # the ones that are cheap and run them here where they can actually fail.
@@ -81,7 +112,7 @@ jobs:
       # TRIMTEST_REQUIRE_TOOLS turns "skipping: tool missing" into a failure for exactly the tools this job
       # provisions above, so a broken install cannot quietly turn their tests into no-ops. Node here is 20, so the
       # Node 22+ tests (node:test) are not required.
-      - run: cargo test --workspace -- --nocapture
+      - run: cargo test --workspace --locked -- --nocapture
         env:
           TRIMTEST_REQUIRE_TOOLS: cargo-llvm-cov,python,node,jest,playwright
 
@@ -96,8 +127,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
-      - run: cargo clippy --workspace
-      - run: cargo test --workspace
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
 
   # Windows on GitHub-hosted runners (so fork pull requests are safe here too).
   test-windows:
@@ -109,22 +140,22 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
-      - run: cargo clippy --workspace
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       # Unit tests first (fast), then each integration-test binary on its own with a time limit, so one
       # hung test is reported by name instead of stalling the whole job.
       - name: Unit tests, then integration tests one binary at a time
         shell: bash
         run: |
           failed=""
-          if ! cargo test --workspace --lib; then
+          if ! cargo test --workspace --locked --lib; then
             echo "::error::unit tests failed"
             failed="$failed unit"
           fi
-          cargo test -p trimtest --no-run
+          cargo test -p trimtest --locked --no-run
           for f in crates/trimtest-cli/tests/*.rs; do
             t=$(basename "$f" .rs)
             echo "::group::$t"
-            if ! timeout 300 cargo test -p trimtest --test "$t" -- --test-threads=1; then
+            if ! timeout 300 cargo test -p trimtest --locked --test "$t" -- --test-threads=1; then
               echo "::error::integration test binary '$t' failed or timed out"
               failed="$failed $t"
             fi
@@ -200,15 +231,15 @@ jobs:
           TRIMTEST_REQUIRE_TOOLS: cargo-llvm-cov,python,node,jest,maven,gradle
         run: |
           failed=""
-          if ! cargo test --workspace --lib; then
+          if ! cargo test --workspace --locked --lib; then
             echo "::error::unit tests failed"
             failed="$failed unit"
           fi
-          cargo test -p trimtest --no-run
+          cargo test -p trimtest --locked --no-run
           for f in crates/trimtest-cli/tests/*.rs; do
             t=$(basename "$f" .rs)
             echo "::group::$t"
-            if ! timeout 420 cargo test -p trimtest --test "$t" -- --test-threads=1 --nocapture; then
+            if ! timeout 420 cargo test -p trimtest --locked --test "$t" -- --test-threads=1 --nocapture; then
               echo "::error::integration test binary '$t' failed or timed out"
               failed="$failed $t"
             fi
@@ -227,7 +258,7 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version: stable
-      - run: cargo test -p trimtest --test e2e -- go_recording_with_real_go --nocapture
+      - run: cargo test -p trimtest --locked --test e2e -- go_recording_with_real_go --nocapture
         env:
           TRIMTEST_REQUIRE_TOOLS: go
 
@@ -241,7 +272,7 @@ jobs:
           ruby-version: "3.3"
       # minitest ships with Ruby; the test also runs its rspec half when `rspec/core` loads.
       - run: gem install rspec --no-document
-      - run: cargo test -p trimtest --test ruby_php -- ruby_real_rspec_and_minitest --nocapture
+      - run: cargo test -p trimtest --locked --test ruby_php -- ruby_real_rspec_and_minitest --nocapture
         env:
           TRIMTEST_REQUIRE_TOOLS: ruby,rspec
 
@@ -257,7 +288,7 @@ jobs:
         run: |
           curl -fsSL -o "$RUNNER_TEMP/phpunit.phar" https://phar.phpunit.de/phpunit-11.phar
           echo "TRIMTEST_PHPUNIT_PHAR=$RUNNER_TEMP/phpunit.phar" >> "$GITHUB_ENV"
-      - run: cargo test -p trimtest --test ruby_php -- php_real_phpunit_phar --nocapture
+      - run: cargo test -p trimtest --locked --test ruby_php -- php_real_phpunit_phar --nocapture
         env:
           TRIMTEST_REQUIRE_TOOLS: php
 
@@ -270,7 +301,7 @@ jobs:
         with:
           dotnet-version: 8.0.x
       # The test restores xunit from nuget.org.
-      - run: cargo test -p trimtest --test dotnet_elixir -- dotnet_real_tool --nocapture
+      - run: cargo test -p trimtest --locked --test dotnet_elixir -- dotnet_real_tool --nocapture
         env:
           TRIMTEST_REQUIRE_TOOLS: dotnet
 
@@ -283,6 +314,6 @@ jobs:
         with:
           otp-version: "27"
           elixir-version: "1.17"
-      - run: cargo test -p trimtest --test dotnet_elixir -- mix_real_tool --nocapture
+      - run: cargo test -p trimtest --locked --test dotnet_elixir -- mix_real_tool --nocapture
         env:
           TRIMTEST_REQUIRE_TOOLS: mix

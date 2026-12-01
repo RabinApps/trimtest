@@ -224,14 +224,15 @@ impl Python {
         let rels: Vec<&str> = tests.iter().map(|t| strip_root(&self.root, t)).collect();
         if self.runner == PyRunner::Behave {
             let mut a = s(&["-m", "behave"]);
-            a.extend(rels.iter().map(|r| r.to_string()));
+            a.extend(rels.iter().map(|r| safe_arg(r)));
             return vec![a];
         }
         let mut dotted = s(&["-m", module]);
         let mut rest: Vec<Vec<String>> = Vec::new();
         for r in rels {
             let named = dotted_module(r).or_else(|| if self.runner == PyRunner::Unittest { loose_module(r) } else { None });
-            if let Some(m) = named {
+            // A module name that starts with a dash (`-x.py`) would be read as an option: discover it instead.
+            if let Some(m) = named.filter(|m| !m.starts_with('-')) {
                 dotted.push(m);
                 continue;
             }
@@ -239,7 +240,7 @@ impl Python {
                 "" => ".",
                 d => d,
             };
-            let a = if self.runner == PyRunner::Unittest { vec!["-m".into(), "unittest".into(), "discover".into(), "-s".into(), dir.to_string(), "-p".into(), glob_escape(file_name(r))] } else { s(&["-m", "nose2", "-s", dir]) };
+            let a = if self.runner == PyRunner::Unittest { vec!["-m".into(), "unittest".into(), "discover".into(), "-s".into(), safe_arg(dir), "-p".into(), safe_glob_arg(glob_escape(file_name(r)))] } else { s(&["-m", "nose2", "-s", &safe_arg(dir)]) };
             if !rest.contains(&a) {
                 rest.push(a);
             }
@@ -507,7 +508,7 @@ impl Adapter for Python {
             self.prefix.iter().cloned().chain(std::iter::once("pytest".to_string())).collect()
         };
         if !all {
-            argv.extend(tests.iter().map(|t| strip_root(&self.root, t).to_string()));
+            argv.extend(tests.iter().map(|t| safe_arg(strip_root(&self.root, t))));
         }
         vec![Command { cwd: self.root.clone(), argv }]
     }
@@ -552,7 +553,7 @@ impl Adapter for Python {
             s("--omit=*/site-packages/*,*/.venv/*,*/venv/*"),
         ]);
         if self.runner == PyRunner::Pytest {
-            argv.extend([s("-m"), s("pytest"), s("-p"), s("no:xdist"), strip_root(&self.root, test).to_string()]);
+            argv.extend([s("-m"), s("pytest"), s("-p"), s("no:xdist"), safe_arg(strip_root(&self.root, test))]);
         } else {
             // `coverage run -m unittest tests.test_a` (or nose2 / behave): the same invocation the runner uses.
             argv.extend(self.module_invocations(&[test.to_string()], false).remove(0));

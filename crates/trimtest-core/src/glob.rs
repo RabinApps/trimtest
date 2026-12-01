@@ -20,7 +20,8 @@ fn compile(pattern: &str) -> Result<(GlobMatcher, bool), String> {
     Ok((g.compile_matcher(), basename))
 }
 
-/// Check a pattern is valid (used when loading config).
+/// Check a pattern is valid. Config loading calls this so a bad pattern fails loudly; adapters that
+/// build trigger globs from project files should call it too (or use [`matches_trigger`]).
 pub fn validate(pattern: &str) -> Result<(), String> {
     compile(pattern).map(|_| ())
 }
@@ -29,6 +30,9 @@ thread_local! {
     static CACHE: RefCell<HashMap<String, Option<(GlobMatcher, bool)>>> = RefCell::new(HashMap::new());
 }
 
+/// Does `path` match `pattern`? A pattern that does not compile matches nothing. That is the safe
+/// answer for exclusions and test discovery; for "force a full run" triggers it is NOT: use
+/// [`matches_trigger`].
 pub fn matches(pattern: &str, path: &str) -> bool {
     CACHE.with(|c| {
         let mut c = c.borrow_mut();
@@ -44,6 +48,12 @@ pub fn matches(pattern: &str, path: &str) -> bool {
             None => false,
         }
     })
+}
+
+/// Like [`matches`] for patterns whose match means "run more tests" (full-run triggers): a pattern
+/// that does not compile matches everything, so a typo can only cause extra runs, never skipped ones.
+pub fn matches_trigger(pattern: &str, path: &str) -> bool {
+    validate(pattern).is_err() || matches(pattern, path)
 }
 
 #[cfg(test)]
@@ -84,5 +94,12 @@ mod tests {
         assert!(validate("a/[b").is_err());
         assert!(validate("a/**").is_ok());
         assert!(!matches("a/[b", "a/b"));
+    }
+
+    #[test]
+    fn invalid_trigger_patterns_match_everything() {
+        assert!(matches_trigger("a/[b", "anything/at/all"));
+        assert!(matches_trigger("api/**", "api/x.go"));
+        assert!(!matches_trigger("api/**", "web/x.go"));
     }
 }

@@ -37,3 +37,10 @@ the whole-run budget. The flag overrides the config key; `0` or unset means no l
 ## Exit code
 
 A timeout is a test failure, so the run exits `1` and prints which command was killed.
+
+## `record`
+
+`trimtest record --timeout <secs>` (or `timeout` in `trimtest.toml`) applies the same limit to every command that
+`record` runs, including the per-test measurements of `--coverage`. A measurement that times out is killed with
+everything it started and is not recorded: that test keeps using the static graph (which selects at least as much),
+and `record` carries on.

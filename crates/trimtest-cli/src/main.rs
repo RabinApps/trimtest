@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command as Proc;
 use trimtest_core::adapter::join;
 use trimtest_core::config::Config;
-use trimtest_core::map::{load_failed, save_failed};
+use trimtest_core::map::{load_failed, load_failed_checked, save_failed};
 
 /// Selected tests per runner invocation; keeps command lines far below OS limits.
 const CHUNK: usize = 100;
@@ -96,6 +96,11 @@ enum Cmd {
         /// Run the affected tests first and re-record only if they all pass.
         #[arg(long, conflicts_with = "run")]
         update_if_green: bool,
+        /// Kill a runner command (and everything it started) after this many seconds. A test whose
+        /// measurement times out is not recorded and keeps using the static graph. Overrides `timeout`
+        /// in trimtest.toml; 0 means no limit.
+        #[arg(long, value_name = "SECONDS")]
+        timeout: Option<u64>,
     },
     /// Print the tests affected by the current changes.
     Select {
@@ -114,7 +119,8 @@ enum Cmd {
         tier: TierArg,
         #[arg(long, value_enum, default_value = "text")]
         format: Format,
-        /// Exit 1 when any test is selected and 0 when none is (like `git diff --exit-code`).
+        /// Exit 1 when any test is selected; else 3 when the selection is uncertain (a selected test cannot
+        /// be run, or a changed file is not known to affect any test); else 0. Like `git diff --exit-code`.
         #[arg(long)]
         exit_code: bool,
         #[command(flatten)]
@@ -177,13 +183,14 @@ fn real_main() -> Result<()> {
         }
         Cmd::Check => check(&root),
         Cmd::Detect => detect(&root),
-        Cmd::Record { run, coverage, lenient, remeasure, update_if_green } => record(&root, run, coverage, lenient, remeasure, update_if_green, level),
+        Cmd::Record { run, coverage, lenient, remeasure, update_if_green, timeout } => record(&root, RecordOpts { run_first: run, coverage, lenient, remeasure, update_if_green, timeout }, level),
         Cmd::Select { base, full, json, paths, tier, format, exit_code, scope } => {
             let Computed { adapters, sel, .. } = compute(&root, base, full, tier.into(), &scope)?;
             write_last(&root, &sel);
             let format = if json { Format::Json } else { format };
+            let reasons = uncertainty(&adapters, &sel);
             if format == Format::Json {
-                println!("{}", serde_json::to_string_pretty(&sel)?);
+                println!("{}", serde_json::to_string_pretty(&selection_json(&sel, &reasons)?)?);
             } else if paths {
                 for a in &sel.adapters {
                     for t in &a.selected {
@@ -196,8 +203,16 @@ fn real_main() -> Result<()> {
             if format == Format::Github {
                 github_output(&adapters, &sel)?;
             }
-            if exit_code && sel.adapters.iter().any(|a| !a.selected.is_empty() || a.full.is_some()) {
-                std::process::exit(1);
+            if format != Format::Json {
+                for r in &reasons {
+                    eprintln!("trimtest: uncertain: {r}");
+                }
+            }
+            if exit_code {
+                let code = select_exit_code(&sel, !reasons.is_empty());
+                if code != 0 {
+                    std::process::exit(code);
+                }
             }
             Ok(())
         }
@@ -212,7 +227,7 @@ fn real_main() -> Result<()> {
             }
             print_selection(&sel, level);
             let partial = scope.shard.is_some() || !scope.project.is_empty();
-            let code = run_selection(&root, &adapters, &sel, dry_run, &base_id, partial, level, timeout, total)?;
+            let code = run_selection(&RunOpts { root: &root, adapters: &adapters, sel: &sel, dry_run, base_id: &base_id, partial, level, timeout, total })?;
             std::process::exit(code);
         }
         Cmd::Explain { test } => explain(&root, &test),
@@ -331,11 +346,16 @@ fn compute(root: &Path, base: Option<String>, full: bool, tier: Tier, scope: &Sc
             (Baseline::Git { merge_base, .. }, None) => (merge_base.clone(), None),
             _ => (String::new(), None),
         };
-        let failed = load_failed(root, &merge_base);
-        (select(&sc, &adapters, &cfg, &baseline, &failed, recorded, tier)?, merge_base)
+        match load_failed_checked(root, &merge_base) {
+            Some(failed) => (select(&sc, &adapters, &cfg, &baseline, &failed, recorded, tier)?, merge_base),
+            // The record of last run's failures is unreadable: a failing test could be skipped, so run everything.
+            None => (full_selection(&sc, &adapters, "the failed-test record is unreadable"), merge_base),
+        }
     } else if let Some(m) = &map {
-        let failed = load_failed(root, &m.commit);
-        (select(&sc, &adapters, &cfg, &Baseline::Map(m), &failed, map.as_ref(), tier)?, m.commit.clone())
+        match load_failed_checked(root, &m.commit) {
+            Some(failed) => (select(&sc, &adapters, &cfg, &Baseline::Map(m), &failed, map.as_ref(), tier)?, m.commit.clone()),
+            None => (full_selection(&sc, &adapters, "the failed-test record is unreadable"), m.commit.clone()),
+        }
     } else {
         (full_selection(&sc, &adapters, "no baseline: run `trimtest record` (or pass --base <ref>)"), String::new())
     };
@@ -420,7 +440,11 @@ enum Outcome {
 /// Run one runner command, killing it and everything it started once `timeout` passes. The child stays
 /// in our process group (Unix) or console (Windows) so Ctrl-C still reaches it.
 fn run_command(argv: &[String], dir: &Path, timeout: Option<std::time::Duration>) -> std::io::Result<Outcome> {
-    let mut child = trimtest_core::proc::Group::spawn(&mut trimtest_core::proc::command(argv, dir))?;
+    run_process(&mut trimtest_core::proc::command(argv, dir), timeout)
+}
+
+fn run_process(cmd: &mut Proc, timeout: Option<std::time::Duration>) -> std::io::Result<Outcome> {
+    let mut child = trimtest_core::proc::Group::spawn(cmd)?;
     let Some(limit) = timeout else {
         return Ok(if child.wait()?.success() { Outcome::Passed } else { Outcome::Failed });
     };
@@ -437,10 +461,68 @@ fn run_command(argv: &[String], dir: &Path, timeout: Option<std::time::Duration>
     }
 }
 
+/// Why a selection may be missing tests (empty = nothing is in doubt): selected tests no runner can run
+/// here, and changed files no test is known to reach (unless everything is selected anyway).
+fn uncertainty(adapters: &[Box<dyn Adapter>], sel: &Selection) -> Vec<String> {
+    let mut out = Vec::new();
+    for (a, s) in adapters.iter().zip(&sel.adapters) {
+        let tests: Vec<String> = s.selected.iter().map(|t| t.test.clone()).collect();
+        if (s.full.is_none() && tests.is_empty()) || s.total_tests == 0 {
+            continue;
+        }
+        let missing = a.unrunnable(&tests);
+        if !missing.is_empty() {
+            out.push(format!("{} selected test(s) cannot be run by {}: {}", missing.len(), a.name(), missing.join(", ")));
+        }
+    }
+    if !sel.unobserved.is_empty() && sel.adapters.iter().all(|a| a.full.is_none()) {
+        out.push(format!("{} changed file(s) are not known to affect any test: {}", sel.unobserved.len(), sel.unobserved.join(", ")));
+    }
+    out
+}
+
+/// The selection as JSON, plus `uncertain` and `uncertain_reasons` (see [`uncertainty`]).
+fn selection_json(sel: &Selection, reasons: &[String]) -> Result<serde_json::Value> {
+    let mut v = serde_json::to_value(sel)?;
+    if let Some(o) = v.as_object_mut() {
+        o.insert("uncertain".into(), serde_json::json!(!reasons.is_empty()));
+        o.insert("uncertain_reasons".into(), serde_json::json!(reasons));
+    }
+    Ok(v)
+}
+
+/// `select --exit-code`: 1 when anything is selected (this outranks uncertainty, as `run`'s 1 outranks 3),
+/// else 3 when the selection is uncertain, else 0.
+fn select_exit_code(sel: &Selection, uncertain: bool) -> i32 {
+    if sel.adapters.iter().any(|a| !a.selected.is_empty() || a.full.is_some()) {
+        1
+    } else if uncertain {
+        3
+    } else {
+        0
+    }
+}
+
+/// Everything `run_selection` needs.
+struct RunOpts<'a> {
+    root: &'a Path,
+    adapters: &'a [Box<dyn Adapter>],
+    sel: &'a Selection,
+    dry_run: bool,
+    base_id: &'a str,
+    /// A narrowed run (--project/--shard) only knows its own part of the failure list.
+    partial: bool,
+    level: Level,
+    /// Per-command limit.
+    timeout: Option<std::time::Duration>,
+    /// Limit for the whole run.
+    total: Option<std::time::Duration>,
+}
+
 /// Exit codes: 0 all passed, 1 a runner failed, 3 something selected could not be run.
 /// (2 is reserved for trimtest's own errors.)
-#[allow(clippy::too_many_arguments)]
-fn run_selection(root: &Path, adapters: &[Box<dyn Adapter>], sel: &Selection, dry_run: bool, base_id: &str, partial: bool, level: Level, timeout: Option<std::time::Duration>, total: Option<std::time::Duration>) -> Result<i32> {
+fn run_selection(o: &RunOpts) -> Result<i32> {
+    let RunOpts { root, adapters, sel, dry_run, base_id, partial, level, timeout, total } = *o;
     let started = std::time::Instant::now();
     let mut timings: Vec<(String, std::time::Duration)> = Vec::new();
     let mut failed_tests: Vec<String> = Vec::new();
@@ -508,7 +590,9 @@ fn run_selection(root: &Path, adapters: &[Box<dyn Adapter>], sel: &Selection, dr
         all.extend(failed_tests.iter().cloned());
         all.sort();
         all.dedup();
-        let _ = save_failed(root, base_id, &all);
+        if let Err(e) = save_failed(root, base_id, &all) {
+            eprintln!("trimtest: warning: could not save the failed-test list ({e:#}); the next run will not retry these first: {}", if all.is_empty() { "(none failed)".to_string() } else { all.join(", ") });
+        }
     }
     if !dry_run && level != Level::Quiet {
         println!("\ntrimtest: finished in {:.1}s", started.elapsed().as_secs_f64());
@@ -519,20 +603,32 @@ fn run_selection(root: &Path, adapters: &[Box<dyn Adapter>], sel: &Selection, dr
     Ok(if any_fail { 1 } else if uncertain { 3 } else { 0 })
 }
 
-fn record(root: &Path, run_first: bool, coverage: bool, lenient: bool, remeasure: bool, update_if_green: bool, level: Level) -> Result<()> {
+/// The flags of `trimtest record`.
+struct RecordOpts {
+    run_first: bool,
+    coverage: bool,
+    lenient: bool,
+    remeasure: bool,
+    update_if_green: bool,
+    timeout: Option<u64>,
+}
+
+fn record(root: &Path, o: RecordOpts, level: Level) -> Result<()> {
+    let RecordOpts { run_first, coverage, lenient, remeasure, update_if_green, timeout } = o;
     let cfg = Config::load(root)?;
     let adapters = trimtest_adapters::detect(root, &cfg);
     if adapters.is_empty() {
         bail!("no supported test project found under {}", root.display());
     }
     let old = Map::load(root)?;
+    let timeout = limit(timeout.or(cfg.timeout));
     let mut run_first = run_first;
     if update_if_green {
         if old.is_some() {
             // Only the affected tests need to pass for the new baseline to be trustworthy.
             let c = compute(root, None, false, Tier::Auto, &Scope::default())?;
             print_selection(&c.sel, level);
-            let code = run_selection(root, &c.adapters, &c.sel, false, &c.base_id, false, level, limit(cfg.timeout), limit(cfg.total_timeout))?;
+            let code = run_selection(&RunOpts { root, adapters: &c.adapters, sel: &c.sel, dry_run: false, base_id: &c.base_id, partial: false, level, timeout, total: limit(cfg.total_timeout) })?;
             if code != 0 {
                 bail!("the affected tests did not all pass (exit {code}); baseline not updated");
             }
@@ -544,7 +640,7 @@ fn record(root: &Path, run_first: bool, coverage: bool, lenient: bool, remeasure
     // `--coverage` runs every test (under measurement), so a separate full run would be redundant.
     if run_first && !coverage {
         let sel = full_selection(&sc, &adapters, "recording baseline");
-        let code = run_selection(root, &adapters, &sel, false, "", false, level, limit(cfg.timeout), limit(cfg.total_timeout))?;
+        let code = run_selection(&RunOpts { root, adapters: &adapters, sel: &sel, dry_run: false, base_id: "", partial: false, level, timeout, total: limit(cfg.total_timeout) })?;
         if code != 0 {
             bail!("tests failed; baseline not recorded");
         }
@@ -573,7 +669,7 @@ fn record(root: &Path, run_first: bool, coverage: bool, lenient: bool, remeasure
                 let _ = trimtest_core::map::write_atomic(&Map::dir(root).join("rec-progress.json"), json.as_bytes());
             }
         };
-        record_coverage(root, &adapters, &sc, lenient, reused, &mut checkpoint)?
+        record_coverage(root, &adapters, &sc, lenient, timeout, reused, &mut checkpoint)?
     } else {
         reused
     };
@@ -623,7 +719,7 @@ fn reuse_recordings(snap: &std::collections::BTreeMap<String, String>, rec: &Rec
     out
 }
 
-fn record_coverage(root: &Path, adapters: &[Box<dyn Adapter>], sc: &trimtest_core::select::Scan, lenient: bool, reused: Recorded, checkpoint: &mut dyn FnMut(&Recorded)) -> Result<Recorded> {
+fn record_coverage(root: &Path, adapters: &[Box<dyn Adapter>], sc: &trimtest_core::select::Scan, lenient: bool, timeout: Option<std::time::Duration>, reused: Recorded, checkpoint: &mut dyn FnMut(&Recorded)) -> Result<Recorded> {
     let scratch_root = Map::dir(root).join("tmp");
     let mut out: Recorded = reused;
     let mut failed: Vec<String> = Vec::new();
@@ -646,13 +742,27 @@ fn record_coverage(root: &Path, adapters: &[Box<dyn Adapter>], sc: &trimtest_cor
             println!("[{}/{}] {} {}", i + 1, tests.len(), a.name(), test);
             (run.before)();
             let mut ok = true;
+            let mut timed_out = false;
             for (cmd, env) in &run.steps {
                 let dir = root.join(&cmd.cwd);
-                let status = trimtest_core::proc::command(&cmd.argv, &dir).envs(env.iter().map(|(k, v)| (k, v))).status().with_context(|| format!("failed to start `{}` (is it installed?)", cmd.argv[0]))?;
-                if !status.success() {
-                    ok = false;
-                    break;
+                let outcome = run_process(trimtest_core::proc::command(&cmd.argv, &dir).envs(env.iter().map(|(k, v)| (k, v))), timeout).with_context(|| format!("failed to start `{}` (is it installed?)", cmd.argv[0]))?;
+                match outcome {
+                    Outcome::Passed => {}
+                    Outcome::Failed => {
+                        ok = false;
+                        break;
+                    }
+                    Outcome::TimedOut => {
+                        timed_out = true;
+                        break;
+                    }
                 }
+            }
+            if timed_out {
+                // Not a success and not a failure of the test: there is no measurement, so the static graph
+                // (which selects at least as much) keeps covering it.
+                eprintln!("trimtest: measuring {test} ran longer than {}s and was killed (with everything it started); it is not recorded and keeps using the static graph", timeout.map(|t| t.as_secs()).unwrap_or(0));
+                continue;
             }
             if !ok {
                 failed.push((*test).clone());
@@ -759,7 +869,7 @@ fn init(root: &Path) -> Result<()> {
     if !cfg.exists() {
         std::fs::write(
             &cfg,
-            "#:schema https://trimtest.rabinapps.com/schema/trimtest.schema.json\n# trimtest configuration (all sections optional)\n# Top-level keys must come before any [table] below.\n\n# Globs of files that are never tracked\n# ignore = [\"vendor/**\"]\n\n# Run everything when a changed file affects no known test\n# on_unobserved = \"full\"\n\n[full_run]\n# Extra globs that force a full run when changed\nextra = []\n\n# Changed-file glob -> test globs, for suites with no import link to app code (e.g. Playwright)\n# [map]\n# \"api/src/**\" = [\"web/e2e/**\"]\n",
+            "#:schema https://trimtest.rabinapps.com/schema/trimtest.schema.json\n# trimtest configuration (all sections optional)\n# Top-level keys must come before any [table] below.\n\n# Globs of files that are never tracked\n# ignore = [\"vendor/**\"]\n\n# What to do with a changed file no test is known to reach. The default, \"warn\", lists those files and\n# runs only the selected tests (`select --exit-code` then exits 3 when nothing else is selected).\n# \"full\" runs every test instead (the safe choice; same as --strict).\n# on_unobserved = \"full\"\n\n[full_run]\n# Extra globs that force a full run when changed\nextra = []\n\n# Changed-file glob -> test globs, for suites with no import link to app code (e.g. Playwright)\n# [map]\n# \"api/src/**\" = [\"web/e2e/**\"]\n",
         )?;
         println!("wrote trimtest.toml");
     }
