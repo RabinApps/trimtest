@@ -289,9 +289,10 @@ pub fn dart_vm_coverage(text: &str) -> Result<Vec<(String, BTreeSet<u32>, usize)
         let Some(source) = e["source"].as_str() else { continue };
         let hits: Vec<u64> = e["hits"].as_array().into_iter().flatten().filter_map(|h| h.as_u64()).collect();
         let mut covered = BTreeSet::new();
-        for pair in hits.chunks_exact(2) {
-            if pair[1] > 0 {
-                covered.insert(pair[0] as u32);
+        // `hits` is a flat `[line, count, line, count, ...]` list.
+        for (line, count) in hits.iter().step_by(2).zip(hits.iter().skip(1).step_by(2)) {
+            if *count > 0 {
+                covered.insert(*line as u32);
             }
         }
         out.push((source.to_string(), covered, hits.len() / 2));
