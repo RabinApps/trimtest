@@ -70,6 +70,20 @@ fn is_inert(path: &str) -> bool {
     !path.split('/').any(|c| matches!(c.to_ascii_lowercase().as_str(), "test" | "tests" | "testdata" | "fixtures" | "__fixtures__" | "__snapshots__" | "snapshots" | "goldens" | "golden" | "spec"))
 }
 
+/// Plainly documentation: an inert file that is a conventional top-level doc (`README.md`,
+/// `CHANGELOG.md`, `LICENSE`) or lives under a `docs`/`doc` directory. These are the only inert
+/// changes that stay silent; other inert files (an image or text file next to code) are reported
+/// as unobserved because a test may load them.
+fn is_doc_noise(path: &str) -> bool {
+    if !is_inert(path) {
+        return false;
+    }
+    let mut parts: Vec<&str> = path.split('/').collect();
+    let name = parts.pop().unwrap_or("").to_ascii_uppercase();
+    let doc_name = ["README", "CHANGELOG", "CHANGES", "HISTORY", "LICENSE", "LICENCE", "NOTICE", "AUTHORS", "CONTRIBUTING", "CODE_OF_CONDUCT", "SECURITY"].iter().any(|n| name.strip_prefix(n).is_some_and(|rest| rest.is_empty() || rest.starts_with('.') || rest.starts_with('-') || rest.starts_with('_')));
+    doc_name || parts.iter().any(|c| matches!(c.to_ascii_lowercase().as_str(), "docs" | "doc"))
+}
+
 /// `__snapshots__/Foo.test.ts.snap` belongs to the test `Foo.test.ts` next to that directory.
 fn snapshot_owner(path: &str) -> Option<String> {
     let stem = path.strip_suffix(".snap")?;
@@ -289,6 +303,8 @@ pub enum Tier {
 
 pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline: &Baseline, failed: &[String], recorded: Option<&Map>, tier: Tier) -> Result<Selection> {
     let mut force_full: Option<String> = None;
+    // Changes reported under ignored or skipped paths: never traced, so reported as unobserved.
+    let mut untraced: Vec<String> = Vec::new();
     let (changed, deleted, old_map, label): (Vec<String>, Vec<String>, Option<&Map>, String) = match baseline {
         Baseline::Map(m) => {
             let mut changed = Vec::new();
@@ -310,9 +326,13 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
             for p in changed {
                 if scan.snap.contains_key(p) {
                     known.push(p.clone());
-                } else if !cfg.ignore.iter().any(|g| glob::matches(g, p)) && !under_skipped_dir(&scan.root, p) && scan.root.join(p).exists() {
+                } else if cfg.ignore.iter().any(|g| glob::matches(g, p)) || under_skipped_dir(&scan.root, p) {
+                    // Deliberately outside the graph (`ignore`, `node_modules`, build output): not
+                    // traced, but never silently dropped either.
+                    untraced.push(p.clone());
+                } else {
                     // A path git reports but we do not track (a submodule bump, a tracked file that
-                    // is gitignored): we cannot tell what it affects.
+                    // is gitignored, a file that vanished mid-run): we cannot tell what it affects.
                     force_full.get_or_insert_with(|| format!("{p} changed but is not a tracked source file (submodule or ignored path)"));
                 }
             }
@@ -550,10 +570,6 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
             if handled.contains(c) {
                 continue;
             }
-            if is_inert(c) {
-                handled.insert(c.clone());
-                continue;
-            }
             let base = c.rsplit('/').next().unwrap_or(c);
             let mut hit = false;
             if let Some(owner) = snapshot_owner(c) {
@@ -593,11 +609,18 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
     }
 
     for c in &all_changed {
-        if !handled.contains(c) && !is_inert(c) {
+        if !handled.contains(c) && !is_doc_noise(c) {
             unobserved.insert(c.clone());
         }
     }
+    for c in &untraced {
+        unobserved.insert(c.clone());
+    }
+    // trimtest's own state and VCS metadata are never test input.
+    unobserved.retain(|c| !c.split('/').any(|p| p == ".trimtest" || p == ".git"));
 
+    let mut all_changed = all_changed;
+    all_changed.extend(untraced);
     Ok(Selection { baseline: label, changed: all_changed, unobserved: unobserved.into_iter().collect(), adapters: out })
 }
 
@@ -629,10 +652,12 @@ pub fn git_changes(root: &Path, base: &str) -> Result<Baseline<'static>> {
     if git(&["rev-parse", "--is-shallow-repository"]).map(|b| text(b).trim() == "true").unwrap_or(false) {
         eprintln!("trimtest: warning: shallow clone; the merge-base with `{base}` may be missing, so the diff can include more files than the branch changed (use fetch-depth: 0)");
     }
+    // Run inside `root` with `--relative` so every path is relative to `root` (not the repo top);
+    // changes outside `root` are left out on purpose: they cannot be tests or sources of this project.
     let from = git(&["merge-base", base, "HEAD"]).map(|b| text(b).trim().to_string()).unwrap_or_else(|_| base.to_string());
     let mut changed = BTreeSet::new();
     let mut deleted = BTreeSet::new();
-    let diff = text(git(&["diff", "--name-status", "-z", "--no-renames", &from])?);
+    let diff = text(git(&["diff", "--relative", "--name-status", "-z", "--no-renames", &from])?);
     let mut toks = diff.split('\0').filter(|t| !t.is_empty());
     while let (Some(status), Some(path)) = (toks.next(), toks.next()) {
         if status.starts_with('D') {
@@ -784,6 +809,60 @@ mod tests {
         for want in ["b.py", "c.py"] {
             assert!(deleted.iter().any(|c| c == want), "{want} deleted in {deleted:?}");
         }
+    }
+
+    #[test]
+    fn git_changes_with_root_below_the_repo_top_uses_root_relative_paths() {
+        let d = tempfile::tempdir().unwrap();
+        let top = d.path();
+        git(top, &["init", "-q"]);
+        for f in ["sub/a.txt", "sub/b.py", "sub/dir/c.py", "outside.py"] {
+            let path = top.join(f);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "1").unwrap();
+        }
+        git(top, &["add", "-A"]);
+        git(top, &["commit", "-qm", "base"]);
+        std::fs::write(top.join("sub/a.txt"), "2").unwrap();
+        std::fs::remove_file(top.join("sub/b.py")).unwrap();
+        std::fs::write(top.join("sub/dir/new.py"), "1").unwrap();
+        std::fs::write(top.join("outside.py"), "2").unwrap();
+        let Baseline::Git { changed, deleted, .. } = git_changes(&top.join("sub"), "HEAD").unwrap() else { panic!("git baseline") };
+        assert_eq!(changed, vec!["a.txt".to_string(), "dir/new.py".to_string()]);
+        assert_eq!(deleted, vec!["b.py".to_string()]);
+    }
+
+    fn cfg_default() -> Config {
+        Config::default()
+    }
+
+    #[test]
+    fn changes_under_ignored_or_skipped_paths_are_unobserved() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path();
+        std::fs::create_dir_all(p.join("node_modules/x")).unwrap();
+        std::fs::create_dir_all(p.join("gen")).unwrap();
+        std::fs::write(p.join("node_modules/x/i.js"), "1").unwrap();
+        std::fs::write(p.join("gen/g.py"), "1").unwrap();
+        let mut cfg = cfg_default();
+        cfg.ignore = vec!["gen/".to_string()];
+        let sc = Scan { root: p.to_path_buf(), snap: BTreeMap::new(), graphs: vec![], sources: BTreeMap::new(), commit: String::new() };
+        let base = Baseline::Git { changed: vec!["node_modules/x/i.js".into(), "gen/g.py".into(), ".trimtest/map.json".into()], deleted: vec![], label: "git x".into(), merge_base: "x".into() };
+        let sel = select(&sc, &[], &cfg, &base, &[], None, Tier::Auto).unwrap();
+        assert_eq!(sel.unobserved, vec!["gen/g.py".to_string(), "node_modules/x/i.js".to_string()]);
+    }
+
+    #[test]
+    fn inert_files_are_unobserved_unless_plainly_documentation() {
+        assert!(is_doc_noise("README.md"));
+        assert!(is_doc_noise("docs/guide.md"));
+        assert!(is_doc_noise("pkg/CHANGELOG.md"));
+        assert!(!is_doc_noise("src/assets/logo.png"), "media next to code can be loaded by a test");
+        assert!(!is_doc_noise("src/notes.txt"));
+        let sc = Scan { root: std::path::PathBuf::from("."), snap: BTreeMap::from([("src/logo.png".into(), "1".into()), ("README.md".into(), "1".into())]), graphs: vec![], sources: BTreeMap::new(), commit: String::new() };
+        let base = Baseline::Git { changed: vec!["src/logo.png".into(), "README.md".into()], deleted: vec![], label: "git x".into(), merge_base: "x".into() };
+        let sel = select(&sc, &[], &cfg_default(), &base, &[], None, Tier::Auto).unwrap();
+        assert_eq!(sel.unobserved, vec!["src/logo.png".to_string()]);
     }
 
     #[test]
