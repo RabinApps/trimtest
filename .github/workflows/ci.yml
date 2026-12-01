@@ -255,7 +255,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@stable
-      - uses: actions/setup-go@v6
+      - uses: actions/setup-go@v7
         with:
           go-version: stable
       - run: cargo test -p trimtest --locked --test e2e -- go_recording_with_real_go --nocapture
