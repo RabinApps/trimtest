@@ -224,8 +224,8 @@ pub fn safe_glob_arg(g: String) -> String {
 /// First line of a tool's `--version`-style output (empty when it cannot run).
 pub fn tool_output(argv: &[&str], cwd: &std::path::Path) -> String {
     let argv: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
-    trimtest_core::proc::command(&argv, cwd)
-        .output()
+    // A probe such as `--version` must never hang a run.
+    trimtest_core::proc::output_with_timeout(&mut trimtest_core::proc::command(&argv, cwd), std::time::Duration::from_secs(30))
         .ok()
         .map(|o| {
             let t = String::from_utf8_lossy(if o.stdout.is_empty() { &o.stderr } else { &o.stdout }).to_string();

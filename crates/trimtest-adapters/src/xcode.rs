@@ -260,7 +260,7 @@ fn simulator_destination(sdk: &str) -> Option<String> {
         "xros" | "xrsimulator" | "visionos" => ("xrOS", "visionOS Simulator"),
         _ => return None,
     };
-    let out = std::process::Command::new("xcrun").args(["simctl", "list", "devices", "available", "-j"]).output().ok()?;
+    let out = trimtest_core::proc::output_with_timeout(std::process::Command::new("xcrun").args(["simctl", "list", "devices", "available", "-j"]), std::time::Duration::from_secs(30)).ok()?;
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
     let mut best: Option<(bool, String, String)> = None;
     for (runtime, devices) in v["devices"].as_object()? {

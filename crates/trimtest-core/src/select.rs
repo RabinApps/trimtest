@@ -358,8 +358,8 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
             if full_reason.is_some() {
                 break;
             }
-            let t_hit = trigger_applies(a.root(), c) && triggers.iter().any(|g| glob::matches(g, c));
-            if t_hit || extra.iter().any(|g| glob::matches(g, c)) {
+            let t_hit = trigger_applies(a.root(), c) && triggers.iter().any(|g| glob::matches_trigger(g, c));
+            if t_hit || extra.iter().any(|g| glob::matches_trigger(g, c)) {
                 full_reason = Some(format!("{c} is a full-run trigger"));
                 handled.insert(c.clone());
                 break;

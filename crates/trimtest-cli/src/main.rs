@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command as Proc;
 use trimtest_core::adapter::join;
 use trimtest_core::config::Config;
-use trimtest_core::map::{load_failed, save_failed};
+use trimtest_core::map::{load_failed, load_failed_checked, save_failed};
 
 /// Selected tests per runner invocation; keeps command lines far below OS limits.
 const CHUNK: usize = 100;
@@ -346,11 +346,16 @@ fn compute(root: &Path, base: Option<String>, full: bool, tier: Tier, scope: &Sc
             (Baseline::Git { merge_base, .. }, None) => (merge_base.clone(), None),
             _ => (String::new(), None),
         };
-        let failed = load_failed(root, &merge_base);
-        (select(&sc, &adapters, &cfg, &baseline, &failed, recorded, tier)?, merge_base)
+        match load_failed_checked(root, &merge_base) {
+            Some(failed) => (select(&sc, &adapters, &cfg, &baseline, &failed, recorded, tier)?, merge_base),
+            // The record of last run's failures is unreadable: a failing test could be skipped, so run everything.
+            None => (full_selection(&sc, &adapters, "the failed-test record is unreadable"), merge_base),
+        }
     } else if let Some(m) = &map {
-        let failed = load_failed(root, &m.commit);
-        (select(&sc, &adapters, &cfg, &Baseline::Map(m), &failed, map.as_ref(), tier)?, m.commit.clone())
+        match load_failed_checked(root, &m.commit) {
+            Some(failed) => (select(&sc, &adapters, &cfg, &Baseline::Map(m), &failed, map.as_ref(), tier)?, m.commit.clone()),
+            None => (full_selection(&sc, &adapters, "the failed-test record is unreadable"), m.commit.clone()),
+        }
     } else {
         (full_selection(&sc, &adapters, "no baseline: run `trimtest record` (or pass --base <ref>)"), String::new())
     };

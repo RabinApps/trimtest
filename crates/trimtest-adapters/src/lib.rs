@@ -734,3 +734,12 @@ mod arg_safety {
         }
     }
 }
+
+#[cfg(test)]
+mod any_spec_sync {
+    /// The graph crate cannot depend on core, so it carries its own copy of the wildcard import.
+    #[test]
+    fn graph_and_core_agree_on_any_spec() {
+        assert_eq!(trimtest_graph::ANY_SPEC, trimtest_core::adapter::ANY_SPEC);
+    }
+}
