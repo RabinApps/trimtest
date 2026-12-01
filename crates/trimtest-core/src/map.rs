@@ -4,7 +4,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-pub const MAP_VERSION: u32 = 3;
+/// Most `ignore`-matched files whose content is fingerprinted; beyond this nothing is stored.
+pub const MAX_IGNORED_TRACKED: usize = 20_000;
+pub const MAP_VERSION: u32 = 4;
 /// Written into every map; extractions cached by another trimtest version are not reused.
 pub const TOOL_VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -49,6 +51,13 @@ pub struct Map {
     /// Recorded tier: adapter name -> test -> measured files (absent until `record --coverage`).
     #[serde(default)]
     pub rec: BTreeMap<String, BTreeMap<String, RecEntry>>,
+    /// Files matched by `ignore` globs: path -> content fingerprint. They never enter the graph; the
+    /// fingerprints only let a Map baseline report an edit, addition or deletion as `unobserved`.
+    #[serde(default)]
+    pub ignored: BTreeMap<String, String>,
+    /// More ignored files than `MAX_IGNORED_TRACKED`: none were fingerprinted.
+    #[serde(default)]
+    pub ignored_truncated: bool,
 }
 
 impl Map {
