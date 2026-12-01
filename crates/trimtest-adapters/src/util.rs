@@ -1,4 +1,28 @@
-use trimtest_core::hash_str;
+use regex::Regex;
+use std::sync::OnceLock;
+use trimtest_core::{hash_str, Unit, UnitKind};
+use trimtest_graph::{RawKind, RawUnit};
+
+/// Compile `pat` once into `cell` and return it. Patterns are literals: a bad one is a bug.
+pub fn re(cell: &'static OnceLock<Regex>, pat: &str) -> &'static Regex {
+    cell.get_or_init(|| Regex::new(pat).unwrap())
+}
+
+/// A tree-sitter unit as the core's `Unit` (fingerprint = hash of the token stream).
+pub fn raw_unit(u: RawUnit) -> Unit {
+    Unit {
+        key: u.key,
+        kind: match u.kind {
+            RawKind::Func => UnitKind::Func,
+            RawKind::Class => UnitKind::Class,
+            RawKind::Stmt => UnitKind::Stmt,
+        },
+        hash: hash_str(&u.tokens),
+        names: u.names,
+        refs: u.refs,
+        lines: u.body,
+    }
+}
 
 /// How a C-like language writes comments, strings and character literals.
 pub struct Style {

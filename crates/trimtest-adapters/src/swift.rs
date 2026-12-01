@@ -4,8 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use trimtest_core::adapter::{join, strip_root, under_root};
-use trimtest_core::{hash_str, Adapter, Command, Covered, CoverageRun, Extracted, Index, Unit, UnitKind};
-use trimtest_graph::{swift_units, RawKind};
+use trimtest_core::{Adapter, Command, Covered, CoverageRun, Extracted, Index, Unit};
+use trimtest_graph::swift_units;
 
 pub(crate) const SWIFT_STYLE: Style = Style { line_comment: "//", block_comments: true, nested_blocks: true, backtick_strings: false, triple_quotes: true, rust_raw: false, zig_multiline: false, single_quote: SingleQuote::Char, keep_comment: keep_nothing };
 
@@ -337,24 +337,13 @@ impl Adapter for Swift {
         Some(
             swift_units(src)?
                 .into_iter()
-                .map(|u| Unit {
-                    key: u.key,
-                    kind: match u.kind {
-                        RawKind::Func => UnitKind::Func,
-                        RawKind::Class => UnitKind::Class,
-                        RawKind::Stmt => UnitKind::Stmt,
-                    },
-                    hash: hash_str(&u.tokens),
-                    names: u.names,
-                    refs: u.refs,
-                    lines: u.body,
-                })
+                .map(crate::util::raw_unit)
                 .collect(),
         )
     }
     fn spawns_processes(&self, src: &str) -> bool {
-        static RE: OnceLock<Regex> = OnceLock::new();
-        RE.get_or_init(|| Regex::new(r"\bProcess\(\)|\bNSTask\b|posix_spawn|\bPipe\(\)|\bNSPipe\b|\bpopen\(|\bsystem\(|\bfork\(|\bexecv[pe]?\(").unwrap()).is_match(src)
+        static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+        crate::util::re(&RE, r"\bProcess\(\)|\bNSTask\b|posix_spawn|\bPipe\(\)|\bNSPipe\b|\bpopen\(|\bsystem\(|\bfork\(|\bexecv[pe]?\(").is_match(src)
     }
     fn tool_version(&self, abs_root: &Path) -> String {
         tool_output(&["swift", "--version"], &abs_root.join(&self.root))

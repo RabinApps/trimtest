@@ -1,9 +1,9 @@
 use crate::util::*;
 use trimtest_core::adapter::{join, normalize, parent, under_root};
 use std::path::Path;
-use trimtest_core::{hash_str, Adapter, Command, Covered, CoverageRun, Extracted, FuncNames, Index, Unit, UnitKind};
+use trimtest_core::{hash_str, Adapter, Command, Covered, CoverageRun, Extracted, FuncNames, Index, Unit};
 use crate::jsconfig::WsPkg;
-use trimtest_graph::{js_imports, js_units, token_stream, Lang, RawKind};
+use trimtest_graph::{js_imports, js_units, token_stream, Lang};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Flavor {
@@ -350,18 +350,7 @@ impl Adapter for Js {
         Some(
             js_units(Lang::from_path(rel)?, src)?
                 .into_iter()
-                .map(|u| Unit {
-                    key: u.key,
-                    kind: match u.kind {
-                        RawKind::Func => UnitKind::Func,
-                        RawKind::Class => UnitKind::Class,
-                        RawKind::Stmt => UnitKind::Stmt,
-                    },
-                    hash: hash_str(&u.tokens),
-                    names: u.names,
-                    refs: u.refs,
-                    lines: u.body,
-                })
+                .map(crate::util::raw_unit)
                 .collect(),
         )
     }
@@ -378,9 +367,10 @@ impl Adapter for Js {
     }
     fn spawns_processes(&self, src: &str) -> bool {
         static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-        RE.get_or_init(|| {
-            regex::Regex::new(r#"child_process|\bexeca\b|\bcross-spawn\b|\bnew\s+Worker\s*\(|worker_threads|\bcluster\.fork\b|\bshelljs\b|\bzx\b"#).unwrap()
-        })
+        crate::util::re(
+            &RE,
+            r#"child_process|\bexeca\b|\bcross-spawn\b|\bnew\s+Worker\s*\(|worker_threads|\bcluster\.fork\b|\bshelljs\b|\bzx\b"#,
+        )
         .is_match(src)
     }
     fn resolve(&self, from: &str, spec: &str, idx: &Index) -> Vec<String> {

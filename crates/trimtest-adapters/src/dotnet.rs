@@ -16,6 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use trimtest_core::adapter::{join, normalize, parent, strip_root, under_root};
+use crate::util::re;
 use trimtest_core::{hash_str, Adapter, Command, Extracted, Index};
 
 const CS_STYLE: Style = Style { line_comment: "//", block_comments: true, nested_blocks: false, backtick_strings: false, triple_quotes: true, rust_raw: false, zig_multiline: false, single_quote: SingleQuote::Char, keep_comment: keep_nothing };
@@ -35,10 +36,6 @@ pub struct Proj {
     pub linked: Vec<String>,
     /// `<Using Include>` namespaces: global usings for the whole project.
     pub usings: Vec<String>,
-}
-
-fn re(cell: &'static OnceLock<Regex>, pat: &str) -> &'static Regex {
-    cell.get_or_init(|| Regex::new(pat).unwrap())
 }
 
 /// Parse a project file at repo-relative `rel`.

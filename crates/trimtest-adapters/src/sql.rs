@@ -14,6 +14,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use trimtest_core::adapter::{join, normalize, parent, strip_root, under_root, ANY_SPEC};
+use crate::util::re;
 use trimtest_core::{hash_str, Adapter, Command, Extracted, Index};
 
 pub struct Sql {
@@ -30,10 +31,6 @@ pub const MARKER: &str = ".trimtest-sql";
 const TEST_DIRS: &[&str] = &["test", "tests", "t", "pgtap"];
 /// Directories whose scripts support the tests (data, helpers) rather than being tests.
 const SUPPORT_DIRS: &[&str] = &["fixtures", "fixture", "testdata", "data", "seeds", "seed", "helpers", "helper", "support", "lib", "include", "includes", "common"];
-
-fn re(cell: &'static OnceLock<Regex>, pat: &str) -> &'static Regex {
-    cell.get_or_init(|| Regex::new(pat).unwrap())
-}
 
 fn dir_parts(rel: &str) -> impl Iterator<Item = &str> {
     parent(rel).split('/').filter(|c| !c.is_empty())

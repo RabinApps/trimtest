@@ -20,6 +20,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::OnceLock;
 use trimtest_core::adapter::{join, parent, strip_root, under_root};
+use crate::util::re;
 use trimtest_core::{hash_str, Adapter, Command, Extracted, Index};
 
 /// One Mix project (the root, or an umbrella child).
@@ -36,10 +37,6 @@ pub struct Elixir {
     pub root: String,
     pub apps: Vec<App>,
     pub umbrella: bool,
-}
-
-fn re(cell: &'static OnceLock<Regex>, pat: &str) -> &'static Regex {
-    cell.get_or_init(|| Regex::new(pat).unwrap())
 }
 
 fn parse_app(dir: &str, mix: &str) -> App {
