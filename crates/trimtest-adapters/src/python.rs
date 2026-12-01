@@ -120,6 +120,15 @@ fn dotted_module(rel: &str) -> Option<String> {
     segs.iter().all(|s| is_identifier(s)).then(|| segs.join("."))
 }
 
+/// A module name for a file whose path is not a valid identifier (`tests/test-b.py`, `3d/test_d.py`).
+/// `unittest discover` silently skips such files (it only loads `[_a-z]\w*\.py`), but
+/// `python -m unittest tests.test-b` imports the name as a string and runs it. A dot inside a directory
+/// name would split into the wrong package, so those have no name.
+fn loose_module(rel: &str) -> Option<String> {
+    let segs: Vec<&str> = rel.strip_suffix(".py")?.split('/').collect();
+    segs.iter().all(|s| !s.is_empty() && !s.contains('.') && !s.chars().any(char::is_whitespace)).then(|| segs.join("."))
+}
+
 /// `fnmatch` pattern that matches exactly this file name.
 fn glob_escape(name: &str) -> String {
     name.chars().fold(String::new(), |mut a, c| {
@@ -221,7 +230,8 @@ impl Python {
         let mut dotted = s(&["-m", module]);
         let mut rest: Vec<Vec<String>> = Vec::new();
         for r in rels {
-            if let Some(m) = dotted_module(r) {
+            let named = dotted_module(r).or_else(|| if self.runner == PyRunner::Unittest { loose_module(r) } else { None });
+            if let Some(m) = named {
                 dotted.push(m);
                 continue;
             }
@@ -866,21 +876,19 @@ mod tests {
     }
 
     #[test]
-    fn unittest_hyphenated_name_uses_discover() {
+    fn unittest_runs_unimportable_file_names_by_module_name() {
         let py = with_runner(PyRunner::Unittest);
-        let got = argvs(&py, &["tests/test_a.py", "tests/test-b.py", "my-pkg/test_c.py", "tests/test_1[x].py", "3d/test_d.py"]);
+        // `discover` skips `test-b.py`, `test_1[x].py` and `3d/...` without running anything; the module name runs them.
+        let got = argvs(&py, &["tests/test_a.py", "tests/test-b.py", "my-pkg/test_c.py", "tests/test_1[x].py", "3d/test_d.py", "v1.2/test_e.py"]);
         assert_eq!(
             got,
             [
-                strs(&["python3", "-m", "unittest", "tests.test_a"]),
-                strs(&["python3", "-m", "unittest", "discover", "-s", "tests", "-p", "test-b.py"]),
-                strs(&["python3", "-m", "unittest", "discover", "-s", "my-pkg", "-p", "test_c.py"]),
-                strs(&["python3", "-m", "unittest", "discover", "-s", "tests", "-p", "test_1[[]x].py"]),
-                strs(&["python3", "-m", "unittest", "discover", "-s", "3d", "-p", "test_d.py"]),
+                strs(&["python3", "-m", "unittest", "tests.test_a", "tests.test-b", "my-pkg.test_c", "tests.test_1[x]", "3d.test_d"]),
+                // A dotted directory has no module name: discover still gets a valid file name there.
+                strs(&["python3", "-m", "unittest", "discover", "-s", "v1.2", "-p", "test_e.py"]),
             ]
         );
-        // A test directly in the project root has no directory to start from.
-        assert_eq!(argvs(&py, &["test-top.py"]), [strs(&["python3", "-m", "unittest", "discover", "-s", ".", "-p", "test-top.py"])]);
+        assert_eq!(argvs(&py, &["test-top.py"]), [strs(&["python3", "-m", "unittest", "test-top"])]);
     }
 
     #[test]
@@ -976,7 +984,7 @@ mod tests {
         let argv = |runner, test: &str| with_runner(runner).coverage(test, repo.path(), scratch.path()).expect("a coverage run").steps[0].0.argv.clone();
         let tail = |v: Vec<String>, n: usize| v[v.len() - n..].to_vec();
         assert_eq!(tail(argv(PyRunner::Unittest, "tests/test_a.py"), 3), strs(&["-m", "unittest", "tests.test_a"]));
-        assert_eq!(tail(argv(PyRunner::Unittest, "tests/test-a.py"), 7), strs(&["-m", "unittest", "discover", "-s", "tests", "-p", "test-a.py"]));
+        assert_eq!(tail(argv(PyRunner::Unittest, "tests/test-a.py"), 3), strs(&["-m", "unittest", "tests.test-a"]));
         assert_eq!(tail(argv(PyRunner::Nose2, "tests/test_a.py"), 3), strs(&["-m", "nose2", "tests.test_a"]));
         assert_eq!(tail(argv(PyRunner::Behave, "features/a.feature"), 3), strs(&["-m", "behave", "features/a.feature"]));
         assert!(argv(PyRunner::Pytest, "tests/test_a.py").windows(2).any(|w| w == ["-m", "pytest"]));

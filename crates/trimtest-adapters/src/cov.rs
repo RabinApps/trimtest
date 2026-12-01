@@ -578,7 +578,12 @@ fn resolve_source(abs_root: &Path, project: &Path, finder: &Finder, base: &str, 
         let rel = match to_repo_rel(abs_root, abs_root, &c.to_string_lossy()) {
             Some(r) => Some(r),
             // A workspace package is linked into node_modules: follow the link to the real file.
-            None => dunce::canonicalize(&c).ok().and_then(|real| to_repo_rel(abs_root, abs_root, &real.to_string_lossy())),
+            // The repository root itself may be reached through a symlink (`/var` -> `/private/var`), so the real
+            // file is compared with the real root as well.
+            None => dunce::canonicalize(&c).ok().and_then(|real| {
+                let real_root = dunce::canonicalize(abs_root).unwrap_or_else(|_| abs_root.to_path_buf());
+                to_repo_rel(&real_root, &real_root, &real.to_string_lossy()).or_else(|| to_repo_rel(abs_root, abs_root, &real.to_string_lossy()))
+            }),
         };
         match rel {
             Some(r) if probe_static && BUILD_DIRS.contains(&r.split('/').next().unwrap_or("")) => continue,
