@@ -451,7 +451,7 @@ impl Adapter for Sql {
         let mut plain: Vec<String> = Vec::new();
         for f in files {
             let src = std::fs::read_to_string(self.repo.join(&f)).unwrap_or_default();
-            let rel = strip_root(&self.root, &f).to_string();
+            let rel = safe_arg(strip_root(&self.root, &f));
             if is_pgtap(&src) { pgtap.push(rel) } else { plain.push(rel) }
         }
         let mut cmds = Vec::new();

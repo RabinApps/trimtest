@@ -211,6 +211,7 @@ impl Js {
     /// through `npx`, and `node`, `bun` and `deno` run directly.
     fn new_runner_commands(&self, tests: &[String], all: bool) -> Vec<Command> {
         use crate::jsrunners::{dot_slash, glob_escape, safe_arg};
+        use crate::util::safe_glob_arg;
         let launcher: Vec<String> = if !self.prefix.is_empty() {
             self.prefix.clone()
         } else if matches!(self.flavor, Flavor::Mocha | Flavor::Cypress | Flavor::Wdio) {
@@ -266,7 +267,7 @@ impl Js {
                         a.push("--component".into());
                     }
                     if !all {
-                        let list: Vec<String> = rel_args(&self.root, &specs).iter().map(|t| glob_escape(t)).collect();
+                        let list: Vec<String> = rel_args(&self.root, &specs).iter().map(|t| glob_escape(&safe_arg(t))).collect();
                         a.extend(["--spec".to_string(), list.join(",")]);
                     }
                     cmds.push(Command { cwd: self.root.clone(), argv: a });
@@ -277,7 +278,7 @@ impl Js {
                 argv.extend(["wdio".to_string(), "run".to_string(), self.peers.wdio_conf.clone()]);
                 if !all {
                     for t in &rel {
-                        argv.extend(["--spec".to_string(), glob_escape(t)]);
+                        argv.extend(["--spec".to_string(), safe_glob_arg(glob_escape(t))]);
                     }
                 }
             }
@@ -483,9 +484,12 @@ impl Adapter for Js {
             if self.flavor == Flavor::Playwright {
                 // Playwright treats arguments as regular expressions: `[id].spec.ts` or `(auth)/x`
                 // would otherwise match nothing.
-                argv.extend(rel_args(&self.root, tests).iter().map(|t| regex_escape(t)));
+                argv.extend(rel_args(&self.root, tests).iter().map(|t| crate::util::safe_regex_arg(regex_escape(t))));
+            } else if self.flavor == Flavor::Vitest {
+                // A filter is a substring of the absolute path: `./-x` would match nothing, `/-x` does.
+                argv.extend(rel_args(&self.root, tests).iter().map(|t| if t.starts_with('-') { format!("/{t}") } else { t.clone() }));
             } else {
-                argv.extend(rel_args(&self.root, tests));
+                argv.extend(rel_args(&self.root, tests).iter().map(|t| crate::util::safe_arg(t)));
             }
         }
         vec![Command { cwd: self.root.clone(), argv }]

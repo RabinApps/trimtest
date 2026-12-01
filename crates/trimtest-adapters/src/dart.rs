@@ -122,7 +122,7 @@ impl Adapter for Dart {
     fn run_commands(&self, tests: &[String], all: bool) -> Vec<Command> {
         let mut argv: Vec<String> = vec![if self.flutter { "flutter" } else { "dart" }.into(), "test".into()];
         if !all {
-            argv.extend(rel_args(&self.root, tests));
+            argv.extend(rel_args(&self.root, tests).iter().map(|t| safe_arg(t)));
         }
         vec![Command { cwd: self.root.clone(), argv }]
     }
@@ -137,7 +137,7 @@ impl Adapter for Dart {
         if !test.ends_with("_test.dart") {
             return None;
         }
-        let rel = strip_root(&self.root, test).to_string();
+        let rel = safe_arg(strip_root(&self.root, test));
         let out = scratch.join(if self.flutter { "lcov.info" } else { "vm" });
         let argv: Vec<String> = if self.flutter {
             vec!["flutter".into(), "test".into(), "--coverage".into(), format!("--coverage-path={}", out.display()), rel]
@@ -370,7 +370,7 @@ impl Adapter for DartPatrol {
         argv.push("test".into());
         if !all {
             for t in rel_args(&self.dart.root, tests) {
-                argv.extend(["--target".into(), t]);
+                argv.extend(["--target".into(), safe_arg(&t)]);
             }
         }
         vec![Command { cwd: self.dart.root.clone(), argv }]

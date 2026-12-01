@@ -202,6 +202,25 @@ pub fn rel_args(root: &str, tests: &[String]) -> Vec<String> {
     tests.iter().map(|t| trimtest_core::adapter::strip_root(root, t).to_string()).collect()
 }
 
+/// A path as a command-line argument that can never be read as an option: `./-x.test.js`, not `-x.test.js`.
+pub fn safe_arg(p: &str) -> String {
+    if p.starts_with('-') { format!("./{p}") } else { p.to_string() }
+}
+
+/// A regular expression (Jest, Playwright, Detox positionals) that cannot be read as an option: a leading `-` is
+/// escaped, which every regex dialect reads as a literal dash.
+pub fn safe_regex_arg(re: String) -> String {
+    if re.starts_with('-') { format!("\\{re}") } else { re }
+}
+
+/// A glob or fnmatch pattern that cannot be read as an option: a leading `-` becomes the class `[-]`.
+pub fn safe_glob_arg(g: String) -> String {
+    match g.strip_prefix('-') {
+        Some(rest) => format!("[-]{rest}"),
+        None => g,
+    }
+}
+
 /// First line of a tool's `--version`-style output (empty when it cannot run).
 pub fn tool_output(argv: &[&str], cwd: &std::path::Path) -> String {
     let argv: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
