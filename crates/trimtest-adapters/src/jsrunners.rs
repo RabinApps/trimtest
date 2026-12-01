@@ -3,8 +3,8 @@
 //! Detection (package.json, config files, scripts, a source scan for `node:test`/`bun:test`), the
 //! literal parts of each runner's config, per-source ownership (two runners never claim one file) and
 //! safe argument construction live here; `js.rs` wires them into the `Js` adapter.
-use crate::jsconfig::strip_jsonc;
 use crate::js::Flavor;
+use crate::jsconfig::strip_jsonc;
 use crate::util::{ext, file_name};
 use std::path::Path;
 use trimtest_core::adapter::{join, normalize};
@@ -81,7 +81,10 @@ pub fn has_dynamic_load(src: &str) -> bool {
     // or a template literal with `${}`. `require.context` loads a whole directory, so it always counts.
     RE.get_or_init(|| {
         let arg = r#"(?:[^'"`\s)]|'[^'\n]*'\s*\+|"[^"\n]*"\s*\+|`[^`]*\$\{|`[^`]*`\s*\+)"#;
-        regex::Regex::new(&format!(r#"\b(?:require|import|(?:jest|vi)\s*\.\s*(?:requireActual|importActual|requireMock|importMock|mock|doMock|unmock|doUnmock))\s*\(\s*{arg}|\brequire\s*\.\s*context\s*\("#)).unwrap()
+        regex::Regex::new(&format!(
+            r#"\b(?:require|import|(?:jest|vi)\s*\.\s*(?:requireActual|importActual|requireMock|importMock|mock|doMock|unmock|doUnmock))\s*\(\s*{arg}|\brequire\s*\.\s*context\s*\("#
+        ))
+        .unwrap()
     })
     .is_match(src)
 }
@@ -110,7 +113,11 @@ pub use crate::util::safe_arg;
 
 /// `./path`: Bun reads a bare argument as a name filter, `./` makes it a path; Deno wants a path too.
 pub fn dot_slash(p: &str) -> String {
-    if p.starts_with("./") || p.starts_with('/') { p.to_string() } else { format!("./{p}") }
+    if p.starts_with("./") || p.starts_with('/') {
+        p.to_string()
+    } else {
+        format!("./{p}")
+    }
 }
 
 fn script_ext(rel: &str) -> bool {
@@ -147,13 +154,10 @@ fn candidate(p: &Peers, f: Flavor, root: &str, rel: &str, in_e2e: bool, test_glo
         Flavor::Bun => !in_e2e && (suffix || stem.ends_with("_test") || stem.ends_with("_spec") || p.matches_config(f, rel)),
         Flavor::Deno => {
             !p.excluded(f, rel)
-                && (p.matches_config(f, rel) || (p.globs_of(f).is_empty() && (stem == "test" || stem.ends_with("_test") || stem.ends_with(".test") || n.starts_with("test.") || stem.ends_with("_test"))))
-        }
-        Flavor::Mocha => {
-            !in_e2e
                 && (p.matches_config(f, rel)
-                    || (plain_js(rel) || p.mocha_ts) && (under_test_dir(root, rel) || suffix))
+                    || (p.globs_of(f).is_empty() && (stem == "test" || stem.ends_with("_test") || stem.ends_with(".test") || n.starts_with("test.") || stem.ends_with("_test"))))
         }
+        Flavor::Mocha => !in_e2e && (p.matches_config(f, rel) || (plain_js(rel) || p.mocha_ts) && (under_test_dir(root, rel) || suffix)),
         Flavor::NodeTest => {
             !in_e2e
                 && (p.matches_config(f, rel)
@@ -164,11 +168,7 @@ fn candidate(p: &Peers, f: Flavor, root: &str, rel: &str, in_e2e: bool, test_glo
             !r.starts_with("cypress/support/")
                 && !r.starts_with("cypress/fixtures/")
                 && !r.starts_with("cypress/plugins/")
-                && (n.contains(".cy.")
-                    || p.matches_config(f, rel)
-                    || r.starts_with("cypress/e2e/")
-                    || r.starts_with("cypress/integration/")
-                    || r.starts_with("cypress/component/"))
+                && (n.contains(".cy.") || p.matches_config(f, rel) || r.starts_with("cypress/e2e/") || r.starts_with("cypress/integration/") || r.starts_with("cypress/component/"))
         }
         Flavor::Wdio => {
             p.matches_config(f, rel)
@@ -474,7 +474,42 @@ pub fn detect(root: &Path, dir: &str, names: &[String], pkg: &serde_json::Value,
         let t = mocha_text(root, dir, names, pkg);
         let mut g: Vec<String> = config_values(&t, "spec").iter().filter_map(|v| to_glob(dir, v)).collect();
         let tool = regex::Regex::new(r"(?:^|[\s/])mocha\b").unwrap();
-        g.extend(script_paths(&scripts, &tool, &["--require", "-r", "--reporter", "-R", "--timeout", "-t", "--config", "--ui", "-u", "--file", "--grep", "-g", "--extension", "--ignore", "--exclude", "--slow", "-s", "--import", "--node-option", "--reporter-option", "-O", "--retries", "--jobs", "-j", "--package", "--sort"]).iter().filter_map(|v| to_glob(dir, v)));
+        g.extend(
+            script_paths(
+                &scripts,
+                &tool,
+                &[
+                    "--require",
+                    "-r",
+                    "--reporter",
+                    "-R",
+                    "--timeout",
+                    "-t",
+                    "--config",
+                    "--ui",
+                    "-u",
+                    "--file",
+                    "--grep",
+                    "-g",
+                    "--extension",
+                    "--ignore",
+                    "--exclude",
+                    "--slow",
+                    "-s",
+                    "--import",
+                    "--node-option",
+                    "--reporter-option",
+                    "-O",
+                    "--retries",
+                    "--jobs",
+                    "-j",
+                    "--package",
+                    "--sort",
+                ],
+            )
+            .iter()
+            .filter_map(|v| to_glob(dir, v)),
+        );
         g.sort();
         g.dedup();
         if !g.is_empty() {
@@ -488,7 +523,14 @@ pub fn detect(root: &Path, dir: &str, names: &[String], pkg: &serde_json::Value,
     if has_pkg && (script(r"\bnode\b[^&|;\n]*--test\b") || scan_node) {
         p.flavors.push(Flavor::NodeTest);
         let tool = regex::Regex::new(r"--test\b").unwrap();
-        let g: Vec<String> = script_paths(&scripts, &tool, &["--require", "-r", "--import", "--test-name-pattern", "--test-reporter", "--test-concurrency", "--test-timeout", "--experimental-test-coverage", "--test-shard"]).iter().filter_map(|v| to_glob(dir, v)).collect();
+        let g: Vec<String> = script_paths(
+            &scripts,
+            &tool,
+            &["--require", "-r", "--import", "--test-name-pattern", "--test-reporter", "--test-concurrency", "--test-timeout", "--experimental-test-coverage", "--test-shard"],
+        )
+        .iter()
+        .filter_map(|v| to_glob(dir, v))
+        .collect();
         if !g.is_empty() {
             p.globs.push((Flavor::NodeTest, g));
         }
@@ -496,7 +538,11 @@ pub fn detect(root: &Path, dir: &str, names: &[String], pkg: &serde_json::Value,
     if has(&["bunfig.toml"]) || dep(&["@types/bun", "bun-types"]) || script(r"\bbun\s+test\b") || scan_bun {
         p.flavors.push(Flavor::Bun);
         let tool = regex::Regex::new(r"\bbun\s+test\b").unwrap();
-        let g: Vec<String> = script_paths(&scripts, &tool, &["--preload", "--timeout", "--rerun-each", "--bail", "-t", "--test-name-pattern", "--coverage-reporter", "--coverage-dir"]).iter().filter(|v| v.contains('/') || v.contains('*')).filter_map(|v| to_glob(dir, v)).collect();
+        let g: Vec<String> = script_paths(&scripts, &tool, &["--preload", "--timeout", "--rerun-each", "--bail", "-t", "--test-name-pattern", "--coverage-reporter", "--coverage-dir"])
+            .iter()
+            .filter(|v| v.contains('/') || v.contains('*'))
+            .filter_map(|v| to_glob(dir, v))
+            .collect();
         if !g.is_empty() {
             p.globs.push((Flavor::Bun, g));
         }

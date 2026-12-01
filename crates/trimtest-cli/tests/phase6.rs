@@ -14,13 +14,7 @@ fn write(dir: &Path, rel: &str, content: &str) {
 }
 
 fn git(d: &Path, args: &[&str]) -> Output {
-    let o = Command::new("git")
-        .arg("-C")
-        .arg(d)
-        .args(["-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false", "-c", "protocol.file.allow=always"])
-        .args(args)
-        .output()
-        .unwrap();
+    let o = Command::new("git").arg("-C").arg(d).args(["-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false", "-c", "protocol.file.allow=always"]).args(args).output().unwrap();
     assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
     o
 }
@@ -95,7 +89,12 @@ struct Case {
 const CASES: &[Case] = &[
     Case {
         name: "python",
-        files: &[("pyproject.toml", "[project]\nname='x'\n"), ("pkg/__init__.py", ""), ("pkg/m.py", "def f(x):\n    return x + 1\n"), ("tests/test_m.py", "from pkg.m import f\n\ndef test_m():\n    assert f(1) == 2\n")],
+        files: &[
+            ("pyproject.toml", "[project]\nname='x'\n"),
+            ("pkg/__init__.py", ""),
+            ("pkg/m.py", "def f(x):\n    return x + 1\n"),
+            ("tests/test_m.py", "from pkg.m import f\n\ndef test_m():\n    assert f(1) == 2\n"),
+        ],
         source: "pkg/m.py",
         noise: "# a comment\ndef f( x ):\n\n    return x   +   1  # trailing\n",
         semantic: "def f(x):\n    return x + 2\n",
@@ -103,7 +102,11 @@ const CASES: &[Case] = &[
     },
     Case {
         name: "javascript",
-        files: &[("package.json", "{\"devDependencies\":{\"vitest\":\"1\"}}"), ("src/m.js", "export function f(x) { return x + 1; }\n"), ("src/m.test.js", "import { f } from './m.js';\nimport { test } from 'vitest';\ntest('m', () => f(1));\n")],
+        files: &[
+            ("package.json", "{\"devDependencies\":{\"vitest\":\"1\"}}"),
+            ("src/m.js", "export function f(x) { return x + 1; }\n"),
+            ("src/m.test.js", "import { f } from './m.js';\nimport { test } from 'vitest';\ntest('m', () => f(1));\n"),
+        ],
         source: "src/m.js",
         noise: "// note\nexport function f( x ) {\n  return x   +   1; /* inline */\n}\n",
         semantic: "export function f(x) { return x + 2; }\n",
@@ -111,7 +114,12 @@ const CASES: &[Case] = &[
     },
     Case {
         name: "rust",
-        files: &[("Cargo.toml", "[package]\nname = \"c\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"), ("src/lib.rs", "pub mod m;\n"), ("src/m.rs", "pub fn f(x: i32) -> i32 { x + 1 }\n"), ("tests/t.rs", "use c::m::f;\n#[test]\nfn it() { assert_eq!(f(1), 2); }\n")],
+        files: &[
+            ("Cargo.toml", "[package]\nname = \"c\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
+            ("src/lib.rs", "pub mod m;\n"),
+            ("src/m.rs", "pub fn f(x: i32) -> i32 { x + 1 }\n"),
+            ("tests/t.rs", "use c::m::f;\n#[test]\nfn it() { assert_eq!(f(1), 2); }\n"),
+        ],
         source: "src/m.rs",
         noise: "// note\n/* block */\npub fn f( x: i32 ) -> i32 {\n    x   +   1\n}\n",
         semantic: "pub fn f(x: i32) -> i32 { x + 2 }\n",
@@ -119,7 +127,11 @@ const CASES: &[Case] = &[
     },
     Case {
         name: "go",
-        files: &[("go.mod", "module ex\n\ngo 1.21\n"), ("m.go", "package ex\n\nfunc F(x int) int { return x + 1 }\n"), ("m_test.go", "package ex\n\nimport \"testing\"\n\nfunc TestF(t *testing.T) { if F(1) != 2 { t.Fatal() } }\n")],
+        files: &[
+            ("go.mod", "module ex\n\ngo 1.21\n"),
+            ("m.go", "package ex\n\nfunc F(x int) int { return x + 1 }\n"),
+            ("m_test.go", "package ex\n\nimport \"testing\"\n\nfunc TestF(t *testing.T) { if F(1) != 2 { t.Fatal() } }\n"),
+        ],
         source: "m.go",
         noise: "package ex\n\n// F adds.\nfunc F(x int) int {\n\treturn x   +   1 // trailing\n}\n",
         semantic: "package ex\n\nfunc F(x int) int { return x + 2 }\n",

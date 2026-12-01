@@ -10,16 +10,26 @@
 //!
 //! Project files, solutions, props/targets, `global.json` and lock files are full-run triggers. `bin/` and `obj/`
 //! next to a project file are build output and are not tracked.
+use crate::util::re;
 use crate::util::*;
 use regex::Regex;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use trimtest_core::adapter::{join, normalize, parent, strip_root, under_root};
-use crate::util::re;
 use trimtest_core::{hash_str, Adapter, Command, Extracted, Index};
 
-const CS_STYLE: Style = Style { line_comment: "//", block_comments: true, nested_blocks: false, backtick_strings: false, triple_quotes: true, rust_raw: false, zig_multiline: false, single_quote: SingleQuote::Char, keep_comment: keep_nothing };
+const CS_STYLE: Style = Style {
+    line_comment: "//",
+    block_comments: true,
+    nested_blocks: false,
+    backtick_strings: false,
+    triple_quotes: true,
+    rust_raw: false,
+    zig_multiline: false,
+    single_quote: SingleQuote::Char,
+    keep_comment: keep_nothing,
+};
 
 /// One project file, as far as test selection cares.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -274,19 +284,29 @@ fn test_attr() -> &'static Regex {
 
 fn opaque_re() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
-    re(&R, r"Assembly\.(?:Load|LoadFrom|LoadFile|GetExecutingAssembly|GetCallingAssembly|GetEntryAssembly)|\.GetTypes\s*\(|GetExportedTypes|Type\.GetType\s*\(|\.Assembly\b|\bAppDomain\b|AssemblyLoadContext|DependencyContext|\.AddAssembly|ModuleInitializer|CSharpScript|MetadataReference")
+    re(
+        &R,
+        r"Assembly\.(?:Load|LoadFrom|LoadFile|GetExecutingAssembly|GetCallingAssembly|GetEntryAssembly)|\.GetTypes\s*\(|GetExportedTypes|Type\.GetType\s*\(|\.Assembly\b|\bAppDomain\b|AssemblyLoadContext|DependencyContext|\.AddAssembly|ModuleInitializer|CSharpScript|MetadataReference",
+    )
 }
 
 fn io_re() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
-    re(&R, r"\bFile\.|\bDirectory\.|GetManifestResource|ConfigurationBuilder|AddJsonFile|WebApplicationFactory|WebApplication\.Create|Host\.CreateDefault|ResourceManager|AppContext\.BaseDirectory|TestContext\.|Assembly\.Location|EmbeddedResource")
+    re(
+        &R,
+        r"\bFile\.|\bDirectory\.|GetManifestResource|ConfigurationBuilder|AddJsonFile|WebApplicationFactory|WebApplication\.Create|Host\.CreateDefault|ResourceManager|AppContext\.BaseDirectory|TestContext\.|Assembly\.Location|EmbeddedResource",
+    )
 }
 
 const DATA_EXT: &[&str] = &["json", "xml", "yaml", "yml", "txt", "csv", "sql", "config", "xsd", "html", "bin", "dat", "pem", "cer", "pfx", "md", "resx", "snap", "approved"];
 
 impl Adapter for Dotnet {
     fn name(&self) -> String {
-        if self.root.is_empty() { "dotnet".into() } else { format!("dotnet@{}", self.root) }
+        if self.root.is_empty() {
+            "dotnet".into()
+        } else {
+            format!("dotnet@{}", self.root)
+        }
     }
     fn root(&self) -> &str {
         &self.root
@@ -366,7 +386,8 @@ impl Adapter for Dotnet {
                 imports.insert("@all".into());
             }
         }
-        let is_test = e == "cs" && (test_attr().is_match(src) || (Self::ancestors_dirs_contain_tests(rel) && re(&DERIVED, r"(?m)\bclass\s+\w+(?:<[^>]*>)?\s*:\s*(?:[A-HJ-Z]\w*|I[a-z]\w*)").is_match(src)));
+        let is_test =
+            e == "cs" && (test_attr().is_match(src) || (Self::ancestors_dirs_contain_tests(rel) && re(&DERIVED, r"(?m)\bclass\s+\w+(?:<[^>]*>)?\s*:\s*(?:[A-HJ-Z]\w*|I[a-z]\w*)").is_match(src)));
         if is_test {
             // A test file is not visible to its namespace neighbours (every test file of a project often shares one
             // namespace): other files reach it only by naming one of its classes.
@@ -418,7 +439,29 @@ impl Adapter for Dotnet {
         }
     }
     fn full_run_triggers(&self) -> Vec<String> {
-        ["*.csproj", "*.fsproj", "*.vbproj", "*.sln", "*.slnx", "*.props", "*.targets", "*.projitems", "*.shproj", "global.json", "nuget.config", "NuGet.Config", "packages.lock.json", "dotnet-tools.json", "*.runsettings", "xunit.runner.json", "*.ruleset", ".editorconfig"].iter().map(|s| s.to_string()).collect()
+        [
+            "*.csproj",
+            "*.fsproj",
+            "*.vbproj",
+            "*.sln",
+            "*.slnx",
+            "*.props",
+            "*.targets",
+            "*.projitems",
+            "*.shproj",
+            "global.json",
+            "nuget.config",
+            "NuGet.Config",
+            "packages.lock.json",
+            "dotnet-tools.json",
+            "*.runsettings",
+            "xunit.runner.json",
+            "*.ruleset",
+            ".editorconfig",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect()
     }
     fn run_commands(&self, tests: &[String], all: bool) -> Vec<Command> {
         let dotnet = |extra: &[String]| Command { cwd: self.root.clone(), argv: ["dotnet".to_string(), "test".to_string()].into_iter().chain(extra.iter().cloned()).collect() };
@@ -636,7 +679,13 @@ mod tests {
     #[test]
     fn global_usings_and_project_usings_link_namespaces() {
         let a = Dotnet::from_texts("", &[("p/P.csproj".into(), r#"<Project><ItemGroup><Using Include="Acme.Core" /></ItemGroup></Project>"#.into())]);
-        let files = [("p/P.csproj", "x"), ("p/Usings.cs", "global using Acme.Util;\n"), ("p/Util.cs", "namespace Acme.Util; class U {}"), ("p/Core.cs", "namespace Acme.Core; class C {}"), ("p/A.cs", "class A { U u; C c; }")];
+        let files = [
+            ("p/P.csproj", "x"),
+            ("p/Usings.cs", "global using Acme.Util;\n"),
+            ("p/Util.cs", "namespace Acme.Util; class U {}"),
+            ("p/Core.cs", "namespace Acme.Core; class C {}"),
+            ("p/A.cs", "class A { U u; C c; }"),
+        ];
         let e = edges(&a, &files, "p/A.cs");
         assert!(e.contains("p/Usings.cs"));
         assert!(e.contains("p/Core.cs"), "<Using Include> is a global using: {e:?}");
@@ -668,7 +717,9 @@ mod tests {
     fn full_run_triggers_cover_build_inputs() {
         let t = adapter().full_run_triggers();
         let hit = |p: &str| t.iter().any(|g| trimtest_core::glob::matches(g, p));
-        for p in ["App.sln", "src/Lib/Lib.csproj", "Directory.Build.props", "Directory.Packages.props", "global.json", "nuget.config", "src/Lib/packages.lock.json", "xunit.runner.json", "build/x.targets"] {
+        for p in
+            ["App.sln", "src/Lib/Lib.csproj", "Directory.Build.props", "Directory.Packages.props", "global.json", "nuget.config", "src/Lib/packages.lock.json", "xunit.runner.json", "build/x.targets"]
+        {
             assert!(hit(p), "{p}");
         }
         assert!(!hit("src/Lib/Calc.cs"));

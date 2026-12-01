@@ -333,9 +333,8 @@ pub fn jacoco_xml(text: &str) -> Result<Vec<JacocoFile>> {
     let mut out: Vec<JacocoFile> = Vec::new();
     let mut package = String::new();
     let mut cur: Option<JacocoFile> = None;
-    let attr = |e: &quick_xml::events::BytesStart, key: &[u8]| -> Option<String> {
-        e.attributes().flatten().find(|a| a.key.as_ref() == key).and_then(|a| a.unescape_value().ok().map(|v| v.to_string()))
-    };
+    let attr =
+        |e: &quick_xml::events::BytesStart, key: &[u8]| -> Option<String> { e.attributes().flatten().find(|a| a.key.as_ref() == key).and_then(|a| a.unescape_value().ok().map(|v| v.to_string())) };
     loop {
         match reader.read_event().context("parsing JaCoCo XML")? {
             Event::Start(e) | Event::Empty(e) => match e.name().as_ref() {
@@ -469,7 +468,11 @@ fn norm_url_path(p: &str) -> String {
         }
     }
     let j = parts.join("/");
-    if p.starts_with('/') { format!("/{j}") } else { j }
+    if p.starts_with('/') {
+        format!("/{j}")
+    } else {
+        j
+    }
 }
 
 /// Resolve one script URL or source-map source to a repository file. `base` is the URL of the script the
@@ -1128,7 +1131,8 @@ mod tests {
         let got = browser_files(root, root, &[page(&["http://localhost:4000/"], vec![script("http://localhost:4000/assets/index-abc.js")])]);
         assert!(got.unmapped, "{got:?}");
         // A source the map names that is not in the repo: unknown as well.
-        let got = browser_files(root, root, &[page(&["http://localhost:4000/"], vec![with_map("http://localhost:4000/a.js", r#"{"version":3,"sources":["webpack://app/./src/gone.ts"],"mappings":""}"#)])]);
+        let got =
+            browser_files(root, root, &[page(&["http://localhost:4000/"], vec![with_map("http://localhost:4000/a.js", r#"{"version":3,"sources":["webpack://app/./src/gone.ts"],"mappings":""}"#)])]);
         assert!(got.unmapped, "{got:?}");
         // blob: and data: scripts are generated at run time.
         let got = browser_files(root, root, &[page(&["http://localhost:4000/"], vec![script("blob:http://localhost:4000/9f1c")])]);

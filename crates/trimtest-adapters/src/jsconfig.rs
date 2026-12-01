@@ -332,7 +332,8 @@ mod tests {
     fn runner_config_literals() {
         let d = std::env::temp_dir().join(format!("trimtest-jsconfig-{}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
-        std::fs::write(d.join("jest.config.js"), "module.exports = { testMatch: ['<rootDir>/src/**/*.e2e-spec.ts'], setupFilesAfterEnv: ['./test/setup.ts'], globalSetup: './test/global.ts' };").unwrap();
+        std::fs::write(d.join("jest.config.js"), "module.exports = { testMatch: ['<rootDir>/src/**/*.e2e-spec.ts'], setupFilesAfterEnv: ['./test/setup.ts'], globalSetup: './test/global.ts' };")
+            .unwrap();
         let c = runner_config(&d, "", &["jest.config.js".to_string()]);
         std::fs::remove_dir_all(&d).ok();
         assert_eq!(c.test_globs, vec!["src/**/*.e2e-spec.ts"]);
@@ -344,7 +345,11 @@ mod tests {
         // `optimizeDeps.include` and `coverage.include` are source globs: reading them as test files made
         // every source file a "test" (Justified-Gallery's vite.config.ts) and every run of one failed.
         let d = tempfile::tempdir().unwrap();
-        std::fs::write(d.path().join("vite.config.ts"), "export default defineConfig({\n  optimizeDeps: {\n    include: ['src/**/*'],\n  },\n  test: { include: ['test/unit/**/*.test.ts'] },\n  coverage: { include: ['lib/**'] },\n});\n").unwrap();
+        std::fs::write(
+            d.path().join("vite.config.ts"),
+            "export default defineConfig({\n  optimizeDeps: {\n    include: ['src/**/*'],\n  },\n  test: { include: ['test/unit/**/*.test.ts'] },\n  coverage: { include: ['lib/**'] },\n});\n",
+        )
+        .unwrap();
         let c = runner_config(d.path(), "", &["vite.config.ts".to_string()]);
         assert_eq!(c.test_globs, vec!["test/unit/**/*.test.ts"]);
         std::fs::write(d.path().join("vitest.config.ts"), "export default { test: { coverage: { include: ['src/**'] }, include: ['spec/**/*.ts'] } };").unwrap();

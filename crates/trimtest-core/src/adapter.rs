@@ -35,11 +35,7 @@ impl Index {
     }
     pub fn in_dir(&self, dir: &str) -> Vec<String> {
         let prefix = if dir.is_empty() { String::new() } else { format!("{}/", dir.trim_end_matches('/')) };
-        self.files
-            .iter()
-            .filter(|f| f.starts_with(&prefix) && !f[prefix.len()..].contains('/'))
-            .cloned()
-            .collect()
+        self.files.iter().filter(|f| f.starts_with(&prefix) && !f[prefix.len()..].contains('/')).cloned().collect()
     }
     pub fn under(&self, dir: &str) -> Vec<String> {
         let prefix = if dir.is_empty() { String::new() } else { format!("{}/", dir.trim_end_matches('/')) };
@@ -83,11 +79,7 @@ pub struct Unit {
 
 /// Keys of the function units whose body contains at least one executed line.
 pub fn executed_units(units: &[Unit], lines: &std::collections::BTreeSet<u32>) -> Vec<String> {
-    units
-        .iter()
-        .filter(|u| u.kind == UnitKind::Func && u.lines.0 > 0 && lines.range(u.lines.0..=u.lines.1).next().is_some())
-        .map(|u| u.key.clone())
-        .collect()
+    units.iter().filter(|u| u.kind == UnitKind::Func && u.lines.0 > 0 && lines.range(u.lines.0..=u.lines.1).next().is_some()).map(|u| u.key.clone()).collect()
 }
 
 pub type EnvVars = Vec<(String, String)>;

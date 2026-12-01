@@ -47,21 +47,14 @@ pub fn python_imports(src: &str) -> Vec<String> {
         "import_statement" => {
             let mut c = node.walk();
             for child in node.children_by_field_name("name", &mut c) {
-                let name = if child.kind() == "aliased_import" {
-                    child.child_by_field_name("name")
-                } else {
-                    Some(child)
-                };
+                let name = if child.kind() == "aliased_import" { child.child_by_field_name("name") } else { Some(child) };
                 if let Some(n) = name {
                     out.push(format!("abs:{}", text(n, bytes)));
                 }
             }
         }
         "import_from_statement" => {
-            let module = node
-                .child_by_field_name("module_name")
-                .map(|m| text(m, bytes).to_string())
-                .unwrap_or_default();
+            let module = node.child_by_field_name("module_name").map(|m| text(m, bytes).to_string()).unwrap_or_default();
             let dots = module.chars().take_while(|c| *c == '.').count();
             let rest = module[dots..].to_string();
             let mk = |m: &str| {
@@ -74,11 +67,7 @@ pub fn python_imports(src: &str) -> Vec<String> {
             out.push(mk(&rest));
             let mut c = node.walk();
             for child in node.children_by_field_name("name", &mut c) {
-                let name = if child.kind() == "aliased_import" {
-                    child.child_by_field_name("name")
-                } else {
-                    Some(child)
-                };
+                let name = if child.kind() == "aliased_import" { child.child_by_field_name("name") } else { Some(child) };
                 if let Some(n) = name {
                     let nm = text(n, bytes);
                     let joined = if rest.is_empty() { nm.to_string() } else { format!("{rest}.{nm}") };
@@ -93,10 +82,13 @@ pub fn python_imports(src: &str) -> Vec<String> {
 
 fn is_main_guard(node: Node, src: &[u8]) -> bool {
     node.kind() == "if_statement"
-        && node.child_by_field_name("condition").map(|c| {
-            let t = text(c, src);
-            t.contains("__name__") && t.contains("__main__")
-        }).unwrap_or(false)
+        && node
+            .child_by_field_name("condition")
+            .map(|c| {
+                let t = text(c, src);
+                t.contains("__name__") && t.contains("__main__")
+            })
+            .unwrap_or(false)
 }
 
 fn bound_names(node: Node, src: &[u8]) -> Vec<String> {
@@ -151,7 +143,11 @@ pub fn python_units(src: &str) -> Option<Vec<RawUnit>> {
                     let base = format!("n:{}", sorted.join(","));
                     let n = used.entry(base.clone()).or_insert(0);
                     *n += 1;
-                    if *n == 1 { base } else { format!("{base}#{n}") }
+                    if *n == 1 {
+                        base
+                    } else {
+                        format!("{base}#{n}")
+                    }
                 };
                 units.push(RawUnit { key, kind: RawKind::Stmt, tokens, names, refs: refs.into_iter().collect(), body: (0, 0) });
             }

@@ -4,10 +4,20 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::OnceLock;
 use trimtest_core::adapter::{join, normalize, parent, strip_root, under_root};
-use trimtest_core::{Adapter, Command, Covered, CoverageRun, Extracted, Index, Unit};
+use trimtest_core::{Adapter, Command, CoverageRun, Covered, Extracted, Index, Unit};
 use trimtest_graph::dart_units;
 
-const DART_STYLE: Style = Style { line_comment: "//", block_comments: true, nested_blocks: true, backtick_strings: false, triple_quotes: true, rust_raw: false, zig_multiline: false, single_quote: SingleQuote::Str, keep_comment: |c| c.starts_with("///") };
+const DART_STYLE: Style = Style {
+    line_comment: "//",
+    block_comments: true,
+    nested_blocks: true,
+    backtick_strings: false,
+    triple_quotes: true,
+    rust_raw: false,
+    zig_multiline: false,
+    single_quote: SingleQuote::Str,
+    keep_comment: |c| c.starts_with("///"),
+};
 
 #[derive(Clone)]
 pub struct Dart {
@@ -27,7 +37,11 @@ pub struct Dart {
 impl Adapter for Dart {
     fn name(&self) -> String {
         let n = if self.flutter { "flutter" } else { "dart" };
-        if self.root.is_empty() { n.into() } else { format!("{n}@{}", self.root) }
+        if self.root.is_empty() {
+            n.into()
+        } else {
+            format!("{n}@{}", self.root)
+        }
     }
     fn root(&self) -> &str {
         &self.root
@@ -49,7 +63,10 @@ impl Adapter for Dart {
         imports.sort();
         imports.dedup();
         // integration_test/ needs a device or emulator and cannot run under a plain `flutter test`.
-        let is_test = rel.ends_with("_test.dart") && under_root(&self.root, rel) && !rel.split('/').any(|c| c == "integration_test") && !self.patrol.as_ref().is_some_and(|p| p.is_patrol_file(&self.root, rel, src));
+        let is_test = rel.ends_with("_test.dart")
+            && under_root(&self.root, rel)
+            && !rel.split('/').any(|c| c == "integration_test")
+            && !self.patrol.as_ref().is_some_and(|p| p.is_patrol_file(&self.root, rel, src));
         // Data files named by a string literal: fixtures, goldens, assets. Flutter tests run from the package root,
         // so a path may be relative to it or to the file itself.
         static DATA: OnceLock<Regex> = OnceLock::new();
@@ -77,12 +94,7 @@ impl Adapter for Dart {
         if ext(rel) != "dart" {
             return None;
         }
-        Some(
-            dart_units(src)?
-                .into_iter()
-                .map(crate::util::raw_unit)
-                .collect(),
-        )
+        Some(dart_units(src)?.into_iter().map(crate::util::raw_unit).collect())
     }
     fn resolve(&self, from: &str, spec: &str, idx: &Index) -> Vec<String> {
         let target = if let Some(rest) = spec.strip_prefix("package:") {
@@ -102,7 +114,11 @@ impl Adapter for Dart {
                 None => return vec![],
             }
         };
-        if idx.has(&target) { vec![target] } else { vec![] }
+        if idx.has(&target) {
+            vec![target]
+        } else {
+            vec![]
+        }
     }
     fn full_run_triggers(&self) -> Vec<String> {
         // `.arb` files feed the generated localizations; declared assets are loaded by name at run time.
@@ -320,13 +336,21 @@ impl DartPatrol {
         self.dart.patrol.clone().unwrap_or_default()
     }
     fn unrunnable_with(&self, tests: &[String], device: bool) -> Vec<String> {
-        if device { Vec::new() } else { tests.to_vec() }
+        if device {
+            Vec::new()
+        } else {
+            tests.to_vec()
+        }
     }
 }
 
 impl Adapter for DartPatrol {
     fn name(&self) -> String {
-        if self.dart.root.is_empty() { "patrol".into() } else { format!("patrol@{}", self.dart.root) }
+        if self.dart.root.is_empty() {
+            "patrol".into()
+        } else {
+            format!("patrol@{}", self.dart.root)
+        }
     }
     fn root(&self) -> &str {
         &self.dart.root
@@ -393,7 +417,14 @@ mod tests {
     }
 
     fn patrol_pkg(root: &str) -> Dart {
-        Dart { root: root.into(), package: "demo".into(), flutter: true, local_packages: vec![], assets: vec![], patrol: Some(PatrolCfg { test_dir: "patrol_test".into(), suffix: "_test.dart".into() }) }
+        Dart {
+            root: root.into(),
+            package: "demo".into(),
+            flutter: true,
+            local_packages: vec![],
+            assets: vec![],
+            patrol: Some(PatrolCfg { test_dir: "patrol_test".into(), suffix: "_test.dart".into() }),
+        }
     }
 
     #[test]
@@ -421,7 +452,8 @@ mod tests {
     #[test]
     fn patrol_block_sets_directory_and_suffix_and_ignores_nested_keys() {
         let d = tempfile::tempdir().unwrap();
-        let spec = "name: demo\ndev_dependencies:\n  patrol: ^4.0.0\npatrol:\n  app_name: Demo # x\n  test_directory: e2e/\n  test_file_suffix: \"_patrol.dart\"\n  android:\n    test_directory: ignored\n";
+        let spec =
+            "name: demo\ndev_dependencies:\n  patrol: ^4.0.0\npatrol:\n  app_name: Demo # x\n  test_directory: e2e/\n  test_file_suffix: \"_patrol.dart\"\n  android:\n    test_directory: ignored\n";
         let c = patrol_config(d.path(), "", spec).unwrap();
         assert_eq!((c.test_dir.as_str(), c.suffix.as_str()), ("e2e", "_patrol.dart"));
         let c = patrol_config(d.path(), "", "name: demo\ndev_dependencies:\n  patrol: ^4.0.0\n").unwrap();

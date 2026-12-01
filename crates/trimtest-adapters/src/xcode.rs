@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use trimtest_core::adapter::{join, normalize, parent};
-use trimtest_core::{hash_str, Adapter, Command, Covered, CoverageRun, Extracted, Index, Unit};
+use trimtest_core::{hash_str, Adapter, Command, CoverageRun, Covered, Extracted, Index, Unit};
 use trimtest_graph::swift_units;
 
 /// Where a scheme lives, which decides the `xcodebuild` container flag.
@@ -354,7 +354,18 @@ impl Adapter for Xcode {
     }
     fn full_run_triggers(&self) -> Vec<String> {
         // Anything that changes how targets build or which tests a scheme runs, without being source.
-        let mut t: Vec<String> = [join(&self.proj, "project.pbxproj"), "*.xcconfig".into(), "*.xctestplan".into(), "*.xcscheme".into(), "Info.plist".into(), "*.entitlements".into(), "Podfile.lock".into(), "Package.resolved".into(), "*.xcprivacy".into()].to_vec();
+        let mut t: Vec<String> = [
+            join(&self.proj, "project.pbxproj"),
+            "*.xcconfig".into(),
+            "*.xctestplan".into(),
+            "*.xcscheme".into(),
+            "Info.plist".into(),
+            "*.entitlements".into(),
+            "Podfile.lock".into(),
+            "Package.resolved".into(),
+            "*.xcprivacy".into(),
+        ]
+        .to_vec();
         // A local Swift package is built by Xcode but described to SwiftPM: its files are not in this graph.
         t.extend(self.project.local_packages.iter().map(|p| if p.is_empty() { "**".to_string() } else { format!("{p}/**") }));
         t
@@ -369,12 +380,7 @@ impl Adapter for Xcode {
         if ext(rel) != "swift" {
             return None;
         }
-        Some(
-            swift_units(src)?
-                .into_iter()
-                .map(crate::util::raw_unit)
-                .collect(),
-        )
+        Some(swift_units(src)?.into_iter().map(crate::util::raw_unit).collect())
     }
     fn spawns_processes(&self, src: &str) -> bool {
         static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
@@ -433,11 +439,29 @@ mod tests {
     use super::*;
 
     fn xcode(targets: Vec<Target>) -> Xcode {
-        Xcode { root: String::new(), proj: "App.xcodeproj".into(), project: pbxproj::Project { targets, local_packages: vec![] }, schemes: vec![], workspace: None, prefix: vec![], destination: None, abs: PathBuf::new(), diagnostics: vec![] }
+        Xcode {
+            root: String::new(),
+            proj: "App.xcodeproj".into(),
+            project: pbxproj::Project { targets, local_packages: vec![] },
+            schemes: vec![],
+            workspace: None,
+            prefix: vec![],
+            destination: None,
+            abs: PathBuf::new(),
+            diagnostics: vec![],
+        }
     }
 
     fn target(name: &str, files: &[&str], deps: &[&str], test: bool) -> Target {
-        Target { name: name.into(), module: name.into(), unit_test: test, deps: deps.iter().map(|s| s.to_string()).collect(), files: files.iter().map(|s| s.to_string()).collect(), sdk: "macosx".into(), ..Default::default() }
+        Target {
+            name: name.into(),
+            module: name.into(),
+            unit_test: test,
+            deps: deps.iter().map(|s| s.to_string()).collect(),
+            files: files.iter().map(|s| s.to_string()).collect(),
+            sdk: "macosx".into(),
+            ..Default::default()
+        }
     }
 
     fn idx(files: &[&str]) -> Index {
@@ -460,7 +484,12 @@ mod tests {
 
     #[test]
     fn a_test_file_reaches_its_host_dependencies_and_resources() {
-        let x = xcode(vec![target("App", &["App/A.swift", "App/Assets.xcassets"], &["Core"], false), target("Core", &["Core/C.swift"], &[], false), target("AppTests", &["Tests/ATests.swift"], &["App"], true), target("Other", &["O/O.swift"], &[], false)]);
+        let x = xcode(vec![
+            target("App", &["App/A.swift", "App/Assets.xcassets"], &["Core"], false),
+            target("Core", &["Core/C.swift"], &[], false),
+            target("AppTests", &["Tests/ATests.swift"], &["App"], true),
+            target("Other", &["O/O.swift"], &[], false),
+        ]);
         let t = x.extract("Tests/ATests.swift", "import XCTest\n@testable import App\nfinal class ATests: XCTestCase {}\n");
         assert!(t.is_test);
         for want in ["tgt:AppTests", "tgt:App", "tgt:Core", "mod:App"] {
@@ -469,7 +498,10 @@ mod tests {
         assert!(!t.imports.contains(&"tgt:Other".to_string()), "an unrelated target is not reached");
         let files = ["App/A.swift", "App/Assets.xcassets/Contents.json", "Core/C.swift", "Tests/ATests.swift", "O/O.swift"];
         let i = idx(&files);
-        assert_eq!(x.resolve("Tests/ATests.swift", "tgt:App", &i), vec!["App/Assets.xcassets/Contents.json", "App/A.swift"].into_iter().map(String::from).collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>());
+        assert_eq!(
+            x.resolve("Tests/ATests.swift", "tgt:App", &i),
+            vec!["App/Assets.xcassets/Contents.json", "App/A.swift"].into_iter().map(String::from).collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>()
+        );
         assert!(x.owns("App/Assets.xcassets/Contents.json"), "files inside a member directory belong to the target");
         assert!(!x.owns("Elsewhere/X.swift"), "a source no target builds cannot affect a test");
     }
@@ -521,7 +553,10 @@ mod tests {
         let tests = ["Tests/ATests.swift".to_string(), "Tests/B.m".to_string(), "Tests/L.swift".to_string()];
         let cmds = x.commands(&tests, false, &[]);
         assert_eq!(cmds.len(), 2);
-        assert_eq!(cmds[0].argv, ["xcodebuild", "test", "-project", "App.xcodeproj", "-scheme", "App", "-destination", "platform=macOS", "-only-testing:AppTests/ATests", "-only-testing:AppTests/MoreTests"]);
+        assert_eq!(
+            cmds[0].argv,
+            ["xcodebuild", "test", "-project", "App.xcodeproj", "-scheme", "App", "-destination", "platform=macOS", "-only-testing:AppTests/ATests", "-only-testing:AppTests/MoreTests"]
+        );
         assert!(cmds[1].argv.contains(&"-only-testing:KitTests/BTests".to_string()));
         assert_eq!(x.unrunnable(&tests), vec!["Tests/L.swift"], "a test no scheme runs is reported, not dropped");
         // A full run is one command per scheme, unfiltered.

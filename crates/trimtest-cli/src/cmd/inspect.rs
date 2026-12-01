@@ -23,7 +23,32 @@ pub(crate) fn check(root: &Path) -> Result<()> {
         println!("  {}", a.name());
     }
     for (k, v) in &cfg.runner {
-        if !["python", "js", "jest", "vitest", "playwright", "mocha", "node-test", "bun", "deno", "cypress", "wdio", "ruby", "rspec", "minitest", "php", "phpunit", "pest", "sql", "pg_prove", "psql", "xcode", "xcodebuild"].contains(&k.as_str()) {
+        if ![
+            "python",
+            "js",
+            "jest",
+            "vitest",
+            "playwright",
+            "mocha",
+            "node-test",
+            "bun",
+            "deno",
+            "cypress",
+            "wdio",
+            "ruby",
+            "rspec",
+            "minitest",
+            "php",
+            "phpunit",
+            "pest",
+            "sql",
+            "pg_prove",
+            "psql",
+            "xcode",
+            "xcodebuild",
+        ]
+        .contains(&k.as_str())
+        {
             eprintln!("trimtest: warning: [runner] key `{k}` is not used (python, js, jest, vitest, playwright, mocha, node-test, bun, deno, cypress, wdio, ruby, rspec, minitest, php, phpunit, pest, sql, pg_prove, psql, xcode, xcodebuild); value `{v}` ignored");
         }
     }

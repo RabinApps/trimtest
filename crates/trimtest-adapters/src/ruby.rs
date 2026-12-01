@@ -6,13 +6,13 @@
 //! Zeitwerk) becomes the `@all` edge: the file then depends on every non-test file of the project, so a
 //! change anywhere selects what uses it. Rails apps autoload constants without any `require`, so every
 //! test there depends on every non-test file (`@autoload`).
+use crate::util::re;
 use crate::util::*;
 use regex::Regex;
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::OnceLock;
 use trimtest_core::adapter::{join, normalize, parent, strip_root, under_root};
-use crate::util::re;
 use trimtest_core::{hash_str, Adapter, Command, Extracted, Index};
 
 pub struct Ruby {
@@ -248,7 +248,11 @@ fn literal_arg(arg: &str) -> Option<String> {
         return None;
     }
     let tail = rest[end + 1..].trim_start();
-    let ok = tail.is_empty() || tail.starts_with(')') || tail.starts_with('#') || tail.starts_with('}') || ["if ", "unless ", "rescue", "end", "or ", "and ", "||", "&&"].iter().any(|k| tail.starts_with(k));
+    let ok = tail.is_empty()
+        || tail.starts_with(')')
+        || tail.starts_with('#')
+        || tail.starts_with('}')
+        || ["if ", "unless ", "rescue", "end", "or ", "and ", "||", "&&"].iter().any(|k| tail.starts_with(k));
     ok.then(|| name.to_string())
 }
 
@@ -259,8 +263,14 @@ fn extract_ruby(rel: &str, src: &str) -> Extracted {
     static PROV: OnceLock<Regex> = OnceLock::new();
     static USE: OnceLock<Regex> = OnceLock::new();
     let req = re(&REQ, r"(?:^|[\s;({=,|&!])(require_relative|require_dependency|require_or_load|require)\b[ \t]*\(?[ \t]*([^\n;]*)");
-    let load = re(&LOAD, r"(?:^|;)[ \t]*(?:Kernel\.|Object\.)?(?:load|autoload)\b[ \t]*[(\s:]|\b(?:Kernel|Object|Module)\.(?:load|require|require_relative|autoload)\b|:(?:require|require_relative|require_dependency|load|autoload)\b");
-    let dynamic = re(&DYN, r"Dir\s*(?:\[|\.glob|\.entries|\.children|\.each_child|\.foreach)|\.glob\s*\(|\bFileList\b|\beval\b|\b(?:instance|class|module)_eval\b[ \t]*\(?[ \t]*[\x22'<%]|\bconst_get\b|\bconstantize\b|\bZeitwerk\b|ActiveSupport::Dependencies|\bautoload_paths\b");
+    let load = re(
+        &LOAD,
+        r"(?:^|;)[ \t]*(?:Kernel\.|Object\.)?(?:load|autoload)\b[ \t]*[(\s:]|\b(?:Kernel|Object|Module)\.(?:load|require|require_relative|autoload)\b|:(?:require|require_relative|require_dependency|load|autoload)\b",
+    );
+    let dynamic = re(
+        &DYN,
+        r"Dir\s*(?:\[|\.glob|\.entries|\.children|\.each_child|\.foreach)|\.glob\s*\(|\bFileList\b|\beval\b|\b(?:instance|class|module)_eval\b[ \t]*\(?[ \t]*[\x22'<%]|\bconst_get\b|\bconstantize\b|\bZeitwerk\b|ActiveSupport::Dependencies|\bautoload_paths\b",
+    );
     let prov = re(&PROV, r#"\b(?:shared_examples_for|shared_examples|shared_context)\b[ \t]*\(?[ \t]*(?:(['"])([^'"]*)['"]|:(\w+))"#);
     let usage = re(&USE, r#"\b(?:it_behaves_like|it_should_behave_like|include_examples|include_context|behaves_like)\b[ \t]*\(?[ \t]*(?:(['"])([^'"]*)['"]|:(\w+)|([^\s'":)]))"#);
     let mut imports: BTreeSet<String> = BTreeSet::new();
@@ -345,7 +355,11 @@ impl Ruby {
 
 impl Adapter for Ruby {
     fn name(&self) -> String {
-        if self.root.is_empty() { "ruby".into() } else { format!("ruby@{}", self.root) }
+        if self.root.is_empty() {
+            "ruby".into()
+        } else {
+            format!("ruby@{}", self.root)
+        }
     }
     fn root(&self) -> &str {
         &self.root
@@ -369,7 +383,11 @@ impl Adapter for Ruby {
             "rel" => {
                 let Some(p) = normalize(&join(parent(from), v)) else { return vec![] };
                 let cand = if p.ends_with(".rb") { p } else { format!("{p}.rb") };
-                if idx.has(&cand) { vec![cand] } else { vec![] }
+                if idx.has(&cand) {
+                    vec![cand]
+                } else {
+                    vec![]
+                }
             }
             "req" => {
                 if v.starts_with("./") || v.starts_with("../") {
@@ -387,7 +405,26 @@ impl Adapter for Ruby {
         }
     }
     fn full_run_triggers(&self) -> Vec<String> {
-        let mut t: Vec<String> = ["Gemfile", "Gemfile.lock", "gems.rb", "gems.locked", "*.gemspec", ".rspec", ".rspec-local", ".rspec_parallel", "Rakefile", "rakefile", ".ruby-version", ".tool-versions", ".simplecov", ".bundle/config", "spec.opts"].iter().map(|s| s.to_string()).collect();
+        let mut t: Vec<String> = [
+            "Gemfile",
+            "Gemfile.lock",
+            "gems.rb",
+            "gems.locked",
+            "*.gemspec",
+            ".rspec",
+            ".rspec-local",
+            ".rspec_parallel",
+            "Rakefile",
+            "rakefile",
+            ".ruby-version",
+            ".tool-versions",
+            ".simplecov",
+            ".bundle/config",
+            "spec.opts",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
         if self.rails {
             // Loaded by the framework, not by a `require` a test makes.
             for d in ["config", "db", "app/views", "app/assets", "app/javascript", "test/fixtures", "spec/fixtures"] {

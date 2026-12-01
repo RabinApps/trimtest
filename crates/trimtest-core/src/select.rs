@@ -1,8 +1,8 @@
 use crate::adapter::{under_root, Adapter, Index, Unit, UnitKind};
 use crate::config::Config;
 use crate::glob;
-use crate::map::{CacheEntry, Map, RecEntry};
 use crate::hash_bytes;
+use crate::map::{CacheEntry, Map, RecEntry};
 use anyhow::{bail, Result};
 use ignore::WalkBuilder;
 use serde::Serialize;
@@ -32,7 +32,19 @@ pub fn is_skipped_dir(path: &Path) -> bool {
     let has = |files: &[&str]| files.iter().any(|f| parent.join(f).exists());
     match name {
         "target" => has(&["Cargo.toml", "pom.xml", "build.sbt"]),
-        "build" => has(&["build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts", "CMakeLists.txt", "Makefile", "pubspec.yaml", "package.json", "build.xml", "setup.py", "pyproject.toml"]),
+        "build" => has(&[
+            "build.gradle",
+            "build.gradle.kts",
+            "settings.gradle",
+            "settings.gradle.kts",
+            "CMakeLists.txt",
+            "Makefile",
+            "pubspec.yaml",
+            "package.json",
+            "build.xml",
+            "setup.py",
+            "pyproject.toml",
+        ]),
         "dist" => has(&["package.json", "setup.py", "pyproject.toml", "setup.cfg"]),
         "venv" => path.join("pyvenv.cfg").exists(),
         "Pods" => has(&["Podfile"]),
@@ -80,7 +92,9 @@ fn is_doc_noise(path: &str) -> bool {
     }
     let mut parts: Vec<&str> = path.split('/').collect();
     let name = parts.pop().unwrap_or("").to_ascii_uppercase();
-    let doc_name = ["README", "CHANGELOG", "CHANGES", "HISTORY", "LICENSE", "LICENCE", "NOTICE", "AUTHORS", "CONTRIBUTING", "CODE_OF_CONDUCT", "SECURITY"].iter().any(|n| name.strip_prefix(n).is_some_and(|rest| rest.is_empty() || rest.starts_with('.') || rest.starts_with('-') || rest.starts_with('_')));
+    let doc_name = ["README", "CHANGELOG", "CHANGES", "HISTORY", "LICENSE", "LICENCE", "NOTICE", "AUTHORS", "CONTRIBUTING", "CODE_OF_CONDUCT", "SECURITY"]
+        .iter()
+        .any(|n| name.strip_prefix(n).is_some_and(|rest| rest.is_empty() || rest.starts_with('.') || rest.starts_with('-') || rest.starts_with('_')));
     doc_name || parts.iter().any(|c| matches!(c.to_ascii_lowercase().as_str(), "docs" | "doc"))
 }
 
@@ -126,16 +140,7 @@ pub fn scan(root: &Path, adapters: &[Box<dyn Adapter>], cfg: &Config, old: Optio
     let mut ignored_paths: Vec<String> = Vec::new();
 
     let gi = cfg.respect_gitignore;
-    let walker = WalkBuilder::new(root)
-        .hidden(false)
-        .require_git(false)
-        .follow_links(true)
-        .git_ignore(gi)
-        .git_global(gi)
-        .git_exclude(gi)
-        .ignore(gi)
-        .filter_entry(|e| !skip_entry(e))
-        .build();
+    let walker = WalkBuilder::new(root).hidden(false).require_git(false).follow_links(true).git_ignore(gi).git_global(gi).git_exclude(gi).ignore(gi).filter_entry(|e| !skip_entry(e)).build();
     for entry in walker {
         let entry = match entry {
             Ok(e) => e,
@@ -517,7 +522,15 @@ impl<'a> Pass<'a> {
                 }
                 reached_test = true;
                 if r == seed {
-                    chosen.add(r, match via { Some(v) => format!("reads {v}"), None => "test changed".to_string() }, 1, "static");
+                    chosen.add(
+                        r,
+                        match via {
+                            Some(v) => format!("reads {v}"),
+                            None => "test changed".to_string(),
+                        },
+                        1,
+                        "static",
+                    );
                 } else {
                     let mut chain = vec![r];
                     let mut cur = r;
@@ -1077,7 +1090,15 @@ mod tests {
         assert!(is_doc_noise("pkg/CHANGELOG.md"));
         assert!(!is_doc_noise("src/assets/logo.png"), "media next to code can be loaded by a test");
         assert!(!is_doc_noise("src/notes.txt"));
-        let sc = Scan { root: std::path::PathBuf::from("."), snap: BTreeMap::from([("src/logo.png".into(), "1".into()), ("README.md".into(), "1".into())]), graphs: vec![], sources: BTreeMap::new(), commit: String::new(), ignored: BTreeMap::new(), ignored_truncated: false };
+        let sc = Scan {
+            root: std::path::PathBuf::from("."),
+            snap: BTreeMap::from([("src/logo.png".into(), "1".into()), ("README.md".into(), "1".into())]),
+            graphs: vec![],
+            sources: BTreeMap::new(),
+            commit: String::new(),
+            ignored: BTreeMap::new(),
+            ignored_truncated: false,
+        };
         let base = Baseline::Git { changed: vec!["src/logo.png".into(), "README.md".into()], deleted: vec![], label: "git x".into(), merge_base: "x".into() };
         let sel = select(&sc, &[], &cfg_default(), &base, &[], None, Tier::Auto).unwrap();
         assert_eq!(sel.unobserved, vec!["src/logo.png".to_string()]);

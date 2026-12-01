@@ -53,7 +53,8 @@ const CORE_M: &str = "#import \"Core.h\"\n\nint core(void) { return 1; }\n";
 const CORE_H: &str = "#ifndef CORE_H\n#define CORE_H\nint core(void);\n#endif\n";
 const FEATURE_M: &str = "#import <Core/Core.h>\n#import \"Feature.h\"\n\nint feature(void) { return core(); }\n";
 const FEATURE_TESTS_M: &str = "#import <XCTest/XCTest.h>\n#import <Feature/Feature.h>\n\n@interface FeatureTests : XCTestCase\n@end\n\n@implementation FeatureTests\n- (void)testFeature {\n    XCTAssertEqual(feature(), 1);\n}\n@end\n";
-const LONE_TESTS_M: &str = "#import <XCTest/XCTest.h>\n#import <Lone/Lone.h>\n\n@interface LoneTests : XCTestCase\n@end\n\n@implementation LoneTests\n- (void)testLone {\n    XCTAssertEqual(lone(), 7);\n}\n@end\n";
+const LONE_TESTS_M: &str =
+    "#import <XCTest/XCTest.h>\n#import <Lone/Lone.h>\n\n@interface LoneTests : XCTestCase\n@end\n\n@implementation LoneTests\n- (void)testLone {\n    XCTAssertEqual(lone(), 7);\n}\n@end\n";
 const APP_TESTS_SWIFT: &str = "import XCTest\n@testable import SwiftApp\n\nfinal class AppTests: XCTestCase {\n    func testApp() { XCTAssertEqual(app(), 1) }\n}\n";
 
 fn files() -> Vec<(&'static str, &'static str)> {
@@ -215,7 +216,10 @@ fn objc_dry_run_filters_by_objective_c_class() {
 fn objc_unrelated_native_source_next_to_swift_stays_sound() {
     // A `.m` and a `.swift` in one SwiftPM target: either one changing selects the target's tests.
     let d = repo(&[
-        ("Package.swift", "// swift-tools-version:5.9\nimport PackageDescription\nlet package = Package(name: \"m\", targets: [.target(name: \"Mix\"), .testTarget(name: \"MixTests\", dependencies: [\"Mix\"])])\n"),
+        (
+            "Package.swift",
+            "// swift-tools-version:5.9\nimport PackageDescription\nlet package = Package(name: \"m\", targets: [.target(name: \"Mix\"), .testTarget(name: \"MixTests\", dependencies: [\"Mix\"])])\n",
+        ),
         ("Sources/Mix/Mix.swift", "public func mix() -> Int { 1 }\n"),
         ("Sources/Mix/legacy.m", "int legacy(void) { return 1; }\n"),
         ("Tests/MixTests/MixTests.swift", "import XCTest\n@testable import Mix\nfinal class MixTests: XCTestCase { func testM() { _ = mix() } }\n"),

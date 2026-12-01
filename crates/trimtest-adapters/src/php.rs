@@ -8,13 +8,13 @@
 //! `include`) become the `@all` edge: the file depends on every non-test file. Framework apps (Laravel, Symfony,
 //! ...) resolve classes through containers, config and routes, so their tests depend on every non-test file
 //! (`@framework`). `vendor/` is never owned, so a vendored class resolves to nothing.
+use crate::util::re;
 use crate::util::*;
 use regex::Regex;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use trimtest_core::adapter::{join, normalize, parent, under_root};
-use crate::util::re;
 use trimtest_core::{hash_str, Adapter, Command, Extracted, Index};
 
 pub struct Php {
@@ -49,7 +49,18 @@ pub fn detect(root: &Path, dir: &str, names: &[String], cfg: &trimtest_core::con
     if !(dep(&["phpunit/phpunit", "pestphp/pest"]) || !xml.is_empty()) {
         return None;
     }
-    let framework = dep(&["laravel/framework", "symfony/framework-bundle", "symfony/symfony", "codeigniter4/framework", "cakephp/cakephp", "yiisoft/yii2", "slim/slim", "laminas/laminas-mvc", "drupal/core", "roots/wordpress"]) || has("artisan");
+    let framework = dep(&[
+        "laravel/framework",
+        "symfony/framework-bundle",
+        "symfony/symfony",
+        "codeigniter4/framework",
+        "cakephp/cakephp",
+        "yiisoft/yii2",
+        "slim/slim",
+        "laminas/laminas-mvc",
+        "drupal/core",
+        "roots/wordpress",
+    ]) || has("artisan");
     let mut extra: Vec<String> = Vec::new();
     // phpunit.xml `bootstrap="..."` runs before every test.
     let bs = Regex::new(r#"bootstrap\s*=\s*"([^"]+)""#).unwrap();
@@ -322,7 +333,10 @@ fn extract_php(rel: &str, src: &str) -> Extracted {
       | (?P<id>\\?[A-Za-z_][\w]*(?:\\[A-Za-z_]\w*)*)
       | (?P<brace>[{}])",
     );
-    let dynamic = re(&DYN, r"\bnew\s+\$|\bnew\s*\(|\$\w+\s*::|\bcall_user_func(?:_array)?\b|\bforward_static_call(?:_array)?\b|\bReflection(?:Class|Object|Method|Function|Enum|NamedType)\b|\bspl_autoload_register\b|\bclass_alias\b|\b(?:class|interface|trait|enum)_exists\b|\$\$\w");
+    let dynamic = re(
+        &DYN,
+        r"\bnew\s+\$|\bnew\s*\(|\$\w+\s*::|\bcall_user_func(?:_array)?\b|\bforward_static_call(?:_array)?\b|\bReflection(?:Class|Object|Method|Function|Enum|NamedType)\b|\bspl_autoload_register\b|\bclass_alias\b|\b(?:class|interface|trait|enum)_exists\b|\$\$\w",
+    );
     let inc = re(&INC, r"(?m)(?:^|[^>:\w$])(require_once|include_once|require|include)\b\s*\(?([^;]*)");
     let strname = re(&STRNAME, r"[A-Za-z_]\w*(?:\\{1,2}[A-Za-z_]\w*)+");
     let testy = re(&TESTY, r"TestCase|PHPUnit|@test\b|#\[\s*Test\b|\b(?:it|test|describe)\s*\(|\bdataset\s*\(");
@@ -336,7 +350,82 @@ fn extract_php(rel: &str, src: &str) -> Extracted {
     let mut pending_class = false;
     let mut declared: Vec<bool> = Vec::new(); // abstractness of each declared class
     let ns_prefix = |ns: &str, n: &str| if ns.is_empty() { lower(n) } else { lower(&format!("{ns}\\{n}")) };
-    let kw: BTreeSet<&str> = ["self", "parent", "static", "namespace", "true", "false", "null", "array", "int", "string", "bool", "float", "void", "mixed", "iterable", "callable", "object", "never", "new", "extends", "implements", "instanceof", "insteadof", "return", "function", "fn", "if", "else", "elseif", "foreach", "for", "while", "do", "switch", "case", "default", "break", "continue", "try", "catch", "finally", "throw", "echo", "print", "use", "as", "var", "public", "protected", "private", "abstract", "final", "const", "global", "isset", "unset", "empty", "list", "match", "and", "or", "xor", "yield", "clone", "declare", "exit", "die", "class", "interface", "trait", "enum", "readonly"].into_iter().collect();
+    let kw: BTreeSet<&str> = [
+        "self",
+        "parent",
+        "static",
+        "namespace",
+        "true",
+        "false",
+        "null",
+        "array",
+        "int",
+        "string",
+        "bool",
+        "float",
+        "void",
+        "mixed",
+        "iterable",
+        "callable",
+        "object",
+        "never",
+        "new",
+        "extends",
+        "implements",
+        "instanceof",
+        "insteadof",
+        "return",
+        "function",
+        "fn",
+        "if",
+        "else",
+        "elseif",
+        "foreach",
+        "for",
+        "while",
+        "do",
+        "switch",
+        "case",
+        "default",
+        "break",
+        "continue",
+        "try",
+        "catch",
+        "finally",
+        "throw",
+        "echo",
+        "print",
+        "use",
+        "as",
+        "var",
+        "public",
+        "protected",
+        "private",
+        "abstract",
+        "final",
+        "const",
+        "global",
+        "isset",
+        "unset",
+        "empty",
+        "list",
+        "match",
+        "and",
+        "or",
+        "xor",
+        "yield",
+        "clone",
+        "declare",
+        "exit",
+        "die",
+        "class",
+        "interface",
+        "trait",
+        "enum",
+        "readonly",
+    ]
+    .into_iter()
+    .collect();
     for m in evt.captures_iter(&code) {
         let whole = m.get(0).unwrap();
         if let Some(b) = m.name("brace") {
@@ -356,7 +445,8 @@ fn extract_php(rel: &str, src: &str) -> Extracted {
         }
         let in_class = !class_depths.is_empty();
         if m.name("ns").is_some() {
-            names = Names { ns: m.name("nsname").map(|n| n.as_str().trim_start_matches('\\').to_string()).unwrap_or_default(), classes: BTreeMap::new(), funcs: BTreeMap::new(), consts: BTreeMap::new() };
+            names =
+                Names { ns: m.name("nsname").map(|n| n.as_str().trim_start_matches('\\').to_string()).unwrap_or_default(), classes: BTreeMap::new(), funcs: BTreeMap::new(), consts: BTreeMap::new() };
             if whole.as_str().ends_with('{') {
                 depth += 1;
             }
@@ -468,7 +558,10 @@ fn extract_php(rel: &str, src: &str) -> Extracted {
             continue;
         }
         // Class mentions: capitalised, qualified, or in a position only a class can take.
-        let classy = last.chars().next().is_some_and(|c| c.is_ascii_uppercase()) || t.contains('\\') || after.starts_with("::") || matches!(prev_word, "new" | "extends" | "implements" | "instanceof" | "insteadof");
+        let classy = last.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+            || t.contains('\\')
+            || after.starts_with("::")
+            || matches!(prev_word, "new" | "extends" | "implements" | "instanceof" | "insteadof");
         if !classy {
             continue;
         }
@@ -489,7 +582,9 @@ fn extract_php(rel: &str, src: &str) -> Extracted {
         let kwpos = c.get(1).unwrap().start();
         let before = withstr[..kwpos].trim_end();
         let prev_word = before.rsplit(|ch: char| !(ch.is_alphanumeric() || ch == '_')).next().unwrap_or("");
-        let stmt_start = before.is_empty() || !before.ends_with(|ch: char| ch.is_alphanumeric() || ch == '_' || ch == '\'' || ch == '"') || matches!(prev_word, "else" | "do" | "return" | "or" | "and" | "xor" | "print" | "echo" | "case" | "yield" | "php");
+        let stmt_start = before.is_empty()
+            || !before.ends_with(|ch: char| ch.is_alphanumeric() || ch == '_' || ch == '\'' || ch == '"')
+            || matches!(prev_word, "else" | "do" | "return" | "or" | "and" | "xor" | "print" | "echo" | "case" | "yield" | "php");
         if !stmt_start {
             continue;
         }
@@ -560,7 +655,11 @@ impl Php {
 
 impl Adapter for Php {
     fn name(&self) -> String {
-        if self.root.is_empty() { "php".into() } else { format!("php@{}", self.root) }
+        if self.root.is_empty() {
+            "php".into()
+        } else {
+            format!("php@{}", self.root)
+        }
     }
     fn root(&self) -> &str {
         &self.root
@@ -588,7 +687,25 @@ impl Adapter for Php {
         }
     }
     fn full_run_triggers(&self) -> Vec<String> {
-        let mut t: Vec<String> = ["composer.json", "composer.lock", "phpunit.xml", "phpunit.xml.dist", "phpunit.dist.xml", "phpunit.*.xml", "pest.xml", ".env.testing", ".env.test", ".env", ".php-version", ".tool-versions", "php.ini", ".user.ini"].iter().map(|s| s.to_string()).collect();
+        let mut t: Vec<String> = [
+            "composer.json",
+            "composer.lock",
+            "phpunit.xml",
+            "phpunit.xml.dist",
+            "phpunit.dist.xml",
+            "phpunit.*.xml",
+            "pest.xml",
+            ".env.testing",
+            ".env.test",
+            ".env",
+            ".php-version",
+            ".tool-versions",
+            "php.ini",
+            ".user.ini",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
         t.extend(self.extra_triggers.iter().cloned());
         if self.framework {
             // Read by the framework at boot (config, routes, views, migrations), never `use`d by a test.
@@ -694,7 +811,15 @@ mod tests {
     #[test]
     fn dynamic_class_names_and_includes_are_opaque() {
         let p = php(false);
-        for src in ["<?php\n$o = new $class();\n", "<?php\n$class::make();\n", "<?php\ncall_user_func([$a, 'b']);\n", "<?php\n$r = new ReflectionClass($x);\n", "<?php\nrequire $path;\n", "<?php\nrequire __DIR__ . \"/$name.php\";\n", "<?php\nclass_exists($c);\n"] {
+        for src in [
+            "<?php\n$o = new $class();\n",
+            "<?php\n$class::make();\n",
+            "<?php\ncall_user_func([$a, 'b']);\n",
+            "<?php\n$r = new ReflectionClass($x);\n",
+            "<?php\nrequire $path;\n",
+            "<?php\nrequire __DIR__ . \"/$name.php\";\n",
+            "<?php\nclass_exists($c);\n",
+        ] {
             assert!(p.extract("src/D.php", src).imports.contains(&"@all".to_string()), "{src}");
         }
         for src in ["<?php\nnew Foo();\n", "<?php\nrequire_once __DIR__ . '/../vendor/autoload.php';\n", "<?php\n// new $x();\n$s = '$class::x';\n"] {

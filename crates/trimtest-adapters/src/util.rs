@@ -157,11 +157,12 @@ pub fn fp_clike(src: &str, st: &Style) -> String {
         }
         // ordinary string / char literal
         let is_dq = c == b'"';
-        let is_sq = c == b'\'' && match st.single_quote {
-            SingleQuote::Char | SingleQuote::Str => true,
-            // `'a'` / `'\n'` are characters; `'a` is a lifetime and stays plain text.
-            SingleQuote::RustChar => (i + 2 < n && b[i + 1] != b'\\' && b[i + 2] == b'\'') || (i + 1 < n && b[i + 1] == b'\\'),
-        };
+        let is_sq = c == b'\''
+            && match st.single_quote {
+                SingleQuote::Char | SingleQuote::Str => true,
+                // `'a'` / `'\n'` are characters; `'a` is a lifetime and stays plain text.
+                SingleQuote::RustChar => (i + 2 < n && b[i + 1] != b'\\' && b[i + 2] == b'\'') || (i + 1 < n && b[i + 1] == b'\\'),
+            };
         if is_dq || is_sq {
             let quote = c;
             let mut j = i + 1;
@@ -228,13 +229,21 @@ pub fn rel_args(root: &str, tests: &[String]) -> Vec<String> {
 
 /// A path as a command-line argument that can never be read as an option: `./-x.test.js`, not `-x.test.js`.
 pub fn safe_arg(p: &str) -> String {
-    if p.starts_with('-') { format!("./{p}") } else { p.to_string() }
+    if p.starts_with('-') {
+        format!("./{p}")
+    } else {
+        p.to_string()
+    }
 }
 
 /// A regular expression (Jest, Playwright, Detox positionals) that cannot be read as an option: a leading `-` is
 /// escaped, which every regex dialect reads as a literal dash.
 pub fn safe_regex_arg(re: String) -> String {
-    if re.starts_with('-') { format!("\\{re}") } else { re }
+    if re.starts_with('-') {
+        format!("\\{re}")
+    } else {
+        re
+    }
 }
 
 /// A glob or fnmatch pattern that cannot be read as an option: a leading `-` becomes the class `[-]`.
@@ -262,9 +271,39 @@ pub fn tool_output(argv: &[&str], cwd: &std::path::Path) -> String {
 mod tests {
     use super::*;
 
-    const RUST: Style = Style { line_comment: "//", block_comments: true, nested_blocks: true, backtick_strings: false, triple_quotes: false, rust_raw: true, zig_multiline: false, single_quote: SingleQuote::RustChar, keep_comment: |c| c.starts_with("///") || c.starts_with("//!") };
-    const GO: Style = Style { line_comment: "//", block_comments: true, nested_blocks: false, backtick_strings: true, triple_quotes: false, rust_raw: false, zig_multiline: false, single_quote: SingleQuote::Char, keep_comment: |c| c.starts_with("//go:") || c.starts_with("//export") || c.starts_with("// +build") || c.starts_with("// #cgo") };
-    const KT: Style = Style { line_comment: "//", block_comments: true, nested_blocks: true, backtick_strings: false, triple_quotes: true, rust_raw: false, zig_multiline: false, single_quote: SingleQuote::Char, keep_comment: |_| false };
+    const RUST: Style = Style {
+        line_comment: "//",
+        block_comments: true,
+        nested_blocks: true,
+        backtick_strings: false,
+        triple_quotes: false,
+        rust_raw: true,
+        zig_multiline: false,
+        single_quote: SingleQuote::RustChar,
+        keep_comment: |c| c.starts_with("///") || c.starts_with("//!"),
+    };
+    const GO: Style = Style {
+        line_comment: "//",
+        block_comments: true,
+        nested_blocks: false,
+        backtick_strings: true,
+        triple_quotes: false,
+        rust_raw: false,
+        zig_multiline: false,
+        single_quote: SingleQuote::Char,
+        keep_comment: |c| c.starts_with("//go:") || c.starts_with("//export") || c.starts_with("// +build") || c.starts_with("// #cgo"),
+    };
+    const KT: Style = Style {
+        line_comment: "//",
+        block_comments: true,
+        nested_blocks: true,
+        backtick_strings: false,
+        triple_quotes: true,
+        rust_raw: false,
+        zig_multiline: false,
+        single_quote: SingleQuote::Char,
+        keep_comment: |_| false,
+    };
 
     #[test]
     fn multibyte_text_inside_a_block_comment_does_not_panic() {

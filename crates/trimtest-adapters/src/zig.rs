@@ -4,7 +4,17 @@ use std::sync::OnceLock;
 use trimtest_core::adapter::{join, normalize, parent, under_root};
 use trimtest_core::{Adapter, Command, Extracted, Index};
 
-const ZIG_STYLE: Style = Style { line_comment: "//", block_comments: false, nested_blocks: false, backtick_strings: false, triple_quotes: false, rust_raw: false, zig_multiline: true, single_quote: SingleQuote::Char, keep_comment: keep_nothing };
+const ZIG_STYLE: Style = Style {
+    line_comment: "//",
+    block_comments: false,
+    nested_blocks: false,
+    backtick_strings: false,
+    triple_quotes: false,
+    rust_raw: false,
+    zig_multiline: true,
+    single_quote: SingleQuote::Char,
+    keep_comment: keep_nothing,
+};
 
 pub struct Zig {
     pub root: String,
@@ -12,7 +22,11 @@ pub struct Zig {
 
 impl Adapter for Zig {
     fn name(&self) -> String {
-        if self.root.is_empty() { "zig".into() } else { format!("zig@{}", self.root) }
+        if self.root.is_empty() {
+            "zig".into()
+        } else {
+            format!("zig@{}", self.root)
+        }
     }
     fn root(&self) -> &str {
         &self.root

@@ -166,7 +166,13 @@ pub(crate) enum Level {
 
 fn real_main() -> Result<()> {
     let cli = Cli::parse();
-    let level = if cli.quiet { Level::Quiet } else if cli.verbose { Level::Verbose } else { Level::Normal };
+    let level = if cli.quiet {
+        Level::Quiet
+    } else if cli.verbose {
+        Level::Verbose
+    } else {
+        Level::Normal
+    };
     let root = match cli.root {
         Some(r) => r,
         None => std::env::current_dir()?,
@@ -180,7 +186,9 @@ fn real_main() -> Result<()> {
         }
         Cmd::Check => cmd::inspect::check(&root),
         Cmd::Detect => cmd::inspect::detect(&root),
-        Cmd::Record { run, coverage, lenient, remeasure, update_if_green, timeout } => cmd::record::record(&root, RecordOpts { run_first: run, coverage, lenient, remeasure, update_if_green, timeout }, level),
+        Cmd::Record { run, coverage, lenient, remeasure, update_if_green, timeout } => {
+            cmd::record::record(&root, RecordOpts { run_first: run, coverage, lenient, remeasure, update_if_green, timeout }, level)
+        }
         Cmd::Select { base, full, json, paths, tier, format, exit_code, scope } => cmd::select::select_cmd(&root, SelectOpts { base, full, json, paths, tier, format, exit_code, scope }, level),
         Cmd::Run { base, full, dry_run, timeout, total_timeout, tier, scope } => cmd::run::run_cmd(&root, RunCmdOpts { base, full, dry_run, timeout, total_timeout, tier, scope }, level),
         Cmd::Explain { test } => cmd::inspect::explain(&root, &test),

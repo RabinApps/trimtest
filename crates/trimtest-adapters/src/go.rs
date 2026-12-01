@@ -2,11 +2,11 @@ use crate::util::*;
 use regex::Regex;
 use std::collections::BTreeSet;
 use std::sync::OnceLock;
-use trimtest_core::adapter::{join, parent, under_root};
 use trimtest_core::adapter::strip_root;
+use trimtest_core::adapter::{join, parent, under_root};
 use trimtest_core::Unit;
+use trimtest_core::{Adapter, Command, CoverageRun, Covered, Extracted, Index};
 use trimtest_graph::go_units;
-use trimtest_core::{Adapter, Command, Covered, CoverageRun, Extracted, Index};
 
 const GO_STYLE: Style = Style {
     line_comment: "//",
@@ -39,7 +39,11 @@ impl Go {
 
 impl Adapter for Go {
     fn name(&self) -> String {
-        if self.root.is_empty() { "go".into() } else { format!("go@{}", self.root) }
+        if self.root.is_empty() {
+            "go".into()
+        } else {
+            format!("go@{}", self.root)
+        }
     }
     fn root(&self) -> &str {
         &self.root
@@ -47,12 +51,14 @@ impl Adapter for Go {
     fn owns(&self, rel: &str) -> bool {
         // cgo and assembly files are part of their package: editing one changes what is compiled.
         let e = ext(rel);
-        (e == "go" || NATIVE.contains(&e))
-            && !Self::in_vendor_or_testdata(rel)
-            && (under_root(&self.root, rel) || self.local_modules.iter().any(|(_, d)| under_root(d, rel)))
+        (e == "go" || NATIVE.contains(&e)) && !Self::in_vendor_or_testdata(rel) && (under_root(&self.root, rel) || self.local_modules.iter().any(|(_, d)| under_root(d, rel)))
     }
     fn fingerprint(&self, rel: &str, src: &str) -> String {
-        if ext(rel) == "go" { fp_clike(src, &GO_STYLE) } else { trimtest_core::hash_str(src) }
+        if ext(rel) == "go" {
+            fp_clike(src, &GO_STYLE)
+        } else {
+            trimtest_core::hash_str(src)
+        }
     }
     fn extract(&self, rel: &str, src: &str) -> Extracted {
         if ext(rel) != "go" {
@@ -144,7 +150,11 @@ impl Adapter for Go {
                 .iter()
                 .map(|t| {
                     let d = parent(t);
-                    if d.is_empty() { ".".to_string() } else { format!("./{d}") }
+                    if d.is_empty() {
+                        ".".to_string()
+                    } else {
+                        format!("./{d}")
+                    }
                 })
                 .collect();
             argv.extend(dirs);
@@ -155,12 +165,7 @@ impl Adapter for Go {
         if ext(rel) != "go" {
             return None;
         }
-        Some(
-            go_units(src)?
-                .into_iter()
-                .map(crate::util::raw_unit)
-                .collect(),
-        )
+        Some(go_units(src)?.into_iter().map(crate::util::raw_unit).collect())
     }
     fn spawns_processes(&self, src: &str) -> bool {
         static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
@@ -184,7 +189,8 @@ impl Adapter for Go {
         let out = scratch.join("cover.out");
         let dir = parent(strip_root(&self.root, test));
         let pkg = if dir.is_empty() { ".".to_string() } else { format!("./{dir}") };
-        let argv: Vec<String> = ["go", "test", "-count=1", "-coverpkg=./...", "-run"].iter().map(|s| s.to_string()).chain([format!("^({})$", names.join("|")), format!("-coverprofile={}", out.display()), pkg]).collect();
+        let argv: Vec<String> =
+            ["go", "test", "-count=1", "-coverpkg=./...", "-run"].iter().map(|s| s.to_string()).chain([format!("^({})$", names.join("|")), format!("-coverprofile={}", out.display()), pkg]).collect();
         let (root, module, proj) = (abs_root.to_path_buf(), self.module.clone(), self.root.clone());
         Some(CoverageRun {
             before: Box::new(|| {}),

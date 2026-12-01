@@ -4,7 +4,7 @@
 //! `ANY_SPEC` must be present whenever the parse has errors (or more than 400 dotted strings are
 //! seen) and absent for clean files.
 use proptest::prelude::*;
-use trimtest_graph::{token_stream, ANY_SPEC, dart_units, go_units, java_units, js_imports, js_units, kotlin_units, python_imports, python_units, rust_units, swift_units, Lang};
+use trimtest_graph::{dart_units, go_units, java_units, js_imports, js_units, kotlin_units, python_imports, python_units, rust_units, swift_units, token_stream, Lang, ANY_SPEC};
 
 const JS_LANGS: [Lang; 3] = [Lang::JavaScript, Lang::TypeScript, Lang::Tsx];
 
@@ -43,7 +43,11 @@ enum PyImport {
 }
 
 fn py_import() -> impl Strategy<Value = PyImport> {
-    prop_oneof![module().prop_map(PyImport::Plain), (module(), "[a-z]{1,4}").prop_map(|(m, n)| PyImport::From(m, n)), (1usize..4, "[a-z]{1,4}", "[a-z]{1,4}").prop_map(|(d, m, n)| PyImport::Rel(d, m, n))]
+    prop_oneof![
+        module().prop_map(PyImport::Plain),
+        (module(), "[a-z]{1,4}").prop_map(|(m, n)| PyImport::From(m, n)),
+        (1usize..4, "[a-z]{1,4}", "[a-z]{1,4}").prop_map(|(d, m, n)| PyImport::Rel(d, m, n))
+    ]
 }
 
 fn py_src(v: &[PyImport]) -> (String, Vec<String>) {

@@ -6,12 +6,9 @@ on: [push, pull_request]
 # repository is missing) use GitHub-hosted runners; pushes and same-repo branches use the pools.
 # Also set "Require approval for all outside collaborators" under Settings -> Actions.
 jobs:
-  # Advisory for now: the tree was never run through rustfmt (58 files differ even with the closest
-  # rustfmt.toml), so this reports the drift without blocking. Make it required after a one-off
-  # `cargo fmt --all` commit.
+  # Formatting is enforced: run `cargo fmt --all` before committing (config in rustfmt.toml).
   fmt:
     runs-on: ubuntu-latest
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@stable

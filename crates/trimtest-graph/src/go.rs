@@ -29,13 +29,19 @@ fn go_receiver(node: Node, src: &[u8]) -> (bool, String) {
 fn go_method_key(node: Node, src: &[u8]) -> String {
     let (ptr, ty) = go_receiver(node, src);
     let name = node.child_by_field_name("name").map(|n| text(n, src)).unwrap_or("");
-    if ptr { format!("(*{ty}).{name}") } else { format!("({ty}).{name}") }
+    if ptr {
+        format!("(*{ty}).{name}")
+    } else {
+        format!("({ty}).{name}")
+    }
 }
 
 /// Does a function body contain at least one statement? Statement-less functions never show in a coverage
 /// profile, so a test that called one would look as if it had not: they are kept as always-counting statements.
 fn go_has_statements(node: Node) -> bool {
-    node.child_by_field_name("body").and_then(|b| b.named_children(&mut b.walk()).find(|c| c.kind() == "statement_list").map(|l| l.named_children(&mut l.walk()).any(|s| s.kind() != "comment"))).unwrap_or(false)
+    node.child_by_field_name("body")
+        .and_then(|b| b.named_children(&mut b.walk()).find(|c| c.kind() == "statement_list").map(|l| l.named_children(&mut l.walk()).any(|s| s.kind() != "comment")))
+        .unwrap_or(false)
 }
 
 type GoStmt<'a> = dyn FnMut(String, std::collections::BTreeSet<String>, &mut Vec<RawUnit>) + 'a;

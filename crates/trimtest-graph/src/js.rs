@@ -122,7 +122,11 @@ fn js_stmt_key(names: &[String], positional: &mut usize, used: &mut std::collect
     let base = format!("n:{}", sorted.join(","));
     let n = used.entry(base.clone()).or_insert(0);
     *n += 1;
-    if *n == 1 { base } else { format!("{base}#{n}") }
+    if *n == 1 {
+        base
+    } else {
+        format!("{base}#{n}")
+    }
 }
 
 /// Handle one declaration. Returns false when it should be treated as a generic positional statement.

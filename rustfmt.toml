@@ -1,4 +1,4 @@
-# The tree was never run through rustfmt; this is the closest config (still ~186 hunks off), so CI runs
-# `cargo fmt --check` as advisory only. Do not mass-reformat without agreeing it as its own commit.
+# max_width 200 matches the long-line style the tree was written in; the default 100 would rewrite far
+# more code. `cargo fmt --all --check` is enforced in CI.
 max_width = 200
 use_small_heuristics = "Max"

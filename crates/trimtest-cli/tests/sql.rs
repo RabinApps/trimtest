@@ -68,11 +68,7 @@ fn sql_selects_through_object_references() {
     let d = pgtap_repo();
     assert_eq!(selected(&d), set(&[]), "unchanged tree selects nothing");
     write(d.path(), "sql/users.sql", "create table users (id int primary key, name text, email text);\n");
-    assert_eq!(
-        selected(&d),
-        set(&["test/users_test.sql", "test/orders_test.sql"]),
-        "orders has a foreign key to users, greet is unrelated"
-    );
+    assert_eq!(selected(&d), set(&["test/users_test.sql", "test/orders_test.sql"]), "orders has a foreign key to users, greet is unrelated");
 }
 
 #[test]
@@ -99,19 +95,11 @@ fn sql_dollar_quoted_bodies_are_content_not_comments() {
 
 #[test]
 fn sql_psql_include_selects_the_includer() {
-    let d = repo(&[
-        ("sql/lib.sql", "select 1;\n"),
-        ("sql/other.sql", "select 2;\n"),
-        ("test/a_test.sql", &pgtap("\\i sql/lib.sql\nselect ok(true);")),
-        ("test/b_test.sql", &pgtap("select ok(true);")),
-    ]);
+    let d =
+        repo(&[("sql/lib.sql", "select 1;\n"), ("sql/other.sql", "select 2;\n"), ("test/a_test.sql", &pgtap("\\i sql/lib.sql\nselect ok(true);")), ("test/b_test.sql", &pgtap("select ok(true);"))]);
     write(d.path(), "sql/lib.sql", "select 11;\n");
     assert_eq!(selected(&d), set(&["test/a_test.sql"]), "only the test that \\i-includes lib.sql");
-    let d = repo(&[
-        ("sql/lib.sql", "select 1;\n"),
-        ("test/a_test.sql", &pgtap("\\ir ../sql/lib.sql\nselect ok(true);")),
-        ("test/b_test.sql", &pgtap("select ok(true);")),
-    ]);
+    let d = repo(&[("sql/lib.sql", "select 1;\n"), ("test/a_test.sql", &pgtap("\\ir ../sql/lib.sql\nselect ok(true);")), ("test/b_test.sql", &pgtap("select ok(true);"))]);
     write(d.path(), "sql/lib.sql", "select 11;\n");
     assert_eq!(selected(&d), set(&["test/a_test.sql"]), "\\ir is relative to the including file");
 }
@@ -130,11 +118,7 @@ fn sql_dynamic_sql_in_a_function_makes_its_callers_depend_on_everything() {
 
 #[test]
 fn sql_computed_include_in_a_test_depends_on_everything() {
-    let d = repo(&[
-        ("sql/users.sql", USERS),
-        ("test/dyn_test.sql", &pgtap("\\set f sql/users.sql\n\\i :f\nselect ok(true);")),
-        ("test/other_test.sql", &pgtap("select ok(true);")),
-    ]);
+    let d = repo(&[("sql/users.sql", USERS), ("test/dyn_test.sql", &pgtap("\\set f sql/users.sql\n\\i :f\nselect ok(true);")), ("test/other_test.sql", &pgtap("select ok(true);"))]);
     write(d.path(), "sql/users.sql", "create table users (id int, x int);\n");
     assert_eq!(selected(&d), set(&["test/dyn_test.sql"]));
 }
@@ -210,11 +194,7 @@ fn sql_data_file_read_by_another_projects_tests_still_selects_them() {
 
 #[test]
 fn sql_dry_run_builds_pg_prove_and_psql_commands() {
-    let d = repo(&[
-        ("sql/users.sql", USERS),
-        ("test/users_test.sql", &pgtap("select has_table('users');")),
-        ("test/plain_test.sql", "\\set ON_ERROR_STOP on\nselect 1/1;\n"),
-    ]);
+    let d = repo(&[("sql/users.sql", USERS), ("test/users_test.sql", &pgtap("select has_table('users');")), ("test/plain_test.sql", "\\set ON_ERROR_STOP on\nselect 1/1;\n")]);
     let out = dry_run(&d);
     assert!(out.contains("pg_prove") && out.contains("test/users_test.sql"), "pgTAP files go to pg_prove:\n{out}");
     assert!(out.contains("psql") && out.contains("ON_ERROR_STOP=1") && out.contains("test/plain_test.sql"), "plain scripts go to psql:\n{out}");
@@ -223,11 +203,7 @@ fn sql_dry_run_builds_pg_prove_and_psql_commands() {
 
 #[test]
 fn sql_runner_config_prefixes_the_commands() {
-    let d = repo(&[
-        ("trimtest.toml", "[runner]\nsql = \"docker compose exec -T db\"\n"),
-        ("sql/users.sql", USERS),
-        ("test/users_test.sql", &pgtap("select has_table('users');")),
-    ]);
+    let d = repo(&[("trimtest.toml", "[runner]\nsql = \"docker compose exec -T db\"\n"), ("sql/users.sql", USERS), ("test/users_test.sql", &pgtap("select has_table('users');"))]);
     let out = dry_run(&d);
     assert!(out.contains("docker compose exec -T db pg_prove"), "{out}");
 }
@@ -315,10 +291,7 @@ fn sql_real_pg_prove_and_psql_run_together_and_report_failures() {
             "begin;\ncreate extension if not exists pgtap;\n\\ir ../sql/answer.sql\nselect plan(1);\nselect is(answer(), 42, 'the answer');\nselect * from finish();\nrollback;\n",
         ),
         ("test/plain_test.sql", "begin;\n\\ir ../sql/answer.sql\ndo $$ begin assert answer() = 42, 'plain answer'; end $$;\nrollback;\n"),
-        (
-            "test/other_test.sql",
-            "begin;\ncreate extension if not exists pgtap;\n\\ir ../sql/other.sql\nselect plan(1);\nselect is(other(), 1, 'other');\nselect * from finish();\nrollback;\n",
-        ),
+        ("test/other_test.sql", "begin;\ncreate extension if not exists pgtap;\n\\ir ../sql/other.sql\nselect plan(1);\nselect is(other(), 1, 'other');\nselect * from finish();\nrollback;\n"),
     ]);
     let run = |d: &TempDir| bin().arg("--root").arg(d.path()).env("PATH", &path).arg("run").output().unwrap();
     let all = bin().arg("--root").arg(d.path()).env("PATH", &path).args(["run", "--full"]).output().unwrap();

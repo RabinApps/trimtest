@@ -1,11 +1,11 @@
+use crate::util::re;
 use crate::util::*;
 use regex::Regex;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 use trimtest_core::adapter::{join, normalize, parent, strip_root, under_root};
-use crate::util::re;
-use trimtest_core::{Adapter, Command, Covered, CoverageRun, Extracted, Index, Unit};
+use trimtest_core::{Adapter, Command, CoverageRun, Covered, Extracted, Index, Unit};
 use trimtest_graph::rust_units;
 
 /// What matters from one `Cargo.toml`.
@@ -34,7 +34,17 @@ pub struct TestTarget {
 }
 
 /// Doc comments stay in the fingerprint: `cargo test` runs the examples inside them.
-const RUST_STYLE: Style = Style { line_comment: "//", block_comments: true, nested_blocks: true, backtick_strings: false, triple_quotes: false, rust_raw: true, zig_multiline: false, single_quote: SingleQuote::RustChar, keep_comment: |c| c.starts_with("///") || c.starts_with("//!") || c.starts_with("/**") || c.starts_with("/*!") };
+const RUST_STYLE: Style = Style {
+    line_comment: "//",
+    block_comments: true,
+    nested_blocks: true,
+    backtick_strings: false,
+    triple_quotes: false,
+    rust_raw: true,
+    zig_multiline: false,
+    single_quote: SingleQuote::RustChar,
+    keep_comment: |c| c.starts_with("///") || c.starts_with("//!") || c.starts_with("/**") || c.starts_with("/*!"),
+};
 
 pub struct Rust {
     pub root: String,
@@ -162,7 +172,15 @@ pub fn expand_use(tree: &str) -> Vec<String> {
         if s.is_empty() {
             return;
         }
-        let j = |p: &str, item: &str| if p.is_empty() { item.to_string() } else if item.is_empty() { p.to_string() } else { format!("{p}::{item}") };
+        let j = |p: &str, item: &str| {
+            if p.is_empty() {
+                item.to_string()
+            } else if item.is_empty() {
+                p.to_string()
+            } else {
+                format!("{p}::{item}")
+            }
+        };
         if let Some(i) = s.find('{') {
             let head = s[..i].trim().trim_end_matches("::");
             let end = s.rfind('}').unwrap_or(s.len());
@@ -301,7 +319,11 @@ impl Rust {
 
 impl Adapter for Rust {
     fn name(&self) -> String {
-        if self.root.is_empty() { "cargo".into() } else { format!("cargo@{}", self.root) }
+        if self.root.is_empty() {
+            "cargo".into()
+        } else {
+            format!("cargo@{}", self.root)
+        }
     }
     fn root(&self) -> &str {
         &self.root
@@ -366,10 +388,7 @@ impl Adapter for Rust {
         imports.dedup();
         // Files read at compile time without a `use`.
         static INC: OnceLock<Regex> = OnceLock::new();
-        let reads: Vec<String> = re(&INC, r#"\binclude(?:_str|_bytes)?!\(\s*"([^"]+)"\s*\)"#)
-            .captures_iter(src)
-            .filter_map(|c| normalize(&join(parent(rel), &c[1])))
-            .collect();
+        let reads: Vec<String> = re(&INC, r#"\binclude(?:_str|_bytes)?!\(\s*"([^"]+)"\s*\)"#).captures_iter(src).filter_map(|c| normalize(&join(parent(rel), &c[1]))).collect();
         let is_test = inline_tests(src) || doc_tests(src) || self.is_integration_test(rel);
         Extracted { imports, provides: vec![], is_test, reads }
     }
@@ -377,12 +396,7 @@ impl Adapter for Rust {
         if ext(rel) != "rs" {
             return None;
         }
-        Some(
-            rust_units(src)?
-                .into_iter()
-                .map(crate::util::raw_unit)
-                .collect(),
-        )
+        Some(rust_units(src)?.into_iter().map(crate::util::raw_unit).collect())
     }
     fn resolve(&self, from: &str, spec: &str, idx: &Index) -> Vec<String> {
         let Some((cdir, _)) = self.crate_of(from) else { return vec![] };
@@ -543,7 +557,6 @@ impl Adapter for Rust {
     }
 }
 
-
 /// Read a `Cargo.toml`. `None` for manifests without a `[package]` (virtual workspaces).
 pub fn parse_crate(cargo_toml: &str) -> Option<CrateInfo> {
     let v: toml::Value = toml::from_str(cargo_toml).ok()?;
@@ -604,7 +617,8 @@ mod tests {
 
     #[test]
     fn manifest_facts() {
-        let c = parse_crate("[package]\nname = \"my-crate\" # comment\nautotests = false\n[lib]\nname = 'core_x'\n[[test]]\nname = \"slow\"\npath = \"it/slow.rs\"\nrequired-features = [\"big\"]\n").unwrap();
+        let c = parse_crate("[package]\nname = \"my-crate\" # comment\nautotests = false\n[lib]\nname = 'core_x'\n[[test]]\nname = \"slow\"\npath = \"it/slow.rs\"\nrequired-features = [\"big\"]\n")
+            .unwrap();
         assert_eq!((c.name.as_str(), c.lib_name.as_str(), c.autotests), ("my-crate", "core_x", false));
         assert_eq!((c.tests[0].name.as_str(), c.tests[0].path.as_str(), c.tests[0].features.clone()), ("slow", "it/slow.rs", vec!["big".to_string()]));
         assert!(parse_crate("[workspace]\nmembers = []\n").is_none());

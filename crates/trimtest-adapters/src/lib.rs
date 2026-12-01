@@ -1,6 +1,8 @@
 //! Per-ecosystem adapters and project detection.
+mod android_instr;
 mod cov;
 mod dart;
+mod detox;
 mod dotnet;
 mod elixir;
 mod go;
@@ -8,20 +10,18 @@ mod js;
 mod jsconfig;
 mod jsrunners;
 mod jvm;
+mod maestro;
+mod mobile;
+mod pbxproj;
 mod php;
 mod python;
 mod ruby;
 mod rust;
 mod sql;
-mod pbxproj;
 mod swift;
-mod xcode;
 mod util;
+mod xcode;
 mod zig;
-mod android_instr;
-mod detox;
-mod maestro;
-mod mobile;
 
 use ignore::WalkBuilder;
 use std::collections::BTreeMap;
@@ -238,13 +238,7 @@ fn is_member(root: &Path, kind: &str, outer: &str, dir: &str) -> bool {
 pub fn detect(root: &Path, cfg: &trimtest_core::config::Config) -> Vec<Box<dyn Adapter>> {
     // dir -> file names present
     let mut markers: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    let walker = WalkBuilder::new(root)
-        .hidden(false)
-        .require_git(false)
-        .max_depth(Some(cfg.max_depth.unwrap_or(6)))
-        .follow_links(true)
-        .filter_entry(|e| !trimtest_core::select::skip_entry(e))
-        .build();
+    let walker = WalkBuilder::new(root).hidden(false).require_git(false).max_depth(Some(cfg.max_depth.unwrap_or(6))).follow_links(true).filter_entry(|e| !trimtest_core::select::skip_entry(e)).build();
     for e in walker.flatten() {
         if !e.file_type().map(|t| t.is_file()).unwrap_or(false) {
             continue;
@@ -300,11 +294,7 @@ pub fn detect(root: &Path, cfg: &trimtest_core::config::Config) -> Vec<Box<dyn A
         list.push(dir.to_string());
         true
     };
-    let strong_py: Vec<String> = markers
-        .iter()
-        .filter(|(_, n)| has(n, &["pyproject.toml", "pytest.ini", "setup.py", "setup.cfg", "tox.ini"]))
-        .map(|(d, _)| d.clone())
-        .collect();
+    let strong_py: Vec<String> = markers.iter().filter(|(_, n)| has(n, &["pyproject.toml", "pytest.ini", "setup.py", "setup.cfg", "tox.ini"])).map(|(d, _)| d.clone()).collect();
 
     // `[[project]] kind = "patrol" | "maestro" | "detox" | "android-instrumented"` forces that adapter at `dir`.
     let forced = |kind: &str, dir: &str| cfg.project.iter().any(|p| p.kind == kind && p.dir.trim_matches('/') == dir);
@@ -321,7 +311,13 @@ pub fn detect(root: &Path, cfg: &trimtest_core::config::Config) -> Vec<Box<dyn A
             out.push(Box::new({
                 let (pythonpath, doctest) = pytest_config(root, dir, names);
                 let runner = python::detect_runner(root, dir, &markers);
-                python::Python { runner, root: dir.clone(), prefix: runner_prefix(cfg, runner.kinds(), root, dir, &[("uv.lock", &["uv", "run"]), ("poetry.lock", &["poetry", "run"])]), extra_roots: cfg.import_roots.iter().cloned().chain(pythonpath).collect(), doctest }
+                python::Python {
+                    runner,
+                    root: dir.clone(),
+                    prefix: runner_prefix(cfg, runner.kinds(), root, dir, &[("uv.lock", &["uv", "run"]), ("poetry.lock", &["poetry", "run"])]),
+                    extra_roots: cfg.import_roots.iter().cloned().chain(pythonpath).collect(),
+                    doctest,
+                }
             }));
         }
         // JavaScript / TypeScript runners
@@ -361,7 +357,10 @@ pub fn detect(root: &Path, cfg: &trimtest_core::config::Config) -> Vec<Box<dyn A
                         e2e.push(p);
                     }
                 } else {
-                    eprintln!("trimtest: warning: no literal `testDir` in the Playwright config under `{}`; assuming e2e/ and tests/e2e/ (declare it as a string, or add [tests] globs)", if dir.is_empty() { "." } else { dir.as_str() });
+                    eprintln!(
+                        "trimtest: warning: no literal `testDir` in the Playwright config under `{}`; assuming e2e/ and tests/e2e/ (declare it as a string, or add [tests] globs)",
+                        if dir.is_empty() { "." } else { dir.as_str() }
+                    );
                     e2e.extend(["e2e", "tests/e2e", "playwright"].iter().map(|d| join(dir, d)));
                     if !jest && !vitest {
                         e2e.push(join(dir, "tests"));
@@ -375,7 +374,10 @@ pub fn detect(root: &Path, cfg: &trimtest_core::config::Config) -> Vec<Box<dyn A
             // Mocha, node:test, Bun, Deno, Cypress, WebdriverIO: detected from config, scripts and sources.
             let mut peers = jsrunners::detect(root, dir, names, &pkg, &deps, has_pkg);
             if peers.wdio_guess {
-                eprintln!("trimtest: warning: no literal `specs` in the WebdriverIO config under `{}`; assuming test/specs/, e2e/ and *.e2e.* (declare it as a string array, or add [tests] globs)", if dir.is_empty() { "." } else { dir.as_str() });
+                eprintln!(
+                    "trimtest: warning: no literal `specs` in the WebdriverIO config under `{}`; assuming test/specs/, e2e/ and *.e2e.* (declare it as a string array, or add [tests] globs)",
+                    if dir.is_empty() { "." } else { dir.as_str() }
+                );
             }
             let (deno_aliases, exact_imports) = jsrunners::deno_imports(root, dir, names);
             if peers.has(Flavor::Deno) {
@@ -389,10 +391,20 @@ pub fn detect(root: &Path, cfg: &trimtest_core::config::Config) -> Vec<Box<dyn A
             }
             let new_flavors: Vec<Flavor> = peers.flavors.iter().copied().filter(|f| f.is_new()).collect();
             let lockfiles: &[(&str, &[&str])] = &[("pnpm-lock.yaml", &["pnpm", "exec"]), ("yarn.lock", &["yarn"]), ("bun.lock", &["bunx"]), ("bun.lockb", &["bunx"])];
-            for (flag, flavor, kind) in [(jest, Flavor::Jest, "jest"), (vitest, Flavor::Vitest, "vitest"), (pw, Flavor::Playwright, "playwright")]
-                .into_iter()
-                .chain(new_flavors.iter().map(|f| (true, *f, match f { Flavor::Mocha => "mocha", Flavor::NodeTest => "node-test", Flavor::Bun => "bun", Flavor::Deno => "deno", Flavor::Cypress => "cypress", _ => "wdio" })))
-            {
+            for (flag, flavor, kind) in [(jest, Flavor::Jest, "jest"), (vitest, Flavor::Vitest, "vitest"), (pw, Flavor::Playwright, "playwright")].into_iter().chain(new_flavors.iter().map(|f| {
+                (
+                    true,
+                    *f,
+                    match f {
+                        Flavor::Mocha => "mocha",
+                        Flavor::NodeTest => "node-test",
+                        Flavor::Bun => "bun",
+                        Flavor::Deno => "deno",
+                        Flavor::Cypress => "cypress",
+                        _ => "wdio",
+                    },
+                )
+            })) {
                 if flag && claim(kind, dir) {
                     let mut setup_files = rc.setup_files.clone();
                     match flavor {
@@ -405,7 +417,21 @@ pub fn detect(root: &Path, cfg: &trimtest_core::config::Config) -> Vec<Box<dyn A
                     setup_files.dedup();
                     // `bunx`/`pnpm exec` launchers are for npm-installed tools; node, bun and deno run directly.
                     let launcher_lock: &[(&str, &[&str])] = if matches!(flavor, Flavor::NodeTest | Flavor::Bun | Flavor::Deno) { &[] } else { lockfiles };
-                    out.push(Box::new(js::Js { root: dir.clone(), flavor, e2e_dirs: e2e.clone(), aliases: aliases.clone(), base_url: tsconfig.base_url.clone(), workspace: workspace.clone(), extra_dirs: extra_dirs.clone(), test_globs: rc.test_globs.clone(), setup_files, peer_unit_runner: jest && vitest, prefix: runner_prefix(cfg, &[kind, "js"], root, dir, launcher_lock), peers: peers.clone(), exact_imports: exact_imports.clone() }));
+                    out.push(Box::new(js::Js {
+                        root: dir.clone(),
+                        flavor,
+                        e2e_dirs: e2e.clone(),
+                        aliases: aliases.clone(),
+                        base_url: tsconfig.base_url.clone(),
+                        workspace: workspace.clone(),
+                        extra_dirs: extra_dirs.clone(),
+                        test_globs: rc.test_globs.clone(),
+                        setup_files,
+                        peer_unit_runner: jest && vitest,
+                        prefix: runner_prefix(cfg, &[kind, "js"], root, dir, launcher_lock),
+                        peers: peers.clone(),
+                        exact_imports: exact_imports.clone(),
+                    }));
                 }
             }
         }
@@ -458,14 +484,27 @@ pub fn detect(root: &Path, cfg: &trimtest_core::config::Config) -> Vec<Box<dyn A
             let gradle = has(names, &["*.gradle", "*.gradle.kts"]) && !names.iter().any(|n| n == "pom.xml");
             // `gradlew.bat` / `mvnw.cmd` alone is enough on Windows, where the shell script is often absent.
             let wrapper = names.iter().any(|n| if gradle { n == "gradlew" || n == "gradlew.bat" } else { n == "mvnw" || n == "mvnw.cmd" });
-            out.push(Box::new(jvm::Jvm { root: dir.clone(), gradle, wrapper, abs: root.join(dir), project_dirs: gradle_project_dirs(&read(root, dir, "settings.gradle"), &read(root, dir, "settings.gradle.kts")), files: Default::default(), opaque: Default::default(), own_agent: Default::default() }));
+            out.push(Box::new(jvm::Jvm {
+                root: dir.clone(),
+                gradle,
+                wrapper,
+                abs: root.join(dir),
+                project_dirs: gradle_project_dirs(&read(root, dir, "settings.gradle"), &read(root, dir, "settings.gradle.kts")),
+                files: Default::default(),
+                opaque: Default::default(),
+                own_agent: Default::default(),
+            }));
         }
         // SwiftPM
         if names.iter().any(|n| n == "Package.swift") && claim("swift", dir) {
             out.push(Box::new(swift::Swift { root: dir.clone(), abs: root.join(dir), targets: swift::parse_package(&read(root, dir, "Package.swift")) }));
         }
         // Xcode projects: `Foo.xcodeproj/project.pbxproj`, one adapter per project bundle.
-        if dir.ends_with(".xcodeproj") && names.iter().any(|n| n == "project.pbxproj") && !dir.split('/').any(|c| matches!(c, "Carthage" | "Pods" | "SourcePackages" | "DerivedData")) && claim("xcode", dir) {
+        if dir.ends_with(".xcodeproj")
+            && names.iter().any(|n| n == "project.pbxproj")
+            && !dir.split('/').any(|c| matches!(c, "Carthage" | "Pods" | "SourcePackages" | "DerivedData"))
+            && claim("xcode", dir)
+        {
             let prefix = runner_prefix(cfg, &["xcode", "xcodebuild"], root, trimtest_core::adapter::parent(dir), &[]);
             let destination = std::env::var("TRIMTEST_XCODE_DESTINATION").ok().filter(|d| !d.trim().is_empty());
             match xcode::Xcode::load(root, dir, &markers, prefix, destination) {
@@ -488,7 +527,18 @@ pub fn detect(root: &Path, cfg: &trimtest_core::config::Config) -> Vec<Box<dyn A
         let gradle_here = has(names, &["*.gradle", "*.gradle.kts"]) && !names.iter().any(|n| n == "pom.xml");
         if gradle_here && (markers.keys().any(|d| under_root(dir, d) && jvm::is_android_test(&format!("{d}/"))) || forced("android-instrumented", dir)) && claim("android-instrumented", dir) {
             let wrapper = names.iter().any(|n| n == "gradlew" || n == "gradlew.bat");
-            out.push(Box::new(android_instr::AndroidInstr { jvm: jvm::Jvm { root: dir.clone(), gradle: true, wrapper, abs: root.join(dir), project_dirs: gradle_project_dirs(&read(root, dir, "settings.gradle"), &read(root, dir, "settings.gradle.kts")), files: Default::default(), opaque: Default::default(), own_agent: Default::default() } }));
+            out.push(Box::new(android_instr::AndroidInstr {
+                jvm: jvm::Jvm {
+                    root: dir.clone(),
+                    gradle: true,
+                    wrapper,
+                    abs: root.join(dir),
+                    project_dirs: gradle_project_dirs(&read(root, dir, "settings.gradle"), &read(root, dir, "settings.gradle.kts")),
+                    files: Default::default(),
+                    opaque: Default::default(),
+                    own_agent: Default::default(),
+                },
+            }));
         }
         // Elixir (ExUnit): the topmost mix.exs claims its umbrella children.
         if names.iter().any(|n| n == "mix.exs") && claim("elixir", dir) {
@@ -512,7 +562,13 @@ pub fn detect(root: &Path, cfg: &trimtest_core::config::Config) -> Vec<Box<dyn A
     for dir in python::behave_dirs(root, &markers) {
         if claim("behave", &dir) {
             let runner = python::PyRunner::Behave;
-            out.push(Box::new(python::Python { runner, prefix: runner_prefix(cfg, runner.kinds(), root, &dir, &[("uv.lock", &["uv", "run"]), ("poetry.lock", &["poetry", "run"])]), root: dir, extra_roots: cfg.import_roots.clone(), doctest: false }));
+            out.push(Box::new(python::Python {
+                runner,
+                prefix: runner_prefix(cfg, runner.kinds(), root, &dir, &[("uv.lock", &["uv", "run"]), ("poetry.lock", &["poetry", "run"])]),
+                root: dir,
+                extra_roots: cfg.import_roots.clone(),
+                doctest: false,
+            }));
         }
     }
     // .NET (xUnit/NUnit/MSTest): roots group projects that reference each other, so every edge stays inside one adapter.
@@ -584,7 +640,21 @@ mod arg_safety {
     }
 
     fn js(flavor: Flavor) -> Js {
-        Js { root: String::new(), flavor, e2e_dirs: vec![], aliases: vec![], peer_unit_runner: false, prefix: vec![], base_url: None, workspace: vec![], extra_dirs: vec![], test_globs: vec![], setup_files: vec![], peers: Default::default(), exact_imports: vec![] }
+        Js {
+            root: String::new(),
+            flavor,
+            e2e_dirs: vec![],
+            aliases: vec![],
+            peer_unit_runner: false,
+            prefix: vec![],
+            base_url: None,
+            workspace: vec![],
+            extra_dirs: vec![],
+            test_globs: vec![],
+            setup_files: vec![],
+            peers: Default::default(),
+            exact_imports: vec![],
+        }
     }
 
     fn py(runner: python::PyRunner) -> python::Python {
@@ -716,7 +786,16 @@ mod arg_safety {
         all.push(Box::new(detox::Detox { root: "t".into(), e2e_dirs: vec!["t/e2e".into()], prefix: vec![] }));
         all.push(Box::new(rust::Rust { root: "u".into(), crates: Default::default(), opaque: Default::default(), expr: Default::default() }));
         for gradle in [true, false] {
-            all.push(Box::new(jvm::Jvm { root: "j".into(), gradle, wrapper: false, abs: d.path().into(), project_dirs: Default::default(), files: Default::default(), opaque: Default::default(), own_agent: Default::default() }));
+            all.push(Box::new(jvm::Jvm {
+                root: "j".into(),
+                gradle,
+                wrapper: false,
+                abs: d.path().into(),
+                project_dirs: Default::default(),
+                files: Default::default(),
+                opaque: Default::default(),
+                own_agent: Default::default(),
+            }));
         }
         // Whatever `detect` builds for a repo holding every marker file, on top of the hand-built ones.
         for m in ["package.json", "pyproject.toml", "go.mod", "pubspec.yaml", "Gemfile", "composer.json", "mix.exs", "pom.xml", "build.gradle", "Cargo.toml", "Package.swift", "build.zig"] {

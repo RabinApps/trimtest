@@ -72,7 +72,13 @@ pub fn dart_units(src: &str) -> Option<Vec<RawUnit>> {
         if matches!(node.kind(), "function_signature" | "getter_signature") && next_is_body {
             let name = dart_last_ident(node, bytes).unwrap_or_else(|| format!("#{i}"));
             let setter = node.kind() == "function_signature" && node.child(0).map(|f| text(f, bytes) == "set").unwrap_or(false);
-            let key = if node.kind() == "getter_signature" { format!("get:{name}") } else if setter { format!("set:{name}") } else { name };
+            let key = if node.kind() == "getter_signature" {
+                format!("get:{name}")
+            } else if setter {
+                format!("set:{name}")
+            } else {
+                name
+            };
             let body = top[i + 1];
             let mut tokens = String::new();
             let mut refs: std::collections::BTreeSet<String> = Default::default();

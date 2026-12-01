@@ -384,7 +384,19 @@ fn kotlin_unit_split() {
     let units = kotlin_units(KOTLIN).unwrap();
     let keys: Vec<(&str, RawKind)> = units.iter().map(|u| (u.key.as_str(), u.kind)).collect();
     let get = |k: &str| units.iter().find(|u| u.key == k).unwrap_or_else(|| panic!("no unit {k} in {keys:?}"));
-    for f in ["<List<T>>.ext(Int,String...)", "top(Map<String,List<Int>>,(Int)->Unit)", "P.<init>(Int)", "P.z:get", "P.z:set", "P.m(Int)", "P.Companion.c()", "P.Inner.i()", "P.I.def()", "Obj.o()", "Color.f()"] {
+    for f in [
+        "<List<T>>.ext(Int,String...)",
+        "top(Map<String,List<Int>>,(Int)->Unit)",
+        "P.<init>(Int)",
+        "P.z:get",
+        "P.z:set",
+        "P.m(Int)",
+        "P.Companion.c()",
+        "P.Inner.i()",
+        "P.I.def()",
+        "Obj.o()",
+        "Color.f()",
+    ] {
         assert_eq!(get(f).kind, RawKind::Func, "{f}");
         assert!(get(f).body.0 > 0, "{f}");
     }
@@ -629,7 +641,6 @@ fn python_default_arguments_and_decorators_are_import_time_units() {
     assert_ne!(sa.tokens, sb.tokens);
     assert!(python_units("def g(x):\n    return x\n").unwrap().iter().all(|u| u.key != "sig:g"));
 }
-
 
 const GO: &str = "package svc
 

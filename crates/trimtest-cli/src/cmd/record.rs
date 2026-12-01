@@ -127,7 +127,15 @@ pub(crate) fn reuse_recordings(snap: &std::collections::BTreeMap<String, String>
     out
 }
 
-pub(crate) fn record_coverage(root: &Path, adapters: &[Box<dyn Adapter>], sc: &trimtest_core::select::Scan, lenient: bool, timeout: Option<std::time::Duration>, reused: Recorded, checkpoint: &mut dyn FnMut(&Recorded)) -> Result<Recorded> {
+pub(crate) fn record_coverage(
+    root: &Path,
+    adapters: &[Box<dyn Adapter>],
+    sc: &trimtest_core::select::Scan,
+    lenient: bool,
+    timeout: Option<std::time::Duration>,
+    reused: Recorded,
+    checkpoint: &mut dyn FnMut(&Recorded),
+) -> Result<Recorded> {
     let scratch_root = Map::dir(root).join("tmp");
     let mut out: Recorded = reused;
     let mut failed: Vec<String> = Vec::new();
@@ -153,7 +161,8 @@ pub(crate) fn record_coverage(root: &Path, adapters: &[Box<dyn Adapter>], sc: &t
             let mut timed_out = false;
             for (cmd, env) in &run.steps {
                 let dir = root.join(&cmd.cwd);
-                let outcome = run_process(trimtest_core::proc::command(&cmd.argv, &dir).envs(env.iter().map(|(k, v)| (k, v))), timeout).with_context(|| format!("failed to start `{}` (is it installed?)", cmd.argv[0]))?;
+                let outcome = run_process(trimtest_core::proc::command(&cmd.argv, &dir).envs(env.iter().map(|(k, v)| (k, v))), timeout)
+                    .with_context(|| format!("failed to start `{}` (is it installed?)", cmd.argv[0]))?;
                 match outcome {
                     Outcome::Passed => {}
                     Outcome::Failed => {
@@ -169,7 +178,10 @@ pub(crate) fn record_coverage(root: &Path, adapters: &[Box<dyn Adapter>], sc: &t
             if timed_out {
                 // Not a success and not a failure of the test: there is no measurement, so the static graph
                 // (which selects at least as much) keeps covering it.
-                eprintln!("trimtest: measuring {test} ran longer than {}s and was killed (with everything it started); it is not recorded and keeps using the static graph", timeout.map(|t| t.as_secs()).unwrap_or(0));
+                eprintln!(
+                    "trimtest: measuring {test} ran longer than {}s and was killed (with everything it started); it is not recorded and keeps using the static graph",
+                    timeout.map(|t| t.as_secs()).unwrap_or(0)
+                );
                 continue;
             }
             if !ok {
@@ -241,11 +253,7 @@ pub(crate) fn record_coverage(root: &Path, adapters: &[Box<dyn Adapter>], sc: &t
     let _ = std::fs::remove_dir_all(&scratch_root);
     if !failed.is_empty() {
         if lenient {
-            eprintln!(
-                "warning: {} test unit(s) failed when run alone (order-dependent or broken); they are not measured and use the static graph: {}",
-                failed.len(),
-                failed.join(", ")
-            );
+            eprintln!("warning: {} test unit(s) failed when run alone (order-dependent or broken); they are not measured and use the static graph: {}", failed.len(), failed.join(", "));
         } else {
             bail!(
                 "{} test unit(s) failed under measurement, baseline not recorded: {}\n(if they pass in the full suite they probably depend on test order; rerun with --lenient to skip measuring them)",

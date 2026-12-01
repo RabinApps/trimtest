@@ -272,12 +272,7 @@ fn caches_from_another_trimtest_version_are_dropped() {
 
 #[test]
 fn ignore_config_accepts_directory_patterns() {
-    let d = repo(&[
-        ("pyproject.toml", "[project]\nname='x'\n"),
-        ("trimtest.toml", "ignore = [\"vendor/\"]\n"),
-        ("vendor/lib/x.py", "X = 1\n"),
-        ("tests/test_a.py", "def test_a():\n    pass\n"),
-    ]);
+    let d = repo(&[("pyproject.toml", "[project]\nname='x'\n"), ("trimtest.toml", "ignore = [\"vendor/\"]\n"), ("vendor/lib/x.py", "X = 1\n"), ("tests/test_a.py", "def test_a():\n    pass\n")]);
     write(d.path(), "vendor/lib/x.py", "X = 2\n");
     assert_eq!(selected(&d), set(&[]));
     let out = bin().arg("--root").arg(d.path()).args(["select", "--json"]).output().unwrap();

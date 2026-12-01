@@ -8,13 +8,13 @@
 //! edge: the file then depends on every non-test file, so a change anywhere selects what uses it.
 //!
 //! Tests run against the database the caller's `PG*` variables describe; trimtest never creates or drops one.
+use crate::util::re;
 use crate::util::*;
 use regex::Regex;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use trimtest_core::adapter::{join, normalize, parent, strip_root, under_root, ANY_SPEC};
-use crate::util::re;
 use trimtest_core::{hash_str, Adapter, Command, Extracted, Index};
 
 pub struct Sql {
@@ -313,7 +313,12 @@ fn provided_objects(cleaned: &str, is_test: bool) -> BTreeSet<String> {
     static DML: OnceLock<Regex> = OnceLock::new();
     static ON: OnceLock<Regex> = OnceLock::new();
     static GRANT: OnceLock<Regex> = OnceLock::new();
-    let ddl = re(&DDL, &format!(r"(?i)\b(?:create(?:\s+or\s+replace)?|alter|drop)\s+((?:(?:temp|temporary|unlogged|global|local|materialized|recursive|trusted|procedural|unique|constraint|event|foreign|aggregate)\s+)*)(function|procedure|table|view|type|trigger|index|schema|extension|sequence|domain|operator|role|policy|rule|publication|subscription|collation|language|cast)\s+(?:concurrently\s+)?(?:if\s+(?:not\s+)?exists\s+)?{NAME}"));
+    let ddl = re(
+        &DDL,
+        &format!(
+            r"(?i)\b(?:create(?:\s+or\s+replace)?|alter|drop)\s+((?:(?:temp|temporary|unlogged|global|local|materialized|recursive|trusted|procedural|unique|constraint|event|foreign|aggregate)\s+)*)(function|procedure|table|view|type|trigger|index|schema|extension|sequence|domain|operator|role|policy|rule|publication|subscription|collation|language|cast)\s+(?:concurrently\s+)?(?:if\s+(?:not\s+)?exists\s+)?{NAME}"
+        ),
+    );
     let dml = re(&DML, &format!(r"(?i)\b(?:insert\s+into|delete\s+from|truncate(?:\s+table)?|copy|merge\s+into|update)\s+(?:only\s+)?{NAME}"));
     // `create index i on t`, `create trigger g .. on t`, `create policy p on t`, `comment on table t`
     let on = re(&ON, &format!(r"(?i)\b(?:create\s+(?:unique\s+)?(?:index|trigger|policy|rule)|alter\s+(?:table|policy)|comment\s+on\s+\w+(?:\s+\w+)?)\b[^;]*?\bon\s+(?:only\s+)?{NAME}"));
@@ -390,7 +395,11 @@ impl Sql {
 
 impl Adapter for Sql {
     fn name(&self) -> String {
-        if self.root.is_empty() { "sql".into() } else { format!("sql@{}", self.root) }
+        if self.root.is_empty() {
+            "sql".into()
+        } else {
+            format!("sql@{}", self.root)
+        }
     }
     fn root(&self) -> &str {
         &self.root
@@ -449,7 +458,11 @@ impl Adapter for Sql {
         for f in files {
             let src = std::fs::read_to_string(self.repo.join(&f)).unwrap_or_default();
             let rel = safe_arg(strip_root(&self.root, &f));
-            if is_pgtap(&src) { pgtap.push(rel) } else { plain.push(rel) }
+            if is_pgtap(&src) {
+                pgtap.push(rel)
+            } else {
+                plain.push(rel)
+            }
         }
         let mut cmds = Vec::new();
         if !pgtap.is_empty() {
@@ -522,13 +535,22 @@ mod tests {
     #[test]
     fn temp_objects_and_rolled_back_scripts_provide_nothing() {
         let a = sql();
-        assert!(a.extract("sql/a.sql", "create temp table scratch (id int); create temporary view v as select 1; create unlogged table kept (id int);").provides.iter().all(|p| p != "obj:scratch" && p != "obj:v"));
+        assert!(a
+            .extract("sql/a.sql", "create temp table scratch (id int); create temporary view v as select 1; create unlogged table kept (id int);")
+            .provides
+            .iter()
+            .all(|p| p != "obj:scratch" && p != "obj:v"));
         assert!(a.extract("sql/a.sql", "create unlogged table kept (id int);").provides.contains(&"obj:kept".to_string()));
         let rolled = "\\set QUIET 1\nbegin;\ncreate extension if not exists pgtap;\ncreate table t (id int);\nselect plan(1);\nselect * from finish();\nrollback;\n";
         assert!(a.extract("test/a_test.sql", rolled).provides.is_empty(), "a script that rolls everything back leaves nothing to depend on");
         assert!(!a.extract("test/a_test.sql", rolled).imports.is_empty(), "it still depends on what it names");
         // Anything else keeps its objects: no rollback, a commit, or work before `begin`.
-        for src in ["create table t (id int);\nselect 1;", "begin;\ncreate table t (id int);\ncommit;", "create table t (id int);\nbegin;\nselect 1;\nrollback;", "begin;\ncreate table t (id int);\nrollback;\ncreate table u (id int);"] {
+        for src in [
+            "create table t (id int);\nselect 1;",
+            "begin;\ncreate table t (id int);\ncommit;",
+            "create table t (id int);\nbegin;\nselect 1;\nrollback;",
+            "begin;\ncreate table t (id int);\nrollback;\ncreate table u (id int);",
+        ] {
             assert!(!a.extract("test/a_test.sql", src).provides.is_empty(), "{src}");
         }
         // The extension is environment, not content, in a test that does not roll back.

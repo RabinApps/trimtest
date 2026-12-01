@@ -27,7 +27,11 @@ pub(crate) fn narrow(adapters: Vec<Box<dyn Adapter>>, mut sel: Selection, scope:
         sel.adapters.retain(|_| *it.next().unwrap());
     }
     if let Some(spec) = &scope.shard {
-        let (i, n) = spec.split_once('/').and_then(|(i, n)| Some((i.trim().parse::<usize>().ok()?, n.trim().parse::<usize>().ok()?))).filter(|(i, n)| *n >= 1 && *i >= 1 && i <= n).with_context(|| format!("--shard expects `i/n` with 1 <= i <= n, got `{spec}`"))?;
+        let (i, n) = spec
+            .split_once('/')
+            .and_then(|(i, n)| Some((i.trim().parse::<usize>().ok()?, n.trim().parse::<usize>().ok()?)))
+            .filter(|(i, n)| *n >= 1 && *i >= 1 && i <= n)
+            .with_context(|| format!("--shard expects `i/n` with 1 <= i <= n, got `{spec}`"))?;
         for a in &mut sel.adapters {
             // A shard lists its tests explicitly; a full run becomes the explicit list of every test.
             a.full = None;
@@ -63,7 +67,11 @@ pub(crate) fn compute(root: &Path, base: Option<String>, full: bool, tier: Tier,
             (Baseline::Git { merge_base, .. }, Some(m)) if m.commit == *merge_base => (merge_base.clone(), Some(m)),
             (Baseline::Git { merge_base, .. }, Some(m)) => {
                 if !m.rec.is_empty() {
-                    eprintln!("trimtest: warning: recordings were made at {} but the base is {}; using the static graph", m.commit.chars().take(10).collect::<String>(), merge_base.chars().take(10).collect::<String>());
+                    eprintln!(
+                        "trimtest: warning: recordings were made at {} but the base is {}; using the static graph",
+                        m.commit.chars().take(10).collect::<String>(),
+                        merge_base.chars().take(10).collect::<String>()
+                    );
                 }
                 (merge_base.clone(), None)
             }

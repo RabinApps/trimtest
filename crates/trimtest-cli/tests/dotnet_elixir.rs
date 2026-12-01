@@ -25,7 +25,16 @@ fn have(tool: &str) -> bool {
 }
 
 fn tm(d: &Path, args: &[&str]) -> std::process::Output {
-    Command::new(env!("CARGO_BIN_EXE_trimtest")).env("PATH", path_env()).env("DOTNET_NOLOGO", "1").env("DOTNET_CLI_TELEMETRY_OPTOUT", "1").env("CI", "true").arg("--root").arg(d).args(args).output().unwrap()
+    Command::new(env!("CARGO_BIN_EXE_trimtest"))
+        .env("PATH", path_env())
+        .env("DOTNET_NOLOGO", "1")
+        .env("DOTNET_CLI_TELEMETRY_OPTOUT", "1")
+        .env("CI", "true")
+        .arg("--root")
+        .arg(d)
+        .args(args)
+        .output()
+        .unwrap()
 }
 
 fn repo(files: &[(&str, &str)]) -> tempfile::TempDir {
@@ -166,7 +175,11 @@ fn dotnet_real_tool_runs_only_the_selected_class() {
     let text = String::from_utf8_lossy(&o.stdout).to_string() + &String::from_utf8_lossy(&o.stderr);
     assert!(o.status.success(), "full green run must record:\n{text}");
     // Editing one test class runs that class alone, through the real `dotnet test --filter`.
-    write(p, "tests/StringTests.cs", "using Xunit;\nnamespace Lib.Tests;\npublic class StringTests { [Fact] public void Up() => Assert.Equal(\"A\", Lib.Text.Strings.Up(\"a\")); public int Spare => 1; }\n");
+    write(
+        p,
+        "tests/StringTests.cs",
+        "using Xunit;\nnamespace Lib.Tests;\npublic class StringTests { [Fact] public void Up() => Assert.Equal(\"A\", Lib.Text.Strings.Up(\"a\")); public int Spare => 1; }\n",
+    );
     let o = tm(p, &["run"]);
     let text = String::from_utf8_lossy(&o.stdout).to_string() + &String::from_utf8_lossy(&o.stderr);
     assert!(o.status.success(), "{text}");

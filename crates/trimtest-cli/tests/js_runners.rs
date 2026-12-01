@@ -61,8 +61,16 @@ fn node_test_recording_selects_by_executed_function_and_runs_escaped_paths() {
     let p = d.path();
     write(p, "package.json", r#"{"name":"n","private":true,"scripts":{"test":"node --test"}}"#);
     write(p, "src/math.js", MATH);
-    write(p, "test/add.test.js", "const test = require('node:test');\nconst assert = require('node:assert');\nconst { add } = require('../src/math');\ntest('add', () => assert.strictEqual(add(1, 2), 3));\n");
-    write(p, "test/[id].test.js", "const test = require('node:test');\nconst assert = require('node:assert');\nconst { mul } = require('../src/math');\ntest('mul', () => assert.strictEqual(mul(2, 3), 6));\n");
+    write(
+        p,
+        "test/add.test.js",
+        "const test = require('node:test');\nconst assert = require('node:assert');\nconst { add } = require('../src/math');\ntest('add', () => assert.strictEqual(add(1, 2), 3));\n",
+    );
+    write(
+        p,
+        "test/[id].test.js",
+        "const test = require('node:test');\nconst assert = require('node:assert');\nconst { mul } = require('../src/math');\ntest('mul', () => assert.strictEqual(mul(2, 3), 6));\n",
+    );
     write(p, "test/other.test.js", "const test = require('node:test');\ntest('other', () => {});\n");
     let o = tm(p, &["record", "--coverage"]);
     assert!(o.status.success() && out(&o).contains("3 measured"), "{}", out(&o));

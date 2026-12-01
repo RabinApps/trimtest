@@ -76,7 +76,20 @@ pub fn json_schema() -> serde_json::Value {
 
 impl Default for Config {
     fn default() -> Config {
-        Config { timeout: None, total_timeout: None, on_unobserved: OnUnobserved::Warn, max_depth: None, project: Vec::new(), full_run: FullRun::default(), map: BTreeMap::new(), ignore: Vec::new(), respect_gitignore: true, tests: Vec::new(), runner: BTreeMap::new(), import_roots: Vec::new() }
+        Config {
+            timeout: None,
+            total_timeout: None,
+            on_unobserved: OnUnobserved::Warn,
+            max_depth: None,
+            project: Vec::new(),
+            full_run: FullRun::default(),
+            map: BTreeMap::new(),
+            ignore: Vec::new(),
+            respect_gitignore: true,
+            tests: Vec::new(),
+            runner: BTreeMap::new(),
+            import_roots: Vec::new(),
+        }
     }
 }
 
@@ -194,7 +207,8 @@ mod tests {
 
     #[test]
     fn full_config_parses() {
-        let c = load("ignore = [\"vendor/**\"]\non_unobserved = \"full\"\nmax_depth = 9\n[runner]\npython = \"uv run\"\n[[project]]\nkind = \"go\"\ndir = \"svc\"\n[map]\n\"api/**\" = [\"e2e/**\"]\n").unwrap();
+        let c = load("ignore = [\"vendor/**\"]\non_unobserved = \"full\"\nmax_depth = 9\n[runner]\npython = \"uv run\"\n[[project]]\nkind = \"go\"\ndir = \"svc\"\n[map]\n\"api/**\" = [\"e2e/**\"]\n")
+            .unwrap();
         assert_eq!((c.max_depth, c.on_unobserved, c.project.len()), (Some(9), OnUnobserved::Full, 1));
         assert_eq!(c.runner["python"], "uv run");
         assert_eq!(c.map["api/**"], vec!["e2e/**".to_string()]);

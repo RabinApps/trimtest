@@ -259,7 +259,8 @@ fn inject_rec_exec(d: &TempDir, test: &str, files: &[&str], exec: serde_json::Va
     std::fs::write(p, serde_json::to_string(&m).unwrap()).unwrap();
 }
 
-const UTIL: &str = "LIMIT = 5\n\ndef f():\n    return 1\n\ndef g():\n    return LIMIT\n\nclass Box:\n    size = 2\n\n    def area(self):\n        return self.size\n\nif __name__ == \"__main__\":\n    print(f())\n";
+const UTIL: &str =
+    "LIMIT = 5\n\ndef f():\n    return 1\n\ndef g():\n    return LIMIT\n\nclass Box:\n    size = 2\n\n    def area(self):\n        return self.size\n\nif __name__ == \"__main__\":\n    print(f())\n";
 
 #[test]
 fn function_level_selection() {
@@ -489,7 +490,10 @@ const LIB_SWIFT: &str = "import Foundation\n\npublic let limit = 5\n\npublic fun
 fn swift_function_level_selection() {
     let (lib, test) = ("Sources/Lib/A.swift", "Tests/LibTests/ATests.swift");
     let files: &[(&str, &str)] = &[
-        ("Package.swift", "// swift-tools-version:5.9\nimport PackageDescription\nlet package = Package(name: \"sk\", targets: [.target(name: \"Lib\"), .testTarget(name: \"LibTests\", dependencies: [\"Lib\"])])\n"),
+        (
+            "Package.swift",
+            "// swift-tools-version:5.9\nimport PackageDescription\nlet package = Package(name: \"sk\", targets: [.target(name: \"Lib\"), .testTarget(name: \"LibTests\", dependencies: [\"Lib\"])])\n",
+        ),
         (lib, LIB_SWIFT),
         (test, "import XCTest\n@testable import Lib\n\nfinal class ATests: XCTestCase {\n    func testIt() { _ = used(1); _ = Svc().run() }\n}\n"),
     ];
@@ -656,11 +660,8 @@ const LIB_GO: &str = "package svc\n\nimport \"fmt\"\n\nconst Limit = 5\n\ntype S
 #[test]
 fn go_function_level_selection() {
     let (lib, test) = ("svc/svc.go", "svc/svc_test.go");
-    let files: &[(&str, &str)] = &[
-        ("go.mod", "module example.com/m\n\ngo 1.20\n"),
-        (lib, LIB_GO),
-        (test, "package svc\n\nimport \"testing\"\n\nfunc TestIt(t *testing.T) {\n\tUsed(1)\n\ts := &Svc{}\n\ts.Run()\n}\n"),
-    ];
+    let files: &[(&str, &str)] =
+        &[("go.mod", "module example.com/m\n\ngo 1.20\n"), (lib, LIB_GO), (test, "package svc\n\nimport \"testing\"\n\nfunc TestIt(t *testing.T) {\n\tUsed(1)\n\ts := &Svc{}\n\ts.Run()\n}\n")];
     let d = repo(files);
     inject_rec_for(&d, "go", test, &[lib, test], serde_json::json!({ lib: ["Used", "(*Svc).Run"] }));
     let edit = |from: &str, to: &str| write(d.path(), lib, &LIB_GO.replacen(from, to, 1));

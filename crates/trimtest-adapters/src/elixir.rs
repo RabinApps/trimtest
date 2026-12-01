@@ -14,13 +14,13 @@
 //!
 //! `mix.exs`, `mix.lock`, `config/*.exs`, `test_helper.exs` and migrations are full-run triggers. One adapter covers an
 //! umbrella: each test runs from its app directory. `deps/` and `_build/` are not tracked.
+use crate::util::re;
 use crate::util::*;
 use regex::Regex;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::OnceLock;
 use trimtest_core::adapter::{join, parent, strip_root, under_root};
-use crate::util::re;
 use trimtest_core::{hash_str, Adapter, Command, Extracted, Index};
 
 /// One Mix project (the root, or an umbrella child).
@@ -111,7 +111,10 @@ fn chain_re() -> &'static Regex {
 
 fn opaque_re() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
-    re(&R, r"\bCode\.(?:eval_\w+|compile_\w+|require_file|load_file)|Module\.(?:concat|safe_concat)|String\.to_(?:existing_)?atom|binary_to_(?:existing_)?atom|\bimport_file\b|Mix\.Task\.run|\bMix\.install")
+    re(
+        &R,
+        r"\bCode\.(?:eval_\w+|compile_\w+|require_file|load_file)|Module\.(?:concat|safe_concat)|String\.to_(?:existing_)?atom|binary_to_(?:existing_)?atom|\bimport_file\b|Mix\.Task\.run|\bMix\.install",
+    )
 }
 
 fn config_re() -> &'static Regex {
@@ -268,7 +271,11 @@ fn fp_elixir(src: &str) -> String {
 
 impl Adapter for Elixir {
     fn name(&self) -> String {
-        if self.root.is_empty() { "elixir".into() } else { format!("elixir@{}", self.root) }
+        if self.root.is_empty() {
+            "elixir".into()
+        } else {
+            format!("elixir@{}", self.root)
+        }
     }
     fn root(&self) -> &str {
         &self.root
@@ -398,7 +405,10 @@ impl Adapter for Elixir {
         }
     }
     fn full_run_triggers(&self) -> Vec<String> {
-        ["mix.exs", "mix.lock", "**/config/*.exs", "test_helper.exs", "**/priv/repo/migrations/*.exs", "**/priv/repo/structure.sql", "rebar.config", "rebar.lock", ".tool-versions"].iter().map(|s| s.to_string()).collect()
+        ["mix.exs", "mix.lock", "**/config/*.exs", "test_helper.exs", "**/priv/repo/migrations/*.exs", "**/priv/repo/structure.sql", "rebar.config", "rebar.lock", ".tool-versions"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect()
     }
     fn run_commands(&self, tests: &[String], all: bool) -> Vec<Command> {
         let mix = |cwd: &str, files: &[String]| Command { cwd: cwd.to_string(), argv: ["mix".to_string(), "test".to_string()].into_iter().chain(files.iter().map(|f| safe_arg(f))).collect() };

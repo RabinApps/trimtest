@@ -4,13 +4,33 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use trimtest_core::adapter::{join, strip_root, under_root};
-use trimtest_core::{Adapter, Command, Covered, CoverageRun, Extracted, Index, Unit};
+use trimtest_core::{Adapter, Command, CoverageRun, Covered, Extracted, Index, Unit};
 use trimtest_graph::swift_units;
 
-pub(crate) const SWIFT_STYLE: Style = Style { line_comment: "//", block_comments: true, nested_blocks: true, backtick_strings: false, triple_quotes: true, rust_raw: false, zig_multiline: false, single_quote: SingleQuote::Char, keep_comment: keep_nothing };
+pub(crate) const SWIFT_STYLE: Style = Style {
+    line_comment: "//",
+    block_comments: true,
+    nested_blocks: true,
+    backtick_strings: false,
+    triple_quotes: true,
+    rust_raw: false,
+    zig_multiline: false,
+    single_quote: SingleQuote::Char,
+    keep_comment: keep_nothing,
+};
 
 /// C, Objective-C and C++ sources: comments are `//` and `/* */`, a character literal is `'x'`.
-const C_STYLE: Style = Style { line_comment: "//", block_comments: true, nested_blocks: false, backtick_strings: false, triple_quotes: false, rust_raw: false, zig_multiline: false, single_quote: SingleQuote::Char, keep_comment: keep_nothing };
+const C_STYLE: Style = Style {
+    line_comment: "//",
+    block_comments: true,
+    nested_blocks: false,
+    backtick_strings: false,
+    triple_quotes: false,
+    rust_raw: false,
+    zig_multiline: false,
+    single_quote: SingleQuote::Char,
+    keep_comment: keep_nothing,
+};
 
 /// Extensions of the C family a SwiftPM target can hold next to Swift (`.modulemap` is module metadata, not code).
 pub(crate) const NATIVE: &[&str] = &["c", "h", "m", "mm", "cpp", "hpp", "cc", "hh", "cxx", "hxx", "modulemap"];
@@ -218,12 +238,7 @@ impl Swift {
     fn target_info(&self, rel: &str) -> Option<(String, String, bool)> {
         let r = strip_root(&self.root, rel);
         if !self.targets.is_empty() {
-            return self
-                .targets
-                .iter()
-                .filter(|t| r.starts_with(&format!("{}/", t.path)))
-                .max_by_key(|t| t.path.len())
-                .map(|t| (join(&self.root, &t.path), t.name.clone(), t.test));
+            return self.targets.iter().filter(|t| r.starts_with(&format!("{}/", t.path))).max_by_key(|t| t.path.len()).map(|t| (join(&self.root, &t.path), t.name.clone(), t.test));
         }
         let mut it = r.split('/');
         let (kind, test) = match it.next()? {
@@ -273,7 +288,11 @@ impl Swift {
 
 impl Adapter for Swift {
     fn name(&self) -> String {
-        if self.root.is_empty() { "swiftpm".into() } else { format!("swiftpm@{}", self.root) }
+        if self.root.is_empty() {
+            "swiftpm".into()
+        } else {
+            format!("swiftpm@{}", self.root)
+        }
     }
     fn root(&self) -> &str {
         &self.root
@@ -334,12 +353,7 @@ impl Adapter for Swift {
         if ext(rel) != "swift" {
             return None;
         }
-        Some(
-            swift_units(src)?
-                .into_iter()
-                .map(crate::util::raw_unit)
-                .collect(),
-        )
+        Some(swift_units(src)?.into_iter().map(crate::util::raw_unit).collect())
     }
     fn spawns_processes(&self, src: &str) -> bool {
         static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();

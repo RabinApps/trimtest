@@ -191,7 +191,11 @@ fn collect_k(node: Node, src: &[u8], skip: &dyn Fn(Node) -> bool, tokens: &mut S
 fn unique_key(used: &mut std::collections::BTreeMap<String, usize>, base: String) -> String {
     let n = used.entry(base.clone()).or_insert(0);
     *n += 1;
-    if *n == 1 { base } else { format!("{base}#{n}") }
+    if *n == 1 {
+        base
+    } else {
+        format!("{base}#{n}")
+    }
 }
 
 fn walk(node: Node, f: &mut dyn FnMut(Node)) {

@@ -64,7 +64,11 @@ impl Detox {
 
 impl Adapter for Detox {
     fn name(&self) -> String {
-        if self.root.is_empty() { "detox".into() } else { format!("detox@{}", self.root) }
+        if self.root.is_empty() {
+            "detox".into()
+        } else {
+            format!("detox@{}", self.root)
+        }
     }
     fn root(&self) -> &str {
         &self.root
@@ -93,7 +97,26 @@ impl Adapter for Detox {
     }
     fn full_run_triggers(&self) -> Vec<String> {
         let r = |p: &str| join(&self.root, p);
-        let mut t: Vec<String> = [".detoxrc*", "detox.config.*", "package.json", "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "bun.lock", "bun.lockb", "tsconfig*.json", "babel.config.*", ".babelrc", "metro.config.*", "app.json", "app.config.*", "eas.json"].iter().map(|s| s.to_string()).collect();
+        let mut t: Vec<String> = [
+            ".detoxrc*",
+            "detox.config.*",
+            "package.json",
+            "package-lock.json",
+            "yarn.lock",
+            "pnpm-lock.yaml",
+            "bun.lock",
+            "bun.lockb",
+            "tsconfig*.json",
+            "babel.config.*",
+            ".babelrc",
+            "metro.config.*",
+            "app.json",
+            "app.config.*",
+            "eas.json",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
         // The app under test is built from the native projects.
         t.extend(["android/**", "ios/**"].iter().map(|d| r(d)));
         // Setup, global hooks and shared environments of the e2e suite apply to every test.

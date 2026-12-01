@@ -16,7 +16,8 @@ fn bin(d: &Path, path: &std::ffi::OsStr, args: &[&str]) -> std::process::Output 
     Command::new(env!("CARGO_BIN_EXE_trimtest")).env("PATH", path).arg("--root").arg(d).args(args).output().unwrap()
 }
 
-const ROOT_POM: &str = "<project><modelVersion>4.0.0</modelVersion><groupId>g</groupId><artifactId>root</artifactId><version>1</version><packaging>pom</packaging><modules><module>m</module></modules></project>";
+const ROOT_POM: &str =
+    "<project><modelVersion>4.0.0</modelVersion><groupId>g</groupId><artifactId>root</artifactId><version>1</version><packaging>pom</packaging><modules><module>m</module></modules></project>";
 const MOD_POM: &str = "<project><modelVersion>4.0.0</modelVersion><groupId>g</groupId><artifactId>m</artifactId><version>1</version></project>";
 const MAIN: &str = "package p;\npublic class A { public int f() { return 1; } }\n";
 const TEST: &str = "package p;\nimport org.junit.Test;\npublic class ATest { @Test public void t() { new A().f(); } }\n";
@@ -62,7 +63,10 @@ fn a_reactor_run_that_exits_zero_without_running_the_test_is_uncertain_not_a_pas
 fn a_reactor_run_that_writes_a_report_for_the_test_passes() {
     let d = reactor();
     let rep = d.path().join("m/target/surefire-reports");
-    let script = format!("#!/bin/sh\nmkdir -p '{r}'\ncat > '{r}/TEST-p.ATest.xml' <<'X'\n<testsuite name=\"p.ATest\" tests=\"1\"><testcase classname=\"p.ATest\" name=\"t\"/></testsuite>\nX\nexit 0\n", r = rep.display());
+    let script = format!(
+        "#!/bin/sh\nmkdir -p '{r}'\ncat > '{r}/TEST-p.ATest.xml' <<'X'\n<testsuite name=\"p.ATest\" tests=\"1\"><testcase classname=\"p.ATest\" name=\"t\"/></testsuite>\nX\nexit 0\n",
+        r = rep.display()
+    );
     let (_b, path) = fake_mvn(&script);
     let o = bin(d.path(), &path, &["run"]);
     assert_eq!(o.status.code(), Some(0), "{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));

@@ -96,8 +96,10 @@ fn selected(d: &Path) -> BTreeSet<String> {
 
 const CALC: &str = "package demo;\npublic class Calc { public int add(int a, int b) { return a + b; } }\n";
 const TEXT: &str = "package demo;\npublic class Text { public String up(String s) { return s.toUpperCase(); } }\n";
-const CALC_TEST: &str = "package demo;\nimport org.junit.jupiter.api.Test;\nimport static org.junit.jupiter.api.Assertions.*;\nclass CalcTest { @Test void adds() { assertEquals(5, new Calc().add(2, 3)); } }\n";
-const TEXT_TEST: &str = "package demo;\nimport org.junit.jupiter.api.Test;\nimport static org.junit.jupiter.api.Assertions.*;\nclass TextTest { @Test void ups() { assertEquals(\"A\", new Text().up(\"a\")); } }\n";
+const CALC_TEST: &str =
+    "package demo;\nimport org.junit.jupiter.api.Test;\nimport static org.junit.jupiter.api.Assertions.*;\nclass CalcTest { @Test void adds() { assertEquals(5, new Calc().add(2, 3)); } }\n";
+const TEXT_TEST: &str =
+    "package demo;\nimport org.junit.jupiter.api.Test;\nimport static org.junit.jupiter.api.Assertions.*;\nclass TextTest { @Test void ups() { assertEquals(\"A\", new Text().up(\"a\")); } }\n";
 
 const POM: &str = r#"<project xmlns="http://maven.apache.org/POM/4.0.0"><modelVersion>4.0.0</modelVersion>
 <groupId>demo</groupId><artifactId>demo</artifactId><version>1</version>

@@ -31,7 +31,11 @@ fn has_header(src: &str) -> bool {
 
 impl Adapter for Maestro {
     fn name(&self) -> String {
-        if self.root.is_empty() { "maestro".into() } else { format!("maestro@{}", self.root) }
+        if self.root.is_empty() {
+            "maestro".into()
+        } else {
+            format!("maestro@{}", self.root)
+        }
     }
     fn root(&self) -> &str {
         &self.root
@@ -47,7 +51,9 @@ impl Adapter for Maestro {
     fn extract(&self, rel: &str, src: &str) -> Extracted {
         static FILE: OnceLock<Regex> = OnceLock::new();
         // `runFlow: a.yaml`, `file: a.yaml`, `runScript: s.js`, `addMedia:` list items, `path:`, quoted or not.
-        let file = FILE.get_or_init(|| Regex::new(r#"(?m)^\s*(?:-\s*)?(?:runFlow|runScript|file|path|file_path|addMedia)\s*:\s*['"]?([^'"\s#]+)['"]?\s*(?:#.*)?$|^\s*-\s*['"]?([^'"\s#:]+\.[A-Za-z0-9]{2,5})['"]?\s*$"#).unwrap());
+        let file = FILE.get_or_init(|| {
+            Regex::new(r#"(?m)^\s*(?:-\s*)?(?:runFlow|runScript|file|path|file_path|addMedia)\s*:\s*['"]?([^'"\s#]+)['"]?\s*(?:#.*)?$|^\s*-\s*['"]?([^'"\s#:]+\.[A-Za-z0-9]{2,5})['"]?\s*$"#).unwrap()
+        });
         let mut imports: BTreeSet<String> = BTreeSet::new();
         let mut reads: BTreeSet<String> = BTreeSet::new();
         for c in file.captures_iter(src) {
@@ -96,7 +102,11 @@ impl Adapter for Maestro {
         vec![Command { cwd: self.root.clone(), argv }]
     }
     fn unrunnable(&self, tests: &[String]) -> Vec<String> {
-        if crate::mobile::device_available() { Vec::new() } else { tests.to_vec() }
+        if crate::mobile::device_available() {
+            Vec::new()
+        } else {
+            tests.to_vec()
+        }
     }
 }
 

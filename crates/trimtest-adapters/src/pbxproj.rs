@@ -213,7 +213,9 @@ fn identifier(name: &str) -> String {
 
 /// `$(TARGET_NAME)`, `$(PRODUCT_NAME)` and `${...}` spellings inside a build setting value.
 fn expand(v: &str, name: &str, product: &str) -> String {
-    ["$(TARGET_NAME)", "${TARGET_NAME}", "$(PRODUCT_NAME)", "${PRODUCT_NAME}", "$(PRODUCT_NAME:identifier)", "$(PRODUCT_NAME:c99extidentifier)", "$(TARGET_NAME:identifier)"].iter().fold(v.to_string(), |acc, k| acc.replace(k, if k.contains("PRODUCT") { product } else { name }))
+    ["$(TARGET_NAME)", "${TARGET_NAME}", "$(PRODUCT_NAME)", "${PRODUCT_NAME}", "$(PRODUCT_NAME:identifier)", "$(PRODUCT_NAME:c99extidentifier)", "$(TARGET_NAME:identifier)"]
+        .iter()
+        .fold(v.to_string(), |acc, k| acc.replace(k, if k.contains("PRODUCT") { product } else { name }))
 }
 
 /// Read the project description in `project.pbxproj`. `dir` is the repo-relative directory that holds the `.xcodeproj` bundle.
@@ -239,13 +241,7 @@ pub fn read(text: &str, dir: &str) -> Option<Project> {
     let source_root = |s: &str| if s.is_empty() { project_dir.clone() } else { join_norm(&project_dir, s) };
 
     // Directory (repo-relative) a node's path is relative to, when it uses `<group>`.
-    fn node_path(
-        id: &str,
-        objects: &V,
-        parent: &BTreeMap<&str, &str>,
-        project_dir: &str,
-        depth: usize,
-    ) -> Option<String> {
+    fn node_path(id: &str, objects: &V, parent: &BTreeMap<&str, &str>, project_dir: &str, depth: usize) -> Option<String> {
         if depth > 64 {
             return None;
         }
@@ -314,7 +310,9 @@ pub fn read(text: &str, dir: &str) -> Option<Project> {
             module: identifier(&module),
             unit_test: product_type.contains("bundle.unit-test"),
             ui_test: product_type.contains("bundle.ui-testing"),
-            sdk: settings(t, "SDKROOT").into_iter().find(|s| s != "auto").unwrap_or_else(|| settings(t, "SUPPORTED_PLATFORMS").first().and_then(|p| p.split_whitespace().next().map(|p| p.trim_end_matches("simulator").to_string())).unwrap_or_else(|| "macosx".into())),
+            sdk: settings(t, "SDKROOT").into_iter().find(|s| s != "auto").unwrap_or_else(|| {
+                settings(t, "SUPPORTED_PLATFORMS").first().and_then(|p| p.split_whitespace().next().map(|p| p.trim_end_matches("simulator").to_string())).unwrap_or_else(|| "macosx".into())
+            }),
             name,
             ..Default::default()
         };

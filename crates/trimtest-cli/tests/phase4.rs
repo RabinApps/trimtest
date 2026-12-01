@@ -86,7 +86,8 @@ fn unmeasurable_units_do_not_abort_recording_of_the_rest() {
 /// outside it from the recording. Needs python3 with pytest and coverage; skipped otherwise.
 #[test]
 fn coveragerc_source_does_not_narrow_the_recording() {
-    let has = |m: &str| trimtest_core::proc::command(&["python3".to_string(), "-c".to_string(), format!("import {m}")], std::path::Path::new(".")).output().map(|o| o.status.success()).unwrap_or(false);
+    let has =
+        |m: &str| trimtest_core::proc::command(&["python3".to_string(), "-c".to_string(), format!("import {m}")], std::path::Path::new(".")).output().map(|o| o.status.success()).unwrap_or(false);
     if !has("pytest") || !has("coverage") {
         common::skip_or_fail("python", "python3 with pytest and coverage not available");
         return;
@@ -99,7 +100,10 @@ fn coveragerc_source_does_not_narrow_the_recording() {
         ("pkg/a.py", "def f():\n    return 1\n"),
         ("helper/__init__.py", ""),
         ("helper/h.py", "def g():\n    return 2\n"),
-        ("tests/test_x.py", "import sys, os\nsys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))\nfrom pkg.a import f\nfrom helper.h import g\n\ndef test_x():\n    assert f() + g() == 3\n"),
+        (
+            "tests/test_x.py",
+            "import sys, os\nsys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))\nfrom pkg.a import f\nfrom helper.h import g\n\ndef test_x():\n    assert f() + g() == 3\n",
+        ),
     ] {
         write(d.path(), p, c);
     }

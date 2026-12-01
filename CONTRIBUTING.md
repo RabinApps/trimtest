@@ -18,8 +18,8 @@ Thanks for helping. The authoritative rules are in [AGENTS.md](AGENTS.md); in sh
 - **Claims match evidence.** Maturity and bench claims in the README and docs must match
   [the support matrix](docs/src/content/docs/reference/support-matrix.md) and `bench/RESULTS.md`.
 
-Other checks CI runs: `cargo deny check` (licenses and advisories, `deny.toml`), an MSRV build (Rust 1.90), and an
-advisory `cargo fmt --check`. Security issues: see [SECURITY.md](SECURITY.md), not a public issue.
+Other checks CI runs: `cargo deny check` (licenses and advisories, `deny.toml`), an MSRV build (Rust 1.90), and
+`cargo fmt --all --check` (run `cargo fmt --all` before committing). Security issues: see [SECURITY.md](SECURITY.md), not a public issue.
 
 ## Real-tool tests and `TRIMTEST_REQUIRE_TOOLS`
 

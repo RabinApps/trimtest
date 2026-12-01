@@ -1,8 +1,8 @@
-use crate::util::*;
-use trimtest_core::adapter::{join, normalize, parent, under_root};
-use std::path::Path;
-use trimtest_core::{hash_str, Adapter, Command, Covered, CoverageRun, Extracted, FuncNames, Index, Unit};
 use crate::jsconfig::WsPkg;
+use crate::util::*;
+use std::path::Path;
+use trimtest_core::adapter::{join, normalize, parent, under_root};
+use trimtest_core::{hash_str, Adapter, Command, CoverageRun, Covered, Extracted, FuncNames, Index, Unit};
 use trimtest_graph::{js_imports, js_units, token_stream, Lang};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -48,7 +48,13 @@ pub struct Js {
 
 /// Does this test source use Vitest (imports it, or uses the `vi` global)?
 fn uses_vitest(src: &str) -> bool {
-    src.contains("from 'vitest'") || src.contains("from \"vitest\"") || src.contains("require('vitest')") || src.contains("require(\"vitest\")") || src.contains("vi.fn(") || src.contains("vi.mock(") || src.contains("vi.spyOn(")
+    src.contains("from 'vitest'")
+        || src.contains("from \"vitest\"")
+        || src.contains("require('vitest')")
+        || src.contains("require(\"vitest\")")
+        || src.contains("vi.fn(")
+        || src.contains("vi.mock(")
+        || src.contains("vi.spyOn(")
 }
 
 const EXTS: &[&str] = &["ts", "tsx", "js", "jsx", "mjs", "cjs", "mts", "cts"];
@@ -301,7 +307,11 @@ impl Adapter for Js {
             Flavor::Cypress => "cypress",
             Flavor::Wdio => "wdio",
         };
-        if self.root.is_empty() { f.into() } else { format!("{f}@{}", self.root) }
+        if self.root.is_empty() {
+            f.into()
+        } else {
+            format!("{f}@{}", self.root)
+        }
     }
     fn root(&self) -> &str {
         &self.root
@@ -347,12 +357,7 @@ impl Adapter for Js {
         if !matches!(self.flavor, Flavor::Jest | Flavor::Vitest | Flavor::Mocha | Flavor::NodeTest) {
             return None;
         }
-        Some(
-            js_units(Lang::from_path(rel)?, src)?
-                .into_iter()
-                .map(crate::util::raw_unit)
-                .collect(),
-        )
+        Some(js_units(Lang::from_path(rel)?, src)?.into_iter().map(crate::util::raw_unit).collect())
     }
     fn records_test_file(&self) -> bool {
         !matches!(self.flavor, Flavor::Bun | Flavor::Deno | Flavor::Cypress | Flavor::Wdio)
@@ -367,11 +372,7 @@ impl Adapter for Js {
     }
     fn spawns_processes(&self, src: &str) -> bool {
         static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-        crate::util::re(
-            &RE,
-            r#"child_process|\bexeca\b|\bcross-spawn\b|\bnew\s+Worker\s*\(|worker_threads|\bcluster\.fork\b|\bshelljs\b|\bzx\b"#,
-        )
-        .is_match(src)
+        crate::util::re(&RE, r#"child_process|\bexeca\b|\bcross-spawn\b|\bnew\s+Worker\s*\(|worker_threads|\bcluster\.fork\b|\bshelljs\b|\bzx\b"#).is_match(src)
     }
     fn resolve(&self, from: &str, spec: &str, idx: &Index) -> Vec<String> {
         let mut out = Vec::new();
@@ -447,13 +448,36 @@ impl Adapter for Js {
             Flavor::Wdio => &["wdio.conf.*", "wdio.*.conf.*", "wdio.*"],
             _ => &[],
         };
-        extra.iter().copied().chain([
-            "package.json", "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "bun.lockb", "bun.lock", "tsconfig*.json",
-            "jest.config.*", "vitest.config.*", "vitest.workspace.*", "vite.config.*", "playwright.config.*", "babel.config.*",
-            ".babelrc", "*.setup.*", "setupTests.*", "setup-tests.*", "global-setup.*", "global-teardown.*", "__mocks__/", "jest.preset.*", "babel.config.*", ".swcrc",
-        ])
-        .map(|s| s.to_string())
-        .collect()
+        extra
+            .iter()
+            .copied()
+            .chain([
+                "package.json",
+                "package-lock.json",
+                "yarn.lock",
+                "pnpm-lock.yaml",
+                "bun.lockb",
+                "bun.lock",
+                "tsconfig*.json",
+                "jest.config.*",
+                "vitest.config.*",
+                "vitest.workspace.*",
+                "vite.config.*",
+                "playwright.config.*",
+                "babel.config.*",
+                ".babelrc",
+                "*.setup.*",
+                "setupTests.*",
+                "setup-tests.*",
+                "global-setup.*",
+                "global-teardown.*",
+                "__mocks__/",
+                "jest.preset.*",
+                "babel.config.*",
+                ".swcrc",
+            ])
+            .map(|s| s.to_string())
+            .collect()
     }
     fn run_commands(&self, tests: &[String], all: bool) -> Vec<Command> {
         if self.flavor.is_new() {
@@ -640,7 +664,21 @@ mod tests {
     // ---- new-style runners ------------------------------------------------------------------------
 
     fn runner(flavor: Flavor, root: &str, peers: crate::jsrunners::Peers) -> Js {
-        Js { root: root.into(), flavor, e2e_dirs: vec![], aliases: vec![], peer_unit_runner: false, prefix: vec![], base_url: None, workspace: vec![], extra_dirs: vec![], test_globs: vec![], setup_files: vec![], peers, exact_imports: vec![] }
+        Js {
+            root: root.into(),
+            flavor,
+            e2e_dirs: vec![],
+            aliases: vec![],
+            peer_unit_runner: false,
+            prefix: vec![],
+            base_url: None,
+            workspace: vec![],
+            extra_dirs: vec![],
+            test_globs: vec![],
+            setup_files: vec![],
+            peers,
+            exact_imports: vec![],
+        }
     }
 
     fn all_peers(fs: &[Flavor]) -> crate::jsrunners::Peers {

@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 use trimtest_core::adapter::{strip_root, under_root};
-use trimtest_core::{Adapter, Command, Covered, CoverageRun, EnvVars, Extracted, Index, Unit};
+use trimtest_core::{Adapter, Command, CoverageRun, Covered, EnvVars, Extracted, Index, Unit};
 use trimtest_graph::{java_units, kotlin_units};
 
 impl Jvm {
@@ -40,8 +40,28 @@ fn pom_runs_jacoco_agent(pom: &str) -> bool {
 }
 
 /// Kotlin nests block comments; Java does not.
-const KOTLIN_STYLE: Style = Style { line_comment: "//", block_comments: true, nested_blocks: true, backtick_strings: false, triple_quotes: true, rust_raw: false, zig_multiline: false, single_quote: SingleQuote::Char, keep_comment: keep_nothing };
-const JAVA_STYLE: Style = Style { line_comment: "//", block_comments: true, nested_blocks: false, backtick_strings: false, triple_quotes: true, rust_raw: false, zig_multiline: false, single_quote: SingleQuote::Char, keep_comment: keep_nothing };
+const KOTLIN_STYLE: Style = Style {
+    line_comment: "//",
+    block_comments: true,
+    nested_blocks: true,
+    backtick_strings: false,
+    triple_quotes: true,
+    rust_raw: false,
+    zig_multiline: false,
+    single_quote: SingleQuote::Char,
+    keep_comment: keep_nothing,
+};
+const JAVA_STYLE: Style = Style {
+    line_comment: "//",
+    block_comments: true,
+    nested_blocks: false,
+    backtick_strings: false,
+    triple_quotes: true,
+    rust_raw: false,
+    zig_multiline: false,
+    single_quote: SingleQuote::Char,
+    keep_comment: keep_nothing,
+};
 
 pub struct Jvm {
     pub root: String,
@@ -112,11 +132,7 @@ impl Jvm {
         self.files
             .get_or_init(|| {
                 let mut v = Vec::new();
-                let walker = ignore::WalkBuilder::new(abs_root)
-                    .hidden(false)
-                    .require_git(false)
-                    .filter_entry(|e| !trimtest_core::select::skip_entry(e))
-                    .build();
+                let walker = ignore::WalkBuilder::new(abs_root).hidden(false).require_git(false).filter_entry(|e| !trimtest_core::select::skip_entry(e)).build();
                 for e in walker.flatten() {
                     if let Ok(rel) = e.path().strip_prefix(abs_root) {
                         let rel = rel.to_string_lossy().replace('\\', "/");
@@ -230,7 +246,11 @@ fn computed_class_load(src: &str) -> bool {
 impl Adapter for Jvm {
     fn name(&self) -> String {
         let n = if self.gradle { "gradle" } else { "maven" };
-        if self.root.is_empty() { n.into() } else { format!("{n}@{}", self.root) }
+        if self.root.is_empty() {
+            n.into()
+        } else {
+            format!("{n}@{}", self.root)
+        }
     }
     fn root(&self) -> &str {
         &self.root
@@ -259,7 +279,9 @@ impl Adapter for Jvm {
         let is_kt = rel.ends_with(".kt");
         if is_kt {
             static TOP: OnceLock<Regex> = OnceLock::new();
-            let top = TOP.get_or_init(|| Regex::new(r"(?m)^(?:(?:public|internal|private|inline|suspend|const|tailrec|operator|infix|lateinit|external|actual|expect)\s+)*(?:fun|val|var|typealias)\b").unwrap());
+            let top = TOP.get_or_init(|| {
+                Regex::new(r"(?m)^(?:(?:public|internal|private|inline|suspend|const|tailrec|operator|infix|lateinit|external|actual|expect)\s+)*(?:fun|val|var|typealias)\b").unwrap()
+            });
             if top.is_match(src) {
                 provides.push(format!("kt-top:{package}"));
             }
@@ -298,12 +320,7 @@ impl Adapter for Jvm {
             "kt" => kotlin_units(src)?,
             _ => return None,
         };
-        Some(
-            raw
-                .into_iter()
-                .map(crate::util::raw_unit)
-                .collect(),
-        )
+        Some(raw.into_iter().map(crate::util::raw_unit).collect())
     }
     fn resolve(&self, _from: &str, spec: &str, idx: &Index) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
@@ -345,10 +362,40 @@ impl Adapter for Jvm {
         out
     }
     fn full_run_triggers(&self) -> Vec<String> {
-        ["pom.xml", "build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts", "gradle.properties", "*.versions.toml", "gradle-wrapper.properties", "*.gradle", "*.gradle.kts", "buildSrc/", "build-logic/", ".mvn/", "src/main/resources/", "src/test/resources/", "META-INF/services/"].iter().map(|s| s.to_string()).collect()
+        [
+            "pom.xml",
+            "build.gradle",
+            "build.gradle.kts",
+            "settings.gradle",
+            "settings.gradle.kts",
+            "gradle.properties",
+            "*.versions.toml",
+            "gradle-wrapper.properties",
+            "*.gradle",
+            "*.gradle.kts",
+            "buildSrc/",
+            "build-logic/",
+            ".mvn/",
+            "src/main/resources/",
+            "src/test/resources/",
+            "META-INF/services/",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect()
     }
     fn run_commands(&self, tests: &[String], all: bool) -> Vec<Command> {
-        let tool = if self.gradle { if self.wrapper { "./gradlew" } else { "gradle" } } else if self.wrapper { "./mvnw" } else { "mvn" };
+        let tool = if self.gradle {
+            if self.wrapper {
+                "./gradlew"
+            } else {
+                "gradle"
+            }
+        } else if self.wrapper {
+            "./mvnw"
+        } else {
+            "mvn"
+        };
         let c = |argv: Vec<String>| Command { cwd: self.root.clone(), argv };
         if all {
             return vec![c(if self.gradle { vec![tool.into(), NO_VFS_WATCH.into(), "test".into()] } else { vec![tool.into(), "test".into()] })];
@@ -397,10 +444,7 @@ impl Adapter for Jvm {
         if self.gradle {
             return Vec::new();
         }
-        let checked: Vec<(&String, Vec<String>)> = tests
-            .iter()
-            .filter_map(|t| self.test_ref(t).filter(|tr| self.maven_needs_lenient_match(&tr.module)).map(|tr| (t, tr.classes)))
-            .collect();
+        let checked: Vec<(&String, Vec<String>)> = tests.iter().filter_map(|t| self.test_ref(t).filter(|tr| self.maven_needs_lenient_match(&tr.module)).map(|tr| (t, tr.classes))).collect();
         if checked.is_empty() {
             return Vec::new();
         }
@@ -418,7 +462,17 @@ impl Adapter for Jvm {
     fn coverage(&self, test: &str, abs_root: &Path, scratch: &Path) -> Option<CoverageRun> {
         let tr = self.test_ref(test)?;
         let (module, set, classes) = (tr.module, tr.source_set, tr.classes);
-        let tool = if self.gradle { if self.wrapper { "./gradlew" } else { "gradle" } } else if self.wrapper { "./mvnw" } else { "mvn" };
+        let tool = if self.gradle {
+            if self.wrapper {
+                "./gradlew"
+            } else {
+                "gradle"
+            }
+        } else if self.wrapper {
+            "./mvnw"
+        } else {
+            "mvn"
+        };
         let proj_abs = abs_root.join(&self.root);
         let mut cmds: Vec<Vec<String>> = Vec::new();
         // Where reports land: Gradle writes one per module (the init script makes each cover every
@@ -459,7 +513,11 @@ impl Adapter for Jvm {
             if !own_agent {
                 run.push(goal("prepare-agent"));
             }
-            run.extend(["test".to_string(), format!("-Dtest={}", classes.iter().flat_map(|cl| [cl.clone(), format!("{cl}$*")]).collect::<Vec<_>>().join(",")), format!("-Djacoco.destFile={}", exec.display())]);
+            run.extend([
+                "test".to_string(),
+                format!("-Dtest={}", classes.iter().flat_map(|cl| [cl.clone(), format!("{cl}$*")]).collect::<Vec<_>>().join(",")),
+                format!("-Djacoco.destFile={}", exec.display()),
+            ]);
             if self.maven_needs_lenient_match(&module) {
                 run.push(LENIENT_MATCH.into());
             }
@@ -631,7 +689,16 @@ mod tests {
     use trimtest_core::UnitKind;
 
     fn jvm() -> Jvm {
-        Jvm { root: String::new(), gradle: true, wrapper: false, abs: Default::default(), project_dirs: Default::default(), files: Default::default(), opaque: Default::default(), own_agent: Default::default() }
+        Jvm {
+            root: String::new(),
+            gradle: true,
+            wrapper: false,
+            abs: Default::default(),
+            project_dirs: Default::default(),
+            files: Default::default(),
+            opaque: Default::default(),
+            own_agent: Default::default(),
+        }
     }
 
     /// Java block comments do not nest: a `/*` inside a Javadoc (`'/*'` in commons-codec's Rule.java) must not
@@ -663,7 +730,16 @@ mod tests {
     }
 
     fn maven_at(abs: &Path) -> Jvm {
-        Jvm { root: String::new(), gradle: false, wrapper: false, abs: abs.to_path_buf(), project_dirs: Default::default(), files: Default::default(), opaque: Default::default(), own_agent: Default::default() }
+        Jvm {
+            root: String::new(),
+            gradle: false,
+            wrapper: false,
+            abs: abs.to_path_buf(),
+            project_dirs: Default::default(),
+            files: Default::default(),
+            opaque: Default::default(),
+            own_agent: Default::default(),
+        }
     }
 
     fn maven_test(abs: &Path, module: &str) {

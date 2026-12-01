@@ -14,7 +14,11 @@ pub struct AndroidInstr {
 
 impl Adapter for AndroidInstr {
     fn name(&self) -> String {
-        if self.jvm.root.is_empty() { "android-instrumented".into() } else { format!("android-instrumented@{}", self.jvm.root) }
+        if self.jvm.root.is_empty() {
+            "android-instrumented".into()
+        } else {
+            format!("android-instrumented@{}", self.jvm.root)
+        }
     }
     fn root(&self) -> &str {
         &self.jvm.root
@@ -39,7 +43,11 @@ impl Adapter for AndroidInstr {
     fn full_run_triggers(&self) -> Vec<String> {
         let mut t = self.jvm.full_run_triggers();
         // What gets installed on the device besides code: manifest, resources, assets, native libraries, shrinker rules.
-        t.extend(["AndroidManifest.xml", "src/*/res/", "src/*/assets/", "src/*/jniLibs/", "src/*/cpp/", "*.pro", "proguard-rules.pro", "google-services.json", "CMakeLists.txt", "*.cmake", "*.aidl"].iter().map(|s| s.to_string()));
+        t.extend(
+            ["AndroidManifest.xml", "src/*/res/", "src/*/assets/", "src/*/jniLibs/", "src/*/cpp/", "*.pro", "proguard-rules.pro", "google-services.json", "CMakeLists.txt", "*.cmake", "*.aidl"]
+                .iter()
+                .map(|s| s.to_string()),
+        );
         t
     }
     fn run_commands(&self, tests: &[String], all: bool) -> Vec<Command> {
@@ -76,7 +84,18 @@ mod tests {
     use super::*;
 
     fn a(root: &str) -> AndroidInstr {
-        AndroidInstr { jvm: Jvm { root: root.into(), gradle: true, wrapper: true, abs: Default::default(), project_dirs: Default::default(), files: Default::default(), opaque: Default::default(), own_agent: Default::default() } }
+        AndroidInstr {
+            jvm: Jvm {
+                root: root.into(),
+                gradle: true,
+                wrapper: true,
+                abs: Default::default(),
+                project_dirs: Default::default(),
+                files: Default::default(),
+                opaque: Default::default(),
+                own_agent: Default::default(),
+            },
+        }
     }
 
     const T: &str = "package app;\nimport org.junit.Test;\npublic class UtilTest { @Test public void t() {} }\n";
@@ -106,7 +125,17 @@ mod tests {
     #[test]
     fn manifest_resources_and_build_files_are_full_run_triggers() {
         let t = a("").full_run_triggers();
-        for f in ["app/src/main/AndroidManifest.xml", "app/src/main/res/layout/a.xml", "app/src/debug/res/values/s.xml", "app/src/main/assets/x.json", "app/src/main/jniLibs/arm64/x.so", "app/proguard-rules.pro", "app/build.gradle.kts", "gradle/libs.versions.toml", "app/google-services.json"] {
+        for f in [
+            "app/src/main/AndroidManifest.xml",
+            "app/src/main/res/layout/a.xml",
+            "app/src/debug/res/values/s.xml",
+            "app/src/main/assets/x.json",
+            "app/src/main/jniLibs/arm64/x.so",
+            "app/proguard-rules.pro",
+            "app/build.gradle.kts",
+            "gradle/libs.versions.toml",
+            "app/google-services.json",
+        ] {
             assert!(t.iter().any(|g| trimtest_core::glob::matches(g, f)), "{f} is not a trigger");
         }
         assert!(!t.iter().any(|g| trimtest_core::glob::matches(g, "app/src/main/java/app/Util.java")));

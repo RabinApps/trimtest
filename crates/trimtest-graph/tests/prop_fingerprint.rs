@@ -22,11 +22,7 @@ struct Stmt {
 const IDS: &[&str] = &["alpha", "beta", "gamma", "delta", "total", "count"];
 
 fn operand() -> impl Strategy<Value = Operand> {
-    prop_oneof![
-        proptest::sample::select(IDS).prop_map(|s| Operand::Id(s.to_string())),
-        (0u32..1000).prop_map(Operand::Int),
-        "[a-z]{1,5}".prop_map(Operand::Str),
-    ]
+    prop_oneof![proptest::sample::select(IDS).prop_map(|s| Operand::Id(s.to_string())), (0u32..1000).prop_map(Operand::Int), "[a-z]{1,5}".prop_map(Operand::Str),]
 }
 
 fn stmts(ops: &'static [&'static str]) -> impl Strategy<Value = Vec<Stmt>> {

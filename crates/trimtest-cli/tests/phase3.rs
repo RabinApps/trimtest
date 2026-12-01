@@ -198,10 +198,7 @@ fn go_cgo_embed_vendor_import_blocks_and_local_modules() {
 
 #[test]
 fn dart_conditional_imports_commented_names_and_path_dependencies() {
-    let files = [
-        ("pubspec.yaml", "name: demo # the app\ndependencies:\n  shared:\n    path: ../shared\n"),
-        ("../shared/pubspec.yaml", "name: shared\n"),
-    ];
+    let files = [("pubspec.yaml", "name: demo # the app\ndependencies:\n  shared:\n    path: ../shared\n"), ("../shared/pubspec.yaml", "name: shared\n")];
     let _ = files;
     let files = [
         ("app/pubspec.yaml", "name: demo # the app\ndependencies:\n  shared:\n    path: ../shared\n"),

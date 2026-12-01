@@ -104,7 +104,11 @@ pub(crate) fn run_selection(o: &RunOpts) -> Result<i32> {
                         failed_tests.extend(ran.iter().cloned());
                     }
                     Ok(Outcome::TimedOut) => {
-                        eprintln!("trimtest: `{}` ran longer than {}s and was killed (with everything it started); its tests count as failed", c.argv.join(" "), budget.map(|t| t.as_secs()).unwrap_or(0));
+                        eprintln!(
+                            "trimtest: `{}` ran longer than {}s and was killed (with everything it started); its tests count as failed",
+                            c.argv.join(" "),
+                            budget.map(|t| t.as_secs()).unwrap_or(0)
+                        );
                         any_fail = true;
                         failed_tests.extend(ran.iter().cloned());
                     }
@@ -138,7 +142,10 @@ pub(crate) fn run_selection(o: &RunOpts) -> Result<i32> {
         all.sort();
         all.dedup();
         if let Err(e) = save_failed(root, base_id, &all) {
-            eprintln!("trimtest: warning: could not save the failed-test list ({e:#}); the next run will not retry these first: {}", if all.is_empty() { "(none failed)".to_string() } else { all.join(", ") });
+            eprintln!(
+                "trimtest: warning: could not save the failed-test list ({e:#}); the next run will not retry these first: {}",
+                if all.is_empty() { "(none failed)".to_string() } else { all.join(", ") }
+            );
         }
     }
     if !dry_run && level != Level::Quiet {
@@ -147,5 +154,11 @@ pub(crate) fn run_selection(o: &RunOpts) -> Result<i32> {
             println!("  {name}: {:.1}s", d.as_secs_f64());
         }
     }
-    Ok(if any_fail { 1 } else if uncertain { 3 } else { 0 })
+    Ok(if any_fail {
+        1
+    } else if uncertain {
+        3
+    } else {
+        0
+    })
 }

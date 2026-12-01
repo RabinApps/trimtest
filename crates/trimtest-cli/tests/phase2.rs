@@ -241,7 +241,8 @@ fn corrupt_maps_are_treated_as_missing() {
 
 #[test]
 fn long_selections_are_split_into_batches() {
-    let mut files: Vec<(String, String)> = vec![("pyproject.toml".into(), "[project]\nname='x'\n".into()), ("pkg/__init__.py".into(), "".into()), ("pkg/util.py".into(), "def f():\n    return 1\n".into())];
+    let mut files: Vec<(String, String)> =
+        vec![("pyproject.toml".into(), "[project]\nname='x'\n".into()), ("pkg/__init__.py".into(), "".into()), ("pkg/util.py".into(), "def f():\n    return 1\n".into())];
     for i in 0..250 {
         files.push((format!("tests/test_{i:03}.py"), "from pkg.util import f\n\ndef test_f():\n    assert f() == 1\n".into()));
     }

@@ -1,7 +1,7 @@
 use crate::util::*;
-use trimtest_core::adapter::{join, normalize, parent, strip_root, under_root};
 use std::path::Path;
-use trimtest_core::{hash_str, Adapter, Command, Covered, CoverageRun, Extracted, Index, Unit};
+use trimtest_core::adapter::{join, normalize, parent, strip_root, under_root};
+use trimtest_core::{hash_str, Adapter, Command, CoverageRun, Covered, Extracted, Index, Unit};
 use trimtest_graph::{python_imports, python_units, token_stream, Lang};
 
 /// Which Python test runner a project uses. pytest is the default; the others are chosen by
@@ -240,7 +240,11 @@ impl Python {
                 "" => ".",
                 d => d,
             };
-            let a = if self.runner == PyRunner::Unittest { vec!["-m".into(), "unittest".into(), "discover".into(), "-s".into(), safe_arg(dir), "-p".into(), safe_glob_arg(glob_escape(file_name(r)))] } else { s(&["-m", "nose2", "-s", &safe_arg(dir)]) };
+            let a = if self.runner == PyRunner::Unittest {
+                vec!["-m".into(), "unittest".into(), "discover".into(), "-s".into(), safe_arg(dir), "-p".into(), safe_glob_arg(glob_escape(file_name(r)))]
+            } else {
+                s(&["-m", "nose2", "-s", &safe_arg(dir)])
+            };
             if !rest.contains(&a) {
                 rest.push(a);
             }
@@ -361,7 +365,11 @@ impl Adapter for Python {
             PyRunner::Nose2 => "nose2",
             PyRunner::Behave => "behave",
         };
-        if self.root.is_empty() { kind.into() } else { format!("{kind}@{}", self.root) }
+        if self.root.is_empty() {
+            kind.into()
+        } else {
+            format!("{kind}@{}", self.root)
+        }
     }
     fn root(&self) -> &str {
         &self.root
@@ -409,12 +417,7 @@ impl Adapter for Python {
         if ext(rel) != "py" {
             return None;
         }
-        Some(
-            python_units(src)?
-                .into_iter()
-                .map(crate::util::raw_unit)
-                .collect(),
-        )
+        Some(python_units(src)?.into_iter().map(crate::util::raw_unit).collect())
     }
     fn resolve(&self, from: &str, spec: &str, idx: &Index) -> Vec<String> {
         let mut out = Vec::new();
@@ -516,11 +519,7 @@ impl Adapter for Python {
         py.push("--version".into());
         let cov_args: Vec<&str> = cov.iter().map(String::as_str).collect();
         let py_args: Vec<&str> = py.iter().map(String::as_str).collect();
-        format!(
-            "{}; {}",
-            crate::util::tool_output(&cov_args, &abs_root.join(&self.root)),
-            crate::util::tool_output(&py_args, abs_root)
-        )
+        format!("{}; {}", crate::util::tool_output(&cov_args, &abs_root.join(&self.root)), crate::util::tool_output(&py_args, abs_root))
     }
     fn coverage(&self, test: &str, abs_root: &Path, scratch: &Path) -> Option<CoverageRun> {
         let proj = abs_root.join(&self.root);
@@ -536,11 +535,7 @@ impl Adapter for Python {
         if let Some(rc) = &rcfile {
             argv.push(format!("--rcfile={}", rc.display()));
         }
-        argv.extend([
-            format!("--data-file={}", data.display()),
-            format!("--include={}/*", proj.display()),
-            s("--omit=*/site-packages/*,*/.venv/*,*/venv/*"),
-        ]);
+        argv.extend([format!("--data-file={}", data.display()), format!("--include={}/*", proj.display()), s("--omit=*/site-packages/*,*/.venv/*,*/venv/*")]);
         if self.runner == PyRunner::Pytest {
             argv.extend([s("-m"), s("pytest"), s("-p"), s("no:xdist"), safe_arg(strip_root(&self.root, test))]);
         } else {
@@ -909,7 +904,15 @@ mod tests {
             edges.dedup();
             edges
         };
-        let files = ["tests/features/a.feature", "tests/features/steps/one.py", "tests/features/steps/sub/two.py", "tests/features/environment.py", "tests/features/steps/notes.txt", "tests/other/steps/x.py", "src/app.py"];
+        let files = [
+            "tests/features/a.feature",
+            "tests/features/steps/one.py",
+            "tests/features/steps/sub/two.py",
+            "tests/features/environment.py",
+            "tests/features/steps/notes.txt",
+            "tests/other/steps/x.py",
+            "src/app.py",
+        ];
         assert_eq!(resolve_all("tests/features/a.feature", &files), ["tests/features/environment.py", "tests/features/steps/one.py", "tests/features/steps/sub/two.py"]);
         // `steps/` beside a feature at the project root counts too.
         assert_eq!(resolve_all("a.feature", &["a.feature", "steps/s.py", "environment.py"]), ["environment.py", "steps/s.py"]);

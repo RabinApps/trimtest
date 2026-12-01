@@ -128,11 +128,7 @@ fn swift_type(node: Node, prefix: &str, src: &[u8], units: &mut Vec<RawUnit>, us
     let mut c = node.walk();
     let kids: Vec<Node> = node.children(&mut c).collect();
     let is_ext = kids.iter().any(|k| k.kind() == "extension");
-    let type_name = kids
-        .iter()
-        .find(|k| if is_ext { k.kind() == "user_type" } else { k.kind() == "type_identifier" })
-        .map(|k| text(*k, src).to_string())
-        .unwrap_or_default();
+    let type_name = kids.iter().find(|k| if is_ext { k.kind() == "user_type" } else { k.kind() == "type_identifier" }).map(|k| text(*k, src).to_string()).unwrap_or_default();
     let path = format!("{prefix}{}{type_name}", if is_ext { "ext " } else { "" });
     let mut names: Vec<String> = vec![type_name.clone()];
     let mut skip: Vec<usize> = Vec::new();

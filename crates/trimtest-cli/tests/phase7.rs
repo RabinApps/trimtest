@@ -79,11 +79,7 @@ fn rust_inline_mod_blocks_nest_file_modules() {
 fn go_build_constraints_and_cgo_directives_stay_in_the_fingerprint() {
     let base = "//go:build linux\n// +build linux\n\npackage ex\n\n// #cgo LDFLAGS: -lm\nimport \"C\"\n\n//export Add\nfunc Add(a, b int) int { return a + b }\n";
     let files = [("go.mod", "module ex\n\ngo 1.21\n"), ("m.go", base), ("m_test.go", "package ex\n\nimport \"testing\"\n\nfunc TestAdd(t *testing.T) { _ = Add(1, 2) }\n")];
-    for (name, edited) in [
-        ("build constraint", base.replace("linux", "darwin")),
-        ("cgo flags", base.replace("-lm", "-lz")),
-        ("export name", base.replace("//export Add", "//export Plus")),
-    ] {
+    for (name, edited) in [("build constraint", base.replace("linux", "darwin")), ("cgo flags", base.replace("-lm", "-lz")), ("export name", base.replace("//export Add", "//export Plus"))] {
         assert!(run(&files, &[("m.go", &edited)]).contains("m_test.go"), "{name} change must select the test");
     }
 }
