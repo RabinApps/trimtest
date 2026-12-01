@@ -6,17 +6,32 @@ language-agnostic core plus per-ecosystem adapters. When it cannot trace a chang
 
 **Documentation: <https://trimtest.rabinapps.com>** · for AI agents: [`/llms.txt`](https://trimtest.rabinapps.com/llms.txt)
 
-| Ecosystem | Runner | Graph source |
-|---|---|---|
-| Python | pytest | tree-sitter imports, package `__init__` chain, `conftest.py` scoping |
-| JS/TS | Jest, Vitest, Playwright | tree-sitter imports/`require`/`import()`/`jest.mock`, tsconfig `paths`, barrels |
-| Rust | cargo test | `mod`/`use`/`crate::` paths, workspace crate names, inline `#[cfg(test)]` tests |
-| Go | go test | package = directory, module-path imports |
-| Dart/Flutter | flutter test / dart test | `import`/`export`/`part`, `package:` URIs |
-| Java, Kotlin | Gradle / Maven | `import`, wildcard, same-package references |
-| Swift, Objective-C | SwiftPM (`swift test`), Xcode projects (`xcodebuild test`) | SwiftPM target layout or Xcode targets (module-level), `import`, `@import`, `#import` |
-| Zig | `zig build test` | `@import("x.zig")`, inline `test` blocks |
-| SQL / PostgreSQL | pgTAP (`pg_prove`), plain `psql` scripts | object names (`create table users` ↔ `users`), `\i`/`\ir` includes |
+| Ecosystem | Runners | Graph source | Maturity |
+|---|---|---|---|
+| Python | pytest | tree-sitter imports, package `__init__` chain, `conftest.py` scoping | Stable |
+| Python | unittest, nose2, behave | same | Beta (unittest benched on one repo; nose2 and behave ran against the real tool, not benched) |
+| JS/TS | Jest, Vitest, Playwright (Chromium) | tree-sitter imports/`require`/`import()`/`jest.mock`, tsconfig `paths`, barrels | Stable |
+| JS/TS | Mocha, `node:test`, Deno, Bun | same | Beta (one small repo each; the Bun repo has a single source file) |
+| JS/TS | Cypress, WebdriverIO, Detox | same, plus `[map]` for E2E | Experimental |
+| Rust | cargo test | `mod`/`use`/`crate::` paths, workspace crate names, inline `#[cfg(test)]` tests | Stable |
+| Go | go test | package = directory, module-path imports | Stable |
+| Dart/Flutter | dart test, flutter test | `import`/`export`/`part`, `package:` URIs | Stable |
+| Dart/Flutter | Patrol | same | Experimental (needs a device) |
+| Java, Kotlin | Gradle, Maven | `import`, wildcard, same-package references | Stable |
+| Swift | SwiftPM (`swift test`) | SwiftPM target layout, `import` | Stable |
+| Swift, Objective-C | Xcode projects (`xcodebuild test`), Objective-C SwiftPM targets | Xcode targets (module-level), `import`, `@import`, `#import` | Experimental |
+| Ruby | RSpec, Minitest | static graph, see [other languages](https://trimtest.rabinapps.com/languages/others/) | Beta (RSpec benched on one repo; Minitest not benched) |
+| PHP | PHPUnit, Pest | static graph, see [other languages](https://trimtest.rabinapps.com/languages/others/) | Beta (PHPUnit, one repo); Pest Experimental |
+| .NET | xUnit, NUnit, MSTest | static graph, see [other languages](https://trimtest.rabinapps.com/languages/others/) | Beta (xUnit, one repo); NUnit, MSTest Experimental |
+| Elixir | ExUnit | static graph, see [other languages](https://trimtest.rabinapps.com/languages/others/) | Beta (one repo) |
+| Zig | `zig build test` | `@import("x.zig")`, inline `test` blocks | Experimental |
+| SQL / PostgreSQL | pgTAP (`pg_prove`), plain `psql` scripts | object names (`create table users` and `users`), `\i`/`\ir` includes | Experimental |
+| Mobile E2E | Maestro, Android instrumented | static map | Experimental (need a device) |
+
+Maturity mirrors the [support matrix](https://trimtest.rabinapps.com/reference/support-matrix/), which defines the levels and is the
+source of truth. Stable means run against the real tool and benchmarked on real repositories; Beta means one small
+repository each; Experimental means covered by unit and injected-recording tests only. Experimental runners are still
+sound by construction (never trimmed below their static graph), but check `trimtest select` on your own repository first.
 
 ## Install
 
@@ -64,7 +79,11 @@ import graph cannot see and narrow selection to the functions a test actually ra
 
 **Safety first:** lockfiles and build configs, untraceable changes, and deleted files nothing depends on force a
 full run; new tests and tests that failed last time always run. The [soundness bench](https://trimtest.rabinapps.com/trust/soundness/)
-mutates real open-source projects and has found zero misses on both tiers.
+mutates real open-source projects: no misses were observed in the recorded runs (26 open-source repositories plus 3
+bundled fixtures, typically 12 to 24 mutations per run, on both tiers where the language has a recorded tier). The samples are small,
+one repository per runner for most, so this is encouraging, not a proof. See the
+[support matrix](https://trimtest.rabinapps.com/reference/support-matrix/), the [known limits](https://trimtest.rabinapps.com/trust/limits/)
+and [bench/RESULTS.md](bench/RESULTS.md).
 
 Exit codes: `0` passed (or nothing selected), `1` a test failed, `2` trimtest itself failed, `3` selection is
 uncertain (run the full suite).
