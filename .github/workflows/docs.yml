@@ -22,7 +22,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       # The CLI reference and the JSON Schema are generated from the real binary.
       - run: cargo build --release --locked -p trimtest
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm

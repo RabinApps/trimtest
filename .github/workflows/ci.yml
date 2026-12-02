@@ -86,7 +86,7 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install pytest coverage
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@v7
         with:
           node-version: 20
       - name: Install Jest and Playwright (with Chromium) for the real-runner tests
@@ -201,7 +201,7 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install pytest coverage
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@v7
         with:
           node-version: 20
       - uses: actions/setup-java@v6
