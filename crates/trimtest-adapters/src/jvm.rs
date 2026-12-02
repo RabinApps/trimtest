@@ -664,11 +664,11 @@ fn report_cases(path: &Path) -> Option<BTreeSet<String>> {
     loop {
         match r.read_event_into(&mut buf) {
             Ok(Event::Start(e)) | Ok(Event::Empty(e)) => {
-                let attr = |k: &[u8]| e.attributes().flatten().find(|a| a.key.as_ref() == k).and_then(|a| a.unescape_value().ok().map(|v| v.into_owned()));
+                let attr = |k: &str| e.attributes().flatten().find(|a| a.key.as_ref() == k).and_then(|a| a.normalized_value(quick_xml::XmlVersion::Implicit1_0).ok().map(|v| v.into_owned()));
                 match e.name().as_ref() {
-                    b"testsuite" => ran |= attr(b"tests").and_then(|v| v.trim().parse::<u64>().ok()).is_some_and(|n| n > 0),
-                    b"testcase" => {
-                        if let Some(c) = attr(b"classname") {
+                    "testsuite" => ran |= attr("tests").and_then(|v| v.trim().parse::<u64>().ok()).is_some_and(|n| n > 0),
+                    "testcase" => {
+                        if let Some(c) = attr("classname") {
                             cases.insert(c);
                         }
                     }

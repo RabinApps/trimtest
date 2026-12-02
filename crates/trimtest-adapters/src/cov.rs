@@ -344,18 +344,19 @@ pub fn jacoco_xml(text: &str) -> Result<Vec<JacocoFile>> {
     let mut out: Vec<JacocoFile> = Vec::new();
     let mut package = String::new();
     let mut cur: Option<JacocoFile> = None;
-    let attr =
-        |e: &quick_xml::events::BytesStart, key: &[u8]| -> Option<String> { e.attributes().flatten().find(|a| a.key.as_ref() == key).and_then(|a| a.unescape_value().ok().map(|v| v.to_string())) };
+    let attr = |e: &quick_xml::events::BytesStart, key: &str| -> Option<String> {
+        e.attributes().flatten().find(|a| a.key.as_ref() == key).and_then(|a| a.normalized_value(quick_xml::XmlVersion::Implicit1_0).ok().map(|v| v.to_string()))
+    };
     loop {
         match reader.read_event().context("parsing JaCoCo XML")? {
             Event::Start(e) | Event::Empty(e) => match e.name().as_ref() {
-                b"package" => package = attr(&e, b"name").unwrap_or_default(),
-                b"sourcefile" => cur = Some(JacocoFile { package: package.clone(), name: attr(&e, b"name").unwrap_or_default(), covered: BTreeSet::new(), total: 0 }),
-                b"line" => {
+                "package" => package = attr(&e, "name").unwrap_or_default(),
+                "sourcefile" => cur = Some(JacocoFile { package: package.clone(), name: attr(&e, "name").unwrap_or_default(), covered: BTreeSet::new(), total: 0 }),
+                "line" => {
                     if let Some(f) = cur.as_mut() {
                         f.total += 1;
-                        let nr = attr(&e, b"nr").and_then(|v| v.parse::<u32>().ok());
-                        let ci = attr(&e, b"ci").and_then(|v| v.parse::<u32>().ok()).unwrap_or(0);
+                        let nr = attr(&e, "nr").and_then(|v| v.parse::<u32>().ok());
+                        let ci = attr(&e, "ci").and_then(|v| v.parse::<u32>().ok()).unwrap_or(0);
                         if let (Some(nr), true) = (nr, ci > 0) {
                             f.covered.insert(nr);
                         }
@@ -363,7 +364,7 @@ pub fn jacoco_xml(text: &str) -> Result<Vec<JacocoFile>> {
                 }
                 _ => {}
             },
-            Event::End(e) if e.name().as_ref() == b"sourcefile" => {
+            Event::End(e) if e.name().as_ref() == "sourcefile" => {
                 if let Some(f) = cur.take() {
                     out.push(f);
                 }

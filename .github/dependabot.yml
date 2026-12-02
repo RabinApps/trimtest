@@ -11,6 +11,9 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    ignore:
+      # ci.yml's msrv job pins this to the workspace rust-version (1.90) on purpose; bumping it would defeat the check.
+      - dependency-name: dtolnay/rust-toolchain
   - package-ecosystem: npm
     directory: /docs
     schedule:

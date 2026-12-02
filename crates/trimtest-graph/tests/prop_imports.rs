@@ -31,8 +31,16 @@ fn cut(s: &str, at: usize) -> &str {
     &s[..i]
 }
 
+/// Python keywords short enough for the generators below (`as`, `if`, `in`, ...). `from as import a` is not
+/// Python: tree-sitter-python 0.25 rejects it, so the file correctly falls back to the wildcard.
+const PY_KEYWORDS: [&str; 15] = ["as", "if", "in", "is", "or", "of", "not", "and", "def", "del", "for", "try", "nonlocal", "from", "pass"];
+
+fn ident(pattern: &'static str) -> impl Strategy<Value = String> {
+    pattern.prop_filter("a Python keyword is not an identifier", |s| !PY_KEYWORDS.contains(&s.as_str()))
+}
+
 fn module() -> impl Strategy<Value = String> {
-    proptest::collection::vec("[a-z][a-z0-9_]{0,4}", 1..4).prop_map(|v| v.join("."))
+    proptest::collection::vec(ident("[a-z][a-z0-9_]{0,4}"), 1..4).prop_map(|v| v.join("."))
 }
 
 #[derive(Debug, Clone)]
@@ -45,8 +53,8 @@ enum PyImport {
 fn py_import() -> impl Strategy<Value = PyImport> {
     prop_oneof![
         module().prop_map(PyImport::Plain),
-        (module(), "[a-z]{1,4}").prop_map(|(m, n)| PyImport::From(m, n)),
-        (1usize..4, "[a-z]{1,4}", "[a-z]{1,4}").prop_map(|(d, m, n)| PyImport::Rel(d, m, n))
+        (module(), ident("[a-z]{1,4}")).prop_map(|(m, n)| PyImport::From(m, n)),
+        (1usize..4, ident("[a-z]{1,4}"), ident("[a-z]{1,4}")).prop_map(|(d, m, n)| PyImport::Rel(d, m, n))
     ]
 }
 
@@ -179,4 +187,10 @@ fn many_dotted_strings_add_the_wildcard() {
     assert!(!python_imports(&few).contains(&any));
     let many: String = (0..450).map(|i| format!("x{i} = \"pkg.m{i}\"\n")).collect();
     assert!(python_imports(&many).contains(&any));
+}
+
+#[test]
+fn a_keyword_used_as_a_module_name_is_a_parse_error_so_the_file_depends_on_everything() {
+    let got = python_imports("from as import a as zz\ndef f():\n    return 1\n");
+    assert!(got.contains(&ANY_SPEC.to_string()), "{got:?}");
 }
