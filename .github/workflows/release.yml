@@ -172,6 +172,16 @@ jobs:
           $v = "${{ github.ref_name }}".TrimStart('v')
           $base = "https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}"
           Invoke-WebRequest https://aka.ms/wingetcreate/latest -OutFile wingetcreate.exe
-          ./wingetcreate.exe update RabinApps.trimtest --version $v `
+          $out = & ./wingetcreate.exe update RabinApps.trimtest --version $v `
             --urls "$base/trimtest-x86_64-pc-windows-msvc.zip" "$base/trimtest-aarch64-pc-windows-msvc.zip" `
-            --token $env:WINGET_TOKEN --submit
+            --token $env:WINGET_TOKEN --submit 2>&1
+          $code = $LASTEXITCODE
+          $out | ForEach-Object { Write-Host $_ }
+          if ($code -ne 0) {
+            if (($out | Out-String) -match 'was not found') {
+              Write-Host "::warning::RabinApps.trimtest is not yet in winget-pkgs (first release); submit it manually with 'wingetcreate new'. Skipping."
+              exit 0
+            }
+            Write-Error "wingetcreate failed with exit code $code"
+            exit $code
+          }
