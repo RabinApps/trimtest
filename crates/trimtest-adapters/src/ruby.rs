@@ -330,7 +330,8 @@ fn non_test(idx: &Index) -> Vec<String> {
 }
 
 fn arg_ok(f: &str) -> bool {
-    !f.contains([':', '[', ']', '*', '?', '{', '}']) && !f.starts_with('-')
+    // A leading `-` is neutralised by the `./` prefix added below, so it is not a reason to skip the file.
+    !f.contains([':', '[', ']', '*', '?', '{', '}'])
 }
 
 impl Ruby {
@@ -611,5 +612,8 @@ mod tests {
         sub.root = "svc".into();
         assert_eq!(sub.run_commands(&["svc/spec/a_spec.rb".into()], false)[0].argv, vec!["rspec", "./spec/a_spec.rb"]);
         assert_eq!(sub.run_commands(&["svc/spec/a_spec.rb".into()], false)[0].cwd, "svc");
+        // a dash-named root spec file must still be passed (with the `./` prefix), not silently skipped
+        let dash = ruby(false);
+        assert_eq!(dash.run_commands(&["-x_spec.rb".into()], false)[0].argv, vec!["rspec", "./-x_spec.rb"]);
     }
 }
