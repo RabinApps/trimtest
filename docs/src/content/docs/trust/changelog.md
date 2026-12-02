@@ -3,11 +3,16 @@ title: Changelog
 description: What changed in each trimtest release.
 ---
 
-## Unreleased
+## 0.1.2 - 2026-12-02
 
 - The documentation moved to https://trimtest.dev. `trimtest init` now writes `#:schema https://trimtest.dev/schema/trimtest.schema.json`
   (the old `trimtest.rabinapps.com` schema URL in config files made by 0.1.1 keeps working only while that domain redirects;
   replace it with the new one). `robots.txt` names the AI crawlers and agents it allows.
+- vitest: a test file at the project root whose name starts with `-` was silently skipped when other test files were selected with it (the run passed without running it); selected alone, vitest reported no test files. Fixed.
+- `node:test`: a test file at the project root whose name starts with `-` (such as `-x.test.js`) was run as
+  `node --test ./-x.test.js`, which Node read as the option `-x.test.js` (`bad option`) and the run failed. Such a
+  file is now passed by its absolute path (still glob-escaped), so a selective run works; a full run (bare
+  `node --test`) still fails on it, so rename the file or move it into a directory.
 
 ## 0.1.1 - 2026-12-02
 
