@@ -11,8 +11,8 @@ categories.workspace = true
 description = "Per-language adapters for trimtest: project detection, import graphs, runners and coverage recording."
 
 [dependencies]
-trimtest-core = { path = "../trimtest-core", version = "0.1.0" }
-trimtest-graph = { path = "../trimtest-graph", version = "0.1.0" }
+trimtest-core = { path = "../trimtest-core", version = "0.1.1" }
+trimtest-graph = { path = "../trimtest-graph", version = "0.1.1" }
 anyhow.workspace = true
 dunce.workspace = true
 regex.workspace = true

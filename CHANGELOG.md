@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.1 - 2026-12-02
+
+- Release assets: the per-archive `.sha256` files that `install.sh` and `install.ps1` download were never uploaded,
+  so both installers failed on 0.1.0, and `SHA256SUMS` was missing the newline after each Windows entry. Both are
+  fixed, and the release workflow now verifies `SHA256SUMS` before publishing (also on manual dry runs). The code is
+  identical to 0.1.0; use 0.1.1.
+
 ## 0.1.0 - 2026-12-01
 
 First release.

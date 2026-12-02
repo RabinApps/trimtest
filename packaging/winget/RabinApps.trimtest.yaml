@@ -1,7 +1,7 @@
 # winget manifest template. The release workflow (or `wingetcreate update`) fills in the version, URLs and
 # hashes and submits it to microsoft/winget-pkgs; see packaging/README.md.
 PackageIdentifier: RabinApps.trimtest
-PackageVersion: 0.1.0
+PackageVersion: 0.1.1
 PackageName: trimtest
 Publisher: RabinApps
 PublisherUrl: https://github.com/RabinApps
@@ -15,13 +15,13 @@ InstallerType: zip
 NestedInstallerType: portable
 Installers:
   - Architecture: x64
-    InstallerUrl: https://github.com/RabinApps/trimtest/releases/download/v0.1.0/trimtest-x86_64-pc-windows-msvc.zip
+    InstallerUrl: https://github.com/RabinApps/trimtest/releases/download/v0.1.1/trimtest-x86_64-pc-windows-msvc.zip
     InstallerSha256: REPLACE_WITH_SHA256_OF_THE_RELEASE_ZIP
     NestedInstallerFiles:
       - RelativeFilePath: trimtest-x86_64-pc-windows-msvc\trimtest.exe
         PortableCommandAlias: trimtest
   - Architecture: arm64
-    InstallerUrl: https://github.com/RabinApps/trimtest/releases/download/v0.1.0/trimtest-aarch64-pc-windows-msvc.zip
+    InstallerUrl: https://github.com/RabinApps/trimtest/releases/download/v0.1.1/trimtest-aarch64-pc-windows-msvc.zip
     InstallerSha256: REPLACE_WITH_SHA256_OF_THE_RELEASE_ZIP
     NestedInstallerFiles:
       - RelativeFilePath: trimtest-aarch64-pc-windows-msvc\trimtest.exe

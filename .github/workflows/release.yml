@@ -101,7 +101,6 @@ jobs:
 
   publish:
     needs: build
-    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -110,13 +109,22 @@ jobs:
         with:
           path: dist
           merge-multiple: true
+      # Runs on manual dry runs too, so a malformed SHA256SUMS or a missing .sha256 fails here, not after release.
+      # The Windows .sha256 files have no trailing newline, so each entry gets one explicitly.
+      - name: Assemble and verify the checksums
+        run: |
+          cd dist
+          for f in *.sha256; do tr -d '\r' < "$f"; echo; done | sed '/^$/d' > SHA256SUMS
+          test "$(wc -l < SHA256SUMS)" -eq 6 || { echo "expected 6 checksums"; cat SHA256SUMS; exit 1; }
+          sha256sum -c SHA256SUMS
       - name: Create the release
+        if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           cd dist
-          cat *.sha256 > SHA256SUMS
           flags=""
           case "$GITHUB_REF_NAME" in *-*) flags="--prerelease" ;; esac
+          # The installers download <archive>.sha256, so those are release assets too.
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes $flags \
-            *.tar.gz *.zip SHA256SUMS
+            *.tar.gz *.zip *.sha256 SHA256SUMS
