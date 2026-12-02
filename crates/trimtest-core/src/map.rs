@@ -34,6 +34,10 @@ pub struct RecEntry {
     /// Coverage tool version the recording was made with (empty = not recorded).
     #[serde(default)]
     pub tool: String,
+    /// Wall time, in milliseconds, of the isolated run that measured this test. Only `--shard`
+    /// balancing reads it; selection never does. Absent in recordings made before it existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dur: Option<u64>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -173,6 +177,18 @@ pub fn save_failed(root: &Path, base: &str, failed: &[String]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recordings_without_a_duration_still_load_and_stay_byte_identical() {
+        // A recording written before `dur` existed.
+        let old = r#"{"fp":"x","files":["a.py"],"exec":{},"tool":""}"#;
+        let e: RecEntry = serde_json::from_str(old).unwrap();
+        assert_eq!(e.dur, None);
+        assert!(!serde_json::to_string(&e).unwrap().contains("dur"), "absent stays absent");
+        let timed = RecEntry { dur: Some(42), ..e };
+        let back: RecEntry = serde_json::from_str(&serde_json::to_string(&timed).unwrap()).unwrap();
+        assert_eq!(back.dur, Some(42));
+    }
 
     #[test]
     fn corrupt_and_missing_maps_are_no_map() {

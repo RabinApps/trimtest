@@ -14,7 +14,11 @@ use crate::{Level, Scope};
 pub(crate) const CHUNK: usize = 100;
 
 /// Keep only adapters matching `--project`, then split the selected tests into `--shard i/n`.
-pub(crate) fn narrow(adapters: Vec<Box<dyn Adapter>>, mut sel: Selection, scope: &Scope) -> Result<(Vec<Box<dyn Adapter>>, Selection)> {
+/// A test's shard is a function of the map, its name and `n` only (see `trimtest_core::shard`): tests with a
+/// recorded duration take their slot in a fixed longest-first packing of all timed tests, any other test
+/// a stable hash of its path. Durations come from the map whatever commit it describes: they only
+/// balance load, never decide what runs.
+pub(crate) fn narrow(adapters: Vec<Box<dyn Adapter>>, mut sel: Selection, scope: &Scope, map: Option<&Map>) -> Result<(Vec<Box<dyn Adapter>>, Selection)> {
     let mut adapters = adapters;
     if !scope.project.is_empty() {
         let keep: Vec<bool> = adapters.iter().map(|a| scope.project.iter().any(|p| a.name().contains(p.as_str()))).collect();
@@ -35,7 +39,11 @@ pub(crate) fn narrow(adapters: Vec<Box<dyn Adapter>>, mut sel: Selection, scope:
         for a in &mut sel.adapters {
             // A shard lists its tests explicitly; a full run becomes the explicit list of every test.
             a.full = None;
-            a.selected.retain(|t| (trimtest_core::hash_str(&t.test).bytes().fold(0usize, |h, b| h.wrapping_mul(31).wrapping_add(b as usize))) % n == i - 1);
+            // The table covers every timed test of the adapter in the map, not just the selected ones, so a
+            // test's shard never depends on what else was selected (a leftover failure, another --base).
+            let timed: Vec<(&str, u64)> = map.and_then(|m| m.rec.get(&a.adapter)).map(|r| r.iter().filter_map(|(t, e)| e.dur.map(|d| (t.as_str(), d))).collect()).unwrap_or_default();
+            let table = trimtest_core::shard::table(&timed, n);
+            a.selected.retain(|t| trimtest_core::shard::shard_of(&t.test, &table, n) == i - 1);
         }
     }
     Ok((adapters, sel))
@@ -103,7 +111,7 @@ pub(crate) fn compute(root: &Path, base: Option<String>, full: bool, tier: Tier,
             base_id = "full".to_string();
         }
     }
-    let (adapters, sel) = narrow(adapters, sel, scope)?;
+    let (adapters, sel) = narrow(adapters, sel, scope, map.as_ref())?;
     Ok(Computed { adapters, sel, base_id })
 }
 
