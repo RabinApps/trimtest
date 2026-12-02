@@ -24,7 +24,7 @@ export default defineConfig({
         { label: 'Start', items: ['start/quick-start', 'start/install'] },
         { label: 'Concepts', items: ['concepts/how-it-works', 'concepts/tiers', 'concepts/safety-rules', 'concepts/function-level'] },
         { label: 'Languages', items: ['languages/python', 'languages/javascript', 'languages/rust', 'languages/jvm', 'languages/others'] },
-        { label: 'Guides', items: ['guides/github-actions', 'guides/sharding', 'guides/monorepos', 'guides/timeouts', 'guides/verify', 'guides/windows', 'guides/editor-integration', 'guides/troubleshooting'] },
+        { label: 'Guides', items: ['guides/github-actions', 'guides/sharding', 'guides/monorepos', 'guides/timeouts', 'guides/verify', 'guides/flaky-tests','guides/windows', 'guides/editor-integration', 'guides/troubleshooting'] },
         { label: 'Reference', items: ['reference/cli', 'reference/config', 'reference/exit-codes', 'reference/json-output', 'reference/support-matrix'] },
         { label: 'For AI agents', items: ['agents/for-ai-agents'] },
         { label: 'Trust', items: ['trust/soundness', 'trust/limits', 'trust/changelog'] },
