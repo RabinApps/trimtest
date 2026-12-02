@@ -1,0 +1,24 @@
+---
+// Starlight's header icon slot, with a Blog link in front of the GitHub icon. The same slot is reused in the mobile menu.
+import Default from '@astrojs/starlight/components/SocialIcons.astro';
+const blog = `${import.meta.env.BASE_URL.replace(/\/$/, '')}/blog/`;
+---
+
+<a href={blog} class="blog-link sl-flex">Blog</a>
+<Default {...Astro.props}><slot /></Default>
+
+<style>
+	@layer starlight.core {
+		.blog-link {
+			color: var(--sl-color-text-accent);
+			font-size: var(--sl-text-sm);
+			font-weight: 600;
+			text-decoration: none;
+			padding: 0.5em;
+			margin: -0.5em;
+		}
+		.blog-link:hover {
+			color: var(--sl-color-white);
+		}
+	}
+</style>

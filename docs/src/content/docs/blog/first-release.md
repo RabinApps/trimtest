@@ -1,7 +1,13 @@
 ---
 title: "trimtest 0.1: run only the tests a change can reach"
 description: The first release of trimtest, a Rust CLI that selects the tests a code change can reach, across Python, JS/TS, Rust, Go, Dart, Java/Kotlin, Swift and more. What it does, how to install it, how far to trust it, and what is still early.
+template: splash
+lastUpdated: 2026-12-02
+prev: false
+next: false
 ---
+
+[← Blog](/blog/)
 
 *December 2, 2026 · trimtest v0.1.1*
 

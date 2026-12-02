@@ -1,0 +1,42 @@
+---
+// The posts under docs/src/content/docs/blog/, newest first. A post's date is its `lastUpdated` front matter.
+import { getCollection } from 'astro:content';
+const base = import.meta.env.BASE_URL.replace(/\/$/, '');
+const posts = (await getCollection('docs', (e) => e.id.startsWith('blog/'))).sort(
+	(a, b) => (b.data.lastUpdated instanceof Date ? b.data.lastUpdated.getTime() : 0) - (a.data.lastUpdated instanceof Date ? a.data.lastUpdated.getTime() : 0),
+);
+const fmt = (d: unknown) => (d instanceof Date ? d.toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric', timeZone: 'UTC' }) : '');
+---
+
+<ul class="posts">
+	{posts.map((p) => (
+		<li>
+			<a href={`${base}/${p.id}/`}>{p.data.title}</a>
+			<time>{fmt(p.data.lastUpdated)}</time>
+			<p>{p.data.description}</p>
+		</li>
+	))}
+</ul>
+
+<style>
+	.posts {
+		list-style: none;
+		padding: 0;
+		margin: 2rem 0;
+		display: grid;
+		gap: 1.75rem;
+	}
+	.posts a {
+		font-size: var(--sl-text-xl);
+		font-weight: 600;
+	}
+	.posts time {
+		display: block;
+		color: var(--sl-color-gray-3);
+		font-size: var(--sl-text-sm);
+		margin-top: 0.15rem;
+	}
+	.posts p {
+		margin: 0.5rem 0 0;
+	}
+</style>

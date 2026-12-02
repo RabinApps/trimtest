@@ -14,6 +14,7 @@ export default defineConfig({
       editLink: { baseUrl: 'https://github.com/RabinApps/trimtest/edit/main/docs/' },
       lastUpdated: true,
       routeMiddleware: './src/routeData.ts',
+      components: { SocialIcons: './src/components/SocialIcons.astro' },
       head: [
         // Point agents at the plain-markdown index and at each page's .md twin (see src/pages/[...slug].md.ts).
         { tag: 'link', attrs: { rel: 'alternate', type: 'text/plain', href: `${site}/llms.txt`, title: 'llms.txt' } },
@@ -27,7 +28,6 @@ export default defineConfig({
         { label: 'Reference', items: ['reference/cli', 'reference/config', 'reference/exit-codes', 'reference/json-output', 'reference/support-matrix'] },
         { label: 'For AI agents', items: ['agents/for-ai-agents'] },
         { label: 'Trust', items: ['trust/soundness', 'trust/limits', 'trust/changelog'] },
-        { label: 'Blog', items: ['blog/first-release'] },
         { label: 'Project', items: ['project/support'] },
       ],
     }),
