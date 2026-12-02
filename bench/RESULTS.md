@@ -619,3 +619,26 @@ source selected all of them: 84% on the first fixture run, 50% after). A script 
 provides nothing, since nothing it creates outlives it; temp objects are never provided; and a test that does not roll
 back still provides what it creates, minus extensions. Regression tests:
 `sql_rolled_back_tests_do_not_depend_on_each_other` and `sql_a_test_that_commits_its_objects_still_feeds_the_tests_that_use_them`.
+
+## Rerun on the released 0.1.1 binary (2026-12-02)
+
+Run after the dependency updates (tree-sitter 0.27, tree-sitter-python and -javascript 0.25, quick-xml 0.42) to check that
+the parsers and the JaCoCo/JUnit report readers still select soundly. `python3 -u bench/bench.py <repo> [--coverage]
+--seed 1 --mutations 6 --test-timeout 300` (4 mutations for codec, whose Maven baseline alone takes about 12 minutes). Tools:
+Go, Rust stable, Python 3.12, Node 22, Maven with a JDK; one Linux machine.
+
+| repo | runner | tier | test units | mutations | caught by full suite | misses | mean selected |
+|---|---|---|---|---|---|---|---|
+| go-chi/chi | Go | static | 35 | 6 | 3 | **0** | 73.8% |
+| dtolnay/semver | cargo | static | 6 | 6 | 4 | **0** | 83.3% |
+| pallets/click | pytest | static | 43 | 6 | 5 | **0** | 100% |
+| pallets/click | pytest | recorded | 43 | 6 | 5 | **0** | 39.5% |
+| unjs/ufo | Vitest | static | 13 | 6 | 6 | **0** | 94.9% |
+| unjs/ufo | Vitest | recorded | 13 | 6 | 6 | **0** | 37.2% |
+| unjs/pathe | Vitest | recorded | 4 | 6 | 6 | **0** | 70.8% |
+| pallets/jinja | pytest | recorded | 24 | 6 | 4 | **0** | 30.6% |
+| apache/commons-codec | Maven | recorded (JaCoCo) | 90 | 4 | 4 | **0** | 10.0% |
+
+Zero misses in all nine runs. The commons-codec run read 36 recorded selections, so the quick-xml 0.42 JaCoCo path was used.
+The mutations the full suite does not catch survive in the product code too and are not misses. These are small samples
+(4 to 6 mutations each), a spot check of the upgraded parsers, not a replacement for the larger runs above.
