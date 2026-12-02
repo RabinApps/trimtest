@@ -7,7 +7,7 @@ use trimtest_core::config::Config;
 use trimtest_core::map::{load_failed, save_failed};
 use trimtest_core::{Adapter, Selection};
 
-use super::shared::{compute, limit, print_selection, run_command, write_last, Computed, Outcome, CHUNK};
+use super::shared::{compute, limit, print_selection, run_command, write_last, Computed, LastCtx, Outcome, CHUNK};
 use crate::{Level, Scope, TierArg};
 
 /// The flags of `trimtest run`.
@@ -26,10 +26,11 @@ pub(crate) fn run_cmd(root: &Path, o: RunCmdOpts, level: Level) -> Result<()> {
     let cfg = Config::load(root)?;
     let timeout = limit(timeout.or(cfg.timeout));
     let total = limit(total_timeout.or(cfg.total_timeout));
+    let base_ref = base.clone();
     let Computed { adapters, sel, base_id } = compute(root, base, full, tier.into(), &scope)?;
     // A dry run or a narrowed run must not rewrite what `explain` and the retry list describe.
     if !dry_run {
-        write_last(root, &sel);
+        write_last(root, &sel, &LastCtx { base_ref: base_ref.as_deref().filter(|_| !full), base_id: &base_id, tier: tier.into() });
     }
     print_selection(&sel, level);
     let partial = scope.shard.is_some() || !scope.project.is_empty();

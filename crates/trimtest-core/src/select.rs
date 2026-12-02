@@ -300,6 +300,12 @@ pub struct SelectedTest {
     /// name match, previous failure) or `full` (everything runs).
     #[serde(default)]
     pub tier: String,
+    /// Changed files that pulled this test in (empty for `full`, failed-last-run).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<String>,
+    /// Keys of the changed units (functions, classes, statements) behind a function-level pick.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub units: Vec<String>,
 }
 
 #[derive(Debug, Serialize, Clone)]
@@ -339,7 +345,7 @@ pub enum Tier {
 impl SelectedTest {
     /// A test picked because the whole adapter runs (`tier` is `full`).
     fn full(test: &str, reason: &str) -> SelectedTest {
-        SelectedTest { test: test.to_string(), reason: reason.to_string(), rank: 2, reasons: vec![reason.to_string()], tier: "full".into() }
+        SelectedTest { test: test.to_string(), reason: reason.to_string(), rank: 2, reasons: vec![reason.to_string()], tier: "full".into(), files: Vec::new(), units: Vec::new() }
     }
 }
 
@@ -362,7 +368,19 @@ impl Chosen<'_> {
                     s.reasons.push(reason.clone());
                 }
             })
-            .or_insert(SelectedTest { test: t.to_string(), reason: reason.clone(), rank, reasons: vec![reason], tier: tier.to_string() });
+            .or_insert(SelectedTest { test: t.to_string(), reason: reason.clone(), rank, reasons: vec![reason], tier: tier.to_string(), files: Vec::new(), units: Vec::new() });
+    }
+
+    /// Record the changed file (and unit) behind the pick just made for `t`.
+    fn note(&mut self, t: &str, file: &str, unit: Option<&str>) {
+        if let Some(s) = self.picked.get_mut(t) {
+            if !s.files.iter().any(|f| f == file) {
+                s.files.push(file.to_string());
+            }
+            if let Some(u) = unit.filter(|u| !s.units.iter().any(|x| x == u)) {
+                s.units.push(u.to_string());
+            }
+        }
     }
 }
 
@@ -533,6 +551,7 @@ impl<'a> Pass<'a> {
                         1,
                         "static",
                     );
+                    chosen.note(r, via.as_deref().unwrap_or(seed), None);
                 } else {
                     let mut chain = vec![r];
                     let mut cur = r;
@@ -542,6 +561,7 @@ impl<'a> Pass<'a> {
                     }
                     let hops: Vec<&str> = chain.iter().rev().cloned().collect();
                     chosen.add(r, hops.join(" -> "), 2, "static");
+                    chosen.note(r, seed, None);
                 }
             }
             if via.is_none() && !reached_test && !self.rec_hit.contains(seed.as_str()) && !deleted.contains(seed) {
@@ -584,16 +604,21 @@ impl<'a> Pass<'a> {
             for f in self.ch.all_changed.iter().filter(|c| e.files.contains(c)) {
                 let new_units = graph.get(f.as_str()).and_then(|g| g.units.as_ref());
                 let old_units = old_cache.and_then(|c| c.get(f.as_str())).and_then(|c| c.units.as_ref());
+                let mut unit_key = String::new();
                 let reason = match (new_units, old_units, e.exec.get(f)) {
                     (Some(n), Some(o), Some(exec)) => {
                         let importers: Vec<&str> = rev.get(f.as_str()).map(|v| v.iter().copied().filter(|g| e.files.iter().any(|x| x == g)).collect()).unwrap_or_default();
-                        unit_decision(f, o, n, exec, e, &importers, old_cache)
+                        unit_decision(f, o, n, exec, e, &importers, old_cache).map(|(r, k)| {
+                            unit_key = k;
+                            r
+                        })
                     }
                     // No line-level data or no parse: the whole file counts.
                     _ => Some(format!("executes {f} (recorded)")),
                 };
                 if let Some(reason) = reason {
                     chosen.add(t, reason, 2, "recorded");
+                    chosen.note(t, f, Some(&unit_key).filter(|k| !k.is_empty()).map(|k| k.as_str()));
                     break;
                 }
             }
@@ -620,6 +645,7 @@ impl<'a> Pass<'a> {
                     for t in self.tests {
                         if targets.iter().any(|g| glob::matches(g, t)) {
                             chosen.add(t, format!("mapped from {c} via [{pat}]"), 2, "rule");
+                            chosen.note(t, c, None);
                         }
                     }
                 }
@@ -640,12 +666,14 @@ impl<'a> Pass<'a> {
             if let Some(owner) = snapshot_owner(c) {
                 if self.tests.iter().any(|t| **t == owner) {
                     chosen.add(&owner, format!("snapshot {base} changed"), 2, "rule");
+                    chosen.note(&owner, c, None);
                     hit = true;
                 }
             }
             for t in self.tests {
                 if self.ch.scan.sources.get(*t).map(|s| s.contains(base)).unwrap_or(false) {
                     chosen.add(t, format!("mentions {base}"), 2, "rule");
+                    chosen.note(t, c, None);
                     hit = true;
                 }
             }
@@ -844,7 +872,7 @@ pub fn full_selection(scan: &Scan, adapters: &[Box<dyn Adapter>], reason: &str) 
 
 /// Function-level decision for one test and one changed file it executed.
 /// `exec` = function keys the test ran in `file` (from the recording, i.e. the old version).
-fn unit_decision(file: &str, old: &[Unit], new: &[Unit], exec: &[String], rec: &RecEntry, importers: &[&str], old_cache: Option<&BTreeMap<String, CacheEntry>>) -> Option<String> {
+fn unit_decision(file: &str, old: &[Unit], new: &[Unit], exec: &[String], rec: &RecEntry, importers: &[&str], old_cache: Option<&BTreeMap<String, CacheEntry>>) -> Option<(String, String)> {
     let om: HashMap<&str, &Unit> = old.iter().map(|u| (u.key.as_str(), u)).collect();
     let nm: HashMap<&str, &Unit> = new.iter().map(|u| (u.key.as_str(), u)).collect();
     let keys: BTreeSet<&str> = om.keys().chain(nm.keys()).copied().collect();
@@ -860,7 +888,7 @@ fn unit_decision(file: &str, old: &[Unit], new: &[Unit], exec: &[String], rec: &
             UnitKind::Func => {
                 // A function that is new in this version cannot have run before.
                 if o.is_some() && exec.iter().any(|x| x == k) {
-                    return Some(format!("executes {file}::{k} (function-level)"));
+                    return Some((format!("executes {file}::{k} (function-level)"), k.to_string()));
                 }
                 // ...but a new method can still take over a call the test made: an override of a method the
                 // test ran (here or in another file) redirects dynamic dispatch.
@@ -876,12 +904,12 @@ fn unit_decision(file: &str, old: &[Unit], new: &[Unit], exec: &[String], rec: &
             UnitKind::Class | UnitKind::Stmt => {
                 let names: BTreeSet<&str> = o.iter().chain(n.iter()).flat_map(|u| u.names.iter().map(String::as_str)).collect();
                 if names.is_empty() {
-                    return Some(format!("module-level code in {file} changed ({k})"));
+                    return Some((format!("module-level code in {file} changed ({k})"), k.to_string()));
                 }
                 if u.kind == UnitKind::Class {
                     let prefix = format!("{}.", k.trim_start_matches("class:"));
                     if exec.iter().any(|x| x.starts_with(&prefix)) {
-                        return Some(format!("executes a method of {} (class header changed)", k.trim_start_matches("class:")));
+                        return Some((format!("executes a method of {} (class header changed)", k.trim_start_matches("class:")), k.to_string()));
                     }
                 }
                 // Name-based propagation: executed code (here and in importers) that mentions a
@@ -904,14 +932,14 @@ fn unit_decision(file: &str, old: &[Unit], new: &[Unit], exec: &[String], rec: &
                     None
                 };
                 if let Some(name) = mentions(old, Some(&exec.to_vec()), Some(k)) {
-                    return Some(format!("reads {name} from {file} ({k} changed)"));
+                    return Some((format!("reads {name} from {file} ({k} changed)"), k.to_string()));
                 }
                 for g in importers {
                     let Some(gu) = old_cache.and_then(|c| c.get(*g)).and_then(|c| c.units.as_ref()) else {
-                        return Some(format!("imports {file}, whose {k} changed (no unit data for {g})"));
+                        return Some((format!("imports {file}, whose {k} changed (no unit data for {g})"), k.to_string()));
                     };
                     if let Some(name) = mentions(gu, rec.exec.get(*g), None) {
-                        return Some(format!("{g} reads {name} from {file} ({k} changed)"));
+                        return Some((format!("{g} reads {name} from {file} ({k} changed)"), k.to_string()));
                     }
                 }
             }

@@ -4,7 +4,7 @@ use anyhow::{Context, Result};
 use std::path::Path;
 use trimtest_core::{Adapter, Selection};
 
-use super::shared::{compute, print_selection, write_last, Computed, CHUNK};
+use super::shared::{compute, print_selection, write_last, Computed, LastCtx, CHUNK};
 use crate::{Format, Level, Scope, TierArg};
 
 /// The flags of `trimtest select`.
@@ -21,8 +21,9 @@ pub(crate) struct SelectOpts {
 
 pub(crate) fn select_cmd(root: &Path, o: SelectOpts, level: Level) -> Result<()> {
     let SelectOpts { base, full, json, paths, tier, format, exit_code, scope } = o;
-    let Computed { adapters, sel, .. } = compute(root, base, full, tier.into(), &scope)?;
-    write_last(root, &sel);
+    let base_ref = base.clone();
+    let Computed { adapters, sel, base_id } = compute(root, base, full, tier.into(), &scope)?;
+    write_last(root, &sel, &LastCtx { base_ref: base_ref.as_deref().filter(|_| !full), base_id: &base_id, tier: tier.into() });
     let format = if json { Format::Json } else { format };
     let reasons = uncertainty(&adapters, &sel);
     if format == Format::Json {

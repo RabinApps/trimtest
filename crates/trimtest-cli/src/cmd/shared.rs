@@ -123,10 +123,25 @@ pub(crate) fn warn_if_stale(root: &Path, map: Option<&Map>) {
     }
 }
 
+/// How the last selection was made; `explain` needs it to recompute the same question.
+pub(crate) struct LastCtx<'a> {
+    /// The `--base` as given (`None` = compared against the recorded map).
+    pub(crate) base_ref: Option<&'a str>,
+    /// The baseline id failures are scoped to (the map's commit, or the merge-base).
+    pub(crate) base_id: &'a str,
+    pub(crate) tier: Tier,
+}
+
 /// Remember the selection for `explain`. Best effort: a read-only checkout must not break `select`.
-pub(crate) fn write_last(root: &Path, sel: &Selection) {
-    if let Ok(json) = serde_json::to_string_pretty(sel) {
-        let _ = trimtest_core::map::write_atomic(&Map::dir(root).join("last-selection.json"), json.as_bytes());
+/// The selection's own JSON is kept as is; `baseline_id`, `base_ref` and `tier` are added beside it.
+pub(crate) fn write_last(root: &Path, sel: &Selection, ctx: &LastCtx) {
+    if let Ok(mut v) = serde_json::to_value(sel) {
+        v["baseline_id"] = ctx.base_id.into();
+        v["base_ref"] = ctx.base_ref.map(serde_json::Value::from).unwrap_or(serde_json::Value::Null);
+        v["tier"] = if ctx.tier == Tier::Static { "static" } else { "auto" }.into();
+        if let Ok(json) = serde_json::to_string_pretty(&v) {
+            let _ = trimtest_core::map::write_atomic(&Map::dir(root).join("last-selection.json"), json.as_bytes());
+        }
     }
 }
 

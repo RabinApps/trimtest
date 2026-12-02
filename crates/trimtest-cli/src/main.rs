@@ -170,7 +170,16 @@ enum Cmd {
         scope: Scope,
     },
     /// Say why a test was (or was not) selected in the last run.
-    Explain { test: String },
+    Explain {
+        /// A test file (why it was or was not selected) or a changed source file (which tests it pulled in).
+        test: String,
+        /// Machine-readable output.
+        #[arg(long)]
+        json: bool,
+        /// Recompute against this git ref instead of reading the last `select`/`run`.
+        #[arg(long)]
+        base: Option<String>,
+    },
 }
 
 fn main() {
@@ -216,6 +225,6 @@ fn real_main() -> Result<()> {
         Cmd::Select { base, full, json, paths, tier, format, exit_code, scope } => cmd::select::select_cmd(&root, SelectOpts { base, full, json, paths, tier, format, exit_code, scope }, level),
         Cmd::Run { base, full, dry_run, timeout, total_timeout, tier, scope } => cmd::run::run_cmd(&root, RunCmdOpts { base, full, dry_run, timeout, total_timeout, tier, scope }, level),
         Cmd::Verify { base, mutations, seed, timeout, json, tier, scope } => cmd::verify::verify_cmd(&root, VerifyOpts { base, mutations, seed, timeout, json, tier, scope }, level),
-        Cmd::Explain { test } => cmd::inspect::explain(&root, &test),
+        Cmd::Explain { test, json, base } => cmd::explain::explain(&root, &test, json, base),
     }
 }
