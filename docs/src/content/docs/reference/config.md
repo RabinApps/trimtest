@@ -7,7 +7,7 @@ description: Every trimtest.toml key, with its type, default and effect, plus th
 keys must come before the first `[table]`. Validate with `trimtest check`; errors name the file and the key.
 
 A JSON Schema is published at [`/schema/trimtest.schema.json`](/schema/trimtest.schema.json). For editors with the
-Even Better TOML extension, add `#:schema https://trimtest.rabinapps.com/schema/trimtest.schema.json` as the first
+Even Better TOML extension, add `#:schema https://trimtest.dev/schema/trimtest.schema.json` as the first
 line of the file.
 
 | Key | Meaning |
@@ -28,7 +28,7 @@ line of the file.
 ## Example
 
 ```toml
-#:schema https://trimtest.rabinapps.com/schema/trimtest.schema.json
+#:schema https://trimtest.dev/schema/trimtest.schema.json
 ignore = ["vendor/**", "examples/**"]
 on_unobserved = "full"
 timeout = 600

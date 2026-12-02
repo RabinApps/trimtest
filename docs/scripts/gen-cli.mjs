@@ -46,7 +46,7 @@ console.log(`generated reference/cli.md from ${bin} (${commands.length} commands
 
 // The JSON Schema of trimtest.toml, straight from the config types.
 const schema = JSON.parse(execFileSync(bin, ['schema'], { encoding: 'utf8' }));
-schema.$id = 'https://trimtest.rabinapps.com/schema/trimtest.schema.json';
+schema.$id = 'https://trimtest.dev/schema/trimtest.schema.json';
 const schemaFile = resolve(here, '../public/schema/trimtest.schema.json');
 mkdirSync(dirname(schemaFile), { recursive: true });
 writeFileSync(schemaFile, JSON.stringify(schema, null, 2) + '\n');

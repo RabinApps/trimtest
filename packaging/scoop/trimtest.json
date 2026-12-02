@@ -1,7 +1,7 @@
 {
   "version": "0.1.1",
   "description": "Run only the tests a change can reach, across languages.",
-  "homepage": "https://trimtest.rabinapps.com",
+  "homepage": "https://trimtest.dev",
   "license": "Apache-2.0",
   "architecture": {
     "64bit": {

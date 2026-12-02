@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- The documentation moved to https://trimtest.dev. `trimtest init` now writes `#:schema https://trimtest.dev/schema/trimtest.schema.json`
+  (the old `trimtest.rabinapps.com` schema URL in config files made by 0.1.1 keeps working only while that domain redirects;
+  replace it with the new one). `robots.txt` names the AI crawlers and agents it allows.
+
 ## 0.1.1 - 2026-12-02
 
 - Release assets: the per-archive `.sha256` files that `install.sh` and `install.ps1` download were never uploaded,

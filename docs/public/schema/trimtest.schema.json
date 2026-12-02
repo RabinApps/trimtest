@@ -139,5 +139,5 @@
   },
   "title": "trimtest.toml",
   "type": "object",
-  "$id": "https://trimtest.rabinapps.com/schema/trimtest.schema.json"
+  "$id": "https://trimtest.dev/schema/trimtest.schema.json"
 }

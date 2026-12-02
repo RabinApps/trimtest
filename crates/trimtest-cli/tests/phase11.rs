@@ -86,3 +86,12 @@ fn select_json_has_the_documented_shape() {
     assert_eq!(t["tier"], "static");
     assert!(t["reasons"].as_array().unwrap().iter().any(|r| r.as_str().unwrap().contains("util.py")));
 }
+
+#[test]
+fn init_points_editors_at_the_schema_on_the_current_docs_domain() {
+    let d = tempfile::tempdir().unwrap();
+    let o = Command::new(env!("CARGO_BIN_EXE_trimtest")).arg("--root").arg(d.path()).arg("init").output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let toml = std::fs::read_to_string(d.path().join("trimtest.toml")).expect("init writes trimtest.toml");
+    assert!(toml.starts_with("#:schema https://trimtest.dev/schema/trimtest.schema.json\n"), "{toml}");
+}

@@ -19,4 +19,4 @@ Rust workspace: `trimtest-core` (selection, fingerprints, map, config), `trimtes
 
 ## Using trimtest in another repository
 
-See https://trimtest.rabinapps.com/agents/for-ai-agents/ (and `/llms.txt`).
+See https://trimtest.dev/agents/for-ai-agents/ (and `/llms.txt`).

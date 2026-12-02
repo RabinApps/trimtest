@@ -1,5 +1,5 @@
 // Shared by astro.config.mjs (the llms-full/small generators) and src/pages/llms.txt.ts (the index).
-export const site = 'https://trimtest.rabinapps.com';
+export const site = 'https://trimtest.dev';
 export const projectName = 'trimtest';
 export const description =
   "trimtest is a Rust CLI that runs only the tests a code change can reach. It builds a dependency graph per language (and, optionally, per-test coverage recordings), selects the affected tests, and runs them with each project's native runner.";

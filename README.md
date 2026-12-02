@@ -4,10 +4,10 @@ Run only the tests a change can reach, across languages. A Rust CLI inspired by
 [Ar9av/testscope](https://github.com/Ar9av/testscope) (Python/pytest only), generalized to a
 language-agnostic core plus per-ecosystem adapters. When it cannot trace a change, it runs everything.
 
-**Documentation: <https://trimtest.rabinapps.com>** · for AI agents: [`/llms.txt`](https://trimtest.rabinapps.com/llms.txt)
+**Documentation: <https://trimtest.dev>** · for AI agents: [`/llms.txt`](https://trimtest.dev/llms.txt)
 
 **Sponsored by [SupDesk](https://supdesk.app)**, the feedback and support console for solo founders, devs and small teams.
-Want to become a sponsor? [See how](https://trimtest.rabinapps.com/project/support/#become-a-sponsor).
+Want to become a sponsor? [See how](https://trimtest.dev/project/support/#become-a-sponsor).
 
 | Ecosystem | Runners | Graph source | Maturity |
 |---|---|---|---|
@@ -23,15 +23,15 @@ Want to become a sponsor? [See how](https://trimtest.rabinapps.com/project/suppo
 | Java, Kotlin | Gradle, Maven | `import`, wildcard, same-package references | Stable |
 | Swift | SwiftPM (`swift test`) | SwiftPM target layout, `import` | Stable |
 | Swift, Objective-C | Xcode projects (`xcodebuild test`), Objective-C SwiftPM targets | Xcode targets (module-level), `import`, `@import`, `#import` | Experimental |
-| Ruby | RSpec, Minitest | static graph, see [other languages](https://trimtest.rabinapps.com/languages/others/) | Beta (RSpec benched on one repo; Minitest not benched) |
-| PHP | PHPUnit, Pest | static graph, see [other languages](https://trimtest.rabinapps.com/languages/others/) | Beta (PHPUnit, one repo); Pest Experimental |
-| .NET | xUnit, NUnit, MSTest | static graph, see [other languages](https://trimtest.rabinapps.com/languages/others/) | Beta (xUnit, one repo); NUnit, MSTest Experimental |
-| Elixir | ExUnit | static graph, see [other languages](https://trimtest.rabinapps.com/languages/others/) | Beta (one repo) |
+| Ruby | RSpec, Minitest | static graph, see [other languages](https://trimtest.dev/languages/others/) | Beta (RSpec benched on one repo; Minitest not benched) |
+| PHP | PHPUnit, Pest | static graph, see [other languages](https://trimtest.dev/languages/others/) | Beta (PHPUnit, one repo); Pest Experimental |
+| .NET | xUnit, NUnit, MSTest | static graph, see [other languages](https://trimtest.dev/languages/others/) | Beta (xUnit, one repo); NUnit, MSTest Experimental |
+| Elixir | ExUnit | static graph, see [other languages](https://trimtest.dev/languages/others/) | Beta (one repo) |
 | Zig | `zig build test` | `@import("x.zig")`, inline `test` blocks | Experimental |
 | SQL / PostgreSQL | pgTAP (`pg_prove`), plain `psql` scripts | object names (`create table users` and `users`), `\i`/`\ir` includes | Experimental |
 | Mobile E2E | Maestro, Android instrumented | static map | Experimental (need a device) |
 
-Maturity mirrors the [support matrix](https://trimtest.rabinapps.com/reference/support-matrix/), which defines the levels and is the
+Maturity mirrors the [support matrix](https://trimtest.dev/reference/support-matrix/), which defines the levels and is the
 source of truth. Stable means run against the real tool and benchmarked on real repositories; Beta means one small
 repository each; Experimental means covered by unit and injected-recording tests only. Experimental runners are still
 sound by construction (never trimmed below their static graph), but check `trimtest select` on your own repository first.
@@ -53,8 +53,8 @@ cargo install --git https://github.com/RabinApps/trimtest trimtest
 cargo install --path crates/trimtest-cli
 ```
 
-Linux, macOS and Windows (see the [Windows guide](https://trimtest.rabinapps.com/guides/windows/)). trimtest drives your project's own runner and
-coverage tools and installs none of them: see [what each language needs](https://trimtest.rabinapps.com/start/install/#requirements-per-language).
+Linux, macOS and Windows (see the [Windows guide](https://trimtest.dev/guides/windows/)). trimtest drives your project's own runner and
+coverage tools and installs none of them: see [what each language needs](https://trimtest.dev/start/install/#requirements-per-language).
 
 ## Quick start
 
@@ -70,7 +70,7 @@ trimtest run                   # run just those
 In CI use `trimtest run --base origin/main`, which needs no recording, and keep a scheduled
 `trimtest run --full` as the safety net. A complete workflow is in
 [examples/github-actions.yml](examples/github-actions.yml) and the
-[GitHub Actions guide](https://trimtest.rabinapps.com/guides/github-actions/).
+[GitHub Actions guide](https://trimtest.dev/guides/github-actions/).
 
 ## How it works, in short
 
@@ -81,11 +81,11 @@ the tests it reaches with a reason chain; `run` invokes each project's native ru
 import graph cannot see and narrow selection to the functions a test actually ran.
 
 **Safety first:** lockfiles and build configs, untraceable changes, and deleted files nothing depends on force a
-full run; new tests and tests that failed last time always run. The [soundness bench](https://trimtest.rabinapps.com/trust/soundness/)
+full run; new tests and tests that failed last time always run. The [soundness bench](https://trimtest.dev/trust/soundness/)
 mutates real open-source projects: no misses were observed in the recorded runs (26 open-source repositories plus 3
 bundled fixtures, typically 12 to 24 mutations per run, on both tiers where the language has a recorded tier). The samples are small,
 one repository per runner for most, so this is encouraging, not a proof. See the
-[support matrix](https://trimtest.rabinapps.com/reference/support-matrix/), the [known limits](https://trimtest.rabinapps.com/trust/limits/)
+[support matrix](https://trimtest.dev/reference/support-matrix/), the [known limits](https://trimtest.dev/trust/limits/)
 and [bench/RESULTS.md](bench/RESULTS.md).
 
 Exit codes: `0` passed (or nothing selected), `1` a test failed, `2` trimtest itself failed, `3` selection is
@@ -95,11 +95,11 @@ uncertain (run the full suite).
 
 | | |
 |---|---|
-| [Concepts](https://trimtest.rabinapps.com/concepts/how-it-works/) | how selection works, the two tiers, the safety rules |
-| [Languages](https://trimtest.rabinapps.com/languages/python/) | per-ecosystem details and limits |
-| [Guides](https://trimtest.rabinapps.com/guides/github-actions/) | CI, sharding, monorepos, timeouts, troubleshooting |
-| [Reference](https://trimtest.rabinapps.com/reference/cli/) | every command and flag, `trimtest.toml`, exit codes, JSON output |
-| [For AI agents](https://trimtest.rabinapps.com/agents/for-ai-agents/) | rules, an `AGENTS.md` snippet, a Claude Code skill, `llms.txt` |
+| [Concepts](https://trimtest.dev/concepts/how-it-works/) | how selection works, the two tiers, the safety rules |
+| [Languages](https://trimtest.dev/languages/python/) | per-ecosystem details and limits |
+| [Guides](https://trimtest.dev/guides/github-actions/) | CI, sharding, monorepos, timeouts, troubleshooting |
+| [Reference](https://trimtest.dev/reference/cli/) | every command and flag, `trimtest.toml`, exit codes, JSON output |
+| [For AI agents](https://trimtest.dev/agents/for-ai-agents/) | rules, an `AGENTS.md` snippet, a Claude Code skill, `llms.txt` |
 
 The site's source is in [`docs/`](docs/) (Astro Starlight); the CLI reference and the `trimtest.toml` JSON Schema
 are generated from the binary. Design notes are in [PLAN.md](PLAN.md); benchmark results in
@@ -107,7 +107,7 @@ are generated from the binary. Design notes are in [PLAN.md](PLAN.md); benchmark
 
 ## Support
 
-trimtest is free. [Support it](https://trimtest.rabinapps.com/project/support/) through GitHub Sponsors, PayPal or Buy Me a Coffee.
+trimtest is free. [Support it](https://trimtest.dev/project/support/) through GitHub Sponsors, PayPal or Buy Me a Coffee.
 
 ## License
 

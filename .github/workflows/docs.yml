@@ -1,7 +1,7 @@
 # Builds the docs site (docs/, Astro Starlight) and checks it: generated pages up to date, links resolve,
 # agent entry points present. Pushes to main (and manual runs on main) then deploy docs/dist to GitHub Pages;
-# develop is built and checked only,
-# served at https://trimtest.rabinapps.com (docs/public/CNAME; DNS: CNAME trimtest -> rabinapps.github.io).
+# develop is built and checked only. The site is served at https://trimtest.dev (docs/public/CNAME; DNS: the apex
+# A/AAAA records for GitHub Pages, see https://docs.github.com/pages/configuring-a-custom-domain-for-your-github-pages-site).
 # Needs Settings > Pages > Source: "GitHub Actions". Pull requests only build and check.
 name: docs
 on:

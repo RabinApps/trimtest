@@ -57,7 +57,7 @@ Paste this into the `AGENTS.md` (or `CLAUDE.md`) of a repository that uses trimt
 ````markdown
 ## Running tests
 
-This repo uses [trimtest](https://trimtest.rabinapps.com) to run only the tests a change can reach.
+This repo uses [trimtest](https://trimtest.dev) to run only the tests a change can reach.
 
 - After a change: `trimtest run` (or `trimtest run --base origin/main` on a branch or fresh clone).
 - Exit codes: 0 pass, 1 test failed (fix and rerun), 2 trimtest error (`trimtest check`),
@@ -66,7 +66,7 @@ This repo uses [trimtest](https://trimtest.rabinapps.com) to run only the tests 
 - A green subset is not a green suite: run `trimtest run --full` before you call a task finished or open a PR,
   and never remove the scheduled full run from CI.
 - Use `--timeout 600 --total-timeout 1800` for long suites. Do not edit `.trimtest/`.
-- Docs for agents: https://trimtest.rabinapps.com/llms.txt
+- Docs for agents: https://trimtest.dev/llms.txt
 ````
 
 ## Claude Code skill

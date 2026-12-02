@@ -6,7 +6,7 @@ description: Run only the tests a code change can reach with trimtest, and know 
 # Running tests with trimtest
 
 trimtest selects and runs only the tests a change can reach, using each project's own runner. It is conservative:
-when it cannot trace a change it runs everything. Docs for agents: https://trimtest.rabinapps.com/llms.txt
+when it cannot trace a change it runs everything. Docs for agents: https://trimtest.dev/llms.txt
 
 ## Do this
 
