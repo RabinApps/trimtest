@@ -57,12 +57,13 @@ jobs:
           path: docs/dist
           if-no-files-found: error
       - uses: actions/upload-pages-artifact@v4
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         with:
           path: docs/dist
 
   deploy:
     needs: build
+    # Docs only ever deploy from main. develop and pull requests build and check, nothing more.
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
