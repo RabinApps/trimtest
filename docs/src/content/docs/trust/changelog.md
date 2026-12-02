@@ -3,6 +3,18 @@ title: Changelog
 description: What changed in each trimtest release.
 ---
 
+## Unreleased
+
+- Config and dependency changes no longer select nothing. A built-in cross-cutting trigger list (CI config such as
+  `.github/workflows/**` and `.gitlab-ci.yml`, `Dockerfile*`, `docker-compose*`, `.env*`, `Makefile`, `tox.ini`,
+  lockfiles and manifests such as `package.json`, `go.mod`, `Gemfile.lock`) now forces a full run for every language
+  (previously such a file was only listed as unobserved unless a test mentioned its name). Opt out with
+  `[full_run] defaults = false` or `exclude = [...]`. Ordinary unowned files still only warn.
+- Recorded tier: adding a method that overrides one a test ran (a new `Child.run` next to an executed `Base.run`) now
+  selects that test; before, a new function was assumed never to have run. Interface and trait changes otherwise
+  already select conservatively: a changed class, trait or interface header with no named members counts as
+  module-level code, and changed names propagate to executed code that mentions them.
+
 ## 0.1.2 - 2026-12-02
 
 - The documentation moved to https://trimtest.dev. `trimtest init` now writes `#:schema https://trimtest.dev/schema/trimtest.schema.json`

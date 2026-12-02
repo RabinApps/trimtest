@@ -6,7 +6,8 @@ description: The cases where trimtest runs the whole suite for a project instead
 trimtest runs the whole suite (per project) instead of guessing when it cannot trace a change:
 
 - **No baseline recorded yet.**
-- **A full-run trigger changed:** a lockfile, a build config, or a file matched by `[full_run] extra`.
+- **A full-run trigger changed:** a lockfile, a build config, a CI, Docker, `.env` or Makefile-style file (the built-in
+  cross-cutting list, see `[full_run] defaults` / `exclude`), or a file matched by `[full_run] extra`.
 - **A tracked path git reports is not a source file trimtest parses:** a submodule bump, an ignored path.
 - **`--strict` or `on_unobserved = "full"`** and a change that no test is known to reach.
 - **A tracked file was deleted that no test is known to depend on.** It can still break the build, for example a
