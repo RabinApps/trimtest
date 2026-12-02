@@ -499,10 +499,8 @@ impl Adapter for Js {
                 // Playwright treats arguments as regular expressions: `[id].spec.ts` or `(auth)/x`
                 // would otherwise match nothing.
                 argv.extend(rel_args(&self.root, tests).iter().map(|t| crate::util::safe_regex_arg(regex_escape(t))));
-            } else if self.flavor == Flavor::Vitest {
-                // A filter is a substring of the absolute path: `./-x` would match nothing, `/-x` does.
-                argv.extend(rel_args(&self.root, tests).iter().map(|t| if t.starts_with('-') { format!("/{t}") } else { t.clone() }));
             } else {
+                // Vitest included: `./-x.test.js` selects the file in vitest 1, 2, 3 and 5; `/-x.test.js` finds nothing.
                 argv.extend(rel_args(&self.root, tests).iter().map(|t| crate::util::safe_arg(t)));
             }
         }
@@ -719,6 +717,13 @@ mod tests {
         p.deno_flags = v(&["--allow-read"]);
         let d = runner(Flavor::Deno, "", p);
         assert_eq!(argv(&d, &["src/a_test.ts"], false), vec![v(&["deno", "test", "--allow-read", "./src/a_test.ts"])]);
+    }
+
+    #[test]
+    fn vitest_filter_for_dash_named_file_is_dot_slash() {
+        // Real vitest 1, 2, 3 and 5: `./-x.test.js` selects the file, `/-x.test.js` finds no test files.
+        let vt = runner(Flavor::Vitest, "", all_peers(&[Flavor::Vitest]));
+        assert_eq!(argv(&vt, &["-x.test.js"], false), vec![v(&["npx", "vitest", "run", "./-x.test.js"])]);
     }
 
     #[test]
