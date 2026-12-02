@@ -1,7 +1,7 @@
 # Builds the docs site (docs/, Astro Starlight) and checks it: generated pages up to date, links resolve,
-# agent entry points present. It does not publish: GitHub Pages is not available for this repository
-# (a private repository needs an Enterprise plan: the pages API answers 422), so docs/dist is uploaded
-# as a build artifact only and the site is served from it by another host.
+# agent entry points present. Pushes to main (and manual runs on main) then deploy docs/dist to GitHub Pages,
+# served at https://trimtest.rabinapps.com (docs/public/CNAME; DNS: CNAME trimtest -> rabinapps.github.io).
+# Needs Settings > Pages > Source: "GitHub Actions". Pull requests only build and check.
 name: docs
 on:
   push:
@@ -55,3 +55,21 @@ jobs:
           name: docs-site
           path: docs/dist
           if-no-files-found: error
+      - uses: actions/upload-pages-artifact@v4
+        if: github.event_name != 'pull_request'
+        with:
+          path: docs/dist
+
+  deploy:
+    needs: build
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
