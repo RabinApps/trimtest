@@ -330,7 +330,7 @@ fn non_test(idx: &Index) -> Vec<String> {
 }
 
 fn arg_ok(f: &str) -> bool {
-    // A leading `-` is neutralised by the `./` prefix added below, so it is not a reason to skip the file.
+    // A leading `-` is neutralised by the `./` prefix added when building the command.
     !f.contains([':', '[', ']', '*', '?', '{', '}'])
 }
 
