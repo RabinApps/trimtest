@@ -419,6 +419,7 @@ pub fn detect(root: &Path, cfg: &trimtest_core::config::Config) -> Vec<Box<dyn A
                     let launcher_lock: &[(&str, &[&str])] = if matches!(flavor, Flavor::NodeTest | Flavor::Bun | Flavor::Deno) { &[] } else { lockfiles };
                     out.push(Box::new(js::Js {
                         root: dir.clone(),
+                        abs: root.join(dir),
                         flavor,
                         e2e_dirs: e2e.clone(),
                         aliases: aliases.clone(),
@@ -642,6 +643,7 @@ mod arg_safety {
     fn js(flavor: Flavor) -> Js {
         Js {
             root: String::new(),
+            abs: std::path::PathBuf::from("/repo"),
             flavor,
             e2e_dirs: vec![],
             aliases: vec![],

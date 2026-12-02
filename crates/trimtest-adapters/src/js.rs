@@ -1,6 +1,6 @@
 use crate::jsconfig::WsPkg;
 use crate::util::*;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use trimtest_core::adapter::{join, normalize, parent, under_root};
 use trimtest_core::{hash_str, Adapter, Command, CoverageRun, Covered, Extracted, FuncNames, Index, Unit};
 use trimtest_graph::{js_imports, js_units, token_stream, Lang};
@@ -20,6 +20,8 @@ pub enum Flavor {
 
 pub struct Js {
     pub root: String,
+    /// Absolute path of the project directory: Node runs a dash-named root test by its absolute path.
+    pub abs: PathBuf,
     pub flavor: Flavor,
     /// Directories (repo-relative) holding Playwright specs. Unit runners skip these.
     pub e2e_dirs: Vec<String>,
@@ -239,7 +241,17 @@ impl Js {
                 // `node --test` treats arguments as globs.
                 argv.extend(["node".to_string(), "--test".to_string()]);
                 if !all {
-                    argv.extend(rel.iter().map(|t| safe_arg(&glob_escape(t))));
+                    for t in &rel {
+                        // Node 24 reads a root-level relative `./-x.test.js` as an option (`bad option:
+                        // -x.test.js`); its absolute path runs. It is still escaped: node takes globs.
+                        if t.starts_with('-') {
+                            let abs = self.abs.to_string_lossy().replace('\\', "/");
+                            let abs = abs.trim_end_matches('/');
+                            argv.push(glob_escape(&format!("{abs}/{t}")));
+                        } else {
+                            argv.push(safe_arg(&glob_escape(t)));
+                        }
+                    }
                 }
             }
             Flavor::Bun => {
@@ -562,6 +574,7 @@ mod tests {
     fn playwright(root: &str) -> Js {
         Js {
             root: root.into(),
+            abs: PathBuf::from("/repo").join(root),
             flavor: Flavor::Playwright,
             e2e_dirs: vec![if root.is_empty() { "e2e".into() } else { format!("{root}/e2e") }],
             aliases: vec![],
@@ -665,6 +678,7 @@ mod tests {
     fn runner(flavor: Flavor, root: &str, peers: crate::jsrunners::Peers) -> Js {
         Js {
             root: root.into(),
+            abs: PathBuf::from("/repo").join(root),
             flavor,
             e2e_dirs: vec![],
             aliases: vec![],
@@ -729,7 +743,7 @@ mod tests {
     #[test]
     fn node_test_args_escape_globs() {
         let n = runner(Flavor::NodeTest, "", all_peers(&[Flavor::NodeTest]));
-        assert_eq!(argv(&n, &["test/b[1].js", "-x.js"], false), vec![v(&["node", "--test", "test/b[[]1?.js", "./-x.js"])]);
+        assert_eq!(argv(&n, &["test/b[1].js", "-x.js"], false), vec![v(&["node", "--test", "test/b[[]1?.js", "/repo/-x.js"])]);
     }
 
     #[test]

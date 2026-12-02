@@ -89,6 +89,49 @@ fn node_test_recording_selects_by_executed_function_and_runs_escaped_paths() {
 }
 
 #[test]
+fn node_test_runs_a_dash_named_root_file_with_its_absolute_path() {
+    // Node 24.14.1: `node --test ./-x.test.js` fails with `bad option: -x.test.js`, but the absolute path runs it
+    // (also beside a normal file, also with NODE_V8_COVERAGE recording). `node --test` with no arguments still
+    // discovers the file and fails the same way, so a full run stays broken; selective runs must not be.
+    if node_major().map(|m| m < 22).unwrap_or(true) {
+        common::skip_or_fail("node22", "node 22+ not available");
+        return;
+    }
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path();
+    write(p, "package.json", r#"{"name":"n","private":true,"scripts":{"test":"node --test"}}"#);
+    write(p, "src/math.js", MATH);
+    write(
+        p,
+        "-x.test.js",
+        "const test = require('node:test');\nconst assert = require('node:assert');\nconst { add } = require('./src/math');\ntest('add', () => assert.strictEqual(add(1, 2), 3));\n",
+    );
+    write(
+        p,
+        "plain.test.js",
+        "const test = require('node:test');\nconst assert = require('node:assert');\nconst { mul } = require('./src/math');\ntest('mul', () => assert.strictEqual(mul(2, 3), 6));\n",
+    );
+    let mut o = tm(p, &["record", "--coverage"]);
+    assert!(o.status.success() && out(&o).contains("2 measured"), "recording the dash-named file: {}", out(&o));
+    // The green tree: both files must actually run, so a command that dies on `bad option` fails here.
+    o = tm(p, &["run"]);
+    assert_eq!(o.status.code(), Some(0), "a green mixed run must pass:\n{}", out(&o));
+    assert!(!out(&o).contains("bad option"), "{}", out(&o));
+    // Only `add` breaks: the dash-named file alone is selected and its failure fails the run.
+    write(p, "src/math.js", &MATH.replace("a + b", "a - b"));
+    assert_eq!(selected(p), set(&["-x.test.js"]));
+    assert_eq!(tm(p, &["run"]).status.code(), Some(1), "the dash-named file must run and fail");
+    write(p, "src/math.js", MATH);
+    assert_eq!(tm(p, &["run"]).status.code(), Some(0));
+    // `mul` breaks: the normal root file still runs normally beside it.
+    write(p, "src/math.js", &MATH.replace("a * b", "a + b"));
+    assert_eq!(selected(p), set(&["plain.test.js"]));
+    assert_eq!(tm(p, &["run"]).status.code(), Some(1), "the normal file must run and fail");
+    write(p, "src/math.js", MATH);
+    assert_eq!(tm(p, &["run"]).status.code(), Some(0));
+}
+
+#[test]
 fn node_test_and_jest_style_files_do_not_collide() {
     // A project with `node --test` and a Mocha config: the import decides who owns `a.test.js`.
     let d = tempfile::tempdir().unwrap();
