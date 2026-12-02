@@ -228,10 +228,12 @@ Say why a test was (or was not) selected in the last run
 Usage: trimtest explain [OPTIONS] <TEST>
 
 Arguments:
-  <TEST>  
+  <TEST>  A test file (why it was or was not selected) or a changed source file (which tests it pulled in)
 
 Options:
+      --json         Machine-readable output
       --root <ROOT>  Repository root (default: current directory)
+      --base <BASE>  Recompute against this git ref instead of reading the last `select`/`run`
       --verbose      Print more: the changed files and per-test timing
       --quiet        Print less: only the summary lines
   -h, --help         Print help

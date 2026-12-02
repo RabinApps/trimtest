@@ -3,6 +3,15 @@ title: Changelog
 description: What changed in each trimtest release.
 ---
 
+## Unreleased
+
+- `trimtest explain` answers more: a function-level pick names the changed unit and file, a header shows the baseline
+  and changed files and the kind of edge (recorded coverage or static import chain), `--json` prints it for scripts, and
+  `--base <ref>` recomputes against a git ref. For a test that was not selected it says what it can establish (a valid
+  recording that never ran the changed code, no import path from a change, or that `--tier static` would select it) and
+  says "cannot tell" for an unrecognised test or when changed files no test reaches are unaccounted for. `select --json`
+  gains `files` and `units` on selected tests; `.trimtest/last-selection.json` gains `baseline_id`, `base_ref` and `tier`.
+
 ## 0.1.2 - 2026-12-02
 
 - The documentation moved to https://trimtest.dev. `trimtest init` now writes `#:schema https://trimtest.dev/schema/trimtest.schema.json`

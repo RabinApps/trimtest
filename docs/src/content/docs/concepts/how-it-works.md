@@ -22,6 +22,7 @@ Every selected test carries one or more reasons, and `trimtest explain` prints a
 | `new test` | the test file did not exist when the baseline was recorded |
 | `a.py -> tests/test_a.py` | a changed file is imported (directly or transitively) by the test |
 | `executes a.py (recorded)` | a recording shows the test ran code in the changed file |
+| `executes a.py::f (function-level)` | the test ran the changed function `f` (explain also lists the changed unit and file) |
 | `failed last run` | the test failed last time, so it always runs again first |
 | a full-run reason | a [safety rule](/concepts/safety-rules/) selected the whole project, and the reason says which |
 

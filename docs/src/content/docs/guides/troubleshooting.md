@@ -20,7 +20,11 @@ to tolerate units that cannot be measured.
 trimtest explain tests/test_core.py
 ```
 
-prints every reason and the evidence tier, or says why nothing selected it. If a dependency is invisible to the
+prints every reason, the changed file and unit behind it, and the evidence tier. For a test that was not selected it says
+what it can establish: a recording that never ran the changed code, or an import graph that does not reach it, and whether
+`--tier static` would have selected it. When it cannot tell (an unrecognised test, changed files nothing is known to
+reach) it says so. `trimtest explain tests/test_core.py --base main` recomputes against a git ref instead of reading the
+last run, and `--json` prints it for scripts. If a dependency is invisible to the
 import graph (reflection, string-based imports), record coverage so it is measured: `trimtest record --coverage`.
 For suites with no import link at all, add a `[map]` entry.
 
