@@ -19,12 +19,14 @@ description: Which languages and runners trimtest supports on which tier, and wh
 | Zig | yes | no | no |
 | Python (unittest, nose2, behave) | yes | yes (coverage.py) | yes |
 | Mocha, `node:test` | yes | yes (V8 coverage) | yes (by function name) |
-| Bun, Deno, Cypress, WebdriverIO | yes (`[map]` for E2E) | no | no |
+| Bun | yes | yes (`bun test --coverage`, lcov; file-level) | no |
+| Deno | yes | yes (`deno test --coverage`, lcov; file-level) | no |
+| Cypress, WebdriverIO | yes (`[map]` for E2E) | no | no |
 | Flutter Patrol | yes | no (needs a device) | no |
 | Maestro, Detox, Android instrumented | yes | no (needs a device) | no |
-| Ruby (RSpec, Minitest) | yes | no | no |
-| PHP (PHPUnit, Pest) | yes | no | no |
-| .NET (xUnit, NUnit, MSTest) | yes | no | no |
+| Ruby (RSpec, Minitest) | yes | yes (Ruby's `Coverage`, loaded files; file-level) | no |
+| PHP (PHPUnit, Pest) | yes | yes (files each PHP process loaded; file-level) | no |
+| .NET (xUnit, NUnit, MSTest) | yes | yes (coverlet collector, Cobertura; file-level) | no |
 | Elixir (ExUnit) | yes | no | no |
 | SQL / PostgreSQL (pgTAP, psql scripts) | yes | no | no |
 

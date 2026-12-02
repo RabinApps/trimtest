@@ -827,6 +827,164 @@ pub fn decode_data_uri(uri: &str) -> Option<String> {
     }
 }
 
+// ---- Ruby, PHP, .NET, Bun, Deno ------------------------------------------------------------------
+
+/// Every file of the project (repo-relative, `/`-separated), cached per root: the recorded tiers that
+/// cannot see data files or statement-less sources enumerate them once per `record` run, not once per test.
+pub fn project_files(abs_root: &Path) -> std::sync::Arc<Vec<String>> {
+    use std::sync::{Arc, Mutex, OnceLock};
+    type Cache = Mutex<BTreeMap<std::path::PathBuf, Arc<Vec<String>>>>;
+    static CACHE: OnceLock<Cache> = OnceLock::new();
+    let cache = CACHE.get_or_init(Default::default);
+    if let Some(v) = cache.lock().ok().and_then(|c| c.get(abs_root).cloned()) {
+        return v;
+    }
+    let mut out: Vec<String> = Vec::new();
+    let mut stack = vec![abs_root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+        for e in rd.flatten() {
+            let Ok(ft) = e.file_type() else { continue };
+            let name = e.file_name().to_string_lossy().to_string();
+            if ft.is_dir() {
+                if !EXCLUDED.contains(&name.as_str()) {
+                    stack.push(e.path());
+                }
+            } else if ft.is_file() {
+                if let Some(k) = trimtest_core::adapter::to_key(abs_root, &e.path()) {
+                    out.push(k);
+                }
+            }
+            if out.len() > 500_000 {
+                break;
+            }
+        }
+    }
+    out.sort();
+    let v = Arc::new(out);
+    if let Ok(mut c) = cache.lock() {
+        c.insert(abs_root.to_path_buf(), v.clone());
+    }
+    v
+}
+
+/// Files a measurement tool cannot attribute: every project file whose extension is not in `code`, plus the
+/// code files for which `inert(rel, source)` says a load leaves no trace in the report. Only the opaque
+/// files a test statically depends on are kept, so listing too many costs precision, never soundness.
+/// Cached per `(root, kind)`: the answer is the same for every test of one `record` run.
+pub fn untraceable_files(abs_root: &Path, kind: &'static str, code: &[&str], inert: &dyn Fn(&str, &str) -> bool) -> std::sync::Arc<BTreeSet<String>> {
+    use std::sync::{Arc, Mutex, OnceLock};
+    type Cache = Mutex<BTreeMap<(std::path::PathBuf, &'static str), Arc<BTreeSet<String>>>>;
+    static CACHE: OnceLock<Cache> = OnceLock::new();
+    let cache = CACHE.get_or_init(Default::default);
+    let key = (abs_root.to_path_buf(), kind);
+    if let Some(v) = cache.lock().ok().and_then(|c| c.get(&key).cloned()) {
+        return v;
+    }
+    let mut out = BTreeSet::new();
+    for f in project_files(abs_root).iter() {
+        let x = f.rsplit_once('.').map(|(_, x)| x).unwrap_or("");
+        if !code.contains(&x) || std::fs::read_to_string(abs_root.join(f)).map(|s| inert(f, &s)).unwrap_or(true) {
+            out.insert(f.clone());
+        }
+    }
+    let v = Arc::new(out);
+    if let Ok(mut c) = cache.lock() {
+        c.insert(key, v.clone());
+    }
+    v
+}
+
+/// The per-process files a Ruby/PHP hook wrote into `dir` (`<prefix><pid><suffix>`), contents in name order.
+pub fn hook_outputs(dir: &Path, prefix: &str, suffix: &str) -> Vec<(String, String)> {
+    let mut v: Vec<(String, String)> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let n = e.file_name().to_string_lossy().to_string();
+            let pid = n.strip_prefix(prefix)?.strip_suffix(suffix)?.to_string();
+            Some((pid, std::fs::read_to_string(e.path()).unwrap_or_default()))
+        })
+        .collect();
+    v.sort();
+    v
+}
+
+/// What the Ruby hook dumps at exit: one `path<TAB>1,5,9` line per loaded file (the lines that ran).
+/// A file that was loaded but ran nothing has an empty list and still counts as loaded.
+pub fn ruby_coverage_tsv(text: &str) -> BTreeMap<String, BTreeSet<u32>> {
+    let mut out: BTreeMap<String, BTreeSet<u32>> = BTreeMap::new();
+    for line in text.lines() {
+        let Some((path, lines)) = line.split_once('\t') else { continue };
+        if path.is_empty() {
+            continue;
+        }
+        out.entry(path.to_string()).or_default().extend(lines.split(',').filter_map(|n| n.trim().parse::<u32>().ok()));
+    }
+    out
+}
+
+/// `<source>` directories and `(file, executed lines, instrumented lines)` of a Cobertura report.
+pub type Cobertura = (Vec<String>, Vec<(String, BTreeSet<u32>, usize)>);
+
+/// Cobertura XML (coverlet): `(file, executed lines, instrumented lines)` per `<class filename>`, merged per
+/// file. A relative `filename` is joined to each `<source>` in turn by the caller (`sources` is returned too).
+pub fn cobertura_files(text: &str) -> Result<Cobertura> {
+    use quick_xml::events::Event;
+    let mut reader = quick_xml::Reader::from_str(text);
+    let mut sources: Vec<String> = Vec::new();
+    let mut files: BTreeMap<String, (BTreeSet<u32>, usize)> = BTreeMap::new();
+    let mut cur: Option<String> = None;
+    let mut in_source = false;
+    let attr = |e: &quick_xml::events::BytesStart, key: &str| -> Option<String> {
+        e.attributes().flatten().find(|a| a.key.as_ref() == key).and_then(|a| a.normalized_value(quick_xml::XmlVersion::Implicit1_0).ok().map(|v| v.to_string()))
+    };
+    loop {
+        match reader.read_event().context("parsing Cobertura XML")? {
+            Event::Start(e) | Event::Empty(e) => match e.name().as_ref() {
+                "source" => in_source = true,
+                "class" => {
+                    cur = attr(&e, "filename");
+                    // A class without lines (an interface, a constants holder) still names its file.
+                    if let Some(f) = &cur {
+                        files.entry(f.clone()).or_default();
+                    }
+                }
+                "line" => {
+                    // Method-level `<line>` entries repeat the class-level ones: a set per file absorbs that.
+                    if let Some(f) = &cur {
+                        let nr = attr(&e, "number").and_then(|v| v.parse::<u32>().ok());
+                        let hits = attr(&e, "hits").and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+                        if let Some(nr) = nr {
+                            let ent = files.entry(f.clone()).or_default();
+                            ent.1 += 1;
+                            if hits > 0 {
+                                ent.0.insert(nr);
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            },
+            Event::Text(t) if in_source => {
+                let s = t.trim().to_string();
+                if !s.is_empty() {
+                    sources.push(s);
+                }
+            }
+            Event::End(e) => match e.name().as_ref() {
+                "source" => in_source = false,
+                "class" => cur = None,
+                _ => {}
+            },
+            Event::Eof => break,
+            _ => {}
+        }
+    }
+    Ok((sources, files.into_iter().map(|(f, (l, n))| (f, l, n)).collect()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1194,5 +1352,76 @@ mod tests {
         // Unreadable output is an error, never a silent "nothing ran".
         std::fs::write(d.path().join("page-1-9.json"), "{ nope").unwrap();
         assert!(playwright_output(d.path()).is_err());
+    }
+}
+
+#[cfg(test)]
+mod recorded_tier_tests {
+    use super::*;
+
+    #[test]
+    fn ruby_dump_lists_loaded_files_with_their_executed_lines() {
+        let got = ruby_coverage_tsv("/r/lib/a.rb\t1,2,4\n/r/lib/empty.rb\t\nnot a row\n/r/lib/a.rb\t9\n");
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert_eq!(got["/r/lib/a.rb"], [1, 2, 4, 9].into_iter().collect::<BTreeSet<u32>>());
+        assert!(got["/r/lib/empty.rb"].is_empty(), "a loaded file that ran nothing is still listed");
+    }
+
+    const COBERTURA: &str = r#"<?xml version="1.0"?>
+<coverage line-rate="0.5">
+  <sources><source>/repo/src/Lib/</source></sources>
+  <packages><package name="Lib"><classes>
+    <class name="Lib.Calc" filename="/repo/src/Lib/Calc.cs"><methods><method name="Add"><lines><line number="3" hits="2"/></lines></method></methods>
+      <lines><line number="3" hits="2"/><line number="4" hits="0"/></lines></class>
+    <class name="Lib.Calc/Inner" filename="/repo/src/Lib/Calc.cs"><lines><line number="9" hits="1"/></lines></class>
+    <class name="Lib.Strings" filename="Strings.cs"><lines><line number="3" hits="0"/></lines></class>
+    <class name="Lib.IShape" filename="/repo/src/Lib/IShape.cs"></class>
+  </classes></package></packages>
+</coverage>"#;
+
+    #[test]
+    fn cobertura_merges_classes_per_file_and_keeps_line_free_classes() {
+        let (sources, files) = cobertura_files(COBERTURA).unwrap();
+        assert_eq!(sources, vec!["/repo/src/Lib/"]);
+        let by: BTreeMap<&str, (&BTreeSet<u32>, usize)> = files.iter().map(|(f, l, n)| (f.as_str(), (l, *n))).collect();
+        assert_eq!(by["/repo/src/Lib/Calc.cs"].0, &[3, 9].into_iter().collect::<BTreeSet<u32>>());
+        assert!(by["Strings.cs"].0.is_empty() && by["Strings.cs"].1 == 1, "instrumented but never executed");
+        assert!(by.contains_key("/repo/src/Lib/IShape.cs") && by["/repo/src/Lib/IShape.cs"].1 == 0);
+    }
+
+    #[test]
+    fn lcov_from_bun_and_deno_reports_executed_lines() {
+        // Bun: paths relative to the working directory, test files and inlined constants absent.
+        let bun = "TN:\nSF:src/a.ts\nFNF:2\nFNH:1\nDA:1,25\nDA:5,0\nLF:2\nLH:1\nend_of_record\n";
+        assert_eq!(lcov_files(bun), vec![("src/a.ts".to_string(), [1].into_iter().collect(), 2)]);
+        // Deno: absolute paths, function and branch records around the same DA rows.
+        let deno = "SF:/p/src/a.ts\nFN:1,f\nFNDA:1,f\nFNF:1\nFNH:1\nBRDA:2,1,0,0\nBRF:1\nBRH:0\nDA:1,1\nDA:3,0\nLH:1\nLF:2\nend_of_record\n";
+        assert_eq!(lcov_files(deno), vec![("/p/src/a.ts".to_string(), [1].into_iter().collect(), 2)]);
+    }
+
+    #[test]
+    fn untraceable_files_are_non_code_files_and_inert_code_and_are_cached_per_kind() {
+        let d = tempfile::tempdir().unwrap();
+        for (p, c) in [("src/a.ts", "export const f = () => 1;\n"), ("src/k.ts", "export const K = 'v';\n"), ("src/data.json", "{}"), ("node_modules/x/y.json", "{}")] {
+            std::fs::create_dir_all(d.path().join(p).parent().unwrap()).unwrap();
+            std::fs::write(d.path().join(p), c).unwrap();
+        }
+        let got = untraceable_files(d.path(), "t1", &["ts"], &|_, src| !src.contains("=>"));
+        assert_eq!(got.iter().cloned().collect::<Vec<_>>(), vec!["src/data.json", "src/k.ts"], "{got:?}");
+        // The same root and kind answers from the cache; another kind recomputes.
+        std::fs::write(d.path().join("src/a.ts"), "x").unwrap();
+        assert_eq!(untraceable_files(d.path(), "t1", &["ts"], &|_, _| true).len(), 2);
+        assert_eq!(untraceable_files(d.path(), "t2", &["ts"], &|_, _| true).len(), 3);
+    }
+
+    #[test]
+    fn hook_outputs_are_read_per_process_in_name_order() {
+        let d = tempfile::tempdir().unwrap();
+        for (n, c) in [("inc-20.txt", "b"), ("inc-3.txt", "a"), ("other", "x"), ("child-7", "")] {
+            std::fs::write(d.path().join(n), c).unwrap();
+        }
+        assert_eq!(hook_outputs(d.path(), "inc-", ".txt"), vec![("20".to_string(), "b".to_string()), ("3".to_string(), "a".to_string())]);
+        assert_eq!(hook_outputs(d.path(), "child-", ""), vec![("7".to_string(), String::new())]);
+        assert!(hook_outputs(&d.path().join("missing"), "inc-", ".txt").is_empty());
     }
 }

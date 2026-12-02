@@ -332,3 +332,127 @@ fn php_real_phpunit_phar() {
     let text = String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "{text}");
 }
+
+// ------------------------------------------------------------------------------- recorded coverage tier
+
+fn text(o: &std::process::Output) -> String {
+    format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))
+}
+
+fn recorded_selection(r: &Path, path: &std::ffi::OsString) -> BTreeSet<String> {
+    String::from_utf8_lossy(&tm(r, path, &["select", "--paths"]).stdout).lines().map(String::from).collect()
+}
+
+#[test]
+fn ruby_recorded_coverage_drops_files_the_test_never_loaded() {
+    let path = path_with("TRIMTEST_RUBY_BIN");
+    if !works(&path, &["ruby", "--version"]) {
+        common::skip_or_fail("ruby", "ruby not available");
+        return;
+    }
+    let d = tempfile::tempdir().unwrap();
+    let r = d.path();
+    write(r, "Gemfile", "source 'https://rubygems.org'\ngem 'minitest'\n");
+    write(r, "lib/a.rb", "module A\n  def self.v\n    1\n  end\nend\n");
+    write(r, "lib/dead.rb", "module Dead\n  def self.v\n    2\n  end\nend\n");
+    write(r, "test/test_helper.rb", "$LOAD_PATH.unshift File.expand_path('../lib', __dir__)\nrequire 'minitest/autorun'\n");
+    // `dead` is statically required, but the condition never holds: only the measurement knows.
+    write(r, "test/a_test.rb", "require 'test_helper'\nrequire 'a'\nrequire 'dead' if ENV['TRIMTEST_NEVER']\nclass ATest < Minitest::Test\n  def test_v\n    assert_equal 1, A.v\n  end\nend\n");
+    assert!(tm(r, &path, &["record"]).status.success());
+    write(r, "lib/dead.rb", "module Dead\n  def self.v\n    22\n  end\nend\n");
+    assert_eq!(recorded_selection(r, &path), set(&["test/a_test.rb"]), "the static graph keeps the conditional require");
+    let out = tm(r, &path, &["record", "--coverage"]);
+    assert!(out.status.success(), "{}", text(&out));
+    assert_eq!(recorded_selection(r, &path), set(&[]), "dead.rb was never loaded by the measured run");
+    write(r, "lib/a.rb", "module A\n  def self.v\n    9\n  end\nend\n");
+    assert_eq!(recorded_selection(r, &path), set(&["test/a_test.rb"]), "a.rb ran");
+}
+
+#[test]
+fn ruby_recorded_coverage_keeps_everything_when_the_test_starts_a_process() {
+    let path = path_with("TRIMTEST_RUBY_BIN");
+    if !works(&path, &["ruby", "--version"]) {
+        common::skip_or_fail("ruby", "ruby not available");
+        return;
+    }
+    let d = tempfile::tempdir().unwrap();
+    let r = d.path();
+    write(r, "Gemfile", "source 'https://rubygems.org'\ngem 'minitest'\n");
+    write(r, "lib/a.rb", "module A\n  def self.v\n    1\n  end\nend\n");
+    write(r, "lib/other.rb", "module Other\nend\n");
+    write(r, "test/test_helper.rb", "$LOAD_PATH.unshift File.expand_path('../lib', __dir__)\nrequire 'minitest/autorun'\n");
+    // The helper (not the test file) starts a child: only the runtime hook can notice.
+    write(r, "test/shell_helper.rb", "def tt_run; system('true'); end\n");
+    write(r, "test/a_test.rb", "require 'test_helper'\nrequire_relative 'shell_helper'\nrequire 'a'\nclass ATest < Minitest::Test\n  def test_v\n    tt_run\n    assert_equal 1, A.v\n  end\nend\n");
+    let out = tm(r, &path, &["record", "--coverage"]);
+    assert!(out.status.success(), "{}", text(&out));
+    write(r, "lib/other.rb", "module Other\n  X = 1\nend\n");
+    assert_eq!(recorded_selection(r, &path), set(&["test/a_test.rb"]), "a child process is invisible to coverage: depend on every file");
+}
+
+const PHP_USER: &str = "<?php\nnamespace App;\nclass User { const NAME = 'a'; public function name(): string { return self::NAME; } }\n";
+
+/// A repo whose `vendor/bin/phpunit` is a tiny PHP script that requires the test file it is given: enough to
+/// prove the recording hook reaches a real `php` process through the shebang, without needing phpunit itself.
+fn fake_phpunit_repo(r: &Path) {
+    write(r, "composer.json", "{\"require-dev\": {\"phpunit/phpunit\": \"^11\"}}\n");
+    write(r, "phpunit.xml", "<phpunit><testsuites><testsuite name=\"t\"><directory>tests</directory></testsuite></testsuites></phpunit>\n");
+    write(r, "src/User.php", PHP_USER);
+    write(r, "src/Dead.php", "<?php\nnamespace App;\nclass Dead { public function n(): int { return 1; } }\n");
+    write(
+        r,
+        "tests/UserTest.php",
+        "<?php\nnamespace Tests;\nuse App\\Dead;\nuse App\\User;\nuse PHPUnit\\Framework\\TestCase;\nfinal class UserTest extends TestCase { public function testName(): void { (new User())->name(); } }\nif (getenv('TRIMTEST_NEVER')) { new Dead(); }\n(new UserTest())->testName();\n",
+    );
+    write(
+        r,
+        "vendor/bin/phpunit",
+        "#!/usr/bin/env php\n<?php\neval('namespace PHPUnit\\Framework; class TestCase {}');\nspl_autoload_register(function ($c) { $f = __DIR__ . '/../../src/' . str_replace('App\\\\', '', $c) . '.php'; if (is_file($f)) require $f; });\nrequire realpath($argv[1]);\nexit(0);\n",
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(r.join("vendor/bin/phpunit"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn php_recorded_coverage_drops_files_the_test_never_loaded() {
+    let path = path_with("TRIMTEST_PHP_BIN");
+    if !works(&path, &["php", "--version"]) {
+        common::skip_or_fail("php", "php not available (set TRIMTEST_PHP_BIN)");
+        return;
+    }
+    let d = tempfile::tempdir().unwrap();
+    let r = d.path();
+    fake_phpunit_repo(r);
+    assert!(tm(r, &path, &["record"]).status.success());
+    write(r, "src/Dead.php", "<?php\nnamespace App;\nclass Dead { public function n(): int { return 2; } }\n");
+    assert_eq!(recorded_selection(r, &path), set(&["tests/UserTest.php"]), "the static graph keeps the `use`");
+    let out = tm(r, &path, &["record", "--coverage"]);
+    assert!(out.status.success(), "{}", text(&out));
+    assert_eq!(recorded_selection(r, &path), set(&[]), "Dead.php was never loaded by the measured run");
+    // A class loaded only for a constant runs no line of its own: a line-coverage driver would lose it.
+    write(r, "src/User.php", &PHP_USER.replace("'a'", "'b'"));
+    assert_eq!(recorded_selection(r, &path), set(&["tests/UserTest.php"]), "User.php was loaded");
+}
+
+#[test]
+#[cfg(unix)]
+fn php_recorded_coverage_keeps_everything_when_the_test_starts_another_program() {
+    let path = path_with("TRIMTEST_PHP_BIN");
+    if !works(&path, &["php", "--version"]) {
+        common::skip_or_fail("php", "php not available (set TRIMTEST_PHP_BIN)");
+        return;
+    }
+    let d = tempfile::tempdir().unwrap();
+    let r = d.path();
+    fake_phpunit_repo(r);
+    write(r, "src/Other.php", "<?php\nnamespace App;\nclass Other {}\n");
+    write(r, "tests/ShellTest.php", "<?php\nnamespace Tests;\nuse PHPUnit\\Framework\\TestCase;\nfinal class ShellTest extends TestCase { public function testIt(): void { shell_exec('true'); } }\n(new ShellTest())->testIt();\n");
+    let out = tm(r, &path, &["record", "--coverage"]);
+    assert!(out.status.success(), "{}", text(&out));
+    write(r, "src/Other.php", "<?php\nnamespace App;\nclass Other { const X = 1; }\n");
+    assert!(recorded_selection(r, &path).contains("tests/ShellTest.php"), "a child program is invisible: the test depends on every file");
+}

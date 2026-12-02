@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use trimtest_core::adapter::{join, normalize, parent, strip_root, under_root};
-use trimtest_core::{hash_str, Adapter, Command, Extracted, Index};
+use trimtest_core::{hash_str, Adapter, Command, Covered, CoverageRun, Extracted, Index};
 
 const CS_STYLE: Style = Style {
     line_comment: "//",
@@ -517,6 +517,103 @@ impl Adapter for Dotnet {
         }
         out
     }
+
+    fn spawns_processes(&self, src: &str) -> bool {
+        static RE: OnceLock<Regex> = OnceLock::new();
+        re(&RE, r"\bProcess\.Start\b|\bnew\s+Process\b|\bProcessStartInfo\b|\bCliWrap\b|\bCli\.Wrap\b|\bAppDomain\.CreateDomain\b").is_match(src)
+    }
+    fn tool_version(&self, abs_root: &Path) -> String {
+        crate::util::tool_output(&["dotnet", "--version"], &abs_root.join(&self.root))
+    }
+    fn coverage(&self, test: &str, abs_root: &Path, scratch: &Path) -> Option<CoverageRun> {
+        if !test.ends_with(".cs") {
+            return None;
+        }
+        // The collector is a package of the test project: without it `dotnet test` would silently measure nothing,
+        // and adding it would edit the user's project. A project with its own coverlet settings is theirs to keep.
+        let proj_file = self.project_of(test)?.to_string();
+        let proj_dir = self.projects.get(&proj_file)?.dir.clone();
+        let read = |rel: &str| std::fs::read_to_string(abs_root.join(rel)).unwrap_or_default();
+        let mut manifests = vec![proj_file.clone()];
+        let mut d = proj_dir.clone();
+        loop {
+            for n in ["Directory.Build.props", "Directory.Build.targets", "Directory.Packages.props"] {
+                manifests.push(join(&d, n));
+            }
+            if d.is_empty() {
+                break;
+            }
+            d = parent(&d).to_string();
+        }
+        let text: String = manifests.iter().map(|m| read(m)).collect::<Vec<_>>().join("\n");
+        if !text.contains("coverlet.collector") || text.contains("coverlet.msbuild") || text.contains("RunSettingsFilePath") {
+            return None;
+        }
+        let all = crate::cov::project_files(abs_root);
+        if all.iter().any(|f| f.ends_with(".runsettings") && under_root(&proj_dir, f)) {
+            return None;
+        }
+        let dir = scratch.join("dotnet");
+        let mut steps = Vec::new();
+        for mut c in self.run_commands(&[test.to_string()], false) {
+            c.argv.extend(["--collect:XPlat Code Coverage".to_string(), "--results-directory".to_string(), dir.display().to_string()]);
+            steps.push((c, vec![]));
+        }
+        let (d1, d2, root, test, proj_dir) = (dir.clone(), dir, abs_root.to_path_buf(), test.to_string(), proj_dir);
+        Some(CoverageRun {
+            before: Box::new(move || {
+                let _ = std::fs::remove_dir_all(&d1);
+                let _ = std::fs::create_dir_all(&d1);
+            }),
+            steps,
+            parse: Box::new(move || {
+                let mut cov = Covered::default();
+                let mut reports = Vec::new();
+                let mut stack = vec![d2.clone()];
+                while let Some(dir) = stack.pop() {
+                    for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+                        let p = e.path();
+                        if p.is_dir() {
+                            stack.push(p);
+                        } else if p.file_name().map(|n| n.to_string_lossy().contains("coverage.cobertura")).unwrap_or(false) {
+                            reports.push(p);
+                        }
+                    }
+                }
+                if reports.is_empty() {
+                    // No report: the collector did not run (not restored, a runner that bypasses it).
+                    cov.unmapped = true;
+                    return Ok(cov);
+                }
+                for r in reports {
+                    let (sources, files) = crate::cov::cobertura_files(&std::fs::read_to_string(&r)?)?;
+                    for (f, lines, _) in files {
+                        if lines.is_empty() {
+                            continue;
+                        }
+                        let cands: Vec<String> = if Path::new(&f).is_absolute() || sources.is_empty() { vec![f.clone()] } else { sources.iter().map(|s| format!("{}/{}", s.trim_end_matches(['/', '\\']), f)).collect() };
+                        // A relative name is joined to the one `<source>` under which the file exists.
+                        let rel = cands.iter().find(|c| Path::new(c.as_str()).is_file()).or(cands.first()).and_then(|c| crate::cov::to_repo_rel(&root, &root, c));
+                        if let Some(rel) = rel {
+                            cov.files.insert(rel);
+                        }
+                    }
+                }
+                // The test assembly is never instrumented: the test file and its project's helpers always count.
+                cov.files.insert(test.clone());
+                let mut opaque = (*crate::cov::untraceable_files(&root, "dotnet", &["cs"], &|_, src| {
+                    // Constants and enum members are inlined at compile time, interfaces and structs may carry no
+                    // executable line, and excluded or generated code is left out of the report on purpose.
+                    static RE: OnceLock<Regex> = OnceLock::new();
+                    re(&RE, r"\bconst\b|\benum\b|\binterface\b|\bstruct\b|\bdelegate\b|ExcludeFromCodeCoverage|GeneratedCode|auto-generated").is_match(src)
+                }))
+                .clone();
+                opaque.extend(crate::cov::project_files(&root).iter().filter(|f| f.ends_with(".cs") && under_root(&proj_dir, f)).cloned());
+                cov.opaque = opaque;
+                Ok(cov)
+            }),
+        })
+    }
 }
 
 impl Dotnet {
@@ -771,5 +868,49 @@ mod tests {
         let read = |p: &str| if p == "All.sln" { r#"Project("{X}") = "B", "b\B.csproj", "{Y}""#.to_string() } else { String::new() };
         let r = roots(&m, &read);
         assert!(r.contains(&String::new()), "{r:?}");
+    }
+
+    #[test]
+    fn the_recorded_tier_needs_the_coverlet_collector_in_the_test_project() {
+        let d = tempfile::tempdir().unwrap();
+        let scratch = tempfile::tempdir().unwrap();
+        let csproj = |extra: &str| format!("<Project Sdk=\"Microsoft.NET.Sdk\"><ItemGroup><PackageReference Include=\"xunit\" Version=\"2\" />{extra}</ItemGroup></Project>");
+        let adapter = |text: &str| {
+            std::fs::create_dir_all(d.path().join("tests")).unwrap();
+            std::fs::write(d.path().join("tests/T.csproj"), text).unwrap();
+            Dotnet { abs: d.path().to_path_buf(), ..Dotnet::from_texts("", &[("tests/T.csproj".to_string(), text.to_string())]) }
+        };
+        let measure = |a: &Dotnet| a.coverage("tests/CalcTests.cs", d.path(), scratch.path());
+        assert!(measure(&adapter(&csproj(""))).is_none(), "without the collector `dotnet test` measures nothing");
+        let with = csproj("<PackageReference Include=\"coverlet.collector\" Version=\"6.0.0\" />");
+        let run = measure(&adapter(&with)).expect("measured");
+        let argv = &run.steps[0].0.argv;
+        assert!(argv.contains(&"--collect:XPlat Code Coverage".to_string()) && argv.contains(&"--results-directory".to_string()), "{argv:?}");
+        assert!(measure(&adapter(&format!("{with}<!-- coverlet.msbuild -->"))).is_none(), "msbuild-driven coverage is the project's own");
+    }
+
+    #[test]
+    fn a_missing_cobertura_report_is_untraceable_and_helpers_of_the_test_project_are_opaque() {
+        let (d, scratch) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let text = "<Project Sdk=\"Microsoft.NET.Sdk\"><ItemGroup><PackageReference Include=\"coverlet.collector\" Version=\"6\" /></ItemGroup></Project>";
+        for (p, c) in [("tests/T.csproj", text), ("tests/Helper.cs", "class H {}"), ("src/Lib.cs", "class Lib { void F() {} }"), ("src/K.cs", "class K { const int X = 1; }"), ("src/app.json", "{}")] {
+            std::fs::create_dir_all(d.path().join(p).parent().unwrap()).unwrap();
+            std::fs::write(d.path().join(p), c).unwrap();
+        }
+        let a = Dotnet { abs: d.path().to_path_buf(), ..Dotnet::from_texts("", &[("tests/T.csproj".to_string(), text.to_string())]) };
+        let run = a.coverage("tests/CalcTests.cs", d.path(), scratch.path()).unwrap();
+        (run.before)();
+        assert!((run.parse)().unwrap().unmapped);
+        let report = scratch.path().join("dotnet/g/coverage.cobertura.xml");
+        std::fs::create_dir_all(report.parent().unwrap()).unwrap();
+        let lib = d.path().join("src/Lib.cs").display().to_string();
+        std::fs::write(&report, format!("<coverage><packages><package><classes><class name=\"Lib\" filename=\"{lib}\"><lines><line number=\"1\" hits=\"3\"/></lines></class></classes></package></packages></coverage>")).unwrap();
+        let c = (run.parse)().unwrap();
+        assert!(!c.unmapped);
+        assert!(c.files.contains("src/Lib.cs") && c.files.contains("tests/CalcTests.cs"), "{:?}", c.files);
+        for f in ["src/K.cs", "src/app.json", "tests/Helper.cs"] {
+            assert!(c.opaque.contains(f), "{f} cannot be proven by coverage: {:?}", c.opaque);
+        }
+        assert!(!c.opaque.contains("src/Lib.cs"));
     }
 }

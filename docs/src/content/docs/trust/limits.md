@@ -58,8 +58,9 @@ this blind spot yet.
   depends on every non-test file of its project and is selected for any change there. Only test files and only
   non-literal arguments count: `require('./a')` and `import_module('pkg.a')` stay precise. Loads in non-test code
   (a plugin loader in the library itself) are still not traced by name; recording (`--coverage`) sees them.
-- Frameworks without a recording (Ruby, PHP, .NET, Elixir, SQL, Bun, Deno, Cypress, WebdriverIO, Patrol, Maestro, Detox,
-  Android instrumented) are never trimmed below their static graph. Their config, lock files and native projects run
+- Frameworks without a recording (Elixir, SQL, Cypress, WebdriverIO, Patrol, Maestro, Detox,
+  Android instrumented; and Ruby, PHP, .NET, Bun and Deno until `record --coverage` has run, or where it
+  [steps aside](/concepts/tiers/)) are never trimmed below their static graph. Their config, lock files and native projects run
   everything, and dynamic loading (computed `require`/`import`, reflection, `eval`, Rails autoload, framework apps)
   makes a test depend on every project file.
 - Patrol, Maestro and Android instrumented tests are reported as unrunnable (exit code 3) when no `adb` device or booted

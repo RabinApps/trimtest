@@ -23,9 +23,9 @@ Want to become a sponsor? [See how](https://trimtest.dev/project/support/#become
 | Java, Kotlin | Gradle, Maven | `import`, wildcard, same-package references | Stable |
 | Swift | SwiftPM (`swift test`) | SwiftPM target layout, `import` | Stable |
 | Swift, Objective-C | Xcode projects (`xcodebuild test`), Objective-C SwiftPM targets | Xcode targets (module-level), `import`, `@import`, `#import` | Experimental |
-| Ruby | RSpec, Minitest | static graph, see [other languages](https://trimtest.dev/languages/others/) | Beta (RSpec benched on one repo; Minitest not benched) |
-| PHP | PHPUnit, Pest | static graph, see [other languages](https://trimtest.dev/languages/others/) | Beta (PHPUnit, one repo); Pest Experimental |
-| .NET | xUnit, NUnit, MSTest | static graph, see [other languages](https://trimtest.dev/languages/others/) | Beta (xUnit, one repo); NUnit, MSTest Experimental |
+| Ruby | RSpec, Minitest | static graph and a file-level recorded tier, see [other languages](https://trimtest.dev/languages/others/) | Beta (RSpec benched on one repo; Minitest not benched) |
+| PHP | PHPUnit, Pest | static graph and a file-level recorded tier, see [other languages](https://trimtest.dev/languages/others/) | Beta (PHPUnit, one repo); Pest Experimental |
+| .NET | xUnit, NUnit, MSTest | static graph and a file-level recorded tier (coverlet), see [other languages](https://trimtest.dev/languages/others/) | Beta (xUnit, one repo); NUnit, MSTest Experimental |
 | Elixir | ExUnit | static graph, see [other languages](https://trimtest.dev/languages/others/) | Beta (one repo) |
 | Zig | `zig build test` | `@import("x.zig")`, inline `test` blocks | Experimental |
 | SQL / PostgreSQL | pgTAP (`pg_prove`), plain `psql` scripts | object names (`create table users` and `users`), `\i`/`\ir` includes | Experimental |
