@@ -73,8 +73,10 @@ this blind spot yet.
 - .NET: namespace-level granularity inside a project; only `.csproj` references are traced; a change in a referenced
   project selects every dependent test. PHP test files are recognised by `Test.php`, `Tests.php` or `_test.php`
   (use `[tests]` for others) and run one process per file. Pest was not run against a real install.
-- `node:test` cannot run a test file at the project root whose name starts with `-` (such as `-x.test.js`): Node
-  reports `bad option`, for plain `node --test` as well, so the run fails. Rename the file or move it into a directory.
+- `node:test` cannot run a full suite that contains a test file at the project root whose name starts with `-`
+  (such as `-x.test.js`): a bare `node --test` (what `trimtest run --full` uses) discovers the file and fails with
+  `bad option`. A selective run works: trimtest passes such a file by its absolute path. Rename the file or move it
+  into a directory if you also need full runs.
 - Go refuses to build a package holding a file whose name starts with `-` (`invalid input file name`), with or
   without trimtest.
 

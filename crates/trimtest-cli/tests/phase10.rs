@@ -20,6 +20,21 @@ fn path_env() -> std::ffi::OsString {
     std::env::join_paths(dirs).unwrap()
 }
 
+/// Java home trimtest/the build should use on macOS: Kotlin 2.0.x needs Java 17 (newer JDKs are rejected by its
+/// compiler). Mirrors the bench's `JAVA_HOME` handling. Returns `None` when it cannot be found.
+fn java_home() -> Option<std::path::PathBuf> {
+    if cfg!(target_os = "macos") {
+        let out = std::process::Command::new("/usr/libexec/java_home").arg("-v").arg("17").output().ok()?;
+        if out.status.success() {
+            let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !s.is_empty() {
+                return Some(std::path::PathBuf::from(s));
+            }
+        }
+    }
+    std::env::var_os("JAVA_HOME").map(std::path::PathBuf::from)
+}
+
 /// Is `tool` runnable? Goes through trimtest's own program resolution, so `mvn.cmd` and `gradle.bat` count on Windows.
 fn have(tool: &str) -> bool {
     trimtest_core::proc::command(&[tool.to_string(), "--version".to_string()], Path::new(".")).env("PATH", path_env()).output().map(|o| o.status.success()).unwrap_or(false)
@@ -34,6 +49,9 @@ fn tm(d: &Path, args: &[&str]) -> std::process::Output {
     use std::time::{Duration, Instant};
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_trimtest"));
     cmd.env("PATH", path_env()).arg("--root").arg(d).args(args).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+    if let Some(jh) = java_home() {
+        cmd.env("JAVA_HOME", jh);
+    }
     let mut g = trimtest_core::proc::Group::spawn(&mut cmd).unwrap();
     let (tx, rx) = mpsc::channel::<(&'static str, Vec<u8>)>();
     let mut readers = 0;
@@ -201,11 +219,15 @@ fn maven_recording_is_function_level_for_kotlin() {
     write(d.path(), "pom.xml", KOTLIN_POM);
     write(d.path(), "src/main/kotlin/demo/Calc.kt", calc);
     write(d.path(), "src/test/kotlin/demo/CalcTest.kt", test);
-    let probe = trimtest_core::proc::command(
+    let mut probe = trimtest_core::proc::command(
         &["mvn".to_string(), "-B".to_string(), "-q".to_string(), "-f".to_string(), d.path().join("pom.xml").to_string_lossy().into_owned(), "dependency:resolve-plugins".to_string()],
         Path::new("."),
-    )
-    .output();
+    );
+    probe.env("PATH", path_env());
+    if let Some(jh) = java_home() {
+        probe.env("JAVA_HOME", jh);
+    }
+    let probe = probe.output();
     if !probe.map(|o| o.status.success()).unwrap_or(false) {
         common::skip_or_fail("maven", "the Kotlin Maven plugin could not be resolved (no network?)");
         return;
