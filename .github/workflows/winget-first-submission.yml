@@ -1,0 +1,20 @@
+# One-off: submits the hand-written 0.1.1 manifests in packaging/winget/first-submission/ to
+# microsoft/winget-pkgs, because `wingetcreate update` (the release workflow's winget job) needs the package
+# to exist already. Run it once from Actions -> winget-first-submission -> Run workflow, then delete this file.
+# `wingetcreate new` is interactive, so this uses `submit`, which takes finished manifests.
+name: winget-first-submission
+on: workflow_dispatch
+jobs:
+  submit:
+    runs-on: windows-latest
+    environment: release
+    steps:
+      - uses: actions/checkout@v7
+      - name: Submit the manifests
+        shell: pwsh
+        env:
+          WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
+        run: |
+          if (-not $env:WINGET_TOKEN) { throw "WINGET_TOKEN is not set in the release environment" }
+          Invoke-WebRequest https://aka.ms/wingetcreate/latest -OutFile wingetcreate.exe
+          ./wingetcreate.exe submit packaging/winget/first-submission/0.1.1 --token $env:WINGET_TOKEN --no-open
