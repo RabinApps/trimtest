@@ -35,7 +35,7 @@ jobs:
           - { repo: aho, flags: "--coverage" }
           - { repo: ufo, flags: "" }
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: llvm-tools-preview
