@@ -6,24 +6,24 @@ description: Split the affected tests across CI jobs with --shard, or fan out pe
 ## `--shard i/n`
 
 `--shard 2/4` runs shard 2 of 4. The shards together cover every selected test exactly once, and a shard with
-nothing to run exits 0. How tests are split depends on what trimtest knows about them:
+nothing to run exits 0. A test's shard depends only on the recorded map, the test's name and `n`, never on which
+other tests were selected, so every job agrees on who owns a test even when selections differ (a leftover failure
+record, another `--base`, `--project`).
 
-- **Duration-weighted.** When every selected test of a project has a recorded duration, trimtest packs them
-  longest-first, each onto the currently lightest shard (ties go to the lowest shard number, then by test name). The
-  shards finish at about the same time even when a few tests dominate.
-- **Hash split.** Otherwise that project's tests go to a shard by a stable hash of their path: roughly equal in
-  count, not in time. It is all or nothing per project, because a mix would make the shards disagree about who owns
-  a test. One selected test without a duration (a new test, one the coverage run could not measure) is enough.
+- **Duration-weighted.** Every test with a recorded duration in the map is packed longest-first onto the currently
+  lightest shard (ties go to the lowest shard number, then by test name). This fixed table covers all timed tests,
+  not just the selected ones, so a selection that happens to be small can still be uneven, but the shards stay
+  balanced over time.
+- **Hash split.** A selected test with no recorded duration (a new test, or one the coverage run could not measure)
+  goes to a shard by a stable hash of its path.
 
 Durations come from `trimtest record --coverage`, which runs each test alone and stores its wall time in the map
 (`.trimtest/map.json`); a recording carried over unchanged keeps the duration it was measured with. A plain
-`trimtest record` stores none, so it only ever gives the hash split.
+`trimtest record` stores none, so every test hashes.
 
-Every shard works out the whole split itself and keeps its part, with no coordination. That is only consistent when
-each shard sees the same inputs: the same commit and `--base`, and the same map and failed-test record. In CI, each job
-starts from a fresh checkout of the same commit with the same cached map, so this holds. If jobs use different maps,
-or one machine carries leftover failures from an earlier run, the durations or the selection can differ and the shards
-no longer fit together exactly; use the same map everywhere.
+The one input that can still change the split is the map file. Every shard job must use the same map: restore one
+shared recorded map (or run on the same checkout) in every job. If you cannot guarantee that, leave durations out
+(`trimtest record` without `--coverage`) and every shard uses the hash split, which needs no shared state.
 
 ```yaml
   test:

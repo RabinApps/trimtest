@@ -81,14 +81,33 @@ fn shards_are_disjoint_and_cover_the_selection_with_durations() {
 }
 
 #[test]
-fn one_missing_duration_falls_back_to_the_hash_split() {
+fn a_test_without_a_duration_hashes_and_every_test_still_lands_exactly_once() {
     let d = repo();
     let hash: Vec<BTreeSet<String>> = (1..=2).map(|i| paths(d.path(), &format!("{i}/2"))).collect();
-    // d has no duration: the whole adapter must use the hash split, not a mix.
+    let hash_shard_of = |t: &str| hash.iter().position(|s| s.contains(t)).unwrap();
+    // d has no duration: it keeps its hash shard; the timed tests take their slot in the duration table.
     set_durations(d.path(), &[("tests/test_a.py", Some(1000)), ("tests/test_b.py", Some(1000)), ("tests/test_c.py", Some(10)), ("tests/test_d.py", None)]);
     let got: Vec<BTreeSet<String>> = (1..=2).map(|i| paths(d.path(), &format!("{i}/2"))).collect();
-    assert_eq!(got, hash);
-    assert_eq!(got[0].len() + got[1].len(), 4);
+    assert_eq!(got[0].len() + got[1].len(), 4, "disjoint");
+    assert_eq!(got[0].union(&got[1]).count(), 4, "complete");
+    assert!(got[hash_shard_of("tests/test_d.py")].contains("tests/test_d.py"));
+    assert!(got[0].contains("tests/test_a.py") && got[1].contains("tests/test_b.py") && got[0].contains("tests/test_c.py"));
+}
+
+#[test]
+fn a_tests_shard_does_not_depend_on_what_else_is_selected() {
+    let d = repo();
+    set_durations(d.path(), &[("tests/test_a.py", Some(900)), ("tests/test_b.py", Some(40)), ("tests/test_c.py", Some(700)), ("tests/test_d.py", Some(5))]);
+    let full: Vec<BTreeSet<String>> = (1..=3).map(|i| paths(d.path(), &format!("{i}/3"))).collect();
+    // A different selection against the same map: only test_c changed, so only it is selected.
+    write(d.path(), "tests/test_c.py", "def test_c():\n    assert 1 == 1\n");
+    for i in 1..=3 {
+        let o = t(d.path(), &["select", "--paths", "--shard", &format!("{i}/3")]);
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        let got: BTreeSet<String> = String::from_utf8_lossy(&o.stdout).lines().map(String::from).collect();
+        assert_eq!(got.contains("tests/test_c.py"), full[i - 1].contains("tests/test_c.py"), "shard {i}");
+        assert!(got.is_subset(&full[i - 1]), "{got:?} vs {:?}", full[i - 1]);
+    }
 }
 
 #[test]
