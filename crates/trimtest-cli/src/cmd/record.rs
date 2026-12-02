@@ -60,6 +60,9 @@ pub(crate) fn record(root: &Path, o: RecordOpts, level: Level) -> Result<()> {
     let mut reused: Recorded = Default::default();
     if !remeasure {
         if let Some(o) = old.as_ref() {
+            // Provably renamed or moved files keep their recordings under the new path.
+            let moved = trimtest_core::rename::Renames::detect(o, &sc, &adapters).apply(o);
+            let o = moved.as_ref().unwrap_or(o);
             merge_recorded(&mut reused, reuse_recordings(&o.snap, &o.rec, &adapters, &sc));
         }
         if let Some(p) = &progress {

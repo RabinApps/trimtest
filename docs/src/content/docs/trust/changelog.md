@@ -3,6 +3,14 @@ title: Changelog
 description: What changed in each trimtest release.
 ---
 
+## Unreleased
+
+- Renamed or moved files keep their baseline edges and recordings when the move is provable (identical, unique content
+  fingerprint; unchanged importers that still resolve to it; no dynamic loads, run-time reads or scope files). A renamed
+  test file no longer forces a full run because its old path "was deleted", and `record` no longer re-measures it;
+  `explain` shows `renamed from X (recording carried over)`. Ambiguous or unprovable moves behave as before. The map
+  format is unchanged.
+
 ## 0.1.2 - 2026-12-02
 
 - The documentation moved to https://trimtest.dev. `trimtest init` now writes `#:schema https://trimtest.dev/schema/trimtest.schema.json`
