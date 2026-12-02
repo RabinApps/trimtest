@@ -153,13 +153,15 @@ jobs:
           fi
           cargo publish --workspace --locked
 
-  # Opens a pull request on microsoft/winget-pkgs for stable tags. Needs the repository secret
-  # WINGET_TOKEN (a classic PAT with public_repo) and RabinApps.trimtest already present in
+  # Opens a pull request on microsoft/winget-pkgs for stable tags. Needs the secret
+  # WINGET_TOKEN in the `release` environment (a classic PAT with public_repo) and RabinApps.trimtest already present in
   # winget-pkgs (the first submission is manual: `wingetcreate new`). Skipped when the secret is unset.
   winget:
     needs: publish
     if: startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-')
     runs-on: windows-latest
+    # WINGET_TOKEN lives in the `release` environment, like the crates.io token, not in the repository secrets.
+    environment: release
     steps:
       - name: Submit to winget-pkgs
         shell: pwsh
