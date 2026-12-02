@@ -896,7 +896,7 @@ fn unit_decision(file: &str, old: &[Unit], new: &[Unit], exec: &[String], rec: &
                     let method = |key: &str| key.rsplit_once('.').map(|(_, m)| m.to_string());
                     if let Some(m) = method(k) {
                         if rec.exec.values().flatten().any(|x| x != k && method(x).as_deref() == Some(m.as_str())) {
-                            return Some(format!("{file}::{k} is new and a method named {m} ran (possible override)"));
+                            return Some((format!("{file}::{k} is new and a method named {m} ran (possible override)"), k.to_string()));
                         }
                     }
                 }

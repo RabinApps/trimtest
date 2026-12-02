@@ -4,6 +4,19 @@
       "additionalProperties": false,
       "description": "`[full_run]`: files that force a full run.",
       "properties": {
+        "defaults": {
+          "default": true,
+          "description": "Built-in cross-cutting triggers (CI config, Dockerfile, docker-compose, `.env*`, Makefile, tox.ini,\nlockfiles and manifests, ...) that force a full run for every language. Default true; false turns them all off.",
+          "type": "boolean"
+        },
+        "exclude": {
+          "default": [],
+          "description": "Changed files matching one of these globs never fire a built-in trigger, for example `[\"Dockerfile*\"]`.\n`extra` and each language's own triggers are unaffected.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "extra": {
           "default": [],
           "description": "Extra globs that force a full run of the project when they change.",
