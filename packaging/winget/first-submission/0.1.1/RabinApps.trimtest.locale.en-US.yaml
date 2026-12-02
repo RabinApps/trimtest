@@ -4,7 +4,7 @@ PackageLocale: en-US
 Publisher: RabinApps
 PublisherUrl: https://github.com/RabinApps
 PackageName: trimtest
-PackageUrl: https://trimtest.rabinapps.com
+PackageUrl: https://trimtest.dev
 License: Apache-2.0
 LicenseUrl: https://github.com/RabinApps/trimtest/blob/main/LICENSE
 ShortDescription: Run only the tests a change can reach, across languages.
