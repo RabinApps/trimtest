@@ -27,6 +27,7 @@ export default defineConfig({
         { label: 'Reference', items: ['reference/cli', 'reference/config', 'reference/exit-codes', 'reference/json-output', 'reference/support-matrix'] },
         { label: 'For AI agents', items: ['agents/for-ai-agents'] },
         { label: 'Trust', items: ['trust/soundness', 'trust/limits', 'trust/changelog'] },
+        { label: 'Project', items: ['project/support'] },
       ],
     }),
   ],

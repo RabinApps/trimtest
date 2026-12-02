@@ -6,6 +6,9 @@ language-agnostic core plus per-ecosystem adapters. When it cannot trace a chang
 
 **Documentation: <https://trimtest.rabinapps.com>** · for AI agents: [`/llms.txt`](https://trimtest.rabinapps.com/llms.txt)
 
+**Sponsored by [SupDesk](https://supdesk.app)**, the feedback and support console for solo founders, devs and small teams.
+Want to become a sponsor? [See how](https://trimtest.rabinapps.com/project/support/#become-a-sponsor).
+
 | Ecosystem | Runners | Graph source | Maturity |
 |---|---|---|---|
 | Python | pytest | tree-sitter imports, package `__init__` chain, `conftest.py` scoping | Stable |
@@ -101,6 +104,10 @@ uncertain (run the full suite).
 The site's source is in [`docs/`](docs/) (Astro Starlight); the CLI reference and the `trimtest.toml` JSON Schema
 are generated from the binary. Design notes are in [PLAN.md](PLAN.md); benchmark results in
 [bench/RESULTS.md](bench/RESULTS.md); release notes in [CHANGELOG.md](CHANGELOG.md).
+
+## Support
+
+trimtest is free. [Support it](https://trimtest.rabinapps.com/project/support/) through GitHub Sponsors, PayPal or Buy Me a Coffee.
 
 ## License
 

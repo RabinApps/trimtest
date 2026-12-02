@@ -22,4 +22,5 @@ export const sections = [
   ['Guides', ['guides/github-actions', 'guides/sharding', 'guides/monorepos', 'guides/timeouts', 'guides/windows', 'guides/troubleshooting']],
   ['Reference', ['reference/cli', 'reference/config', 'reference/exit-codes', 'reference/json-output', 'reference/support-matrix']],
   ['Trust', ['trust/soundness', 'trust/limits', 'trust/changelog']],
+  ['Project', ['project/support']],
 ];
