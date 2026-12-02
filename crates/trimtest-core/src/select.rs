@@ -406,6 +406,8 @@ fn full_run_reason(ch: &Change, a: &dyn Adapter, force_full: &Option<String>, ha
             break;
         }
         let t_hit = trigger_applies(a.root(), c) && triggers.iter().any(|g| glob::matches_trigger(g, c));
+        // Cross-cutting defaults (CI, Docker, env, ...) also fire for a file outside every project (a root `.github/`).
+        let t_hit = t_hit || (ch.cfg.full_run.default_hit(c) && (trigger_applies(a.root(), c) || !ch.adapters.iter().any(|x| trigger_applies(x.root(), c))));
         if t_hit || extra.iter().any(|g| glob::matches_trigger(g, c)) {
             full_reason = Some(format!("{c} is a full-run trigger"));
             handled.insert(c.clone());
@@ -850,6 +852,16 @@ fn unit_decision(file: &str, old: &[Unit], new: &[Unit], exec: &[String], rec: &
                 if o.is_some() && exec.iter().any(|x| x == k) {
                     return Some(format!("executes {file}::{k} (function-level)"));
                 }
+                // ...but a new method can still take over a call the test made: an override of a method the
+                // test ran (here or in another file) redirects dynamic dispatch.
+                if o.is_none() {
+                    let method = |key: &str| key.rsplit_once('.').map(|(_, m)| m.to_string());
+                    if let Some(m) = method(k) {
+                        if rec.exec.values().flatten().any(|x| x != k && method(x).as_deref() == Some(m.as_str())) {
+                            return Some(format!("{file}::{k} is new and a method named {m} ran (possible override)"));
+                        }
+                    }
+                }
             }
             UnitKind::Class | UnitKind::Stmt => {
                 let names: BTreeSet<&str> = o.iter().chain(n.iter()).flat_map(|u| u.names.iter().map(String::as_str)).collect();
@@ -923,6 +935,19 @@ mod tests {
         // A brand-new function cannot have run before.
         let added = vec![func("f", "1"), func("g", "1"), func("h", "1")];
         assert!(unit_decision("m.py", &old, &added, &["h".to_string()], &rec(&["h"]), &[], None).is_none());
+    }
+
+    #[test]
+    fn a_new_override_of_an_executed_method_is_a_change_for_tests_that_ran_the_base_method() {
+        // The test ran `Base.run` through a `Child` instance. Adding `Child.run` redirects that call, although no
+        // function the test executed changed.
+        let old = vec![func("Base.run", "1"), func("Child.other", "1")];
+        let new = vec![func("Base.run", "1"), func("Child.other", "1"), func("Child.run", "1")];
+        let r = rec(&["Base.run"]);
+        assert!(unit_decision("m.py", &old, &new, &["Base.run".to_string()], &r, &[], None).is_some(), "override added");
+        // An unrelated new method, or a new free function, still cannot have run.
+        let added = vec![func("Base.run", "1"), func("Child.other", "1"), func("Child.fresh", "1"), func("helper", "1")];
+        assert!(unit_decision("m.py", &old, &added, &["Base.run".to_string()], &r, &[], None).is_none());
     }
 
     fn git(d: &Path, args: &[&str]) {
