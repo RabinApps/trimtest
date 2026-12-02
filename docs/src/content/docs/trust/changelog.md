@@ -19,6 +19,11 @@ description: What changed in each trimtest release.
   selects that test; before, a new function was assumed never to have run. Interface and trait changes otherwise
   already select conservatively: a changed class, trait or interface header with no named members counts as
   module-level code, and changed names propagate to executed code that mentions them.
+- Renamed or moved files keep their baseline edges and recordings when the move is provable (identical, unique content
+  fingerprint; unchanged importers that still resolve to it; no dynamic loads, run-time reads or scope files). A renamed
+  test file no longer forces a full run because its old path "was deleted", and `record` no longer re-measures it;
+  `explain` shows `renamed from X (recording carried over)`. Ambiguous or unprovable moves behave as before. The map
+  format is unchanged.
 
 ## 0.1.2 - 2026-12-02
 

@@ -705,6 +705,15 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
             (known, deleted.clone(), None, label.clone())
         }
     };
+    // Renamed or moved files carry their recorded edges and recordings (see rename.rs).
+    let renames = old_map.map(|m| crate::rename::Renames::detect(m, scan, adapters)).unwrap_or_default();
+    let adjusted = old_map.and_then(|m| renames.apply(m));
+    let deleted = old_map.map(|m| renames.without_moved(m, deleted.clone())).unwrap_or(deleted);
+    let recorded = match (recorded, old_map, &adjusted) {
+        (Some(r), Some(m), Some(adj)) if std::ptr::eq(r, m) => Some(adj),
+        (r, _, _) => r,
+    };
+    let old_map = adjusted.as_ref().or(old_map);
     let all_changed: Vec<String> = changed.iter().chain(deleted.iter()).cloned().collect();
     let ch = Change { scan, adapters, cfg, all_changed: &all_changed, deleted: &deleted, old_map, recorded, tier };
 
@@ -745,6 +754,7 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
             out.push(sel);
             continue;
         }
+        renames.annotate(&a.name(), &mut chosen.picked);
         let mut v: Vec<SelectedTest> = chosen.picked.into_values().collect();
         v.sort_by(|x, y| x.rank.cmp(&y.rank).then(x.test.cmp(&y.test)));
         sel.selected = v;
