@@ -241,12 +241,13 @@ impl Js {
                 // `node --test` treats arguments as globs.
                 argv.extend(["node".to_string(), "--test".to_string()]);
                 if !all {
+                    // Node reads a leading-`-` argument as an option (`bad option: -x.test.js`) even
+                    // with a `./` prefix, so such a file is passed by its absolute path instead. It is
+                    // still glob-escaped: node takes globs.
+                    let abs = self.abs.to_string_lossy().replace('\\', "/");
+                    let abs = abs.trim_end_matches('/');
                     for t in &rel {
-                        // Node 24 reads a root-level relative `./-x.test.js` as an option (`bad option:
-                        // -x.test.js`); its absolute path runs. It is still escaped: node takes globs.
                         if t.starts_with('-') {
-                            let abs = self.abs.to_string_lossy().replace('\\', "/");
-                            let abs = abs.trim_end_matches('/');
                             argv.push(glob_escape(&format!("{abs}/{t}")));
                         } else {
                             argv.push(safe_arg(&glob_escape(t)));
