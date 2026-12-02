@@ -22,6 +22,7 @@ Commands:
   select   Print the tests affected by the current changes
   run      Select, then run the affected tests with each project's native runner
   verify   Mutate the changed code and check that the selected tests catch it (needs a baseline, like `select`)
+  cache    Share the recorded baseline between machines: save it to, or restore it from, a directory or http(s) URL
   explain  Say why a test was (or was not) selected in the last run
   help     Print this message or the help of the given subcommand(s)
 
@@ -278,6 +279,80 @@ Options:
 
   -h, --help
           Print help (see a summary with '-h')
+```
+
+## trimtest cache
+
+```text
+Share the recorded baseline between machines: save it to, or restore it from, a directory or http(s) URL
+
+Usage: trimtest cache [OPTIONS] <COMMAND>
+
+Commands:
+  save     Upload the recorded map (`.trimtest/map.json`) under a key naming its commit
+  restore  Install a cached map: the one for the commit, else for the nearest ancestor that has one
+  key      Print the cache key for a commit (HEAD by default), for use as a CI cache key
+  help     Print this message or the help of the given subcommand(s)
+
+Options:
+      --root <ROOT>  Repository root (default: current directory)
+      --verbose      Print more: the changed files and per-test timing
+      --quiet        Print less: only the summary lines
+  -h, --help         Print help
+```
+
+## trimtest cache save
+
+```text
+Upload the recorded map (`.trimtest/map.json`) under a key naming its commit
+
+Usage: trimtest cache save [OPTIONS]
+
+Options:
+      --root <ROOT>            Repository root (default: current directory)
+      --to <DIR|URL>           Directory (local, NFS, mounted bucket) or http(s):// URL to store it in. Default: $TRIMTEST_CACHE
+      --namespace <NAMESPACE>  Keep separate maps in one location (monorepo packages, long-lived branches): letters, digits, `.`, `_`, `-`
+      --verbose                Print more: the changed files and per-test timing
+      --allow-dirty            Save even though the working tree differs from HEAD or the map was recorded at another commit
+      --quiet                  Print less: only the summary lines
+      --token-env <VAR>        Name of an environment variable holding a bearer token for an http(s):// location (never put it in the URL)
+  -h, --help                   Print help
+```
+
+## trimtest cache restore
+
+```text
+Install a cached map: the one for the commit, else for the nearest ancestor that has one
+
+Usage: trimtest cache restore [OPTIONS]
+
+Options:
+      --from <DIR|URL>         Directory or http(s):// URL to read from. Default: $TRIMTEST_CACHE
+      --root <ROOT>            Repository root (default: current directory)
+      --commit <COMMIT>        Start from this commit instead of HEAD
+      --verbose                Print more: the changed files and per-test timing
+      --base <BASE>            Start from the merge-base of HEAD and this ref (what `select --base <ref>` compares against)
+      --quiet                  Print less: only the summary lines
+      --namespace <NAMESPACE>  Same namespace as `save`
+      --force                  Replace an existing local map. Without it a local map is always kept
+      --token-env <VAR>        Name of an environment variable holding a bearer token for an http(s):// location
+  -h, --help                   Print help
+```
+
+## trimtest cache key
+
+```text
+Print the cache key for a commit (HEAD by default), for use as a CI cache key
+
+Usage: trimtest cache key [OPTIONS]
+
+Options:
+      --commit <COMMIT>        Commit to name instead of HEAD
+      --root <ROOT>            Repository root (default: current directory)
+      --namespace <NAMESPACE>  Same namespace as `save`
+      --verbose                Print more: the changed files and per-test timing
+      --quiet                  Print less: only the summary lines
+  -h, --help                   Print help
 ```
 
 ## trimtest explain

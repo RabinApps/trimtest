@@ -5,6 +5,13 @@ description: What changed in each trimtest release.
 
 ## Unreleased
 
+- Shared baseline cache. `trimtest cache save`, `cache restore` and `cache key` store the recorded map under a key
+  naming its commit, trimtest version and map format, in a directory (NFS, mounted bucket, `actions/cache`) or at an
+  `http(s)://` URL via `curl` (bearer token from `--token-env`, never in argv or the URL). `restore` takes the exact
+  commit or the nearest ancestor within 50 commits, validates the file before installing it, keeps an existing local map
+  unless `--force`, and on any doubt leaves `.trimtest/` untouched so selection falls back to a full run. `save`
+  refuses a dirty tree, a map not recorded at `HEAD` and a map with absolute paths, and uploads only the map. See
+  [shared baseline cache](/guides/shared-baseline-cache/).
 - Flaky-test handling. `trimtest run --retries N` (or `[flaky] retries`) re-runs a failing test unit alone up to `N`
   times; one that passes is reported as FLAKY, counts as passed, and is recorded in `.trimtest/history.json`. `[flaky]
   quarantine = [globs]` lets named tests keep running while their failures stop failing the run (printed as QUARANTINED

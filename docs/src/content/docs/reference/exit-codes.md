@@ -14,6 +14,10 @@ description: What each trimtest exit code means and what a script or agent shoul
 `verify` exits `3` when no mutation was a miss but some were unstable or inconclusive (timed out), and `2` when the
 selected tests already fail on the unmodified tree.
 
+`trimtest cache` uses `0` (including when `restore` keeps an existing local map) and `2` for every failure: nothing
+cached, an entry that failed validation, a dirty tree on `save`, an unreachable location. A failed `restore` never
+modifies `.trimtest/`. See [shared baseline cache](/guides/shared-baseline-cache/).
+
 Precedence: `1` outranks `3`. A run where a test failed exits `1` even if another selected test could not run, and
 `select --exit-code` exits `1` whenever something is selected.
 

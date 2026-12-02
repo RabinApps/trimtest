@@ -125,7 +125,7 @@ extra = ["shared/**"]
 - `trimtest select [--base <ref>]` : print affected tests (text/JSON/GitHub matrix output)
 - `trimtest run` : select + invoke the native runner
 - `trimtest explain <test>` : why selected / not selected
-- `trimtest ci` : cache-save/restore helper for main vs PR, plus an example GitHub Actions workflow
+- `trimtest cache` (save/restore/key): shared baseline cache, built; plus an example GitHub Actions workflow
 
 ## Phases
 
