@@ -13,7 +13,8 @@ dynamic features (reflection, dependency injection, `eval`, macros, named Zig mo
 
 `trimtest record --coverage` runs every test file on its own under the ecosystem's coverage tooling and stores
 the files it actually executed: `coverage.py` for pytest, V8 coverage for Jest and Vitest, `cargo llvm-cov` for
-Rust, JaCoCo for Java and Kotlin. `select` and `run` then use those measurements for any test with a valid
+Rust, JaCoCo for Java and Kotlin, `bun test --coverage` / `deno coverage` (lcov) for Bun and Deno, Ruby's own `Coverage`
+module, a loaded-files log for PHP and the coverlet collector for .NET. `select` and `run` then use those measurements for any test with a valid
 recording (`--tier static` ignores them). Recordings:
 
 - catch dependencies the import graph cannot see (`importlib.import_module`, `await import(variable)`, reflection,
@@ -43,18 +44,54 @@ Re-recording keeps every recording whose test file and executed files are unchan
 | Zig | yes | no | no |
 | Python (unittest, nose2, behave) | yes | yes (coverage.py) | yes |
 | Mocha, `node:test` | yes | yes (V8 coverage) | yes (by function name) |
-| Bun, Deno, Cypress, WebdriverIO | yes (`[map]` for E2E) | no | no |
+| Bun | yes | yes (`bun test --coverage`, lcov; file-level) | no |
+| Deno | yes | yes (`deno test --coverage`, lcov; file-level) | no |
+| Cypress, WebdriverIO | yes (`[map]` for E2E) | no | no |
 | Flutter Patrol | yes | no (needs a device) | no |
 | Maestro, Detox, Android instrumented | yes | no (needs a device) | no |
-| Ruby (RSpec, Minitest) | yes | no | no |
-| PHP (PHPUnit, Pest) | yes | no | no |
-| .NET (xUnit, NUnit, MSTest) | yes | no | no |
+| Ruby (RSpec, Minitest) | yes | yes (Ruby's `Coverage`, loaded files; file-level) | no |
+| PHP (PHPUnit, Pest) | yes | yes (files each PHP process loaded; file-level) | no |
+| .NET (xUnit, NUnit, MSTest) | yes | yes (coverlet collector, Cobertura; file-level) | no |
 | Elixir (ExUnit) | yes | no | no |
 | SQL / PostgreSQL (pgTAP, psql scripts) | yes | no | no |
 
+## Soundness of the file-level recordings (Ruby, PHP, .NET, Bun, Deno)
+
+Coverage tools report executed lines, and several kinds of change affect a test without ever executing a line of
+their own file. These recordings therefore never treat "absent from the report" as "not used" for them; the files
+below are recorded as *opaque*, and an opaque file the test statically depends on stays a dependency:
+
+- every file that is not source of that language (templates, JSON, YAML, fixtures, SQL, CSS, ...), because a
+  coverage tool cannot see data being read,
+- constants and enums that the compiler or bundler inlines (.NET `const`, Bun constants), interfaces and structs
+  without executable lines, and code excluded from coverage on purpose (`[ExcludeFromCodeCoverage]`, generated code),
+- helpers of the test project itself, which coverlet never instruments,
+- for Deno, every TypeScript file unless the project's test task passes `--no-check`: `deno test` type-checks the
+  whole module graph, so a changed type in a file that never loaded can still fail the test.
+
+A measurement that cannot be trusted falls back to depending on every project file: Ruby and PHP when no report was
+written (killed process, hook bypassed), Ruby when the test forks a child that never reports or starts another
+program, and any of them when the test source starts a child process (`system`, `shell_exec`, `Process.Start`,
+`Bun.spawn`, `Deno.Command`, ...). These adapters return no recording at all, so the test keeps its static graph, when:
+
+- Ruby: the project already drives simplecov or `Coverage` (`.simplecov`, `Gemfile`, `spec_helper`/`test_helper`
+  mention it), or the scratch path contains a space.
+- PHP: the runner is wrapped (`[runner]` prefix other than plain `php`).
+- .NET: the test project does not reference `coverlet.collector` (trimtest never edits your project files), also
+  through `Directory.Build.props` / `Directory.Packages.props`; or it uses `coverlet.msbuild` or a `.runsettings` file.
+- Bun: `bunfig.toml` mentions `coverage` (an ignore pattern would hide executed files).
+- Deno: the task passes `--coverage`.
+
+PHP deliberately does not use a pcov/xdebug clover report: a line driver cannot tell a class loaded only for its
+constants (no line of it runs) from a file never loaded, so a changed constant would be missed. The log of files each
+PHP process loaded (`get_included_files()`, written by an `auto_prepend_file` that reaches PHPUnit's child processes
+through `PHP_INI_SCAN_DIR`) is a superset of what ran, needs no extension, and is sound. Ruby likewise uses the
+stdlib `Coverage` module that simplecov wraps, so no gem is needed and a project's simplecov filters cannot hide
+files. Both record whole files (a loaded file counts as used), so selection is not function-level.
+
 ## What "falls back to the static graph" means
 
-Zig has no recorded tier, so it uses the static graph; so does any other language where `record --coverage` has no support. They do **not** run every test: the
+Zig, Cypress, WebdriverIO, Elixir and SQL have no recorded tier, so they use the static graph; so does any other language where `record --coverage` has no support. They do **not** run every test: the
 graph decides, and the safety rules still apply. Go, Swift and Dart resolve imports at compile time, so the
 static graph is already exact there, before any recording. Statement-less files such as Go constants never appear in coverage output,
 which would make recordings *less* safe, so they are deliberately not recorded.

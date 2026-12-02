@@ -3,6 +3,14 @@ title: Changelog
 description: What changed in each trimtest release.
 ---
 
+## Unreleased
+
+- `record --coverage` now records Ruby (RSpec, Minitest; Ruby's `Coverage`), PHP (PHPUnit, Pest; files loaded by each
+  PHP process), .NET (coverlet collector, Cobertura), Bun and Deno (lcov), file-level. Files a coverage report cannot
+  prove used (data files, inlined constants, the test project's helpers, TypeScript under Deno's type-check) stay
+  dependencies, and a run that cannot be traced falls back to every project file. See
+  [static vs recorded](/concepts/tiers/).
+
 ## 0.1.2 - 2026-12-02
 
 - The documentation moved to https://trimtest.dev. `trimtest init` now writes `#:schema https://trimtest.dev/schema/trimtest.schema.json`

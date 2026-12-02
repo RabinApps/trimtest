@@ -29,6 +29,8 @@ fn tm(d: &Path, args: &[&str]) -> std::process::Output {
         .env("PATH", path_env())
         .env("DOTNET_NOLOGO", "1")
         .env("DOTNET_CLI_TELEMETRY_OPTOUT", "1")
+        // A machine with only a newer runtime than the net8.0 test projects target still runs them.
+        .env("DOTNET_ROLL_FORWARD", "Major")
         .env("CI", "true")
         .arg("--root")
         .arg(d)
@@ -218,4 +220,35 @@ fn mix_real_tool_runs_only_the_selected_test() {
     assert!(text.contains("test/text_test.exs") && !text.contains("test/demo_test.exs"), "{text}");
     write(p, "lib/demo/text.ex", "defmodule Demo.Text do\n  def up(s), do: String.downcase(s)\nend\n");
     assert_eq!(tm(p, &["run"]).status.code(), Some(1), "the selected test must fail the run");
+}
+
+/// Real `dotnet test` with the coverlet collector: restores coverlet.collector from nuget.org, so it needs network.
+#[test]
+fn dotnet_recorded_coverage_drops_namespaces_the_test_never_ran() {
+    if !have("dotnet") {
+        common::skip_or_fail("dotnet", "dotnet not available (set TRIMTEST_DOTNET_BIN)");
+        return;
+    }
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path();
+    let csproj = TEST_CSPROJ.replace("    <ProjectReference", "    <PackageReference Include=\"coverlet.collector\" Version=\"6.0.0\" />\n    <ProjectReference");
+    for (rel, body) in dotnet_files() {
+        write(p, rel, if rel == "tests/Lib.Tests.csproj" { &csproj } else { body });
+    }
+    // `Lib.Text` is imported but never called: the static graph keeps Strings.cs, the measurement does not.
+    write(p, "tests/CalcTests.cs", "using Xunit;\nusing Lib;\nusing Lib.Text;\nnamespace Lib.Tests;\npublic class CalcTests { [Fact] public void Adds() => Assert.Equal(3, Calc.Add(1, 2)); }\n");
+    write(p, "trimtest.toml", "ignore = [\"**/bin/**\", \"**/obj/**\"]\n");
+    let o = tm(p, &["record"]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let o = tm(p, &["record", "--coverage"]);
+    let text = String::from_utf8_lossy(&o.stdout).to_string() + &String::from_utf8_lossy(&o.stderr);
+    if text.contains("NU1301") || text.contains("Unable to load the service index") {
+        common::skip_or_fail("dotnet", "nuget.org is not reachable, so coverlet.collector cannot be restored");
+        return;
+    }
+    assert!(o.status.success(), "{text}");
+    write(p, "src/Lib/Strings.cs", "namespace Lib.Text;\npublic static class Strings { public static string Up(string s) => s.ToUpper(); }\n");
+    assert!(!selected(p).contains("tests/CalcTests.cs"), "Strings.cs ran nowhere in CalcTests: {text}");
+    write(p, "src/Lib/Calc.cs", "namespace Lib;\npublic static class Calc { public static int Add(int a, int b) => b + a; }\n");
+    assert!(selected(p).contains("tests/CalcTests.cs"), "Calc.cs ran");
 }

@@ -1,6 +1,6 @@
 ---
 title: Go, Swift, Dart and Zig
-description: How trimtest selects tests for Go, SwiftPM, Dart/Flutter and Zig projects.
+description: How trimtest selects tests for Go, SwiftPM, Dart/Flutter, Zig, Ruby, PHP, .NET, Bun and Deno projects.
 ---
 
 The static tier selects tests here from the import graph, and the [safety rules](/concepts/safety-rules/) still
@@ -93,3 +93,21 @@ the Flutter team's `compass_app` (see [soundness](/trust/soundness/)).
 
 Runner: `zig build test`. Edges come from `@import("x.zig")`, and inline `test` blocks count as tests. Named
 modules are not followed, so those changes are conservative. Covered by unit tests and `--dry-run` so far.
+
+## Ruby, PHP, .NET, Bun and Deno recorded tier
+
+These start from the static graph. `record --coverage` adds a file-level recorded tier (no function-level
+selection) that runs each test file alone and keeps the files it used. See
+[static vs recorded](/concepts/tiers/) for the soundness rules; the per-language mechanics:
+
+| | Measured with | Needs |
+|---|---|---|
+| Ruby (RSpec, Minitest) | A hook loaded through `RUBYOPT` starts Ruby's `Coverage` and writes each process's loaded files. A `fork` is checked to have reported; `system`, `spawn`, `exec`, backticks and `IO.popen` make the test depend on every file. | Nothing to install. Skipped when the project drives simplecov itself. |
+| PHP (PHPUnit, Pest) | An `auto_prepend_file` (through `PHP_INI_SCAN_DIR`) logs `get_included_files()` of every PHP process, children included. | Nothing to install; no pcov or xdebug. |
+| .NET (xUnit, NUnit, MSTest) | `dotnet test --collect:"XPlat Code Coverage"` and the Cobertura report. | `coverlet.collector` already referenced by the test project. |
+| Bun | `bun test --coverage --coverage-reporter=lcov`. | A Bun with the lcov reporter. |
+| Deno | `deno test --coverage=DIR` then `deno coverage --lcov`. | Add `--no-check` to the `test` task to let unloaded TypeScript files drop out. |
+
+Bun and Deno leave the test file, inlined constants and every non-script import (JSON, text, CSS) out of their
+reports, so those stay dependencies when the test statically reaches them.
+
