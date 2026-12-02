@@ -35,7 +35,7 @@ jobs:
           command: check
 
   test:
-    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || 'kinhin-container' }}
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || 'kinhin-container-linux-large' }}
     # The kinhin container pool runs jobs side by side and they shared /root/.rustup, so two jobs
     # installing the toolchain at once corrupted each other. Give every job its own Rust home.
     env:
@@ -61,7 +61,7 @@ jobs:
   # The e2e tests that drive real coverage tools skip themselves when a tool is missing, so install
   # the ones that are cheap and run them here where they can actually fail.
   real-tools:
-    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || 'kinhin-container' }}
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || 'kinhin-container-linux-large' }}
     # The kinhin container pool runs jobs side by side and they shared /root/.rustup, so two jobs
     # installing the toolchain at once corrupted each other. Give every job its own Rust home.
     env:
@@ -116,7 +116,7 @@ jobs:
   # macOS: the same suite, so Darwin-only differences (paths, process groups, sed/BSD tools in the
   # fixtures) show up here. Real-tool tests skip when a tool is missing. GitHub-hosted, because the
   # kinhin-xcode pool has no runner that picks up the label: jobs queued there for hours while the
-  # kinhin-container jobs started, and a job that never starts cannot gate a merge.
+  # kinhin-container-linux-large jobs started, and a job that never starts cannot gate a merge.
   test-macos:
     runs-on: macos-latest
     steps:
