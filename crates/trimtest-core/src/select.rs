@@ -958,7 +958,7 @@ mod tests {
     }
 
     fn rec(exec: &[&str]) -> RecEntry {
-        RecEntry { fp: "x".into(), files: vec!["m.py".into()], exec: BTreeMap::from([("m.py".to_string(), exec.iter().map(|s| s.to_string()).collect())]), tool: String::new() }
+        RecEntry { fp: "x".into(), files: vec!["m.py".into()], exec: BTreeMap::from([("m.py".to_string(), exec.iter().map(|s| s.to_string()).collect())]), tool: String::new(), dur: None }
     }
 
     #[test]

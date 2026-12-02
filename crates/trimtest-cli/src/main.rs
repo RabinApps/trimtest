@@ -49,7 +49,7 @@ pub(crate) struct Scope {
     /// Only these projects (substring of the name shown by `detect`, e.g. `pytest@api`); repeatable.
     #[arg(long = "project", alias = "only")]
     pub(crate) project: Vec<String>,
-    /// Run only shard `i` of `n` (e.g. `2/4`): selected tests are split by a stable hash of their path.
+    /// Run only shard `i` of `n` (e.g. `2/4`): selected tests are balanced by recorded duration when all have one (`record --coverage`), else split by a stable hash of their path.
     #[arg(long)]
     pub(crate) shard: Option<String>,
     /// Run everything when a changed file is not known to affect any test (also `on_unobserved = "full"`).

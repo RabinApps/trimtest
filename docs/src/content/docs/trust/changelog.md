@@ -30,6 +30,11 @@ description: What changed in each trimtest release.
   recording that never ran the changed code, no import path from a change, or that `--tier static` would select it) and
   says "cannot tell" for an unrecognised test or when changed files no test reaches are unaccounted for. `select --json`
   gains `files` and `units` on selected tests; `.trimtest/last-selection.json` gains `baseline_id`, `base_ref` and `tier`.
+- `--shard i/n` balances by recorded duration. `record --coverage` now stores each test's wall time (`dur`, in
+  milliseconds; a recording carried over unchanged keeps its old one). When every selected test of a project has a
+  duration, the shards are packed longest-first onto the lightest shard, deterministically, so all `n` jobs compute the
+  same partition; otherwise that project keeps the stable hash split. The map format is unchanged: `dur` is an
+  optional field, so existing maps load as before and select exactly what they did. See [Sharding](/guides/sharding/).
 
 ## 0.1.2 - 2026-12-02
 

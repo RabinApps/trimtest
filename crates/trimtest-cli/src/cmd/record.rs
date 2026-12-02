@@ -159,6 +159,7 @@ pub(crate) fn record_coverage(
             let Some(run) = a.coverage(test, root, &scratch) else { continue };
             supported = true;
             println!("[{}/{}] {} {}", i + 1, tests.len(), a.name(), test);
+            let started = std::time::Instant::now();
             (run.before)();
             let mut ok = true;
             let mut timed_out = false;
@@ -178,6 +179,7 @@ pub(crate) fn record_coverage(
                     }
                 }
             }
+            let dur_ms = started.elapsed().as_millis() as u64;
             if timed_out {
                 // Not a success and not a failure of the test: there is no measurement, so the static graph
                 // (which selects at least as much) keeps covering it.
@@ -246,7 +248,7 @@ pub(crate) fn record_coverage(
                 eprintln!("  warning: the measurement of {test} does not include the test file itself (it did not run under coverage); it keeps using the static graph");
                 continue;
             }
-            out.entry(a.name()).or_default().insert((*test).clone(), RecEntry { fp: entry.fp.clone(), files: files.into_iter().collect(), exec, tool: tool.clone() });
+            out.entry(a.name()).or_default().insert((*test).clone(), RecEntry { fp: entry.fp.clone(), files: files.into_iter().collect(), exec, tool: tool.clone(), dur: Some(dur_ms) });
             checkpoint(&out);
         }
         if !supported && !tests.is_empty() {

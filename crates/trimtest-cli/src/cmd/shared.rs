@@ -14,7 +14,10 @@ use crate::{Level, Scope};
 pub(crate) const CHUNK: usize = 100;
 
 /// Keep only adapters matching `--project`, then split the selected tests into `--shard i/n`.
-pub(crate) fn narrow(adapters: Vec<Box<dyn Adapter>>, mut sel: Selection, scope: &Scope) -> Result<(Vec<Box<dyn Adapter>>, Selection)> {
+/// Per adapter, the split balances recorded durations when every selected test has one (see
+/// `trimtest_core::shard`), else it is a stable hash of the test path. Durations come from the map
+/// whatever commit it describes: they only balance load, never decide what runs.
+pub(crate) fn narrow(adapters: Vec<Box<dyn Adapter>>, mut sel: Selection, scope: &Scope, map: Option<&Map>) -> Result<(Vec<Box<dyn Adapter>>, Selection)> {
     let mut adapters = adapters;
     if !scope.project.is_empty() {
         let keep: Vec<bool> = adapters.iter().map(|a| scope.project.iter().any(|p| a.name().contains(p.as_str()))).collect();
@@ -35,7 +38,11 @@ pub(crate) fn narrow(adapters: Vec<Box<dyn Adapter>>, mut sel: Selection, scope:
         for a in &mut sel.adapters {
             // A shard lists its tests explicitly; a full run becomes the explicit list of every test.
             a.full = None;
-            a.selected.retain(|t| (trimtest_core::hash_str(&t.test).bytes().fold(0usize, |h, b| h.wrapping_mul(31).wrapping_add(b as usize))) % n == i - 1);
+            let recs = map.and_then(|m| m.rec.get(&a.adapter));
+            let tests: Vec<(&str, Option<u64>)> = a.selected.iter().map(|t| (t.test.as_str(), recs.and_then(|r| r.get(&t.test)).and_then(|e| e.dur))).collect();
+            let owner = trimtest_core::shard::assign(&tests, n);
+            let mut it = owner.into_iter();
+            a.selected.retain(|_| it.next() == Some(i - 1));
         }
     }
     Ok((adapters, sel))
@@ -103,7 +110,7 @@ pub(crate) fn compute(root: &Path, base: Option<String>, full: bool, tier: Tier,
             base_id = "full".to_string();
         }
     }
-    let (adapters, sel) = narrow(adapters, sel, scope)?;
+    let (adapters, sel) = narrow(adapters, sel, scope, map.as_ref())?;
     Ok(Computed { adapters, sel, base_id })
 }
 
