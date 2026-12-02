@@ -13,4 +13,4 @@ x86_64 and arm64. Windows archives are `trimtest-<target>.zip`; the others `.tar
 | Scoop | `packaging/scoop/trimtest.json`: publish it in a bucket (`RabinApps/scoop-bucket`); `checkver` and `autoupdate` keep it current |
 | winget | `packaging/winget/RabinApps.trimtest.yaml`: after each release run `wingetcreate update RabinApps.trimtest --urls <x64 zip url> <arm64 zip url> --version <v> --submit` (needs a GitHub token with `public_repo`); not automated until you add one as a repository secret |
 
-The hashes in the manifests are placeholders until a release exists: take them from the release's `SHA256SUMS`.
+The hashes in the manifests are for v0.1.1; after each release take the new ones from the release's `SHA256SUMS`.
