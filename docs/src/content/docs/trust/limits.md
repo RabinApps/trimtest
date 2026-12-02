@@ -73,6 +73,10 @@ this blind spot yet.
 - .NET: namespace-level granularity inside a project; only `.csproj` references are traced; a change in a referenced
   project selects every dependent test. PHP test files are recognised by `Test.php`, `Tests.php` or `_test.php`
   (use `[tests]` for others) and run one process per file. Pest was not run against a real install.
+- `node:test` cannot run a test file at the project root whose name starts with `-` (such as `-x.test.js`): Node
+  reports `bad option`, for plain `node --test` as well, so the run fails. Rename the file or move it into a directory.
+- Go refuses to build a package holding a file whose name starts with `-` (`invalid input file name`), with or
+  without trimtest.
 
 ## Granularity
 
