@@ -1,0 +1,637 @@
+//! `trimtest verify`: mutate the changed code and check that the selected tests catch it.
+//!
+//! One mutation at a time is written to a changed source file, the selection is recomputed on the mutated
+//! tree and run, and when it passes the full suite is run as the oracle. The original bytes of every file we
+//! touch are kept in memory and written back after each mutation, on error, on panic and on Ctrl-C, so
+//! uncommitted edits are never lost and the tree is never left mutated.
+
+use anyhow::{bail, Context, Result};
+use regex::Regex;
+use serde_json::json;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
+use trimtest_core::adapter::join;
+use trimtest_core::config::Config;
+use trimtest_core::map::Map;
+use trimtest_core::Selection;
+
+use super::shared::{compute, limit, run_process, Computed, Outcome, CHUNK};
+use crate::{Level, Scope, TierArg};
+
+/// Exit code when a mutation escaped the selected tests (see the exit-codes page).
+pub(crate) const EXIT_MISS: i32 = 4;
+/// Exit code when some mutations could not be judged (unstable or timed out) but none was a miss.
+pub(crate) const EXIT_INCONCLUSIVE: i32 = 3;
+/// Default per-command limit: a mutant can loop forever.
+const DEFAULT_TIMEOUT_SECS: u64 = 600;
+
+/// The flags of `trimtest verify`.
+pub(crate) struct VerifyOpts {
+    pub(crate) base: Option<String>,
+    pub(crate) mutations: usize,
+    pub(crate) seed: u64,
+    pub(crate) timeout: Option<u64>,
+    pub(crate) json: bool,
+    pub(crate) tier: TierArg,
+    pub(crate) scope: Scope,
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// Restoring files
+
+type Pending = Vec<(PathBuf, Option<Vec<u8>>)>;
+
+/// Files to put back: path and original bytes (`None` = the file did not exist, so remove it).
+static PENDING: Mutex<Pending> = Mutex::new(Vec::new());
+static INTERRUPTED: AtomicBool = AtomicBool::new(false);
+
+fn pending() -> std::sync::MutexGuard<'static, Pending> {
+    PENDING.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Write every pending file back and forget it. Best effort per file; returns the paths that failed.
+fn restore_all() -> Vec<PathBuf> {
+    let mut failed = Vec::new();
+    for (p, bytes) in pending().drain(..) {
+        let r = match bytes {
+            Some(b) => std::fs::write(&p, b),
+            None => match std::fs::remove_file(&p) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                r => r,
+            },
+        };
+        if r.is_err() {
+            failed.push(p);
+        }
+    }
+    failed
+}
+
+/// Restores on drop, so an error or panic cannot leave a mutant behind.
+struct Guard;
+
+impl Drop for Guard {
+    fn drop(&mut self) {
+        for p in restore_all() {
+            eprintln!("trimtest: ERROR: could not restore {}; restore it from git or your editor history", p.display());
+        }
+    }
+}
+
+#[cfg(unix)]
+extern "C" fn on_signal(_: libc::c_int) {
+    INTERRUPTED.store(true, Ordering::SeqCst);
+}
+
+/// Ctrl-C and SIGTERM: a watcher thread (the handler itself only sets a flag) restores the files and exits,
+/// even when the main thread is blocked waiting for a runner.
+fn install_interrupt_handler() {
+    #[cfg(unix)]
+    // SAFETY: the handler only stores to an atomic, which is async-signal-safe.
+    unsafe {
+        libc::signal(libc::SIGINT, on_signal as *const () as usize as libc::sighandler_t);
+        libc::signal(libc::SIGTERM, on_signal as *const () as usize as libc::sighandler_t);
+    }
+    std::thread::spawn(|| loop {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        if INTERRUPTED.load(Ordering::SeqCst) {
+            for p in restore_all() {
+                eprintln!("trimtest: ERROR: could not restore {}", p.display());
+            }
+            eprintln!("trimtest: interrupted; every file was restored");
+            std::process::exit(130);
+        }
+    });
+}
+
+fn arm(path: &Path, original: Option<Vec<u8>>) {
+    pending().push((path.to_path_buf(), original));
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// Mutation operators (ported from bench/bench.py)
+
+type Ops = &'static [(&'static str, &'static str)];
+
+const EQ: Ops = &[(" == ", " != "), (" != ", " == "), (" < ", " >= "), (" > ", " <= "), (r" \+ ", " - ")];
+
+/// Operators for a file extension, or `None` when the language is not supported.
+fn operators(ext: &str) -> Option<Vec<(&'static str, &'static str)>> {
+    let tail: Ops = match ext {
+        "rb" | "go" | "swift" | "kt" => &[(r"\btrue\b", "false"), (" && ", " || "), (r"return 0\b", "return 1")],
+        "php" => &[(r"\btrue\b", "false"), (" && ", " || "), ("return 0;", "return 1;")],
+        "rs" => &[(r"\btrue\b", "false"), (" && ", " || ")],
+        "py" => &[(r"\bTrue\b", "False"), (r"\band\b", "or"), (r"return 0\b", "return 1")],
+        "java" | "dart" | "cs" => &[(r"\btrue\b", "false"), (" && ", " || "), ("return 0;", "return 1;")],
+        "ex" => &[(r"\btrue\b", "false"), (" && ", " || "), (" and ", " or ")],
+        "sql" => &[(r"\btrue\b", "false"), (r"(?i) and ", " or ")],
+        "ts" | "tsx" | "js" | "mjs" => &[(r"\btrue\b", "false"), (" && ", " || "), (r"return 0\b", "return 1")],
+        _ => return None,
+    };
+    let head: Ops = match ext {
+        "php" => &[(" == ", " != "), (" === ", " !== "), (" != ", " == "), (" < ", " >= "), (" > ", " <= "), (r" \+ ", " - ")],
+        "ts" | "tsx" | "js" | "mjs" => &[(" === ", " !== "), (" !== ", " === "), (" < ", " >= "), (" > ", " <= "), (r" \+ ", " - ")],
+        "sql" => &[(" = ", " <> "), (" <> ", " = "), (" < ", " >= "), (" > ", " <= "), (r" \+ ", " - "), (r" \* ", " / ")],
+        _ => EQ,
+    };
+    Some(head.iter().chain(tail.iter()).copied().collect())
+}
+
+/// Lines starting like this are comments, imports or assertions: never mutated.
+const SKIP_PREFIXES: &[&str] = &["//", "--", "#", "*", "/*", "import ", "from ", "use ", "package ", "assert", "debug_assert"];
+
+/// True for files that are tests or tooling rather than product code (mutating those proves nothing).
+fn is_test_path(rel: &str) -> bool {
+    let s = format!("/{}", rel.replace('\\', "/"));
+    const DIRS: &[&str] = &[
+        "/test/", "/tests/", "/__tests__/", "/testdata/", "/examples/", "/docs/", "/node_modules/", "/.venv/", "/envs/", "/target/", "/benchmarks/",
+        "/src/test/", "/.dart_tool/", "/integration_test/", "/Tests/", "/.build/", "/spec/", "/vendor/", "/bin/", "/obj/", "/deps/", "/_build/",
+    ];
+    if DIRS.iter().any(|d| s.contains(d)) {
+        return true;
+    }
+    let name = s.rsplit('/').next().unwrap_or("");
+    let stem_hit = [".test.", ".spec."].iter().any(|m| name.contains(m));
+    let suffix_hit = ["_test.go", "_test.py", "conftest.py", "_spec.rb", "Test.php", "_test.dart", "_test.ts", "_test.js", "Test.java", "Tests.java", "Test.kt", "Tests.kt", "_test.sql", "_tests.sql"]
+        .iter()
+        .any(|m| name.ends_with(m));
+    stem_hit || suffix_hit || name.starts_with("test_") || name.ends_with(".config.js") || name.ends_with(".config.ts")
+}
+
+/// One place a mutation can go.
+#[derive(Clone, Debug)]
+pub(crate) struct Candidate {
+    pub(crate) file: String,
+    /// Zero-based line index.
+    pub(crate) line: usize,
+    pub(crate) pattern: &'static str,
+    pub(crate) replacement: &'static str,
+}
+
+/// Mutation candidates in `text`, restricted to the (one-based) lines in `only` (`None` = every line).
+/// Comments, docstrings and matches inside string literals are skipped.
+pub(crate) fn candidates(file: &str, ext: &str, text: &str, only: Option<&[usize]>) -> Vec<Candidate> {
+    let Some(ops) = operators(ext) else { return Vec::new() };
+    let compiled: Vec<(Regex, &'static str, &'static str)> = ops.iter().filter_map(|(p, r)| Some((Regex::new(p).ok()?, *p, *r))).collect();
+    let docstrings = matches!(ext, "py" | "ex");
+    let mut in_doc = false;
+    let mut out = Vec::new();
+    for (i, raw) in text.split('\n').enumerate() {
+        let line = raw.trim_end_matches('\r');
+        if docstrings {
+            let n = line.matches("\"\"\"").count() + line.matches("'''").count();
+            if in_doc || n > 0 {
+                if n % 2 == 1 {
+                    in_doc = !in_doc;
+                }
+                continue;
+            }
+        }
+        let t = line.trim();
+        if t.is_empty() || SKIP_PREFIXES.iter().any(|p| t.starts_with(p)) {
+            continue;
+        }
+        if let Some(only) = only {
+            if !only.contains(&(i + 1)) {
+                continue;
+            }
+        }
+        for (rx, pattern, replacement) in &compiled {
+            if let Some(m) = rx.find(line) {
+                let before = &line[..m.start()];
+                if before.matches('"').count() % 2 == 0 && before.matches('\'').count() % 2 == 0 {
+                    out.push(Candidate { file: file.to_string(), line: i, pattern, replacement });
+                }
+            }
+        }
+    }
+    out
+}
+
+/// `text` with the first match of `c` on its line replaced (line endings are kept), and the trimmed line
+/// before and after. `None` if the line no longer matches.
+pub(crate) fn mutate(text: &str, c: &Candidate) -> Option<(String, String, String)> {
+    let rx = Regex::new(c.pattern).ok()?;
+    let mut out = String::with_capacity(text.len());
+    let mut changed = None;
+    for (i, seg) in text.split_inclusive('\n').enumerate() {
+        if i != c.line {
+            out.push_str(seg);
+            continue;
+        }
+        let body = seg.trim_end_matches(['\n', '\r']);
+        let eol = &seg[body.len()..];
+        let m = rx.find(body)?;
+        let mutated = format!("{}{}{}", &body[..m.start()], c.replacement, &body[m.end()..]);
+        changed = Some((body.trim().to_string(), mutated.trim().to_string()));
+        out.push_str(&mutated);
+        out.push_str(eol);
+    }
+    changed.map(|(b, a)| (out, b, a))
+}
+
+/// Small deterministic generator (splitmix64) so `--seed` reproduces a run without a `rand` dependency.
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+}
+
+fn shuffle<T>(v: &mut [T], rng: &mut Rng) {
+    for i in (1..v.len()).rev() {
+        v.swap(i, (rng.next() % (i as u64 + 1)) as usize);
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// Changed lines
+
+/// The new-file line numbers touched since `reference`, or `None` when git cannot say (untracked file, no
+/// usable reference): then every line counts as changed, which only ever means more candidates.
+fn changed_lines(root: &Path, reference: &str, file: &str) -> Option<Vec<usize>> {
+    if reference.is_empty() || reference == "full" || reference == "none" {
+        return None;
+    }
+    let out = std::process::Command::new("git").arg("-C").arg(root).args(["diff", "-U0", "--no-color", "--no-ext-diff", reference, "--", file]).output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let lines = parse_hunks(&String::from_utf8_lossy(&out.stdout));
+    if lines.is_empty() {
+        None
+    } else {
+        Some(lines)
+    }
+}
+
+/// New-file line numbers of every `@@ -a,b +c,d @@` hunk in a zero-context diff.
+pub(crate) fn parse_hunks(diff: &str) -> Vec<usize> {
+    let mut lines = Vec::new();
+    for l in diff.lines().filter(|l| l.starts_with("@@")) {
+        let Some(plus) = l.split_whitespace().find(|w| w.starts_with('+')) else { continue };
+        let spec = &plus[1..];
+        let (start, count) = match spec.split_once(',') {
+            Some((s, c)) => (s.parse::<usize>().unwrap_or(0), c.parse::<usize>().unwrap_or(1)),
+            None => (spec.parse::<usize>().unwrap_or(0), 1),
+        };
+        lines.extend(start..start + count);
+    }
+    lines
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// Running
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Res {
+    Pass,
+    Fail,
+    Timeout,
+}
+
+/// Run a selection quietly (verbose shows the runner output). Stops at the first failing command.
+fn run_quiet(root: &Path, c: &Computed, timeout: Option<std::time::Duration>, level: Level) -> Result<Res> {
+    let mut result = Res::Pass;
+    for (a, s) in c.adapters.iter().zip(&c.sel.adapters) {
+        let tests: Vec<String> = s.selected.iter().map(|t| t.test.clone()).collect();
+        let full = s.full.is_some();
+        if (!full && tests.is_empty()) || s.total_tests == 0 {
+            continue;
+        }
+        let batches: Vec<Vec<String>> = if full { vec![Vec::new()] } else { tests.chunks(CHUNK).map(|c| c.to_vec()).collect() };
+        for batch in batches {
+            for cmd in a.run_commands(&batch, full) {
+                if INTERRUPTED.load(Ordering::SeqCst) {
+                    bail!("interrupted");
+                }
+                let dir = root.join(join("", &cmd.cwd));
+                let mut p = trimtest_core::proc::command(&cmd.argv, &dir);
+                if level != Level::Verbose {
+                    p.stdout(Stdio::null()).stderr(Stdio::null());
+                }
+                match run_process(&mut p, timeout).with_context(|| format!("failed to start `{}`; is it installed?", cmd.argv[0]))? {
+                    Outcome::Passed => {}
+                    Outcome::Failed => return Ok(Res::Fail),
+                    Outcome::TimedOut => result = Res::Timeout,
+                }
+            }
+        }
+    }
+    Ok(result)
+}
+
+fn selected_tests(sel: &Selection) -> Vec<String> {
+    sel.adapters.iter().flat_map(|a| a.selected.iter().map(|t| t.test.clone())).collect()
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Verdict {
+    Caught,
+    Survived,
+    Miss,
+    Unstable,
+    Inconclusive,
+}
+
+impl Verdict {
+    fn name(self) -> &'static str {
+        match self {
+            Verdict::Caught => "CAUGHT",
+            Verdict::Survived => "SURVIVED",
+            Verdict::Miss => "MISS",
+            Verdict::Unstable => "UNSTABLE",
+            Verdict::Inconclusive => "INCONCLUSIVE",
+        }
+    }
+}
+
+struct Report {
+    file: String,
+    line: usize,
+    before: String,
+    after: String,
+    verdict: Verdict,
+    note: String,
+    selected: Vec<String>,
+    total: usize,
+    full_selection: bool,
+}
+
+/// Exit code for a set of verdicts: a miss outranks an unjudged mutation.
+pub(crate) fn exit_code_for(verdicts: &[&str]) -> i32 {
+    if verdicts.contains(&"MISS") {
+        EXIT_MISS
+    } else if verdicts.iter().any(|v| *v == "UNSTABLE" || *v == "INCONCLUSIVE") {
+        EXIT_INCONCLUSIVE
+    } else {
+        0
+    }
+}
+
+pub(crate) fn verify_cmd(root: &Path, o: VerifyOpts, level: Level) -> Result<()> {
+    let code = verify(root, o, level)?;
+    std::process::exit(code);
+}
+
+fn verify(root: &Path, o: VerifyOpts, level: Level) -> Result<i32> {
+    let VerifyOpts { base, mutations, seed, timeout, json, tier, scope } = o;
+    let cfg = Config::load(root)?;
+    let timeout = limit(Some(timeout.or(cfg.timeout).unwrap_or(DEFAULT_TIMEOUT_SECS)));
+    let say = |s: String| {
+        if !json && level != Level::Quiet {
+            println!("{s}");
+        }
+    };
+
+    let clean = compute(root, base.clone(), false, tier.into(), &scope)?;
+    let changed: Vec<String> = clean.sel.changed.clone();
+    if changed.is_empty() {
+        say("trimtest verify: nothing changed since the baseline; nothing to verify".to_string());
+        emit_json(json, &clean.sel, &[], 0, &[])?;
+        return Ok(0);
+    }
+
+    // Candidate mutations on changed lines of changed product files.
+    let mut all: Vec<Candidate> = Vec::new();
+    let mut originals: BTreeMap<String, String> = BTreeMap::new();
+    let mut sorted = changed.clone();
+    sorted.sort();
+    for rel in &sorted {
+        let ext = Path::new(rel).extension().and_then(|e| e.to_str()).unwrap_or("");
+        if operators(ext).is_none() || is_test_path(rel) {
+            continue;
+        }
+        let Ok(bytes) = std::fs::read(root.join(rel)) else { continue };
+        let Ok(text) = String::from_utf8(bytes) else { continue };
+        let lines = changed_lines(root, &clean.base_id, rel);
+        all.extend(candidates(rel, ext, &text, lines.as_deref()));
+        originals.insert(rel.clone(), text);
+    }
+    if all.is_empty() {
+        say("trimtest verify: no mutable changed lines (only tests, comments, strings or unsupported files changed)".to_string());
+        emit_json(json, &clean.sel, &[], 0, &[])?;
+        return Ok(0);
+    }
+    let mut rng = Rng(seed);
+    shuffle(&mut all, &mut rng);
+    all.truncate(mutations);
+
+    say(format!("trimtest verify: baseline {} · {} changed file(s) · {} mutation(s)", clean.sel.baseline, changed.len(), all.len()));
+    let _guard = Guard;
+    install_interrupt_handler();
+    let failed_path = Map::dir(root).join("lastfailed.json");
+    // Put the user's failed-test record back at the end, whatever happens.
+    arm(&failed_path, std::fs::read(&failed_path).ok());
+    let _ = std::fs::remove_file(&failed_path);
+    // The unmodified tree must pass its own selection, or every mutation would look caught.
+    if run_quiet(root, &clean, timeout, level)? != Res::Pass {
+        bail!("the selected tests do not pass on the unmodified tree, so verification would prove nothing; fix them first (run `trimtest run`)");
+    }
+
+    let mut reports: Vec<Report> = Vec::new();
+    for cand in &all {
+        let path = root.join(&cand.file);
+        let original = std::fs::read(&path).with_context(|| format!("cannot read {}", cand.file))?;
+        let text = originals.get(&cand.file).cloned().unwrap_or_default();
+        let Some((mutant, before, after)) = mutate(&text, cand) else { continue };
+        // Armed before the write: a signal between the two still finds the original to put back.
+        arm(&path, Some(original));
+        let written = std::fs::write(&path, mutant).with_context(|| format!("cannot write {}", cand.file));
+        let judged = match written {
+            Ok(()) => judge(root, base.clone(), tier, &scope, timeout, level, &failed_path),
+            Err(e) => Err(e),
+        };
+        // Only the mutated file goes back now; the lastfailed entry (first in the list) stays armed.
+        restore_mutant(&path)?;
+        let (verdict, note, selected, total, full_selection) = match judged {
+            Ok(j) => j,
+            Err(e) if INTERRUPTED.load(Ordering::SeqCst) => return Err(e),
+            Err(e) => (Verdict::Inconclusive, format!("{e:#}"), Vec::new(), 0, false),
+        };
+        say(format!(
+            "  [{}] {}:{} `{}` -> `{}`: {} (selected {}/{}{})",
+            reports.len() + 1,
+            cand.file,
+            cand.line + 1,
+            before,
+            after,
+            verdict.name(),
+            selected.len(),
+            total,
+            if full_selection { ", FULL" } else { "" }
+        ));
+        if !note.is_empty() && level != Level::Quiet && !json {
+            println!("      {note}");
+        }
+        reports.push(Report { file: cand.file.clone(), line: cand.line + 1, before, after, verdict, note, selected, total, full_selection });
+    }
+    drop(_guard);
+
+    let names: Vec<&str> = reports.iter().map(|r| r.verdict.name()).collect();
+    let code = exit_code_for(&names);
+    let count = |v: Verdict| reports.iter().filter(|r| r.verdict == v).count();
+    say(format!(
+        "\ntrimtest verify: {} mutation(s): {} caught, {} survived, {} MISS, {} unstable, {} inconclusive",
+        reports.len(),
+        count(Verdict::Caught),
+        count(Verdict::Survived),
+        count(Verdict::Miss),
+        count(Verdict::Unstable),
+        count(Verdict::Inconclusive)
+    ));
+    if count(Verdict::Miss) > 0 {
+        say("a MISS means the full suite fails on the mutated code but the selected tests pass: trimtest would have let it through (please report it)".to_string());
+    } else if count(Verdict::Survived) > 0 {
+        say("SURVIVED means the full suite passes too: the mutation says nothing about selection, only about the suite".to_string());
+    }
+    emit_json(json, &clean.sel, &reports, code, &names)?;
+    Ok(code)
+}
+
+/// Put one file back and drop its entry from the pending list.
+fn restore_mutant(path: &Path) -> Result<()> {
+    let mut p = pending();
+    let Some(i) = p.iter().rposition(|(q, _)| q == path) else { return Ok(()) };
+    let (_, bytes) = p.remove(i);
+    if let Some(b) = bytes {
+        std::fs::write(path, b).with_context(|| format!("could not restore {}: restore it from git or your editor history", path.display()))?;
+    }
+    Ok(())
+}
+
+type Judged = (Verdict, String, Vec<String>, usize, bool);
+
+/// Select on the mutated tree, run the selection, and consult the full suite when the selection passes.
+fn judge(root: &Path, base: Option<String>, tier: TierArg, scope: &Scope, timeout: Option<std::time::Duration>, level: Level, failed_path: &Path) -> Result<Judged> {
+    // Failed-first ordering must not mask a miss.
+    let _ = std::fs::remove_file(failed_path);
+    let sub = compute(root, base.clone(), false, tier.into(), scope)?;
+    let selected = selected_tests(&sub.sel);
+    let total: usize = sub.sel.adapters.iter().map(|a| a.total_tests).sum();
+    let full_sel = sub.sel.adapters.iter().any(|a| a.full.is_some());
+    let done = |v: Verdict, note: &str| Ok((v, note.to_string(), selected.clone(), total, full_sel));
+    match run_quiet(root, &sub, timeout, level)? {
+        Res::Fail => return done(Verdict::Caught, ""),
+        Res::Timeout => return done(Verdict::Inconclusive, "the selected tests timed out"),
+        Res::Pass => {}
+    }
+    if full_sel {
+        // The selection already was the full suite.
+        return done(Verdict::Survived, "");
+    }
+    let _ = std::fs::remove_file(failed_path);
+    let full = compute(root, None, true, tier.into(), scope)?;
+    match run_quiet(root, &full, timeout, level)? {
+        Res::Pass => done(Verdict::Survived, ""),
+        Res::Timeout => done(Verdict::Inconclusive, "the full suite timed out"),
+        Res::Fail => {
+            // The oracle fails and the selection passed. Run the selection once more: a result that flips
+            // is an unstable run, not a selection miss.
+            let _ = std::fs::remove_file(failed_path);
+            match run_quiet(root, &sub, timeout, level)? {
+                Res::Fail => done(Verdict::Unstable, "the selected tests passed once and failed on a re-run"),
+                Res::Timeout => done(Verdict::Inconclusive, "the selected tests timed out on a re-run"),
+                Res::Pass => done(Verdict::Miss, "the full suite fails on this mutation but the selected tests pass"),
+            }
+        }
+    }
+}
+
+fn emit_json(json: bool, sel: &Selection, reports: &[Report], code: i32, names: &[&str]) -> Result<()> {
+    if !json {
+        return Ok(());
+    }
+    let count = |n: &str| names.iter().filter(|v| **v == n).count();
+    let muts: Vec<_> = reports
+        .iter()
+        .map(|r| {
+            json!({
+                "file": r.file, "line": r.line, "before": r.before, "after": r.after,
+                "verdict": r.verdict.name(), "note": r.note,
+                "selected": r.selected, "selected_count": r.selected.len(), "total_tests": r.total, "full_run": r.full_selection,
+            })
+        })
+        .collect();
+    let v = json!({
+        "baseline": sel.baseline,
+        "changed": sel.changed,
+        "mutations": muts,
+        "summary": {
+            "total": reports.len(), "caught": count("CAUGHT"), "survived": count("SURVIVED"), "miss": count("MISS"),
+            "unstable": count("UNSTABLE"), "inconclusive": count("INCONCLUSIVE"),
+        },
+        "exit_code": code,
+    });
+    println!("{}", serde_json::to_string_pretty(&v)?);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hunks_give_new_file_lines() {
+        let d = "@@ -1,2 +1,3 @@\n@@ -10 +12 @@\n@@ -20,3 +30,0 @@\n";
+        assert_eq!(parse_hunks(d), vec![1, 2, 3, 12]);
+    }
+
+    #[test]
+    fn candidates_skip_comments_strings_and_unchanged_lines() {
+        let src = "a = x == 1\n# b == 2\nc = \"x == y\"\nd = z != 3\n";
+        let all = candidates("f.py", "py", src, None);
+        let lines: Vec<usize> = all.iter().map(|c| c.line).collect();
+        assert_eq!(lines, vec![0, 3]);
+        let only = candidates("f.py", "py", src, Some(&[4]));
+        assert_eq!(only.iter().map(|c| c.line).collect::<Vec<_>>(), vec![3]);
+    }
+
+    #[test]
+    fn python_docstrings_are_skipped() {
+        let src = "\"\"\"\nx == 1\n\"\"\"\ny = a == b\n";
+        let all = candidates("f.py", "py", src, None);
+        assert_eq!(all.iter().map(|c| c.line).collect::<Vec<_>>(), vec![3]);
+    }
+
+    #[test]
+    fn mutate_keeps_line_endings() {
+        let src = "a == b\r\nc\r\n";
+        let c = candidates("f.go", "go", src, None).remove(0);
+        let (out, before, after) = mutate(src, &c).unwrap();
+        assert_eq!(out, "a != b\r\nc\r\n");
+        assert_eq!((before.as_str(), after.as_str()), ("a == b", "a != b"));
+    }
+
+    #[test]
+    fn test_files_are_not_mutated() {
+        assert!(is_test_path("src/foo.test.js"));
+        assert!(is_test_path("tests/a.py"));
+        assert!(is_test_path("pkg/x_test.go"));
+        assert!(!is_test_path("src/math.js"));
+    }
+
+    #[test]
+    fn a_miss_outranks_unjudged_mutations() {
+        assert_eq!(exit_code_for(&["CAUGHT", "SURVIVED"]), 0);
+        assert_eq!(exit_code_for(&["CAUGHT", "INCONCLUSIVE"]), EXIT_INCONCLUSIVE);
+        assert_eq!(exit_code_for(&["UNSTABLE", "MISS"]), EXIT_MISS);
+    }
+
+    #[test]
+    fn same_seed_same_order() {
+        let mut a: Vec<u32> = (0..20).collect();
+        let mut b = a.clone();
+        shuffle(&mut a, &mut Rng(7));
+        shuffle(&mut b, &mut Rng(7));
+        assert_eq!(a, b);
+    }
+}

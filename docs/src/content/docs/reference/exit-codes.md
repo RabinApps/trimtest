@@ -9,6 +9,10 @@ description: What each trimtest exit code means and what a script or agent shoul
 | 1 | a test failed (for `select --exit-code`: something was selected) | fix the failing tests |
 | 2 | trimtest itself failed: bad config, no project found, git error | read the message; run `trimtest check` |
 | 3 | selection is uncertain: a selected test cannot be run by the runner (for `select --exit-code`: also a changed file no test is known to reach) | run the full suite: `trimtest run --full` |
+| 4 | `trimtest verify` only: a mutation was caught by the full suite but not by the selected tests (a MISS) | report it; see [verify](/guides/verify/) |
+
+`verify` exits `3` when no mutation was a miss but some were unstable or inconclusive (timed out), and `2` when the
+selected tests already fail on the unmodified tree.
 
 Precedence: `1` outranks `3`. A run where a test failed exits `1` even if another selected test could not run, and
 `select --exit-code` exits `1` whenever something is selected.

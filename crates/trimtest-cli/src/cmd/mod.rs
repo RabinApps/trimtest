@@ -6,3 +6,4 @@ pub(crate) mod record;
 pub(crate) mod run;
 pub(crate) mod select;
 pub(crate) mod shared;
+pub(crate) mod verify;

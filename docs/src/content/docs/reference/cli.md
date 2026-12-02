@@ -21,6 +21,7 @@ Commands:
   record   Record the current tree as the baseline (optionally after a full green run)
   select   Print the tests affected by the current changes
   run      Select, then run the affected tests with each project's native runner
+  verify   Mutate the changed code and check that the selected tests catch it (needs a baseline, like `select`)
   explain  Say why a test was (or was not) selected in the last run
   help     Print this message or the help of the given subcommand(s)
 
@@ -199,6 +200,62 @@ Options:
 
       --total-timeout <SECONDS>
           Stop the whole run after this many seconds: the command in flight is killed, the rest are not started, and their tests count as failed. Overrides `total_timeout`; 0 means no limit
+
+      --tier <TIER>
+          Possible values:
+          - auto:   Use recorded coverage where a valid recording exists, else the static graph
+          - static: Ignore recordings; import graph only
+          
+          [default: auto]
+
+      --project <PROJECT>
+          Only these projects (substring of the name shown by `detect`, e.g. `pytest@api`); repeatable
+
+      --shard <SHARD>
+          Run only shard `i` of `n` (e.g. `2/4`): selected tests are split by a stable hash of their path
+
+      --strict
+          Run everything when a changed file is not known to affect any test (also `on_unobserved = "full"`)
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+## trimtest verify
+
+```text
+Mutate the changed code and check that the selected tests catch it (needs a baseline, like `select`)
+
+Usage: trimtest verify [OPTIONS]
+
+Options:
+      --base <BASE>
+          Compare against a git ref instead of the recorded map
+
+      --root <ROOT>
+          Repository root (default: current directory)
+
+      --mutations <N>
+          How many mutations to try, picked at random from the changed lines of changed source files
+          
+          [default: 10]
+
+      --verbose
+          Print more: the changed files and per-test timing
+
+      --quiet
+          Print less: only the summary lines
+
+      --seed <SEED>
+          Seed for picking mutations; the same seed on the same change picks the same ones
+          
+          [default: 0]
+
+      --timeout <SECONDS>
+          Kill a runner command (and everything it started) after this many seconds; that mutation is reported INCONCLUSIVE. Overrides `timeout` in trimtest.toml; default 600; 0 means no limit
+
+      --json
+          Print the result as JSON
 
       --tier <TIER>
           Possible values:
