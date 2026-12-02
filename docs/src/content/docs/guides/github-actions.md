@@ -42,8 +42,10 @@ jobs:
 ## Notes
 
 - **`fetch-depth: 0`** is required: `--base origin/<branch>` compares against git, so the base commit must exist.
-- **`--base` needs no recorded map**, so there is nothing to cache between runs. Recordings from `record --coverage` are
-  tied to the commit they were made at and are ignored (with a warning) against another `--base`.
+- **`--base` needs no recorded map**, so a plain pull-request run has nothing to cache. Recordings from
+  `record --coverage` are tied to the commit they were made at and are ignored (with a warning) against another
+  `--base`. To reuse a recorded map (the default `select`/`run` baseline, or coverage recordings) across runs, see
+  [below](#reusing-the-recorded-map-between-runs).
 - **Keep the nightly full run.** It is the safety net behind every selection.
 - **Always set a timeout.** See [Timeouts](/guides/timeouts/).
 - To split a large suite across jobs see [Sharding](/guides/sharding/), and for what the exit codes mean see
@@ -72,3 +74,32 @@ Run `select` first and gate later jobs on its output:
 ```
 
 `--format github` appends `any`, `count` and a `matrix` of `{adapter, cwd, command}` to `$GITHUB_OUTPUT`.
+
+## Reusing the recorded map between runs
+
+`trimtest cache` stores the recorded map under a per-commit key in a directory, which `actions/cache` can carry between
+runs. `main` records and saves; other runs restore the map for the nearest commit that has one (an older map is still
+sound, it only selects more). See [Shared baseline cache](/guides/shared-baseline-cache/).
+
+```yaml
+      - uses: actions/cache@v4
+        with:
+          path: .trimtest-cache
+          key: trimtest-${{ github.sha }}
+          restore-keys: trimtest-
+
+      - name: Record and save the baseline (main)
+        if: github.ref == 'refs/heads/main'
+        run: trimtest record && trimtest cache save --to .trimtest-cache
+
+      - name: Restore the baseline (pull request)
+        if: github.event_name == 'pull_request'
+        run: trimtest cache restore --from .trimtest-cache || echo "no cached baseline; running everything"
+
+      - name: Affected tests (pull request)
+        if: github.event_name == 'pull_request'
+        run: trimtest run --timeout 900
+```
+
+If the restore finds nothing usable it leaves no map and `trimtest run` runs the whole suite. `fetch-depth: 0` lets it walk
+back to an older commit. Add `.trimtest-cache/` to `.gitignore`.

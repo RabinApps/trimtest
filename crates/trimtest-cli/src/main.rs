@@ -173,6 +173,11 @@ enum Cmd {
         #[command(flatten)]
         scope: Scope,
     },
+    /// Share the recorded baseline between machines: save it to, or restore it from, a directory or http(s) URL.
+    Cache {
+        #[command(subcommand)]
+        cmd: cmd::cache::CacheCmd,
+    },
     /// Say why a test was (or was not) selected in the last run.
     Explain {
         /// A test file (why it was or was not selected) or a changed source file (which tests it pulled in).
@@ -229,6 +234,7 @@ fn real_main() -> Result<()> {
         Cmd::Select { base, full, json, paths, tier, format, exit_code, scope } => cmd::select::select_cmd(&root, SelectOpts { base, full, json, paths, tier, format, exit_code, scope }, level),
         Cmd::Run { base, full, dry_run, timeout, total_timeout, retries, tier, scope } => cmd::run::run_cmd(&root, RunCmdOpts { base, full, dry_run, timeout, total_timeout, tier, scope, retries }, level),
         Cmd::Verify { base, mutations, seed, timeout, json, tier, scope } => cmd::verify::verify_cmd(&root, VerifyOpts { base, mutations, seed, timeout, json, tier, scope }, level),
+        Cmd::Cache { cmd } => cmd::cache::cache_cmd(&root, cmd),
         Cmd::Explain { test, json, base } => cmd::explain::explain(&root, &test, json, base),
     }
 }
