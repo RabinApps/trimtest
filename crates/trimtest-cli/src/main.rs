@@ -141,6 +141,10 @@ enum Cmd {
         /// not started, and their tests count as failed. Overrides `total_timeout`; 0 means no limit.
         #[arg(long, value_name = "SECONDS")]
         total_timeout: Option<u64>,
+        /// Re-run a failing test unit alone up to this many times; one that then passes is reported as FLAKY and
+        /// counts as passed, one that fails every attempt is a real failure. Overrides `[flaky] retries`; 0 = off.
+        #[arg(long, value_name = "N")]
+        retries: Option<u32>,
         #[arg(long, value_enum, default_value = "auto")]
         tier: TierArg,
         #[command(flatten)]
@@ -223,7 +227,7 @@ fn real_main() -> Result<()> {
             cmd::record::record(&root, RecordOpts { run_first: run, coverage, lenient, remeasure, update_if_green, timeout }, level)
         }
         Cmd::Select { base, full, json, paths, tier, format, exit_code, scope } => cmd::select::select_cmd(&root, SelectOpts { base, full, json, paths, tier, format, exit_code, scope }, level),
-        Cmd::Run { base, full, dry_run, timeout, total_timeout, tier, scope } => cmd::run::run_cmd(&root, RunCmdOpts { base, full, dry_run, timeout, total_timeout, tier, scope }, level),
+        Cmd::Run { base, full, dry_run, timeout, total_timeout, retries, tier, scope } => cmd::run::run_cmd(&root, RunCmdOpts { base, full, dry_run, timeout, total_timeout, tier, scope, retries }, level),
         Cmd::Verify { base, mutations, seed, timeout, json, tier, scope } => cmd::verify::verify_cmd(&root, VerifyOpts { base, mutations, seed, timeout, json, tier, scope }, level),
         Cmd::Explain { test, json, base } => cmd::explain::explain(&root, &test, json, base),
     }

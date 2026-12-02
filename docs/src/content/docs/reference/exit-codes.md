@@ -17,6 +17,10 @@ selected tests already fail on the unmodified tree.
 Precedence: `1` outranks `3`. A run where a test failed exits `1` even if another selected test could not run, and
 `select --exit-code` exits `1` whenever something is selected.
 
+With [`[flaky]`](/guides/flaky-tests/) configured, a test that fails and then passes on a retry, and a failure of a
+quarantined test, do not make a run exit `1`; both are always printed and counted in a summary line. Without that
+configuration nothing changes. `verify` never applies either.
+
 A runner command killed by [`--timeout`](/guides/timeouts/) counts as a test failure, so it exits `1`.
 
 ## `select --exit-code`

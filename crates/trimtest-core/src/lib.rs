@@ -2,6 +2,7 @@
 pub mod adapter;
 pub mod config;
 pub mod glob;
+pub mod history;
 pub mod map;
 pub mod proc;
 pub mod rename;

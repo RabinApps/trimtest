@@ -5,6 +5,11 @@ description: What changed in each trimtest release.
 
 ## Unreleased
 
+- Flaky-test handling. `trimtest run --retries N` (or `[flaky] retries`) re-runs a failing test unit alone up to `N`
+  times; one that passes is reported as FLAKY, counts as passed, and is recorded in `.trimtest/history.json`. `[flaky]
+  quarantine = [globs]` lets named tests keep running while their failures stop failing the run (printed as QUARANTINED
+  FAILURE), and `quarantine_after` suggests candidates. Off by default, so exit codes are unchanged unless you opt in;
+  flaky handling never changes which tests are selected, and `verify` ignores it. See [flaky tests](/guides/flaky-tests/).
 - `record --coverage` now records Ruby (RSpec, Minitest; Ruby's `Coverage`), PHP (PHPUnit, Pest; files loaded by each
   PHP process), .NET (coverlet collector, Cobertura), Bun and Deno (lcov), file-level. Files a coverage report cannot
   prove used (data files, inlined constants, the test project's helpers, TypeScript under Deno's type-check) stay

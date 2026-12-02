@@ -23,6 +23,9 @@ line of the file.
 | `[full_run] extra = [globs]` | files that force a full run |
 | `[full_run] defaults = false` | turn off the built-in cross-cutting triggers (CI config, Dockerfile, docker-compose, `.env*`, Makefile, tox.ini, lockfiles and manifests); default `true` |
 | `[full_run] exclude = [globs]` | changed files that never fire a built-in trigger (`extra` and each language's own triggers are unaffected) |
+| `[flaky] retries = n` | re-run a failing test unit alone up to `n` times; one that then passes is reported as FLAKY and counts as passed. `run --retries` overrides; default 0 = off |
+| `[flaky] quarantine = [globs]` | test units whose failures do not fail the run (they still run, and are printed as QUARANTINED FAILURE). Ignored by `verify` |
+| `[flaky] quarantine_after = n` | print a suggestion to quarantine a test once it has passed only after a retry `n` times (never edits the config) |
 | `[map] "api/**" = ["web/e2e/**"]` | changed glob → test globs (suites with no import link) |
 | `[runner] python = "uv run"` | command prefix per runner (`python`, `js`, `jest`, `vitest`, `playwright`, `sql`, ...); detected from lockfiles otherwise |
 | `[[project]] kind = "python"`, `dir = "svc"` | force a project the markers cannot find |

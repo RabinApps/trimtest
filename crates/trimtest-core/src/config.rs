@@ -10,6 +10,9 @@ use std::path::Path;
 pub struct Config {
     #[serde(default)]
     pub full_run: FullRun,
+    /// Flaky-test handling: retries, quarantine. Never changes which tests are selected.
+    #[serde(default)]
+    pub flaky: Flaky,
     /// glob of changed files -> globs of tests to run (for E2E suites with no import link).
     #[serde(default)]
     pub map: BTreeMap<String, Vec<String>>,
@@ -83,6 +86,7 @@ impl Default for Config {
             max_depth: None,
             project: Vec::new(),
             full_run: FullRun::default(),
+            flaky: Flaky::default(),
             map: BTreeMap::new(),
             ignore: Vec::new(),
             respect_gitignore: true,
@@ -108,6 +112,23 @@ pub struct FullRun {
     /// `extra` and each language's own triggers are unaffected.
     #[serde(default)]
     pub exclude: Vec<String>,
+}
+
+/// `[flaky]`: retry failing test units and quarantine known-flaky ones. Off by default.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Flaky {
+    /// Re-run a failing test unit alone up to this many times. One that then passes is reported as FLAKY and
+    /// counts as passed; one that fails every attempt is a real failure. `--retries` overrides it. 0 = off.
+    #[serde(default)]
+    pub retries: u32,
+    /// Globs of test units whose failures do not fail the run. They are still selected and run, and a failure
+    /// is printed as a QUARANTINED FAILURE. Not applied by `trimtest verify`.
+    #[serde(default)]
+    pub quarantine: Vec<String>,
+    /// Suggest (never apply) quarantining a test once it has passed only after a retry this many times.
+    #[serde(default)]
+    pub quarantine_after: Option<u32>,
 }
 
 fn default_true() -> bool {
@@ -169,7 +190,7 @@ impl Config {
             fix(d);
         }
         if windows {
-            for g in self.full_run.extra.iter_mut().chain(self.full_run.exclude.iter_mut()).chain(self.ignore.iter_mut()).chain(self.tests.iter_mut()) {
+            for g in self.full_run.extra.iter_mut().chain(self.full_run.exclude.iter_mut()).chain(self.flaky.quarantine.iter_mut()).chain(self.ignore.iter_mut()).chain(self.tests.iter_mut()) {
                 fix(g);
             }
             self.map = std::mem::take(&mut self.map)
@@ -184,7 +205,7 @@ impl Config {
 
     /// Reject bad globs up front instead of silently matching nothing.
     pub fn validate(&self) -> Result<(), String> {
-        let globs = self.full_run.extra.iter().chain(self.full_run.exclude.iter()).chain(self.ignore.iter()).chain(self.tests.iter()).chain(self.map.keys()).chain(self.map.values().flatten());
+        let globs = self.flaky.quarantine.iter().chain(self.full_run.extra.iter()).chain(self.full_run.exclude.iter()).chain(self.ignore.iter()).chain(self.tests.iter()).chain(self.map.keys()).chain(self.map.values().flatten());
         for g in globs {
             crate::glob::validate(g)?;
         }
@@ -229,6 +250,16 @@ mod tests {
         let c = load("[full_run]\nexclude = [\"Dockerfile*\"]\n").unwrap();
         assert!(!c.full_run.default_hit("Dockerfile") && c.full_run.default_hit("Makefile"));
         assert!(load("[full_run]\nexclude = [\"a/[b\"]\n").is_err(), "a bad exclude glob is an error, never a silent skip");
+    }
+
+    #[test]
+    fn flaky_table_defaults_off_and_quarantine_globs_are_validated() {
+        let c = load("").unwrap();
+        assert_eq!((c.flaky.retries, c.flaky.quarantine.len(), c.flaky.quarantine_after), (0, 0, None));
+        let c = load("[flaky]\nretries = 2\nquarantine = [\"e2e/**\"]\nquarantine_after = 3\n").unwrap();
+        assert_eq!((c.flaky.retries, c.flaky.quarantine, c.flaky.quarantine_after), (2, vec!["e2e/**".to_string()], Some(3)));
+        assert!(load("[flaky]\nquarantine = [\"a/[b\"]\n").is_err());
+        assert!(load("[flaky]\nretry = 1\n").is_err());
     }
 
     #[test]

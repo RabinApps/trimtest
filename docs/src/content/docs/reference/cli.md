@@ -201,6 +201,9 @@ Options:
       --total-timeout <SECONDS>
           Stop the whole run after this many seconds: the command in flight is killed, the rest are not started, and their tests count as failed. Overrides `total_timeout`; 0 means no limit
 
+      --retries <N>
+          Re-run a failing test unit alone up to this many times; one that then passes is reported as FLAKY and counts as passed, one that fails every attempt is a real failure. Overrides `[flaky] retries`; 0 = off
+
       --tier <TIER>
           Possible values:
           - auto:   Use recorded coverage where a valid recording exists, else the static graph
