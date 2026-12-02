@@ -836,6 +836,8 @@ dependencies = [
  "anyhow",
  "clap",
  "dunce",
+ "libc",
+ "regex",
  "serde",
  "serde_json",
  "tempfile",

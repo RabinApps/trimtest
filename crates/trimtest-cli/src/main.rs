@@ -8,6 +8,7 @@ use trimtest_core::select::Tier;
 use cmd::record::RecordOpts;
 use cmd::run::RunCmdOpts;
 use cmd::select::SelectOpts;
+use cmd::verify::VerifyOpts;
 
 #[derive(Parser)]
 #[command(name = "trimtest", version, about = "Run only the tests a change can reach, across languages.")]
@@ -145,6 +146,29 @@ enum Cmd {
         #[command(flatten)]
         scope: Scope,
     },
+    /// Mutate the changed code and check that the selected tests catch it (needs a baseline, like `select`).
+    Verify {
+        /// Compare against a git ref instead of the recorded map.
+        #[arg(long)]
+        base: Option<String>,
+        /// How many mutations to try, picked at random from the changed lines of changed source files.
+        #[arg(long, default_value_t = 10, value_name = "N")]
+        mutations: usize,
+        /// Seed for picking mutations; the same seed on the same change picks the same ones.
+        #[arg(long, default_value_t = 0)]
+        seed: u64,
+        /// Kill a runner command (and everything it started) after this many seconds; that mutation is
+        /// reported INCONCLUSIVE. Overrides `timeout` in trimtest.toml; default 600; 0 means no limit.
+        #[arg(long, value_name = "SECONDS")]
+        timeout: Option<u64>,
+        /// Print the result as JSON.
+        #[arg(long)]
+        json: bool,
+        #[arg(long, value_enum, default_value = "auto")]
+        tier: TierArg,
+        #[command(flatten)]
+        scope: Scope,
+    },
     /// Say why a test was (or was not) selected in the last run.
     Explain { test: String },
 }
@@ -191,6 +215,7 @@ fn real_main() -> Result<()> {
         }
         Cmd::Select { base, full, json, paths, tier, format, exit_code, scope } => cmd::select::select_cmd(&root, SelectOpts { base, full, json, paths, tier, format, exit_code, scope }, level),
         Cmd::Run { base, full, dry_run, timeout, total_timeout, tier, scope } => cmd::run::run_cmd(&root, RunCmdOpts { base, full, dry_run, timeout, total_timeout, tier, scope }, level),
+        Cmd::Verify { base, mutations, seed, timeout, json, tier, scope } => cmd::verify::verify_cmd(&root, VerifyOpts { base, mutations, seed, timeout, json, tier, scope }, level),
         Cmd::Explain { test } => cmd::inspect::explain(&root, &test),
     }
 }

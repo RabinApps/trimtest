@@ -18,7 +18,10 @@ config and a changed build directory.
 - A miss is re-run once; a result that flips is reported as `UNSTABLE`, not a miss.
 - The harness requires the full suite to pass on the unmodified tree before injecting anything.
 
-Run it yourself:
+You can run the same check on your own change, without Python, with [`trimtest verify`](/guides/verify/): it mutates
+the changed lines and reports `CAUGHT`, `SURVIVED` or `MISS` for each.
+
+Run the bench yourself:
 
 ```bash
 python3 bench/bench.py <chi|semver|click|ufo|logrus|collection|pathe|aho|codec|jinja|compass> [--coverage] [--mutations N] [--seed S]
