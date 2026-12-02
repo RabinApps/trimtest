@@ -129,14 +129,17 @@ jobs:
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes $flags \
             *.tar.gz *.zip *.sha256 SHA256SUMS
 
-  # Publishes the crates to crates.io after the GitHub Release exists. Needs a repository secret named
-  # CARGO_REGISTRY_TOKEN (a crates.io API token with the publish-new and publish-update scopes, from an account
-  # with a verified email). Without the secret the job is skipped, so a release never fails for want of it.
+  # Publishes the crates to crates.io after the GitHub Release exists. Needs a secret named CARGO_REGISTRY_TOKEN in
+  # the `release` environment: a crates.io API token with the publish-new and publish-update scopes, from an account
+  # with a verified email. Without the secret the job is skipped, so a release never fails for want of it.
   # Pre-release tags (v1.0.0-rc.1) are not published. A published version cannot be replaced, only yanked.
   crates:
     needs: publish
     if: startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-')
     runs-on: ubuntu-latest
+    # The token lives in the `release` environment (Settings > Environments), limited to v* tags, not in the
+    # repository secrets, so only this job can read it.
+    environment: release
     env:
       CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
     steps:
