@@ -114,11 +114,11 @@ jobs:
           TRIMTEST_REQUIRE_TOOLS: cargo-llvm-cov,python,node,jest,playwright
 
   # macOS: the same suite, so Darwin-only differences (paths, process groups, sed/BSD tools in the
-  # fixtures) show up here. Real-tool tests skip when a tool is missing. GitHub-hosted, because the
-  # kinhin-xcode pool has no runner that picks up the label: jobs queued there for hours while the
-  # kinhin-container-linux-large jobs started, and a job that never starts cannot gate a merge.
+  # fixtures) show up here. Real-tool tests skip when a tool is missing. Runs on the self-hosted
+  # kinhin-xcode Mac; fork pull requests use GitHub-hosted macOS (see the note at the top). This check
+  # is required to merge, so if jobs stay queued, check that the pool's runner group admits this repository.
   test-macos:
-    runs-on: macos-latest
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'macos-latest' || 'kinhin-xcode' }}
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
