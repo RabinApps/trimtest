@@ -4,6 +4,7 @@
 # Environment:
 #   TRIMTEST_VERSION      a release tag such as v0.1.0 (default: the latest release)
 #   TRIMTEST_INSTALL_DIR  where to put the binary (default: $HOME/.local/bin)
+#   GITHUB_PATH           when set (GitHub Actions), the install directory is added to it
 #   TRIMTEST_BASE_URL     override the download location (used by the tests)
 set -eu
 
@@ -60,5 +61,12 @@ say "installed $("$dir/trimtest" --version) to $dir/trimtest"
 
 case ":$PATH:" in
   *":$dir:"*) ;;
-  *) say "note: $dir is not on your PATH; add it, e.g.  export PATH=\"$dir:\$PATH\"" ;;
+  *)
+    if [ -n "${GITHUB_PATH:-}" ]; then
+      printf '%s\n' "$dir" >>"$GITHUB_PATH"
+      say "added $dir to GITHUB_PATH for the following steps"
+    else
+      say "note: $dir is not on your PATH; add it, e.g.  export PATH=\"$dir:\$PATH\""
+    fi
+    ;;
 esac

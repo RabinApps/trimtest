@@ -838,6 +838,7 @@ dependencies = [
  "dunce",
  "libc",
  "regex",
+ "same-file",
  "serde",
  "serde_json",
  "tempfile",

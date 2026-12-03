@@ -132,6 +132,15 @@ pub struct Scan {
     pub ignored_truncated: bool,
 }
 
+fn discovery_hash(a: &dyn Adapter) -> String {
+    let key = a.discovery_key();
+    if key.is_empty() {
+        key
+    } else {
+        crate::hash_str(&key)
+    }
+}
+
 pub fn scan(root: &Path, adapters: &[Box<dyn Adapter>], cfg: &Config, old: Option<&Map>) -> Result<Scan> {
     let mut snap = BTreeMap::new();
     let mut sources = BTreeMap::new();
@@ -223,7 +232,7 @@ pub fn scan(root: &Path, adapters: &[Box<dyn Adapter>], cfg: &Config, old: Optio
     let old = old.filter(|m| m.tool == crate::map::TOOL_VERSION);
     let mut graphs = Vec::new();
     for a in adapters {
-        let old_cache = old.and_then(|m| m.cache.get(&a.name()));
+        let old_cache = old.filter(|m| m.discovery.get(&a.name()).cloned().unwrap_or_default() == discovery_hash(a.as_ref())).and_then(|m| m.cache.get(&a.name()));
         let mut entries: BTreeMap<String, CacheEntry> = BTreeMap::new();
         let mut idx = Index::default();
         for rel in paths.iter().filter(|p| a.owns(p)) {
@@ -274,6 +283,7 @@ impl Scan {
             cache.insert(a.name(), g.clone());
         }
         Map {
+            discovery: adapters.iter().map(|a| (a.name(), discovery_hash(a.as_ref()))).collect(),
             version: crate::map::MAP_VERSION,
             tool: crate::map::TOOL_VERSION.to_string(),
             created: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0),
@@ -425,7 +435,13 @@ fn full_run_reason(ch: &Change, a: &dyn Adapter, force_full: &Option<String>, ha
         }
         let t_hit = trigger_applies(a.root(), c) && triggers.iter().any(|g| glob::matches_trigger(g, c));
         // Cross-cutting defaults (CI, Docker, env, ...) also fire for a file outside every project (a root `.github/`).
-        let t_hit = t_hit || (ch.cfg.full_run.default_hit(c) && (trigger_applies(a.root(), c) || !ch.adapters.iter().any(|x| trigger_applies(x.root(), c))));
+        // A CI folder (`.github/`) governs everything beside it, whether or not a project sits at that level.
+        let t_hit = t_hit
+            || (ch.cfg.full_run.default_hit(c)
+                && match ci_scope(c) {
+                    Some(dir) => under_root(dir, a.root()) || under_root(a.root(), dir),
+                    None => trigger_applies(a.root(), c) || !ch.adapters.iter().any(|x| trigger_applies(x.root(), c)),
+                });
         if t_hit || extra.iter().any(|g| glob::matches_trigger(g, c)) {
             full_reason = Some(format!("{c} is a full-run trigger"));
             handled.insert(c.clone());
@@ -490,7 +506,7 @@ impl<'a> Pass<'a> {
 
     /// Stage 3: propagate each owned change through the reverse graph. Returns the reason to run
     /// everything when a deleted file turned out to be an orphan.
-    fn reach(&self, chosen: &mut Chosen, handled: &mut BTreeSet<String>, unobserved: &mut BTreeSet<String>) -> Option<String> {
+    fn reach(&self, chosen: &mut Chosen, handled: &mut BTreeSet<String>, observed: &mut BTreeSet<String>, unobserved: &mut BTreeSet<String>) -> Option<String> {
         let (a, graph, tests, rev) = (self.a, self.graph, self.tests, &self.rev);
         let all_changed = self.ch.all_changed;
         let deleted = self.ch.deleted;
@@ -564,8 +580,12 @@ impl<'a> Pass<'a> {
                     chosen.note(r, seed, None);
                 }
             }
-            if via.is_none() && !reached_test && !self.rec_hit.contains(seed.as_str()) && !deleted.contains(seed) {
-                unobserved.insert(seed.clone());
+            if via.is_none() {
+                if reached_test || self.rec_hit.contains(seed.as_str()) {
+                    observed.insert(seed.clone());
+                } else if !deleted.contains(seed) {
+                    unobserved.insert(seed.clone());
+                }
             }
             // A deleted file nothing is known to depend on can still break the build (a bench or
             // example target the manifest declares, a file pulled in by a macro): run everything.
@@ -748,6 +768,8 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
     let mut out = Vec::new();
     let mut handled: BTreeSet<String> = BTreeSet::new();
     let mut unobserved: BTreeSet<String> = BTreeSet::new();
+    // Changed files some adapter's test does reach: the others tracking them does not make them unobserved.
+    let mut observed: BTreeSet<String> = BTreeSet::new();
 
     for (ai, a) in adapters.iter().enumerate() {
         let graph = &scan.graphs[ai];
@@ -761,9 +783,18 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
             continue;
         }
 
+        if let Some(r) = a.run_all_reason(tests.len()).filter(|_| all_changed.iter().any(|c| a.owns(c) && !is_doc_noise(c))) {
+            // The change is covered by running everything here, so it is not "unobserved".
+            handled.extend(all_changed.iter().filter(|c| a.owns(c)).cloned());
+            sel.selected = tests.iter().map(|t| SelectedTest::full(t, &r)).collect();
+            sel.full = Some(r);
+            out.push(sel);
+            continue;
+        }
+
         let pass = Pass::new(&ch, a.as_ref(), graph, &tests);
         let mut chosen = Chosen { graph, picked: BTreeMap::new() };
-        let orphan_deleted = pass.reach(&mut chosen, &mut handled, &mut unobserved);
+        let orphan_deleted = pass.reach(&mut chosen, &mut handled, &mut observed, &mut unobserved);
         pass.narrow_by_recording(&mut chosen);
         pass.new_tests(&mut chosen);
         pass.user_mappings(&mut chosen, &mut handled);
@@ -789,6 +820,7 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
         out.push(sel);
     }
 
+    unobserved.retain(|c| !observed.contains(c));
     for c in &all_changed {
         if !handled.contains(c) && !is_doc_noise(c) {
             unobserved.insert(c.clone());
@@ -819,6 +851,14 @@ pub fn git_head(root: &Path) -> String {
 
 /// Does a changed file apply to an adapter rooted at `root`? Anything inside the project, or a
 /// file in one of its ancestor directories (a root lockfile or shared tsconfig).
+/// The directory holding the CI folder `changed` is in, if it is in one.
+fn ci_scope(changed: &str) -> Option<&str> {
+    [".github/", ".gitlab/", ".circleci/", ".buildkite/"].iter().find_map(|folder| {
+        let at = changed.find(folder)?;
+        (at == 0 || changed[..at].ends_with('/')).then(|| changed[..at].trim_end_matches('/'))
+    })
+}
+
 fn trigger_applies(root: &str, changed: &str) -> bool {
     under_root(root, changed) || under_root(crate::adapter::parent(changed), root)
 }

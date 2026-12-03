@@ -47,7 +47,7 @@ jobs:
       - if: runner.environment == 'self-hosted'
         run: |
           for i in 1 2 3 4 5 6; do
-            apt-get -o DPkg::Lock::Timeout=120 update && apt-get -o DPkg::Lock::Timeout=120 install -y build-essential python3 && exit 0
+            flock /tmp/kinhin-apt.lock sh -c 'apt-get -o DPkg::Lock::Timeout=120 update && apt-get -o DPkg::Lock::Timeout=120 install -y build-essential python3' && exit 0
             sleep 20
           done
           exit 1
@@ -94,13 +94,18 @@ jobs:
           mkdir -p "$RUNNER_TEMP/jest" "$RUNNER_TEMP/pw"
           (cd "$RUNNER_TEMP/jest" && npm init -y >/dev/null && npm install --no-audit --no-fund jest@29)
           (cd "$RUNNER_TEMP/pw" && npm init -y >/dev/null && npm install --no-audit --no-fund @playwright/test)
-          # --with-deps shells out to apt-get, and this container runs jobs side by side, so it
-          # collides with the other job's apt call ("Unable to acquire the dpkg frontend lock").
-          # Retry until the other job has finished its install; it takes seconds.
+          # --with-deps shells out to apt-get, and this container runs jobs side by side. Two installs at once
+          # fight over the dpkg lock and delete each other's partial downloads, so they take turns: `flock`
+          # between our jobs, a lock timeout and retries against anything else using apt.
+          lock=""
+          if [ "$RUNNER_ENVIRONMENT" = self-hosted ]; then
+            echo 'DPkg::Lock::Timeout "300";' > /etc/apt/apt.conf.d/99-lock-timeout
+            lock="flock /tmp/kinhin-apt.lock"
+          fi
           installed=""
-          for i in 1 2 3 4 5; do
-            if (cd "$RUNNER_TEMP/pw" && npx playwright install --with-deps chromium); then installed=1; break; fi
-            echo "playwright install failed (attempt $i); waiting for the other job's apt lock"
+          for i in 1 2 3 4 5 6 7 8 9 10; do
+            if (cd "$RUNNER_TEMP/pw" && $lock npx playwright install --with-deps chromium); then installed=1; break; fi
+            echo "playwright install failed (attempt $i); waiting for the other apt user"
             sleep 30
           done
           test -n "$installed" || { echo "::error::could not install Playwright Chromium"; exit 1; }
@@ -114,11 +119,11 @@ jobs:
           TRIMTEST_REQUIRE_TOOLS: cargo-llvm-cov,python,node,jest,playwright
 
   # macOS: the same suite, so Darwin-only differences (paths, process groups, sed/BSD tools in the
-  # fixtures) show up here. Real-tool tests skip when a tool is missing. GitHub-hosted, because the
-  # kinhin-xcode pool has no runner that picks up the label: jobs queued there for hours while the
-  # kinhin-container-linux-large jobs started, and a job that never starts cannot gate a merge.
+  # fixtures) show up here. Real-tool tests skip when a tool is missing. Runs on the self-hosted
+  # kinhin-xcode Mac; fork pull requests use GitHub-hosted macOS (see the note at the top). This check
+  # is required to merge, so if jobs stay queued, check that the pool's runner group admits this repository.
   test-macos:
-    runs-on: macos-latest
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'macos-latest' || 'kinhin-xcode' }}
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable

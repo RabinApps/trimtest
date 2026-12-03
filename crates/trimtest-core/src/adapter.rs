@@ -186,6 +186,20 @@ pub trait Adapter: Send + Sync {
     }
     /// Native commands that run `tests` (or everything when `all`).
     fn run_commands(&self, tests: &[String], all: bool) -> Vec<Command>;
+    /// Why any change this adapter owns must run its whole suite: it is configured, but what it runs
+    /// is unknown (`total_tests` is what could be found). Such a suite runs even when that is nothing.
+    fn run_all_reason(&self, _total_tests: usize) -> Option<String> {
+        None
+    }
+    /// What outside a source file decides its extraction (test globs from a config). Cached extractions
+    /// made under another key are discarded.
+    fn discovery_key(&self) -> String {
+        String::new()
+    }
+    /// Must a full run still name every test file (the bare command would pick up other runners' files)?
+    fn full_run_needs_files(&self) -> bool {
+        false
+    }
     /// Selected tests this adapter cannot run (no owning crate, no matching task, ...). They are
     /// reported instead of silently dropped.
     fn unrunnable(&self, _tests: &[String]) -> Vec<String> {

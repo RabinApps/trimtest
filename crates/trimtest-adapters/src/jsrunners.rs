@@ -29,6 +29,12 @@ pub struct Peers {
     pub deno_flags: Vec<String>,
     /// The WebdriverIO config named no literal `specs`: the conventional folders are assumed.
     pub wdio_guess: bool,
+    /// A bare `node --test` script: Node picks the files itself, by name and place.
+    pub node_default: bool,
+    /// What the Vitest config includes (`None` without a config file).
+    pub vitest: Option<crate::jsdiscovery::VitestRules>,
+    /// The Playwright config of this adapter, or of a directory's unit runners (`None` without one).
+    pub playwright: Option<crate::jsdiscovery::PwRules>,
 }
 
 impl Peers {
@@ -149,7 +155,10 @@ fn candidate(p: &Peers, f: Flavor, root: &str, rel: &str, in_e2e: bool, test_glo
     let r = trimtest_core::adapter::strip_root(root, rel);
     match f {
         Flavor::Jest => !in_e2e && (suffix || r.starts_with("__tests__/") || r.contains("/__tests__/") || test_globs.iter().any(|g| trimtest_core::glob::matches(g, rel))),
-        Flavor::Vitest => !in_e2e && (suffix || test_globs.iter().any(|g| trimtest_core::glob::matches(g, rel))),
+        Flavor::Vitest => match &p.vitest {
+            Some(v) => v.matches(rel),
+            None => !in_e2e && suffix,
+        },
         Flavor::Playwright => in_e2e && (suffix || test_globs.iter().any(|g| trimtest_core::glob::matches(g, rel))),
         Flavor::Bun => !in_e2e && (suffix || stem.ends_with("_test") || stem.ends_with("_spec") || p.matches_config(f, rel)),
         Flavor::Deno => {
@@ -161,7 +170,8 @@ fn candidate(p: &Peers, f: Flavor, root: &str, rel: &str, in_e2e: bool, test_glo
         Flavor::NodeTest => {
             !in_e2e
                 && (p.matches_config(f, rel)
-                    || (plain_js(rel) || n.ends_with(".ts") || n.ends_with(".mts") || n.ends_with(".cts"))
+                    || p.node_default
+                        && (plain_js(rel) || n.ends_with(".ts") || n.ends_with(".mts") || n.ends_with(".cts"))
                         && (suffix || stem.ends_with("-test") || stem.ends_with("_test") || stem.starts_with("test-") || stem == "test" || under_test_dir(root, rel)))
         }
         Flavor::Cypress => {
@@ -272,6 +282,26 @@ fn to_glob(dir: &str, g: &str) -> Option<String> {
     Some(if bare { format!("{}/**", p.trim_end_matches('/')) } else { p })
 }
 
+/// Split a command at whitespace outside quotes, dropping the quotes.
+fn shell_words(s: &str) -> Vec<String> {
+    // `None` between words, so that a quoted empty argument (`''`) is still one.
+    let (mut words, mut word, mut quote) = (Vec::new(), None::<String>, None);
+    for c in s.chars() {
+        match quote {
+            Some(q) if c == q => quote = None,
+            Some(_) => word.get_or_insert_with(String::new).push(c),
+            None if c == '\'' || c == '"' => {
+                quote = Some(c);
+                word.get_or_insert_with(String::new);
+            }
+            None if c.is_whitespace() => words.extend(word.take()),
+            None => word.get_or_insert_with(String::new).push(c),
+        }
+    }
+    words.extend(word);
+    words
+}
+
 /// Words of the commands of a script that follow `tool`, flags skipped. `value_flags` take an argument.
 fn script_paths(scripts: &[String], tool: &regex::Regex, value_flags: &[&str]) -> Vec<String> {
     let mut out = Vec::new();
@@ -279,10 +309,13 @@ fn script_paths(scripts: &[String], tool: &regex::Regex, value_flags: &[&str]) -
         for seg in s.split(['&', ';', '|']) {
             let Some(m) = tool.find(seg) else { continue };
             let mut skip = false;
-            for w in seg[m.end()..].split_whitespace() {
-                let w = w.trim_matches(|c| c == '\'' || c == '"');
+            for w in shell_words(&seg[m.end()..]) {
+                let w = w.as_str();
                 if skip {
                     skip = false;
+                } else if w.contains(['>', '<']) {
+                    // A shell redirection, not an argument; `>` alone takes the next word as its file.
+                    skip = w.ends_with(['>', '<']);
                 } else if value_flags.contains(&w) {
                     skip = true;
                 } else if w.starts_with('-') || w.starts_with('$') || w.is_empty() {
@@ -520,17 +553,40 @@ pub fn detect(root: &Path, dir: &str, names: &[String], pkg: &serde_json::Value,
 
     // node:test and Bun: scripts or a source scan
     let (scan_node, scan_bun) = if has_pkg || has(&["bunfig.toml"]) { scan_imports(root, dir) } else { (false, false) };
+    // `node --test` with no paths, as opposed to `node --test some/glob`.
+    let node_script = regex::Regex::new(r"\bnode\b[^&|;]*\s--test(?:\s|$|[<>])").unwrap();
+    // Options of `node` that take the next word: their values are not test paths.
+    const NODE_VALUES: &[&str] = &[
+        "--require",
+        "-r",
+        "--import",
+        "--loader",
+        "--experimental-loader",
+        "--env-file",
+        "--conditions",
+        "-C",
+        "--test-name-pattern",
+        "--test-skip-pattern",
+        "--test-reporter",
+        "--test-reporter-destination",
+        "--test-concurrency",
+        "--test-timeout",
+        "--test-shard",
+        "--test-global-setup",
+        "--test-coverage-include",
+        "--test-coverage-exclude",
+        "--test-coverage-lines",
+        "--test-coverage-branches",
+        "--test-coverage-functions",
+    ];
+    p.node_default = scripts.iter().flat_map(|s| s.split(['&', ';', '|'])).filter(|s| node_script.is_match(s)).any(|s| {
+        let tool = regex::Regex::new(r"\bnode\b").unwrap();
+        script_paths(&[s.to_string()], &tool, NODE_VALUES).is_empty()
+    });
     if has_pkg && (script(r"\bnode\b[^&|;\n]*--test\b") || scan_node) {
         p.flavors.push(Flavor::NodeTest);
         let tool = regex::Regex::new(r"--test\b").unwrap();
-        let g: Vec<String> = script_paths(
-            &scripts,
-            &tool,
-            &["--require", "-r", "--import", "--test-name-pattern", "--test-reporter", "--test-concurrency", "--test-timeout", "--experimental-test-coverage", "--test-shard"],
-        )
-        .iter()
-        .filter_map(|v| to_glob(dir, v))
-        .collect();
+        let g: Vec<String> = script_paths(&scripts, &tool, NODE_VALUES).iter().filter_map(|v| to_glob(dir, v)).collect();
         if !g.is_empty() {
             p.globs.push((Flavor::NodeTest, g));
         }
