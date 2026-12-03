@@ -22,8 +22,9 @@ description: How trimtest handles Jest, Vitest and Playwright, tsconfig paths, w
 
 Configs are read, never executed. For Vitest, `include` in `coverage`, `deps` or `optimizeDeps` is not a test glob.
 `vitest.config.*` wins over `vite.config.*`. When the include needs evaluation (a spread, a variable, a
-`mergeConfig`, a project given as a file path) trimtest warns and also treats every `*.test.*` and `*.spec.*` file
-as a test. A second Vitest config that you run with `-c` is not read.
+`mergeConfig`, a project given as a file path) trimtest warns, lists every `*.test.*` and `*.spec.*` file, reports
+the selection as uncertain and runs the whole Vitest suite on any change it tracks. A config that changes its object
+after declaring it, or uses string escapes, counts as unreadable too. A second Vitest config that you run with `-c` is not read.
 
 ## Static graph
 

@@ -15,6 +15,9 @@ description: What changed in each trimtest release.
   for it, so strict mode ran everything.
 - The strict-mode reason names the files that caused it; a report redirected into the checkout is not a change;
   `install.sh` adds itself to `GITHUB_PATH`.
+- A Vitest config that cannot be read now runs its whole suite on any change it tracks, and cached test
+  classification is discarded when discovery rules change.
+- Strict mode also runs the remaining adapters when one is already running in full.
 
 ## 0.1.3 - 2026-12-03
 

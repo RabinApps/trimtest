@@ -38,10 +38,15 @@ pub(crate) fn narrow(adapters: Vec<Box<dyn Adapter>>, mut sel: Selection, scope:
             .with_context(|| format!("--shard expects `i/n` with 1 <= i <= n, got `{spec}`"))?;
         for (adapter, a) in adapters.iter().zip(&mut sel.adapters) {
             // A shard lists its tests explicitly; a full run becomes the explicit list of every test.
-            // A runner whose tests cannot be seen has no list: its full run stays whole, on the first shard.
-            if !(i == 1 && a.total_tests == 0 && adapter.run_all_reason(0).is_some()) {
-                a.full = None;
+            // A runner whose tests cannot all be seen has no such list: shard 1 runs it whole, the others not at all.
+            if a.full.is_some() && adapter.run_all_reason(a.total_tests).is_some() {
+                if i != 1 {
+                    a.full = None;
+                    a.selected.clear();
+                }
+                continue;
             }
+            a.full = None;
             // The table covers every timed test of the adapter in the map, not just the selected ones, so a
             // test's shard never depends on what else was selected (a leftover failure, another --base).
             let timed: Vec<(&str, u64)> = map.and_then(|m| m.rec.get(&a.adapter)).map(|r| r.iter().filter_map(|(t, e)| e.dur.map(|d| (t.as_str(), d))).collect()).unwrap_or_default();
@@ -65,13 +70,20 @@ pub(crate) fn compute(root: &Path, base: Option<String>, full: bool, tier: Tier,
     if adapters.is_empty() {
         bail!("no supported test project found under {} (looked for pytest, jest, vitest, playwright, mocha, node:test, bun, deno, cypress, webdriverio, cargo, go, flutter/dart, gradle/maven, swiftpm, Xcode projects, zig, pgTAP/psql scripts)", root.display());
     }
-    let map = Map::load(root)?;
+    let mut map = Map::load(root)?;
     warn_if_stale(root, map.as_ref());
     let mut sc = scan(root, &adapters, &cfg, map.as_ref())?;
     // `select --json > report.json` inside the checkout: the report being written is not part of the change.
     let report = stdout_report(root);
     if let Some(r) = &report {
         sc.snap.remove(r);
+        // Recorded as an ordinary file earlier, it must not now read as deleted.
+        if let Some(m) = &mut map {
+            m.snap.remove(r);
+            m.cache.values_mut().for_each(|c| {
+                c.remove(r);
+            });
+        }
     }
     let (sel, base_id) = if full {
         (full_selection(&sc, &adapters, "--full requested"), "full".to_string())
@@ -112,7 +124,7 @@ pub(crate) fn compute(root: &Path, base: Option<String>, full: bool, tier: Tier,
     };
     // Strict mode: a changed file nobody is known to reach is uncertainty, so run everything.
     let (mut sel, mut base_id) = (sel, base_id);
-    if (scope.strict || cfg.on_unobserved == trimtest_core::config::OnUnobserved::Full) && !sel.unobserved.is_empty() && sel.adapters.iter().all(|a| a.full.is_none()) {
+    if (scope.strict || cfg.on_unobserved == trimtest_core::config::OnUnobserved::Full) && !sel.unobserved.is_empty() && sel.adapters.iter().any(|a| a.full.is_none()) {
         eprintln!("trimtest: strict: {} changed file(s) are not known to affect any test (e.g. {}); running everything", sel.unobserved.len(), sel.unobserved[0]);
         let named = sel.unobserved.iter().take(3).cloned().collect::<Vec<_>>().join(", ");
         let more = sel.unobserved.len().saturating_sub(3);
@@ -120,6 +132,12 @@ pub(crate) fn compute(root: &Path, base: Option<String>, full: bool, tier: Tier,
         let mut all = full_selection(&sc, &adapters, &format!("strict: not known to affect any test: {named}{more}"));
         all.changed = sel.changed.clone();
         all.unobserved = sel.unobserved.clone();
+        // An adapter already running in full keeps its own reason.
+        for (new, old) in all.adapters.iter_mut().zip(sel.adapters) {
+            if old.full.is_some() {
+                *new = old;
+            }
+        }
         sel = all;
         if base_id.is_empty() {
             base_id = "full".to_string();

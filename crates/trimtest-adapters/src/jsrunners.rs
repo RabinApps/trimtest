@@ -532,26 +532,38 @@ pub fn detect(root: &Path, dir: &str, names: &[String], pkg: &serde_json::Value,
     let (scan_node, scan_bun) = if has_pkg || has(&["bunfig.toml"]) { scan_imports(root, dir) } else { (false, false) };
     // `node --test` with no paths, as opposed to `node --test some/glob`.
     let node_script = regex::Regex::new(r"\bnode\b[^&|;]*\s--test(?:\s|$)").unwrap();
+    // Options of `node` that take the next word: their values are not test paths.
+    const NODE_VALUES: &[&str] = &[
+        "--require",
+        "-r",
+        "--import",
+        "--loader",
+        "--experimental-loader",
+        "--env-file",
+        "--conditions",
+        "-C",
+        "--test-name-pattern",
+        "--test-skip-pattern",
+        "--test-reporter",
+        "--test-reporter-destination",
+        "--test-concurrency",
+        "--test-timeout",
+        "--test-shard",
+        "--test-global-setup",
+        "--test-coverage-include",
+        "--test-coverage-exclude",
+        "--test-coverage-lines",
+        "--test-coverage-branches",
+        "--test-coverage-functions",
+    ];
     p.node_default = scripts.iter().flat_map(|s| s.split(['&', ';', '|'])).filter(|s| node_script.is_match(s)).any(|s| {
         let tool = regex::Regex::new(r"\bnode\b").unwrap();
-        script_paths(
-            &[s.to_string()],
-            &tool,
-            &["--require", "-r", "--import", "--test-name-pattern", "--test-reporter", "--test-reporter-destination", "--test-concurrency", "--test-timeout", "--test-shard"],
-        )
-        .is_empty()
+        script_paths(&[s.to_string()], &tool, NODE_VALUES).is_empty()
     });
     if has_pkg && (script(r"\bnode\b[^&|;\n]*--test\b") || scan_node) {
         p.flavors.push(Flavor::NodeTest);
         let tool = regex::Regex::new(r"--test\b").unwrap();
-        let g: Vec<String> = script_paths(
-            &scripts,
-            &tool,
-            &["--require", "-r", "--import", "--test-name-pattern", "--test-reporter", "--test-concurrency", "--test-timeout", "--experimental-test-coverage", "--test-shard"],
-        )
-        .iter()
-        .filter_map(|v| to_glob(dir, v))
-        .collect();
+        let g: Vec<String> = script_paths(&scripts, &tool, NODE_VALUES).iter().filter_map(|v| to_glob(dir, v)).collect();
         if !g.is_empty() {
             p.globs.push((Flavor::NodeTest, g));
         }

@@ -321,6 +321,7 @@ mod tests {
         let old_g = graph(&[("lib.py", entry("L", &[], false)), ("t.py", entry("T", &["lib.py"], true))]);
         let rec = RecEntry { fp: "T".into(), files: vec!["lib.py".into(), "t.py".into()], exec: BTreeMap::from([("lib.py".to_string(), vec!["f".to_string()])]), tool: String::new(), dur: None };
         let map = Map {
+            discovery: Default::default(),
             version: crate::map::MAP_VERSION,
             tool: crate::map::TOOL_VERSION.into(),
             created: 0,

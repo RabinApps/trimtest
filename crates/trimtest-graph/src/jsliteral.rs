@@ -5,6 +5,7 @@ use super::*;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Lit {
     Str(String),
+    Bool(bool),
     /// A regex literal: pattern and flags.
     Regex(String, String),
     Array(Vec<Lit>),
@@ -58,7 +59,78 @@ pub fn js_config(lang: Lang, src: &str) -> Lit {
             _ => {}
         }
     }
+    // A constant the file changes after declaring it is not its initializer.
+    let (assigned, passed) = mutations(root, bytes);
+    if assigned.iter().any(|n| n == "module") {
+        return Lit::Opaque;
+    }
+    consts.retain(|(n, v)| !assigned.contains(n) && !(passed.contains(n) && matches!(v.kind(), "object" | "array" | "call_expression")));
     exported.map(|n| eval(n, bytes, &consts, 0)).unwrap_or(Lit::Opaque)
+}
+
+/// Names written to after their declaration (`a.b = ..`, `a.push(..)`), and names handed to a function that
+/// could do so. `module` is listed when something is assigned below `module.exports`.
+fn mutations(root: Node, src: &[u8]) -> (Vec<String>, Vec<String>) {
+    let (mut assigned, mut passed) = (Vec::new(), Vec::new());
+    let base = |mut n: Node| {
+        while let Some(o) = n.child_by_field_name("object") {
+            n = o;
+        }
+        text(n, src).to_string()
+    };
+    walk(root, &mut |n| match n.kind() {
+        "assignment_expression" | "augmented_assignment_expression" | "update_expression" | "unary_expression" => {
+            if n.kind() == "unary_expression" && n.child_by_field_name("operator").map(|o| text(o, src)) != Some("delete") {
+                return;
+            }
+            let target = n.child_by_field_name("left").or_else(|| n.child_by_field_name("argument"));
+            if let Some(t) = target.filter(|t| text(*t, src) != "module.exports") {
+                assigned.push(base(t));
+            }
+        }
+        "call_expression" => {
+            let f = n.child_by_field_name("function");
+            let method = f.and_then(|f| f.child_by_field_name("property")).map(|p| text(p, src));
+            if matches!(method, Some("push" | "unshift" | "splice" | "pop" | "shift" | "sort" | "reverse" | "fill")) {
+                assigned.extend(f.map(base));
+            }
+            if !matches!(f.map(|f| text(f, src)), Some("defineConfig" | "defineProject" | "defineWorkspace" | "mergeConfig")) {
+                for a in n.child_by_field_name("arguments").map(named).unwrap_or_default() {
+                    if a.kind() == "identifier" {
+                        passed.push(text(a, src).to_string());
+                    }
+                }
+            }
+        }
+        _ => {}
+    });
+    (assigned, passed)
+}
+
+/// Every literal string under an `include` that sits directly in a `test` object, wherever that object is:
+/// what is still visible of a config that cannot be evaluated. `coverage.include` and friends are not it.
+pub fn js_test_includes(lang: Lang, src: &str) -> Vec<String> {
+    let Some(tree) = parse(lang, src) else { return Vec::new() };
+    let bytes = src.as_bytes();
+    let key = |pair: Node| pair.child_by_field_name("key").map(|k| text(k, bytes).trim_matches(['\'', '"']).to_string());
+    let mut out = Vec::new();
+    walk(tree.root_node(), &mut |n| {
+        if n.kind() != "pair" || key(n).as_deref() != Some("include") {
+            return;
+        }
+        let owner = n.parent().and_then(|object| object.parent()).filter(|p| p.kind() == "pair");
+        if owner.and_then(key).as_deref() != Some("test") {
+            return;
+        }
+        if let Some(v) = n.child_by_field_name("value") {
+            walk(v, &mut |s| {
+                if s.kind() == "string" {
+                    out.extend(string_value(s, bytes));
+                }
+            });
+        }
+    });
+    out
 }
 
 fn declarators<'a>(decl: Node<'a>, src: &[u8], out: &mut Vec<(String, Node<'a>)>) {
@@ -81,7 +153,11 @@ fn eval(node: Node, src: &[u8], consts: &[(String, Node)], depth: u32) -> Lit {
     }
     let again = |n: Node| eval(n, src, consts, depth + 1);
     match node.kind() {
+        // Escapes are not decoded: a string that has one is unreadable rather than wrong.
+        "string" | "template_string" if text(node, src).contains('\\') => Lit::Opaque,
         "string" => string_value(node, src).map(Lit::Str).unwrap_or(Lit::Opaque),
+        "true" => Lit::Bool(true),
+        "false" => Lit::Bool(false),
         "template_string" if named(node).iter().all(|n| n.kind() != "template_substitution") => string_value(node, src).map(Lit::Str).unwrap_or(Lit::Opaque),
         "regex" => {
             let field = |f: &str| node.child_by_field_name(f).map(|n| text(n, src).to_string()).unwrap_or_default();
@@ -96,7 +172,8 @@ fn eval(node: Node, src: &[u8], consts: &[(String, Node)], depth: u32) -> Lit {
                         let key = p.child_by_field_name("key");
                         let value = p.child_by_field_name("value").map(again).unwrap_or(Lit::Opaque);
                         match key {
-                            Some(k) if k.kind() == "string" => (string_value(k, src).unwrap_or_default(), value),
+                            Some(k) if k.kind() == "string" && !text(k, src).contains('\\') => (string_value(k, src).unwrap_or_default(), value),
+                            Some(k) if k.kind() == "string" => ("...".to_string(), Lit::Opaque),
                             Some(k) if k.kind() != "computed_property_name" => (text(k, src).to_string(), value),
                             _ => ("...".to_string(), Lit::Opaque),
                         }

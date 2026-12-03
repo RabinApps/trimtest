@@ -132,6 +132,15 @@ pub struct Scan {
     pub ignored_truncated: bool,
 }
 
+fn discovery_hash(a: &dyn Adapter) -> String {
+    let key = a.discovery_key();
+    if key.is_empty() {
+        key
+    } else {
+        crate::hash_str(&key)
+    }
+}
+
 pub fn scan(root: &Path, adapters: &[Box<dyn Adapter>], cfg: &Config, old: Option<&Map>) -> Result<Scan> {
     let mut snap = BTreeMap::new();
     let mut sources = BTreeMap::new();
@@ -223,7 +232,7 @@ pub fn scan(root: &Path, adapters: &[Box<dyn Adapter>], cfg: &Config, old: Optio
     let old = old.filter(|m| m.tool == crate::map::TOOL_VERSION);
     let mut graphs = Vec::new();
     for a in adapters {
-        let old_cache = old.and_then(|m| m.cache.get(&a.name()));
+        let old_cache = old.filter(|m| m.discovery.get(&a.name()).cloned().unwrap_or_default() == discovery_hash(a.as_ref())).and_then(|m| m.cache.get(&a.name()));
         let mut entries: BTreeMap<String, CacheEntry> = BTreeMap::new();
         let mut idx = Index::default();
         for rel in paths.iter().filter(|p| a.owns(p)) {
@@ -274,6 +283,7 @@ impl Scan {
             cache.insert(a.name(), g.clone());
         }
         Map {
+            discovery: adapters.iter().map(|a| (a.name(), discovery_hash(a.as_ref()))).collect(),
             version: crate::map::MAP_VERSION,
             tool: crate::map::TOOL_VERSION.to_string(),
             created: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0),

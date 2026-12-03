@@ -5,7 +5,7 @@
 use crate::util::{ext, file_name};
 use std::path::Path;
 use trimtest_core::adapter::{join, normalize};
-use trimtest_graph::{js_config, Lang, Lit};
+use trimtest_graph::{js_config, js_test_includes, Lang, Lit};
 
 const CONFIG_EXTS: &[&str] = &["ts", "js", "mts", "mjs", "cts", "cjs"];
 
@@ -41,6 +41,8 @@ pub struct VitestProject {
 #[derive(Clone, Debug, Default)]
 pub struct VitestRules {
     pub projects: Vec<VitestProject>,
+    /// The config file that could not be read, if so: any change then runs the whole suite.
+    pub unreadable: Option<String>,
 }
 
 impl VitestRules {
@@ -48,7 +50,7 @@ impl VitestRules {
         let hit = |g: &String| trimtest_core::glob::matches(g, rel);
         script(rel)
             && self.projects.iter().any(|p| {
-                !p.exclude.iter().any(hit)
+                !p.exclude.iter().any(|g| trimtest_core::glob::matches_segments(g, rel))
                     && match &p.include {
                         Some(inc) => inc.iter().any(hit),
                         None => default_name(rel),
@@ -79,31 +81,35 @@ fn strings(v: &Lit) -> (Vec<String>, bool) {
     }
 }
 
-fn test_block(dir: &str, config: &Lit) -> TestBlock {
+fn test_block(config: &Lit) -> TestBlock {
     let mut b = TestBlock { unreadable: !matches!(config, Lit::Object(_)) || config.has_spread(), ..Default::default() };
     let Some(test) = config.get("test") else { return b };
     b.unreadable |= !matches!(test, Lit::Object(_)) || test.has_spread();
-    let base = match test.get("dir").or_else(|| test.get("root")).or_else(|| config.get("root")) {
-        Some(Lit::Str(s)) => normalize(&join(dir, s)),
+    b.base = match test.get("dir").or_else(|| test.get("root")).or_else(|| config.get("root")) {
+        Some(Lit::Str(s)) => Some(s.clone()),
         Some(_) => {
             b.unreadable = true;
             None
         }
         None => None,
     };
-    let at = base.clone().unwrap_or_else(|| dir.to_string());
-    let anchor = |g: String| join(&at, g.trim_start_matches("./"));
     if let Some(v) = test.get("include") {
         let (globs, all) = strings(v);
         b.unreadable |= !all || !globs.iter().all(|g| usable_glob(g));
-        b.include = Some(globs.into_iter().filter(|g| !g.starts_with('!')).map(anchor).collect());
+        b.include = Some(globs.into_iter().filter(|g| !g.starts_with('!')).collect());
     }
     // An exclude we cannot read only means fewer files are excluded.
     if let Some(v) = test.get("exclude") {
-        b.exclude = strings(v).0.into_iter().filter(|g| usable_glob(g)).map(anchor).collect();
+        b.exclude = strings(v).0.into_iter().filter(|g| usable_glob(g)).collect();
     }
-    b.base = base;
     b
+}
+
+/// A block's globs as repo-relative ones, under its `root` / `dir`.
+fn anchored(dir: &str, base: Option<&str>, include: Option<Vec<String>>, exclude: Vec<String>) -> VitestProject {
+    let at = base.and_then(|b| normalize(&join(dir, b))).unwrap_or_else(|| dir.to_string());
+    let anchor = |g: String| join(&at, g.trim_start_matches("./"));
+    VitestProject { include: include.map(|i| i.into_iter().map(anchor).collect()), exclude: exclude.into_iter().map(anchor).collect() }
 }
 
 /// Rules from `vitest.workspace.*`, `vitest.config.*` or else `vite.config.*`; `None` without such a file.
@@ -113,22 +119,23 @@ pub fn vitest_rules(root: &Path, dir: &str, names: &[String]) -> Option<VitestRu
     let name = workspace.clone().or_else(|| find("vitest.config")).or_else(|| find("vite.config"))?;
     let value = read_config(root, dir, &name);
     Some(match read_projects(dir, &value, workspace.is_some()) {
-        Some(projects) => VitestRules { projects },
+        Some(projects) => VitestRules { projects, unreadable: None },
         None => {
-            eprintln!("trimtest: warning: cannot read which tests `{}` includes; also treating every *.test.* and *.spec.* file as a Vitest test", join(dir, &name));
-            VitestRules { projects: vec![VitestProject::default(), VitestProject { include: Some(literal_includes(root, dir, &name, &value)), exclude: vec![] }] }
+            let config = join(dir, &name);
+            eprintln!("trimtest: warning: cannot read which tests `{config}` includes; any change here runs the whole suite");
+            VitestRules { projects: vec![VitestProject::default(), VitestProject { include: Some(literal_includes(root, dir, &name)), exclude: vec![] }], unreadable: Some(config) }
         }
     })
 }
 
 /// The projects of a config, or `None` when any part that decides discovery needs evaluation.
 fn read_projects(dir: &str, value: &Lit, workspace: bool) -> Option<Vec<VitestProject>> {
-    let root = test_block(dir, value);
+    let root = test_block(value);
     let nested = value.get("test").and_then(|t| t.get("projects").or_else(|| t.get("workspace")));
     let entries = match (value, nested) {
         (Lit::Array(a), _) if workspace => a,
         (_, Some(Lit::Array(a))) if !workspace => a,
-        (_, None) if !workspace => return (!root.unreadable).then(|| vec![VitestProject { include: root.include, exclude: root.exclude }]),
+        (_, None) if !workspace => return (!root.unreadable).then(|| vec![anchored(dir, root.base.as_deref(), root.include, root.exclude)]),
         _ => return None,
     };
     entries
@@ -138,11 +145,11 @@ fn read_projects(dir: &str, value: &Lit, workspace: bool) -> Option<Vec<VitestPr
             if !matches!(e, Lit::Object(_)) {
                 return None;
             }
-            let b = test_block(dir, e);
+            let b = test_block(e);
             let extends = match e.get("extends") {
                 None => false,
-                Some(Lit::Str(_)) => return None,
-                Some(_) => true,
+                Some(Lit::Bool(x)) => *x,
+                Some(_) => return None,
             };
             if b.unreadable || (extends && root.unreadable) {
                 return None;
@@ -155,22 +162,16 @@ fn read_projects(dir: &str, value: &Lit, workspace: bool) -> Option<Vec<VitestPr
                 }
                 exclude.extend(root.exclude.iter().cloned());
             }
-            Some(VitestProject { include, exclude })
+            let base = b.base.or_else(|| if extends { root.base.clone() } else { None });
+            Some(anchored(dir, base.as_deref(), include, exclude))
         })
         .collect()
 }
 
-/// Every include we can still see in an unreadable config.
-fn literal_includes(root: &Path, dir: &str, name: &str, value: &Lit) -> Vec<String> {
-    let mut out = test_block(dir, value).include.unwrap_or_default();
-    // Shapes we cannot walk at all: take the literals that plainly name tests (not `src/**` of coverage).
+/// Every `test.include` literal still visible in an unreadable config, so that those tests are at least listed.
+fn literal_includes(root: &Path, dir: &str, name: &str) -> Vec<String> {
     let text = std::fs::read_to_string(root.join(join(dir, name))).unwrap_or_default();
-    let array = regex::Regex::new(r#"\binclude["']?\s*:\s*(\[[^\]]*\]|['"`][^'"`]+['"`])"#).unwrap();
-    let quoted = regex::Regex::new(r#"['"`]([^'"`]+)['"`]"#).unwrap();
-    for c in array.captures_iter(&text) {
-        out.extend(quoted.captures_iter(&c[1]).map(|q| q[1].to_string()).filter(|g| g.contains("test") || g.contains("spec")).map(|g| join(dir, g.trim_start_matches("./"))));
-    }
-    out
+    Lang::from_path(name).map(|l| js_test_includes(l, &text)).unwrap_or_default().iter().map(|g| join(dir, g.trim_start_matches("./"))).collect()
 }
 
 // ---- Playwright -----------------------------------------------------------------------------------
@@ -182,11 +183,13 @@ pub enum Pattern {
 }
 
 impl Pattern {
-    fn matches(&self, rel: &str) -> bool {
-        // Playwright matches against the absolute path: `**/` globs, and regexes see a leading `/`.
+    /// `segments`: read a glob the runner's way, for patterns that leave files out.
+    fn matches(&self, abs: &str, rel: &str, segments: bool) -> bool {
+        // Playwright matches against the absolute path.
         match self {
+            Pattern::Glob(g) if segments => trimtest_core::glob::matches_segments(g, rel),
             Pattern::Glob(g) => trimtest_core::glob::matches(g, rel),
-            Pattern::Regex(r) => r.is_match(&format!("/{rel}")),
+            Pattern::Regex(r) => r.is_match(&format!("{abs}/{rel}")),
         }
     }
 }
@@ -210,6 +213,10 @@ pub struct PwRules {
     pub projects: Vec<PwProject>,
     /// False when `testDir` / `testMatch` / `projects` needs evaluation.
     pub readable: bool,
+    /// The repo root as the runner sees it, for regexes.
+    pub abs: String,
+    /// What tells this config apart from the directory's others.
+    pub label: String,
 }
 
 impl PwRules {
@@ -217,19 +224,19 @@ impl PwRules {
         script(rel)
             && self.projects.iter().any(|p| {
                 trimtest_core::adapter::under_root(&p.dir, rel)
-                    && !p.ignore.iter().any(|g| g.matches(rel))
+                    && !p.ignore.iter().any(|g| g.matches(&self.abs, rel, true))
                     && match &p.test_match {
-                        Some(m) => m.iter().any(|g| g.matches(rel)),
+                        Some(m) => m.iter().any(|g| g.matches(&self.abs, rel, false)),
                         None => default_name(rel),
                     }
             })
     }
+}
 
-    /// `local` for `playwright.local.config.ts`.
-    pub fn label(&self) -> String {
-        let n = self.config.strip_prefix("playwright.").unwrap_or(&self.config);
-        n.split(".config.").next().filter(|l| *l != n && !l.is_empty()).map(String::from).unwrap_or_else(|| self.config.clone())
-    }
+/// `local` for `playwright.local.config.ts`.
+fn short_label(config: &str) -> String {
+    let n = config.strip_prefix("playwright.").unwrap_or(config);
+    n.split(".config.").next().filter(|l| *l != n && !l.is_empty()).map(String::from).unwrap_or_else(|| config.to_string())
 }
 
 pub fn is_pw_config(name: &str) -> bool {
@@ -256,7 +263,15 @@ pub fn playwright_configs(root: &Path, dir: &str, names: &[String]) -> Vec<PwRul
     let default = CONFIG_EXTS.iter().map(|e| format!("playwright.config.{e}")).find(|n| names.contains(n));
     let mut files: Vec<&String> = names.iter().filter(|n| is_pw_config(n)).collect();
     files.sort_by_key(|n| (Some(*n) != default.as_ref(), (*n).clone()));
-    files.into_iter().map(|n| playwright_rules(root, dir, n, Some(n) == default.as_ref())).collect()
+    let mut rules: Vec<PwRules> = files.into_iter().map(|n| playwright_rules(root, dir, n, Some(n) == default.as_ref())).collect();
+    // `playwright.local.config.ts` beside `.js`: both would be `#local`, and one would overwrite the other.
+    let labels: Vec<String> = rules.iter().map(|r| r.label.clone()).collect();
+    for r in rules.iter_mut().filter(|r| !r.default) {
+        if labels.iter().filter(|l| **l == r.label).count() > 1 {
+            r.label = r.config.clone();
+        }
+    }
+    rules
 }
 
 fn playwright_rules(root: &Path, dir: &str, name: &str, default: bool) -> PwRules {
@@ -302,7 +317,8 @@ fn playwright_rules(root: &Path, dir: &str, name: &str, default: bool) -> PwRule
             vec![top]
         }
     };
-    let mut rules = PwRules { config: name.to_string(), default, projects, readable };
+    let abs = root.to_string_lossy().replace('\\', "/").trim_end_matches('/').to_string();
+    let mut rules = PwRules { config: name.to_string(), default, projects, readable, abs, label: short_label(name) };
     if !rules.readable {
         eprintln!("trimtest: warning: cannot read which tests `{}` runs (testDir, testMatch or projects needs evaluation); any change here runs everything it configures", join(dir, name));
         // Guess generously so that the tests are at least listed.

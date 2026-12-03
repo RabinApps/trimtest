@@ -25,7 +25,14 @@ In CI, pin the installer script as well as the binary, so neither changes under 
 curl -fsSL https://raw.githubusercontent.com/RabinApps/trimtest/v0.1.3/install.sh | TRIMTEST_VERSION=v0.1.3 sh
 ```
 
-When `GITHUB_PATH` is set, the installer adds its install directory to it.
+The v0.1.3 installer does not put its install directory on the `PATH` of later GitHub Actions steps, so add it
+yourself:
+
+```bash
+echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+```
+
+Installers from releases after v0.1.3 do this when `GITHUB_PATH` is set.
 
 Binaries and checksums are also on the [releases page](https://github.com/RabinApps/trimtest/releases). The
 installer refuses to install when the checksum does not match.

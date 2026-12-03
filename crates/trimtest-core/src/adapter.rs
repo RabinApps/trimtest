@@ -191,6 +191,11 @@ pub trait Adapter: Send + Sync {
     fn run_all_reason(&self, _total_tests: usize) -> Option<String> {
         None
     }
+    /// What outside a source file decides its extraction (test globs from a config). Cached extractions
+    /// made under another key are discarded.
+    fn discovery_key(&self) -> String {
+        String::new()
+    }
     /// Must a full run still name every test file (the bare command would pick up other runners' files)?
     fn full_run_needs_files(&self) -> bool {
         false

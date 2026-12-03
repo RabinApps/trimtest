@@ -20,7 +20,7 @@ pub use dart::dart_units;
 pub use go::go_units;
 pub use java::java_units;
 pub use js::{js_imports, js_units};
-pub use jsliteral::{js_config, Lit};
+pub use jsliteral::{js_config, js_test_includes, Lit};
 pub use kotlin::kotlin_units;
 pub use python::{python_imports, python_units};
 pub use rust::rust_units;

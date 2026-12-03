@@ -72,7 +72,7 @@ pub(crate) fn github_output(adapters: &[Box<dyn Adapter>], sel: &Selection) -> R
             }
         }
     }
-    let body = format!("any={}\ncount={}\nmatrix={}\n", count > 0, count, serde_json::to_string(&serde_json::json!({ "include": matrix }))?);
+    let body = format!("any={}\ncount={}\nmatrix={}\n", !matrix.is_empty(), count, serde_json::to_string(&serde_json::json!({ "include": matrix }))?);
     match std::env::var("GITHUB_OUTPUT") {
         Ok(path) if !path.is_empty() => {
             use std::io::Write;
@@ -91,10 +91,8 @@ pub(crate) fn uncertainty(adapters: &[Box<dyn Adapter>], sel: &Selection) -> Vec
     for (a, s) in adapters.iter().zip(&sel.adapters) {
         let tests: Vec<String> = s.selected.iter().map(|t| t.test.clone()).collect();
         // Configured but nothing found: never let that read as "nothing to run".
-        if s.total_tests == 0 {
-            if let Some(r) = a.run_all_reason(0) {
-                out.push(format!("{}: {r}", s.adapter));
-            }
+        if let Some(r) = a.run_all_reason(s.total_tests) {
+            out.push(format!("{}: {r}", s.adapter));
         }
         if nothing_to_run(a.as_ref(), s) {
             continue;

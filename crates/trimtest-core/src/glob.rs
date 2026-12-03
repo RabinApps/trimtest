@@ -50,6 +50,12 @@ pub fn matches(pattern: &str, path: &str) -> bool {
     })
 }
 
+/// Like [`matches`], but as JavaScript runners read globs: `*` stays inside one directory. For patterns whose
+/// match means "leave this file out", where matching too much would skip a test.
+pub fn matches_segments(pattern: &str, path: &str) -> bool {
+    GlobBuilder::new(pattern.trim_start_matches("./")).literal_separator(true).backslash_escape(true).build().map(|g| g.compile_matcher().is_match(path)).unwrap_or(false)
+}
+
 /// Like [`matches`] for patterns whose match means "run more tests" (full-run triggers): a pattern
 /// that does not compile matches everything, so a typo can only cause extra runs, never skipped ones.
 pub fn matches_trigger(pattern: &str, path: &str) -> bool {

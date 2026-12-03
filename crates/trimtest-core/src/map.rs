@@ -62,6 +62,9 @@ pub struct Map {
     /// More ignored files than `MAX_IGNORED_TRACKED`: none were fingerprinted.
     #[serde(default)]
     pub ignored_truncated: bool,
+    /// adapter name -> hash of what decided its cached extractions (see `Adapter::discovery_key`).
+    #[serde(default)]
+    pub discovery: BTreeMap<String, String>,
 }
 
 impl Map {
