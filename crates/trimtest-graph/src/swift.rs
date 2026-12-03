@@ -172,3 +172,247 @@ fn swift_type(node: Node, prefix: &str, src: &[u8], units: &mut Vec<RawUnit>, us
         swift_type(n, &format!("{path}."), src, units, used);
     }
 }
+
+/// What a Swift file declares and names, for file-to-file edges.
+///
+/// `declares` keys: `n:X` (a name other files reach this file by), `type:X` (a type of the project),
+/// `ext:X` (extends X; counts for references to X when X is a project type), `xref:X` (counts for references
+/// to X when X is *not* a project type: an initializer), `conf:P:X` (conforms X to P; counts for references to P
+/// when X is not a project type), `xconf:X:P` (the same, for references to X when neither X nor P is ours), `implicit:X` (has members of X the compiler calls without naming them).
+#[derive(Debug, Default)]
+pub struct SwiftSymbols {
+    pub declares: std::collections::BTreeSet<String>,
+    pub references: std::collections::BTreeSet<String>,
+    /// Looks types or selectors up by string, so it may reach anything.
+    pub dynamic: bool,
+}
+
+/// Extension members that run without their name appearing at the use site.
+const IMPLICIT_MEMBERS: &[&str] = &[
+    "subscript",
+    "callAsFunction",
+    "dynamicallyCall",
+    "appendInterpolation",
+    "makeIterator",
+    "next",
+    "buildBlock",
+    "buildExpression",
+    "buildOptional",
+    "buildEither",
+    "buildArray",
+    "buildPartialBlock",
+    "buildFinalResult",
+];
+
+pub fn swift_symbols(src: &str) -> SwiftSymbols {
+    let mut out = SwiftSymbols { dynamic: ["NSClassFromString", "NSSelectorFromString", "objc_getClass"].iter().any(|s| src.contains(s)), ..Default::default() };
+    match parse(Lang::Swift, src) {
+        Some(tree) if !tree.root_node().has_error() => {
+            let bytes = src.as_bytes();
+            let mut c = tree.root_node().walk();
+            for node in tree.root_node().named_children(&mut c) {
+                swift_declare(node, bytes, &mut out);
+            }
+            swift_refs(tree.root_node(), bytes, &mut out.references);
+        }
+        _ => swift_scan_text(src, &mut out),
+    }
+    out
+}
+
+/// The name of a declaration that is neither a type nor an extension (an operator function's name is its operator).
+fn swift_decl_names(node: Node, src: &[u8]) -> Vec<String> {
+    let mut names = Vec::new();
+    match node.kind() {
+        "function_declaration" | "protocol_function_declaration" => names.extend(swift_member_name(node, src).or_else(|| {
+            let mut c = node.walk();
+            let kids: Vec<Node> = node.children(&mut c).collect();
+            kids.iter().position(|k| k.kind() == "func").and_then(|at| kids.get(at + 1)).map(|n| text(*n, src).to_string())
+        })),
+        "property_declaration" => swift_bound_names(node, src, &mut names),
+        "typealias_declaration" | "macro_declaration" | "operator_declaration" => {
+            let mut c = node.walk();
+            let found = node.children(&mut c).find(|n| matches!(n.kind(), "type_identifier" | "simple_identifier" | "custom_operator"));
+            names.extend(found.map(|n| text(n, src).to_string()));
+        }
+        _ => {}
+    }
+    names
+}
+
+fn swift_declare(node: Node, src: &[u8], out: &mut SwiftSymbols) {
+    if node.kind() == "precedence_group_declaration" {
+        out.declares.insert("implicit:".into());
+    }
+    if !SWIFT_TYPES.contains(&node.kind()) {
+        for n in swift_decl_names(node, src) {
+            out.declares.insert(format!("n:{n}"));
+        }
+        return;
+    }
+    let mut c = node.walk();
+    let kids: Vec<Node> = node.children(&mut c).collect();
+    if kids.iter().any(|k| k.kind() == "extension") {
+        swift_declare_extension(node, &kids, src, out);
+    } else if let Some(name) = kids.iter().find(|k| k.kind() == "type_identifier").map(|k| text(*k, src)) {
+        out.declares.insert(format!("n:{name}"));
+        out.declares.insert(format!("type:{name}"));
+        swift_nested_types(node, src, out);
+    }
+}
+
+/// Types declared inside a type are named through it, but an `extension Outer.Inner` must know `Inner` is ours.
+fn swift_nested_types(node: Node, src: &[u8], out: &mut SwiftSymbols) {
+    let mut c = node.walk();
+    for child in node.children(&mut c) {
+        if SWIFT_TYPES.contains(&child.kind()) {
+            let mut cc = child.walk();
+            let name = child.children(&mut cc).find(|k| k.kind() == "type_identifier");
+            if let Some(n) = name {
+                out.declares.insert(format!("type:{}", text(n, src)));
+            }
+        }
+        swift_nested_types(child, src, out);
+    }
+}
+
+fn swift_declare_extension(node: Node, kids: &[Node], src: &[u8], out: &mut SwiftSymbols) {
+    // `extension Foo.Bar` extends `Bar`; `extension [Int]` has no name and is treated as external.
+    let target = kids
+        .iter()
+        .find(|k| k.kind() == "user_type")
+        .and_then(|u| {
+            let mut c = u.walk();
+            let last = u.children(&mut c).filter(|n| n.kind() == "type_identifier").last();
+            last.map(|n| text(n, src).to_string())
+        })
+        .unwrap_or_default();
+    out.declares.insert(format!("ext:{target}"));
+    for k in kids.iter().filter(|k| k.kind() == "inheritance_specifier") {
+        let mut protocols = std::collections::BTreeSet::new();
+        swift_refs(*k, src, &mut protocols);
+        for p in protocols {
+            out.declares.insert(format!("conf:{p}:{target}"));
+            out.declares.insert(format!("xconf:{target}:{p}"));
+        }
+    }
+    let mut c = node.walk();
+    let Some(body) = node.children(&mut c).find(|k| matches!(k.kind(), "class_body" | "enum_class_body")) else { return };
+    let mut bc = body.walk();
+    for m in body.named_children(&mut bc) {
+        match m.kind() {
+            "init_declaration" => {
+                out.declares.insert(format!("xref:{target}"));
+            }
+            "subscript_declaration" => {
+                out.declares.insert(format!("implicit:{target}"));
+            }
+            k if SWIFT_TYPES.contains(&k) => {
+                let mut cc = m.walk();
+                let name = m.children(&mut cc).find(|k| k.kind() == "type_identifier");
+                if let Some(n) = name {
+                    out.declares.insert(format!("n:{}", text(n, src)));
+                    out.declares.insert(format!("type:{}", text(n, src)));
+                }
+            }
+            _ => {
+                for n in swift_decl_names(m, src) {
+                    let operator = !n.starts_with(|c: char| c.is_alphanumeric() || c == '_' || c == '`');
+                    if operator || IMPLICIT_MEMBERS.contains(&n.as_str()) {
+                        out.declares.insert(format!("implicit:{target}"));
+                    } else {
+                        out.declares.insert(format!("n:{n}"));
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Every name a file uses. Names it only introduces (a function or property being declared, a parameter or argument
+/// label) are left out, or every `var id` would depend on every extension that declares an `id`.
+fn swift_refs(node: Node, src: &[u8], out: &mut std::collections::BTreeSet<String>) {
+    match node.kind() {
+        "simple_identifier" | "type_identifier" | "custom_operator" => {
+            out.insert(text(node, src).trim_matches('`').trim_start_matches('$').to_string());
+            return;
+        }
+        "value_argument_label" => return,
+        _ => {}
+    }
+    let declares_func = matches!(node.kind(), "function_declaration" | "protocol_function_declaration");
+    let mut after_func = false;
+    let mut c = node.walk();
+    for (i, child) in (0u32..).zip(node.children(&mut c)) {
+        let field = node.field_name_for_child(i);
+        if field == Some("op") {
+            out.insert(text(child, src).to_string());
+        }
+        let skip = (declares_func && after_func)
+            || (node.kind() == "parameter" && child.kind() == "simple_identifier")
+            || (node.kind() == "enum_entry" && child.kind() == "simple_identifier")
+            || (node.kind() == "property_declaration" && child.kind() == "pattern");
+        after_func = child.kind() == "func";
+        if !skip {
+            swift_refs(child, src, out);
+        }
+    }
+}
+
+/// A file that does not parse: every word is a reference and every word after a declaring keyword is declared.
+fn swift_scan_text(src: &str, out: &mut SwiftSymbols) {
+    let code: String = src.lines().map(|l| if l.trim_start().starts_with("//") { "" } else { l }).collect::<Vec<_>>().join("\n");
+    let words: Vec<&str> = code.split(|c: char| !(c.is_alphanumeric() || c == '_')).filter(|w| !w.is_empty()).collect();
+    out.references.extend(words.iter().map(|w| w.to_string()));
+    out.references.extend(code.split(|c: char| !"=-+!*%<>&|^~?.".contains(c)).filter(|w| !w.is_empty()).map(String::from));
+    for pair in words.windows(2) {
+        let name = pair[1];
+        match pair[0] {
+            "class" | "struct" | "enum" | "actor" | "protocol" => {
+                out.declares.insert(format!("n:{name}"));
+                out.declares.insert(format!("type:{name}"));
+            }
+            "extension" => {
+                out.declares.insert(format!("ext:{name}"));
+                out.declares.insert(format!("xref:{name}"));
+                out.declares.insert("implicit:".into());
+            }
+            "func" | "var" | "let" | "case" | "typealias" | "macro" => {
+                out.declares.insert(format!("n:{name}"));
+            }
+            "operator" => {
+                out.declares.insert("implicit:".into());
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The type names `swift test --filter` can name the tests of a file by. `None` when naming types could leave a test
+/// out (a Swift Testing function outside any type), so the whole target must be selected.
+pub fn swift_suites(src: &str) -> Option<Vec<String>> {
+    let tree = parse(Lang::Swift, src)?;
+    if tree.root_node().has_error() {
+        return None;
+    }
+    let bytes = src.as_bytes();
+    let mut c = tree.root_node().walk();
+    let free_test = tree.root_node().named_children(&mut c).any(|n| {
+        let mut m = n.walk();
+        n.kind() == "function_declaration" && n.children(&mut m).any(|k| k.kind() == "modifiers" && text(k, bytes).contains("@Test"))
+    });
+    if free_test {
+        return None;
+    }
+    let mut names = std::collections::BTreeSet::new();
+    walk(tree.root_node(), &mut |n| {
+        if n.kind() == "class_declaration" {
+            let mut c = n.walk();
+            let name = n.children(&mut c).find(|k| matches!(k.kind(), "type_identifier" | "user_type"));
+            if let Some(k) = name {
+                names.insert(text(k, bytes).split('<').next().unwrap_or("").rsplit('.').next().unwrap_or("").to_string());
+            }
+        }
+    });
+    Some(names.into_iter().filter(|n| !n.is_empty()).collect())
+}

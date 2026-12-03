@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use trimtest_core::adapter::{join, strip_root, under_root};
 use trimtest_core::{Adapter, Command, CoverageRun, Covered, Extracted, Index, Unit};
-use trimtest_graph::swift_units;
+use trimtest_graph::{swift_suites, swift_symbols, swift_units};
 
 pub(crate) const SWIFT_STYLE: Style = Style {
     line_comment: "//",
@@ -73,6 +73,8 @@ pub struct SwiftTarget {
     /// Directory relative to the package root.
     pub path: String,
     pub test: bool,
+    /// A `.macro` target: its uses expand to code that names nothing, so importers depend on all of it.
+    pub is_macro: bool,
     pub deps: Vec<String>,
 }
 
@@ -127,7 +129,7 @@ pub fn parse_package(text: &str) -> Vec<SwiftTarget> {
                 }
             }
         }
-        let t = SwiftTarget { name: name.clone(), path, test: is_test, deps: deps.clone() };
+        let t = SwiftTarget { name: name.clone(), path, test: is_test, is_macro: &m[1] == "macro", deps: deps.clone() };
         // `.target(name: "Foo")` inside a `dependencies:` list repeats a name without a body: keep the
         // declaration that carries the most information.
         match by_name.get(&name) {
@@ -144,6 +146,8 @@ pub struct Swift {
     pub root: String,
     pub abs: PathBuf,
     pub targets: Vec<SwiftTarget>,
+    /// The command filters are appended to: `swift test`, or `[runner] swift`.
+    pub test_cmd: Vec<String>,
 }
 
 /// Objective-C test methods: `- (void)testSomething`, in any spacing.
@@ -211,11 +215,9 @@ pub(crate) fn swift_is_test(src: &str) -> bool {
     TEST.get_or_init(|| Regex::new(r"XCTestCase|@Test\b|@Suite\b|import\s+Testing").unwrap()).is_match(src)
 }
 
-/// The class and struct names a Swift file declares: what `--filter` / `-only-testing` name a test by.
+/// What `--filter` / `-only-testing` name the tests of a Swift file by; empty means the whole target.
 pub(crate) fn swift_types(src: &str) -> Vec<String> {
-    static TYPE: OnceLock<Regex> = OnceLock::new();
-    let ty = TYPE.get_or_init(|| Regex::new(r"(?m)^\s*(?:@\w+(?:\([^)]*\))?\s+)*(?:final\s+|public\s+|open\s+)*(?:class|struct)\s+(\w+)").unwrap());
-    ty.captures_iter(src).map(|c| c[1].to_string()).collect()
+    swift_suites(src).unwrap_or_default()
 }
 
 /// Files a `#import "path.h"` / `<Module/path.h>` may name: relative to the including file first, then any owned file
@@ -278,6 +280,66 @@ impl Swift {
         argv
     }
 
+    /// Can code in `from` use a declaration of `to`? Only a test target's own files see what it declares.
+    fn visible(&self, from: &str, to: &str) -> bool {
+        match self.target_info(to) {
+            Some((_, name, true)) => matches!(self.target_info(from), Some((_, f, _)) if f == name || self.targets.iter().any(|t| t.name == f && t.deps.contains(&name))),
+            _ => true,
+        }
+    }
+
+    /// Files a name used in `from` may refer to (see `SwiftSymbols::declares`).
+    fn named(&self, from: &str, name: &str, idx: &Index) -> Vec<String> {
+        let ours = |t: &str| idx.provides.contains_key(&format!("type:{t}"));
+        let mut out = idx.provided(&format!("n:{name}"));
+        if ours(name) {
+            out.extend(idx.provided(&format!("ext:{name}")));
+        } else {
+            out.extend(idx.provided(&format!("xref:{name}")));
+        }
+        let prefix = format!("conf:{name}:");
+        for (key, files) in idx.provides.range(prefix.clone()..).take_while(|(k, _)| k.starts_with(&prefix)) {
+            if !ours(&key[prefix.len()..]) {
+                out.extend(files.iter().cloned());
+            }
+        }
+        // Neither side of the conformance is ours: only the extended type's name can lead to it.
+        if !ours(name) {
+            let prefix = format!("xconf:{name}:");
+            for (key, files) in idx.provides.range(prefix.clone()..).take_while(|(k, _)| k.starts_with(&prefix)) {
+                if !ours(&key[prefix.len()..]) {
+                    out.extend(files.iter().cloned());
+                }
+            }
+        }
+        out.retain(|f| self.visible(from, f));
+        out
+    }
+
+    /// Extensions of types we do not own whose members run without being named (subscripts, operators).
+    fn unnameable(&self, from: &str, idx: &Index) -> Vec<String> {
+        let mut out = Vec::new();
+        for (key, files) in idx.provides.range("implicit:".to_string()..).take_while(|(k, _)| k.starts_with("implicit:")) {
+            if !idx.provides.contains_key(&format!("type:{}", &key["implicit:".len()..])) {
+                out.extend(files.iter().filter(|f| self.visible(from, f)).cloned());
+            }
+        }
+        out
+    }
+
+    /// Everything a module import or target membership could mean: the whole directory.
+    fn module_level(&self, from: &str, spec: &str, idx: &Index) -> Vec<String> {
+        if spec == "self:" {
+            let Some((dir, _, _)) = self.target_info(from) else { return vec![] };
+            return idx.under(&dir);
+        }
+        if let Some(path) = spec.strip_prefix("hdr:") {
+            return resolve_header(from, path, idx);
+        }
+        let Some(m) = spec.strip_prefix("mod:") else { return vec![] };
+        idx.under(&self.dir_of_target(m))
+    }
+
     fn dir_of_target(&self, name: &str) -> String {
         match self.targets.iter().find(|t| t.name == name) {
             Some(t) => join(&self.root, &t.path),
@@ -324,26 +386,50 @@ impl Adapter for Swift {
             let is_test = in_tests && matches!(ext(rel), "m" | "mm") && (objc_test_method().is_match(src) || objc_named_test_case().is_match(src));
             return Extracted { imports: imports.into_iter().collect(), provides: vec![], is_test, reads: vec![] };
         }
-        let imports = swift_imports(src);
+        let mut imports = swift_imports(src);
+        let symbols = swift_symbols(src);
+        imports.extend(symbols.references.iter().map(|n| format!("sym:{n}")));
+        if symbols.dynamic {
+            imports.insert(trimtest_core::adapter::ANY_SPEC.into());
+        }
         let is_test = matches!(self.target_info(rel), Some((_, _, true))) && swift_is_test(src);
-        Extracted { imports: imports.into_iter().collect(), provides: vec![], is_test, reads: vec![] }
+        Extracted { imports: imports.into_iter().collect(), provides: symbols.declares.into_iter().collect(), is_test, reads: vec![] }
     }
     fn resolve(&self, from: &str, spec: &str, idx: &Index) -> Vec<String> {
+        if let Some(name) = spec.strip_prefix("sym:") {
+            return self.named(from, name, idx);
+        }
+        // C-family code is not read for names: it depends, and is depended on, by module.
+        if ext(from) != "swift" || spec.starts_with("hdr:") {
+            return self.module_level(from, spec, idx);
+        }
+        let whole = spec.strip_prefix("mod:").is_some_and(|m| self.targets.iter().any(|t| t.name == m && t.is_macro));
+        let mut out = self.module_level(from, spec, idx);
+        if !whole {
+            out.retain(|f| ext(f) != "swift");
+        }
         if spec == "self:" {
-            let Some((dir, _, _)) = self.target_info(from) else { return vec![] };
-            return idx.under(&dir);
+            out.extend(self.unnameable(from, idx));
         }
-        if let Some(path) = spec.strip_prefix("hdr:") {
-            return resolve_header(from, path, idx);
-        }
-        let Some(m) = spec.strip_prefix("mod:") else { return vec![] };
-        idx.under(&self.dir_of_target(m))
+        out
+    }
+    fn coarse_resolve(&self, from: &str, spec: &str, idx: &Index) -> Option<Vec<String>> {
+        Some(self.module_level(from, spec, idx))
+    }
+    fn discovery_key(&self) -> String {
+        "swift-symbols-1".into()
+    }
+    fn full_selection_is_unfiltered(&self) -> bool {
+        true
+    }
+    fn batch_size(&self) -> Option<usize> {
+        Some(usize::MAX)
     }
     fn full_run_triggers(&self) -> Vec<String> {
         ["Package.swift", "Package.resolved", "*.xcconfig", ".swift-version"].iter().map(|s| s.to_string()).collect()
     }
     fn run_commands(&self, tests: &[String], all: bool) -> Vec<Command> {
-        let mut argv: Vec<String> = vec!["swift".into(), "test".into()];
+        let mut argv = self.test_cmd.clone();
         if !all {
             argv.extend(self.filter_args(tests));
         }
@@ -367,7 +453,8 @@ impl Adapter for Swift {
         if !is_test || !matches!(ext(test), "swift" | "m" | "mm") {
             return None;
         }
-        let mut argv: Vec<String> = vec!["swift".into(), "test".into(), "--enable-code-coverage".into()];
+        let mut argv = self.test_cmd.clone();
+        argv.push("--enable-code-coverage".into());
         argv.extend(self.filter_args(&[test.to_string()]));
         let proj = abs_root.join(&self.root);
         let (root, build) = (abs_root.to_path_buf(), proj.join(".build"));
@@ -454,7 +541,7 @@ let package = Package(name: "P", targets: [
     }
 
     fn swift(targets: &str) -> Swift {
-        Swift { root: String::new(), abs: PathBuf::new(), targets: parse_package(targets) }
+        Swift { root: String::new(), abs: PathBuf::new(), targets: parse_package(targets), test_cmd: vec!["swift".into(), "test".into()] }
     }
 
     const PKG: &str = r#".target(name: "Core"), .target(name: "Feature", dependencies: ["Core"]), .testTarget(name: "FeatureTests", dependencies: ["Feature"])"#;

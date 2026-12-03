@@ -360,16 +360,17 @@ Options:
 ```text
 Say why a test was (or was not) selected in the last run
 
-Usage: trimtest explain [OPTIONS] <TEST>
+Usage: trimtest explain [OPTIONS] [TEST]
 
 Arguments:
-  <TEST>  A test file (why it was or was not selected) or a changed source file (which tests it pulled in)
+  [TEST]  A test file (why it was or was not selected) or a changed source file (which tests it pulled in)
 
 Options:
-      --json         Machine-readable output
+      --hubs [<N>]   Instead of one test: the changed files that selected the most tests, and the chain that does it
       --root <ROOT>  Repository root (default: current directory)
-      --base <BASE>  Recompute against this git ref instead of reading the last `select`/`run`
+      --json         Machine-readable output
       --verbose      Print more: the changed files and per-test timing
+      --base <BASE>  Recompute against this git ref instead of reading the last `select`/`run`
       --quiet        Print less: only the summary lines
   -h, --help         Print help
 ```

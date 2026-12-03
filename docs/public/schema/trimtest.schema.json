@@ -154,7 +154,7 @@
         "type": "string"
       },
       "default": {},
-      "description": "Command prefix per runner kind (`python`, `unittest`, `nose2`, `behave`, `js`, `jest`, `vitest`, `playwright`, `mocha`, `node-test`, `bun`, `deno`, `cypress`, `wdio`, `patrol`, `ruby`, `rspec`, `minitest`, `php`, `phpunit`, `pest`, `sql`, `pg_prove`, `psql`), e.g.\n`python = \"uv run\"`, `js = \"pnpm exec\"`. Overrides what is detected from lockfiles.",
+      "description": "Command prefix per runner kind (`python`, `unittest`, `nose2`, `behave`, `js`, `jest`, `vitest`, `playwright`, `mocha`, `node-test`, `bun`, `deno`, `cypress`, `wdio`, `patrol`, `ruby`, `rspec`, `minitest`, `php`, `phpunit`, `pest`, `sql`, `pg_prove`, `psql`, `swift`), e.g.\n`python = \"uv run\"`, `js = \"pnpm exec\"`. Overrides what is detected from lockfiles. `swift` is not a prefix: it\nreplaces `swift test` itself, e.g. `swift = \"swift test --build-system swiftbuild --parallel\"`.",
       "type": "object"
     },
     "tests": {

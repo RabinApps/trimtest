@@ -157,6 +157,14 @@ fn stdout_report(root: &Path) -> Option<String> {
     String::from_utf8_lossy(&list.stdout).split('\0').filter(|p| !p.is_empty()).find(|p| same_file::Handle::from_path(root.join(p)).map(|h| h == stdout).unwrap_or(false)).map(String::from)
 }
 
+/// How to run an adapter's selection: `true` for its bare command, and how many tests each filtered command names.
+pub(crate) fn run_shape(a: &dyn Adapter, s: &trimtest_core::select::AdapterSelection) -> (bool, usize) {
+    let tests: Vec<String> = s.selected.iter().map(|t| t.test.clone()).collect();
+    let everything = a.full_selection_is_unfiltered() && s.total_tests > 0 && tests.len() == s.total_tests && a.unrunnable(&tests).is_empty();
+    let full = (s.full.is_some() || everything) && !(a.full_run_needs_files() && !tests.is_empty());
+    (full, a.batch_size().unwrap_or(CHUNK))
+}
+
 /// A project with no tests (a nested example package) would make runners like pytest exit with "no tests
 /// ran", which is not a failure; one whose tests we merely cannot see still runs.
 pub(crate) fn nothing_to_run(a: &dyn Adapter, s: &trimtest_core::select::AdapterSelection) -> bool {

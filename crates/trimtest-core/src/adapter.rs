@@ -196,6 +196,19 @@ pub trait Adapter: Send + Sync {
     fn discovery_key(&self) -> String {
         String::new()
     }
+    /// For adapters whose `resolve` follows names: what the same import would mean module by module. A changed file
+    /// no test reaches by name is traced through these instead, so a missed name never means "run nothing".
+    fn coarse_resolve(&self, _from: &str, _spec: &str, _idx: &Index) -> Option<Vec<String>> {
+        None
+    }
+    /// When every test is selected, is the bare command the same run (so no filters are needed)?
+    fn full_selection_is_unfiltered(&self) -> bool {
+        false
+    }
+    /// Most tests one command may name, when it differs from the default.
+    fn batch_size(&self) -> Option<usize> {
+        None
+    }
     /// Must a full run still name every test file (the bare command would pick up other runners' files)?
     fn full_run_needs_files(&self) -> bool {
         false

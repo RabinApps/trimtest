@@ -18,7 +18,7 @@ use trimtest_core::config::Config;
 use trimtest_core::map::Map;
 use trimtest_core::Selection;
 
-use super::shared::{compute, limit, nothing_to_run, run_process, Computed, Outcome, CHUNK};
+use super::shared::{compute, limit, nothing_to_run, run_process, run_shape, Computed, Outcome};
 use crate::{Level, Scope, TierArg};
 
 /// Exit code when a mutation escaped the selected tests (see the exit-codes page).
@@ -329,8 +329,9 @@ fn run_quiet(root: &Path, c: &Computed, reference: bool, timeout: Option<std::ti
         }
         // A selection runs the commands `run` would use. The reference suite keeps the bare command: it is there
         // to find tests the selection cannot see.
-        let full = full && (reference || !(a.full_run_needs_files() && !tests.is_empty()));
-        let batches: Vec<Vec<String>> = if full { vec![Vec::new()] } else { tests.chunks(CHUNK).map(|c| c.to_vec()).collect() };
+        let (shaped, size) = run_shape(a.as_ref(), s);
+        let full = if reference { full } else { shaped };
+        let batches: Vec<Vec<String>> = if full { vec![Vec::new()] } else { tests.chunks(size).map(|c| c.to_vec()).collect() };
         for batch in batches {
             for cmd in a.run_commands(&batch, full) {
                 if INTERRUPTED.load(Ordering::SeqCst) {
