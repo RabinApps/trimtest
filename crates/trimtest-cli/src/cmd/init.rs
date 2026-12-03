@@ -29,7 +29,7 @@ fn suggest_ignores(root: &Path) {
     let list = globs.iter().map(|g| format!("\"{g}\"")).collect::<Vec<_>>().join(", ");
     println!("{} project(s) look like samples or templates: {}", projects.len(), projects.join(", "));
     // A second `ignore` key would make the file unreadable.
-    if cfg.ignore.is_empty() {
+    if !Config::sets(root, "ignore") {
         println!("if their tests need not run, add this to trimtest.toml (above any [table]); nothing is ignored until you do:");
         println!("  ignore = [{list}]");
     } else {

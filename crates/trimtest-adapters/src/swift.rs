@@ -142,8 +142,13 @@ pub fn parse_package(text: &str) -> Vec<SwiftTarget> {
     by_name.into_values().collect()
 }
 
-/// The most characters of `--filter` arguments one command carries.
-const MAX_FILTER_CHARS: usize = 28_000;
+/// The most characters one filtered command carries, runner included. Windows stops at 32,767.
+const MAX_COMMAND_CHARS: usize = 30_000;
+
+/// An argument's length on a Windows command line, at worst: a space, two quotes and every `"` or `\` escaped.
+fn quoted_len(arg: &str) -> usize {
+    arg.len() + arg.matches(['"', '\\']).count() + 3
+}
 
 pub struct Swift {
     pub root: String,
@@ -570,12 +575,14 @@ impl Adapter for Swift {
         let filters = if all { Vec::new() } else { self.filter_args(tests) };
         // Windows caps a command line near 32,767 characters, so a very long selection takes several commands.
         let mut out = Vec::new();
-        let (mut start, mut length) = (0, 0);
+        let runner: usize = self.test_cmd.iter().map(|a| quoted_len(a)).sum();
+        let (mut start, mut length) = (0, runner);
         for (i, pair) in filters.chunks(2).enumerate() {
-            let size: usize = pair.iter().map(|a| a.len() + 1).sum();
-            if length + size > MAX_FILTER_CHARS {
+            let size: usize = pair.iter().map(|a| quoted_len(a)).sum();
+            // At least one filter per command, however long the runner is.
+            if length + size > MAX_COMMAND_CHARS && i * 2 > start {
                 out.push(command(&filters[start..i * 2]));
-                (start, length) = (i * 2, 0);
+                (start, length) = (i * 2, runner);
             }
             length += size;
         }
@@ -790,6 +797,14 @@ let package = Package(name: "P", targets: [
         let commands = a.run_commands(&tests, false);
         assert!(commands.len() > 1);
         assert!(commands.iter().all(|c| c.argv.iter().map(|x| x.len() + 1).sum::<usize>() < 32_000));
+        let filters: usize = commands.iter().map(|c| c.argv.iter().filter(|x| *x == "--filter").count()).sum();
+        assert_eq!(filters, 1500);
+
+        // A long `[runner] swift` counts against the same limit.
+        let long = std::iter::once("swift".to_string()).chain((0..500).map(|i| format!("-Xswiftc=-DFLAG_{i}"))).collect();
+        let a = Swift { test_cmd: long, ..a };
+        let commands = a.run_commands(&tests, false);
+        assert!(commands.iter().all(|c| c.argv.iter().map(|x| x.len() + 3).sum::<usize>() < 32_767));
         let filters: usize = commands.iter().map(|c| c.argv.iter().filter(|x| *x == "--filter").count()).sum();
         assert_eq!(filters, 1500);
     }

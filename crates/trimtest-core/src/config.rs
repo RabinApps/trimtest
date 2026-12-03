@@ -249,6 +249,12 @@ impl Config {
         Ok(cfg)
     }
 
+    /// Whether trimtest.toml sets this top-level key, even to its default value.
+    pub fn sets(root: &Path, key: &str) -> bool {
+        let text = std::fs::read_to_string(root.join("trimtest.toml")).unwrap_or_default();
+        toml::from_str::<toml::Table>(&text).is_ok_and(|t| t.contains_key(key))
+    }
+
     /// Paths and globs in the config use `/` as the separator. On Windows people write `\`, which a glob
     /// would read as an escape, so convert it there. On Unix `\` in a glob is a real escape (`\[`) and is
     /// kept. `[[project]] dir` is a plain directory and is converted everywhere.

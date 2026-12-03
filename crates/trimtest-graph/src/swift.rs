@@ -366,7 +366,9 @@ fn swift_scan_text(src: &str, out: &mut SwiftSymbols) {
     out.references.extend(words.iter().map(|w| w.to_string()));
     out.references.extend(code.split(|c: char| !"=-+!*%<>&|^~?.".contains(c)).filter(|w| !w.is_empty()).map(String::from));
     // An operator function's name is not a word. Without a parse, treat the file as holding one that is not named.
-    if code.split("func ").skip(1).any(|rest| rest.trim_start().starts_with(|c: char| "=-+!*%<>&|^~?./".contains(c))) {
+    // Any whitespace may separate `func` from the name.
+    let operator = |rest: &str| rest.starts_with(char::is_whitespace) && rest.trim_start().starts_with(|c: char| "=-+!*%<>&|^~?./".contains(c));
+    if code.split("func").skip(1).any(operator) {
         out.declares.insert("implicit:".into());
     }
     for pair in words.windows(2) {

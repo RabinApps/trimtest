@@ -206,8 +206,14 @@ fn prefix_and_postfix_operator_uses_are_references() {
 
 #[test]
 fn an_unparsable_file_declares_its_operator_functions() {
+    for gap in [" ", "\t", "\n    "] {
+        unparsable_operator_is_reached(gap);
+    }
+}
+
+fn unparsable_operator_is_reached(gap: &str) {
     // `Tagged` is named, so the file is reached and the module-level fallback does not hide a missing operator.
-    let broken = "public struct Tagged {}\npublic func <~> (a: Int, b: Int) -> Int { a }\n((\n";
+    let broken = &format!("public struct Tagged {{}}\npublic func{gap}<~> (a: Int, b: Int) -> Int {{ a }}\n((\n");
     let d = project();
     write(d.path(), "Sources/Lib/Broken.swift", broken);
     write(d.path(), "Tests/LibTests/TaggedTests.swift", &case("Tagged", "_ = Tagged()"));
@@ -238,6 +244,11 @@ fn init_extends_an_existing_ignore_list() {
     let d = project();
     write(d.path(), "trimtest.toml", "ignore = [\"vendor/**\"]\n");
     write(d.path(), "examples/demo/go.mod", "module demo\n");
+    let out = trimtest(d.path(), &["init"]);
+    assert!(out.contains("add \"examples/**\" to the `ignore` list") && !out.contains("ignore = ["), "{out}");
+
+    // An empty list is still a key: a second assignment would be a duplicate.
+    write(d.path(), "trimtest.toml", "ignore = []\n");
     let out = trimtest(d.path(), &["init"]);
     assert!(out.contains("add \"examples/**\" to the `ignore` list") && !out.contains("ignore = ["), "{out}");
 }
