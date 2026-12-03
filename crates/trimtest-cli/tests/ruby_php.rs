@@ -390,10 +390,12 @@ fn ruby_recorded_coverage_keeps_everything_when_the_test_starts_a_process() {
     assert_eq!(recorded_selection(r, &path), set(&["test/a_test.rb"]), "a child process is invisible to coverage: depend on every file");
 }
 
+#[cfg(unix)]
 const PHP_USER: &str = "<?php\nnamespace App;\nclass User { const NAME = 'a'; public function name(): string { return self::NAME; } }\n";
 
 /// A repo whose `vendor/bin/phpunit` is a tiny PHP script that requires the test file it is given: enough to
 /// prove the recording hook reaches a real `php` process through the shebang, without needing phpunit itself.
+#[cfg(unix)]
 fn fake_phpunit_repo(r: &Path) {
     write(r, "composer.json", "{\"require-dev\": {\"phpunit/phpunit\": \"^11\"}}\n");
     write(r, "phpunit.xml", "<phpunit><testsuites><testsuite name=\"t\"><directory>tests</directory></testsuite></testsuites></phpunit>\n");
@@ -450,7 +452,11 @@ fn php_recorded_coverage_keeps_everything_when_the_test_starts_another_program()
     let r = d.path();
     fake_phpunit_repo(r);
     write(r, "src/Other.php", "<?php\nnamespace App;\nclass Other {}\n");
-    write(r, "tests/ShellTest.php", "<?php\nnamespace Tests;\nuse PHPUnit\\Framework\\TestCase;\nfinal class ShellTest extends TestCase { public function testIt(): void { shell_exec('true'); } }\n(new ShellTest())->testIt();\n");
+    write(
+        r,
+        "tests/ShellTest.php",
+        "<?php\nnamespace Tests;\nuse PHPUnit\\Framework\\TestCase;\nfinal class ShellTest extends TestCase { public function testIt(): void { shell_exec('true'); } }\n(new ShellTest())->testIt();\n",
+    );
     let out = tm(r, &path, &["record", "--coverage"]);
     assert!(out.status.success(), "{}", text(&out));
     write(r, "src/Other.php", "<?php\nnamespace App;\nclass Other { const X = 1; }\n");

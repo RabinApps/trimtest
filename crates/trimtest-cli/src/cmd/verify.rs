@@ -147,8 +147,28 @@ const SKIP_PREFIXES: &[&str] = &["//", "--", "#", "*", "/*", "import ", "from ",
 fn is_test_path(rel: &str) -> bool {
     let s = format!("/{}", rel.replace('\\', "/"));
     const DIRS: &[&str] = &[
-        "/test/", "/tests/", "/__tests__/", "/testdata/", "/examples/", "/docs/", "/node_modules/", "/.venv/", "/envs/", "/target/", "/benchmarks/",
-        "/src/test/", "/.dart_tool/", "/integration_test/", "/Tests/", "/.build/", "/spec/", "/vendor/", "/bin/", "/obj/", "/deps/", "/_build/",
+        "/test/",
+        "/tests/",
+        "/__tests__/",
+        "/testdata/",
+        "/examples/",
+        "/docs/",
+        "/node_modules/",
+        "/.venv/",
+        "/envs/",
+        "/target/",
+        "/benchmarks/",
+        "/src/test/",
+        "/.dart_tool/",
+        "/integration_test/",
+        "/Tests/",
+        "/.build/",
+        "/spec/",
+        "/vendor/",
+        "/bin/",
+        "/obj/",
+        "/deps/",
+        "/_build/",
     ];
     if DIRS.iter().any(|d| s.contains(d)) {
         return true;

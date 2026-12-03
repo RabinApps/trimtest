@@ -68,4 +68,3 @@ pub(crate) fn detect(root: &Path) -> Result<()> {
     }
     Ok(())
 }
-

@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use trimtest_core::adapter::{join, normalize, parent, under_root};
-use trimtest_core::{hash_str, Adapter, Command, Covered, CoverageRun, Extracted, Index};
+use trimtest_core::{hash_str, Adapter, Command, CoverageRun, Covered, Extracted, Index};
 
 pub struct Php {
     pub root: String,

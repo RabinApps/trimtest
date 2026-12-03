@@ -111,7 +111,8 @@ fn report(root: &Path, path: &str, sel: &Value, source: &str) -> Value {
         r["pulled_in"] = json!(pulled);
         return r;
     }
-    r["verdict"] = why_not(root, path, sel).unwrap_or_else(|e| json!({ "status": "cannot_tell", "has_recording": null, "would_select_static": null, "detail": [format!("could not recompute the selection: {e:#}")], "caveats": [] }));
+    r["verdict"] = why_not(root, path, sel)
+        .unwrap_or_else(|e| json!({ "status": "cannot_tell", "has_recording": null, "would_select_static": null, "detail": [format!("could not recompute the selection: {e:#}")], "caveats": [] }));
     r
 }
 
@@ -163,10 +164,7 @@ fn why_not(root: &Path, path: &str, sel: &Value) -> Result<Value> {
         if hits.is_empty() {
             detail.push(format!("a valid recording shows it executed none of the {} changed file(s)", changed.len()));
         } else {
-            detail.push(format!(
-                "a valid recording shows it executed {} but not the changed unit(s) in it (function-level narrowing)",
-                hits.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ")
-            ));
+            detail.push(format!("a valid recording shows it executed {} but not the changed unit(s) in it (function-level narrowing)", hits.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ")));
         }
     } else if rec.is_some() {
         detail.push("its recording is stale (the test file or the coverage tool changed since), so the static graph decides".to_string());
@@ -176,7 +174,9 @@ fn why_not(root: &Path, path: &str, sel: &Value) -> Result<Value> {
         let hit = selects(&st, path);
         would_static = hit.is_some().into();
         match hit {
-            Some(why) if valid.is_some() => detail.push(format!("under --tier static it WOULD be selected ({}); the measured recording overrides that guess. Pass --tier static to be conservative", why.join("; "))),
+            Some(why) if valid.is_some() => {
+                detail.push(format!("under --tier static it WOULD be selected ({}); the measured recording overrides that guess. Pass --tier static to be conservative", why.join("; ")))
+            }
             Some(why) => detail.push(format!("static graph: {}", why.join("; "))),
             None => detail.push("no changed file is reachable from it in the static import graph".to_string()),
         }
@@ -206,7 +206,14 @@ fn print_report(r: &Value) {
     let header = || {
         let shown: Vec<&str> = changed.iter().take(10).map(|s| s.as_str()).collect();
         let more = if changed.len() > shown.len() { format!(" (+{} more)", changed.len() - shown.len()) } else { String::new() };
-        println!("  baseline: {} · {} changed file(s){}{} [{}]", r["baseline"].as_str().unwrap_or("?"), changed.len(), if shown.is_empty() { "" } else { ": " }, shown.join(", ") + &more, r["source"].as_str().unwrap_or("?"));
+        println!(
+            "  baseline: {} · {} changed file(s){}{} [{}]",
+            r["baseline"].as_str().unwrap_or("?"),
+            changed.len(),
+            if shown.is_empty() { "" } else { ": " },
+            shown.join(", ") + &more,
+            r["source"].as_str().unwrap_or("?")
+        );
     };
     if r["selected"] == true {
         println!("{path} was SELECTED by {} ({} evidence):", r["adapter"].as_str().unwrap_or("?"), r["tier"].as_str().unwrap_or("static"));

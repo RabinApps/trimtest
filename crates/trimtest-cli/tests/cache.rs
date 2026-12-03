@@ -382,7 +382,12 @@ fi
         assert!(lines.iter().any(|l| l.starts_with("https://cache.example.test/team/maps/trimtest-map-v4-") && l.ends_with(".json")), "{args}");
         assert!(!args.contains(token) && !args.contains("Bearer"), "token must not be in argv: {args}");
         // It travels on stdin, in curl's config syntax.
-        let stdin: String = std::fs::read_dir(log.path()).unwrap().map(|e| e.unwrap().path()).filter(|p| p.file_name().unwrap().to_string_lossy().starts_with("stdin.")).map(|p| std::fs::read_to_string(p).unwrap()).collect();
+        let stdin: String = std::fs::read_dir(log.path())
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.file_name().unwrap().to_string_lossy().starts_with("stdin."))
+            .map(|p| std::fs::read_to_string(p).unwrap())
+            .collect();
         assert!(stdin.contains(&format!("Authorization: Bearer {token}")), "{stdin}");
 
         // Restore into a clone through GET.

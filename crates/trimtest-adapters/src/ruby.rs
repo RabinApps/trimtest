@@ -530,11 +530,7 @@ impl Adapter for Ruby {
 
     fn spawns_processes(&self, src: &str) -> bool {
         static RE: OnceLock<Regex> = OnceLock::new();
-        re(
-            &RE,
-            r#"(?:\bsystem|\bspawn|\bexec|\bfork|popen)\s*\(|(?:\bsystem|\bspawn|\bexec)\s+["'%]|\bfork\s+(?:do|\{)|\bOpen3\b|\bPTY\b|%x[\{\(\[]|`[^`\n]*`|\bparallelize\b"#,
-        )
-        .is_match(src)
+        re(&RE, r#"(?:\bsystem|\bspawn|\bexec|\bfork|popen)\s*\(|(?:\bsystem|\bspawn|\bexec)\s+["'%]|\bfork\s+(?:do|\{)|\bOpen3\b|\bPTY\b|%x[\{\(\[]|`[^`\n]*`|\bparallelize\b"#).is_match(src)
     }
     fn records_test_file(&self) -> bool {
         true
@@ -546,7 +542,10 @@ impl Adapter for Ruby {
         let proj = abs_root.join(&self.root);
         // simplecov/Coverage already driven by the project would fight the measurement: stay on the static graph.
         let mentions = |f: &str| std::fs::read_to_string(proj.join(f)).map(|t| t.contains("simplecov") || t.contains("Coverage.start")).unwrap_or(false);
-        if [".simplecov", "Gemfile", "Gemfile.lock", "gems.rb", "gems.locked", ".rspec", "spec/spec_helper.rb", "spec/rails_helper.rb", "test/test_helper.rb", "spec/support/simplecov.rb"].iter().any(|f| mentions(f)) {
+        if [".simplecov", "Gemfile", "Gemfile.lock", "gems.rb", "gems.locked", ".rspec", "spec/spec_helper.rb", "spec/rails_helper.rb", "test/test_helper.rb", "spec/support/simplecov.rb"]
+            .iter()
+            .any(|f| mentions(f))
+        {
             return None;
         }
         // RUBYOPT is split on spaces: a scratch path with one cannot be loaded that way.

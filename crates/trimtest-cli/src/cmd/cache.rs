@@ -392,13 +392,23 @@ fn restore(root: &Path, from: Option<String>, commit: Option<String>, base: Opti
         if depth == 0 {
             println!("restored the map for {} from {}", short(sha), be.describe());
         } else {
-            println!("restored the map for {}, {depth} commit(s) before {}, from {}; changes since are treated as changes, so selection runs more, never fewer, tests", short(sha), short(&start), be.describe());
+            println!(
+                "restored the map for {}, {depth} commit(s) before {}, from {}; changes since are treated as changes, so selection runs more, never fewer, tests",
+                short(sha),
+                short(&start),
+                be.describe()
+            );
         }
         return Ok(());
     }
     let shallow = if candidates.len() < MAX_WALK { " (a shallow clone hides older commits; use fetch-depth: 0)" } else { "" };
     if problems.is_empty() {
-        bail!("no cached map for {} or its previous {} commit(s) in {}{shallow}; the local map was not touched, so `select` will run everything until you `trimtest record`", short(&start), candidates.len() - 1, be.describe());
+        bail!(
+            "no cached map for {} or its previous {} commit(s) in {}{shallow}; the local map was not touched, so `select` will run everything until you `trimtest record`",
+            short(&start),
+            candidates.len() - 1,
+            be.describe()
+        );
     }
     bail!("no usable cached map for {} in {}; every candidate was refused ({}); the local map was not touched", short(&start), be.describe(), problems.join("; "));
 }

@@ -331,7 +331,12 @@ mod tests {
             ignored: BTreeMap::new(),
             ignored_truncated: false,
         };
-        let r = Renames { moves: vec![Move { adapter: "py".into(), from: "lib.py".into(), to: "pkg/lib.py".into(), recorded: false }, Move { adapter: "py".into(), from: "t.py".into(), to: "t2.py".into(), recorded: true }] };
+        let r = Renames {
+            moves: vec![
+                Move { adapter: "py".into(), from: "lib.py".into(), to: "pkg/lib.py".into(), recorded: false },
+                Move { adapter: "py".into(), from: "t.py".into(), to: "t2.py".into(), recorded: true },
+            ],
+        };
         let m = r.apply(&map).unwrap();
         assert_eq!(m.cache["py"].keys().cloned().collect::<Vec<_>>(), vec!["pkg/lib.py", "t2.py"]);
         assert_eq!(m.cache["py"]["t2.py"].edges, vec!["pkg/lib.py"]);

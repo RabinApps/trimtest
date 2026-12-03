@@ -139,17 +139,87 @@ fn default_true() -> bool {
 /// dependency manifests. A change to one is a full-run trigger for each project it can apply to. A glob without a
 /// `/` matches the file name at any depth (see `glob::matches`).
 pub const DEFAULT_FULL_RUN: &[&str] = &[
-    ".github/workflows/**", ".github/actions/**", ".gitlab-ci.yml", ".gitlab-ci.yaml", ".gitlab/**", ".circleci/**", ".buildkite/**", ".travis.yml",
-    "azure-pipelines.yml", "azure-pipelines.yaml", "bitbucket-pipelines.yml", "Jenkinsfile", ".drone.yml", "cloudbuild.yaml", "cloudbuild.yml",
-    "Dockerfile", "Dockerfile.*", "*.dockerfile", ".dockerignore", "docker-compose*.yml", "docker-compose*.yaml", "compose.yml", "compose.yaml",
-    ".env", ".env.*", "*.env",
-    "Makefile", "makefile", "GNUmakefile", "justfile", "Justfile", "Taskfile.yml", "Taskfile.yaml", "tox.ini", "noxfile.py", "Procfile",
-    "package.json", "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "pnpm-workspace.yaml", "bun.lockb", "bun.lock", ".npmrc", ".nvmrc", ".node-version",
-    "go.mod", "go.sum", "go.work", "go.work.sum",
-    "Gemfile", "Gemfile.lock", "*.gemspec", ".ruby-version", ".tool-versions",
-    "requirements*.txt", "constraints*.txt", "pyproject.toml", "setup.cfg", "setup.py", "Pipfile", "Pipfile.lock", "poetry.lock", "uv.lock", ".python-version",
-    "composer.json", "composer.lock", "pom.xml", "build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts", "gradle.properties",
-    "mix.exs", "mix.lock", "Package.swift", "Package.resolved", "pubspec.yaml", "pubspec.lock", "Cargo.toml", "Cargo.lock",
+    ".github/workflows/**",
+    ".github/actions/**",
+    ".gitlab-ci.yml",
+    ".gitlab-ci.yaml",
+    ".gitlab/**",
+    ".circleci/**",
+    ".buildkite/**",
+    ".travis.yml",
+    "azure-pipelines.yml",
+    "azure-pipelines.yaml",
+    "bitbucket-pipelines.yml",
+    "Jenkinsfile",
+    ".drone.yml",
+    "cloudbuild.yaml",
+    "cloudbuild.yml",
+    "Dockerfile",
+    "Dockerfile.*",
+    "*.dockerfile",
+    ".dockerignore",
+    "docker-compose*.yml",
+    "docker-compose*.yaml",
+    "compose.yml",
+    "compose.yaml",
+    ".env",
+    ".env.*",
+    "*.env",
+    "Makefile",
+    "makefile",
+    "GNUmakefile",
+    "justfile",
+    "Justfile",
+    "Taskfile.yml",
+    "Taskfile.yaml",
+    "tox.ini",
+    "noxfile.py",
+    "Procfile",
+    "package.json",
+    "package-lock.json",
+    "yarn.lock",
+    "pnpm-lock.yaml",
+    "pnpm-workspace.yaml",
+    "bun.lockb",
+    "bun.lock",
+    ".npmrc",
+    ".nvmrc",
+    ".node-version",
+    "go.mod",
+    "go.sum",
+    "go.work",
+    "go.work.sum",
+    "Gemfile",
+    "Gemfile.lock",
+    "*.gemspec",
+    ".ruby-version",
+    ".tool-versions",
+    "requirements*.txt",
+    "constraints*.txt",
+    "pyproject.toml",
+    "setup.cfg",
+    "setup.py",
+    "Pipfile",
+    "Pipfile.lock",
+    "poetry.lock",
+    "uv.lock",
+    ".python-version",
+    "composer.json",
+    "composer.lock",
+    "pom.xml",
+    "build.gradle",
+    "build.gradle.kts",
+    "settings.gradle",
+    "settings.gradle.kts",
+    "gradle.properties",
+    "mix.exs",
+    "mix.lock",
+    "Package.swift",
+    "Package.resolved",
+    "pubspec.yaml",
+    "pubspec.lock",
+    "Cargo.toml",
+    "Cargo.lock",
 ];
 
 impl FullRun {
@@ -205,7 +275,16 @@ impl Config {
 
     /// Reject bad globs up front instead of silently matching nothing.
     pub fn validate(&self) -> Result<(), String> {
-        let globs = self.flaky.quarantine.iter().chain(self.full_run.extra.iter()).chain(self.full_run.exclude.iter()).chain(self.ignore.iter()).chain(self.tests.iter()).chain(self.map.keys()).chain(self.map.values().flatten());
+        let globs = self
+            .flaky
+            .quarantine
+            .iter()
+            .chain(self.full_run.extra.iter())
+            .chain(self.full_run.exclude.iter())
+            .chain(self.ignore.iter())
+            .chain(self.tests.iter())
+            .chain(self.map.keys())
+            .chain(self.map.values().flatten());
         for g in globs {
             crate::glob::validate(g)?;
         }

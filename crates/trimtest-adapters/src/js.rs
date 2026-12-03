@@ -387,7 +387,8 @@ impl Adapter for Js {
         static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
         static RUNTIME: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
         crate::util::re(&RE, r#"child_process|\bexeca\b|\bcross-spawn\b|\bnew\s+Worker\s*\(|worker_threads|\bcluster\.fork\b|\bshelljs\b|\bzx\b"#).is_match(src)
-            || (matches!(self.flavor, Flavor::Bun | Flavor::Deno) && crate::util::re(&RUNTIME, r#"\bDeno\.(?:Command|run)\b|\bBun\.(?:spawn|spawnSync|\$)\b|\bBun\.\$|from\s+['"]bun['"]"#).is_match(src))
+            || (matches!(self.flavor, Flavor::Bun | Flavor::Deno)
+                && crate::util::re(&RUNTIME, r#"\bDeno\.(?:Command|run)\b|\bBun\.(?:spawn|spawnSync|\$)\b|\bBun\.\$|from\s+['"]bun['"]"#).is_match(src))
     }
     fn resolve(&self, from: &str, spec: &str, idx: &Index) -> Vec<String> {
         let mut out = Vec::new();
@@ -635,10 +636,9 @@ impl Js {
                 cov.files.insert(test.clone());
                 const CODE: &[&str] = &["js", "jsx", "ts", "tsx", "mjs", "cjs", "mts", "cts"];
                 let (kind, ts): (&'static str, bool) = if checks { ("lcov-check", true) } else { ("lcov", false) };
-                cov.opaque = (*crate::cov::untraceable_files(&root, kind, CODE, &|rel, src| {
-                    (ts && matches!(rel.rsplit_once('.').map(|(_, x)| x), Some("ts" | "tsx" | "mts" | "cts"))) || !has_code(src)
-                }))
-                .clone();
+                cov.opaque =
+                    (*crate::cov::untraceable_files(&root, kind, CODE, &|rel, src| (ts && matches!(rel.rsplit_once('.').map(|(_, x)| x), Some("ts" | "tsx" | "mts" | "cts"))) || !has_code(src)))
+                        .clone();
                 Ok(cov)
             }),
         })

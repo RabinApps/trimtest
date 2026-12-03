@@ -1,9 +1,9 @@
 //! `trimtest run`: select, then run the affected tests with each project's native runner.
 
 use anyhow::Result;
+use std::collections::BTreeSet;
 use std::path::Path;
 use trimtest_core::adapter::join;
-use std::collections::BTreeSet;
 use trimtest_core::config::Config;
 use trimtest_core::history::{History, Observed, MAX_ENTRIES};
 use trimtest_core::map::{load_failed, save_failed};
@@ -194,11 +194,7 @@ pub(crate) fn run_selection(o: &RunOpts) -> Result<i32> {
                 tried.dedup();
                 let mut real: Vec<String> = Vec::new();
                 for t in tried {
-                    let k = if flaky.retries > 0 && !hard && !missing.contains(&t) {
-                        (1..=flaky.retries).find(|_| passes_alone(o, a.as_ref(), &t, started))
-                    } else {
-                        None
-                    };
+                    let k = if flaky.retries > 0 && !hard && !missing.contains(&t) { (1..=flaky.retries).find(|_| passes_alone(o, a.as_ref(), &t, started)) } else { None };
                     match k {
                         Some(k) => {
                             println!("trimtest: FLAKY: {t} failed, then passed on retry {k} of {}", flaky.retries);

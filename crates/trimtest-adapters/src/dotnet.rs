@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use trimtest_core::adapter::{join, normalize, parent, strip_root, under_root};
-use trimtest_core::{hash_str, Adapter, Command, Covered, CoverageRun, Extracted, Index};
+use trimtest_core::{hash_str, Adapter, Command, CoverageRun, Covered, Extracted, Index};
 
 const CS_STYLE: Style = Style {
     line_comment: "//",
@@ -591,7 +591,8 @@ impl Adapter for Dotnet {
                         if lines.is_empty() {
                             continue;
                         }
-                        let cands: Vec<String> = if Path::new(&f).is_absolute() || sources.is_empty() { vec![f.clone()] } else { sources.iter().map(|s| format!("{}/{}", s.trim_end_matches(['/', '\\']), f)).collect() };
+                        let cands: Vec<String> =
+                            if Path::new(&f).is_absolute() || sources.is_empty() { vec![f.clone()] } else { sources.iter().map(|s| format!("{}/{}", s.trim_end_matches(['/', '\\']), f)).collect() };
                         // A relative name is joined to the one `<source>` under which the file exists.
                         let rel = cands.iter().find(|c| Path::new(c.as_str()).is_file()).or(cands.first()).and_then(|c| crate::cov::to_repo_rel(&root, &root, c));
                         if let Some(rel) = rel {
@@ -904,7 +905,11 @@ mod tests {
         let report = scratch.path().join("dotnet/g/coverage.cobertura.xml");
         std::fs::create_dir_all(report.parent().unwrap()).unwrap();
         let lib = d.path().join("src/Lib.cs").display().to_string();
-        std::fs::write(&report, format!("<coverage><packages><package><classes><class name=\"Lib\" filename=\"{lib}\"><lines><line number=\"1\" hits=\"3\"/></lines></class></classes></package></packages></coverage>")).unwrap();
+        std::fs::write(
+            &report,
+            format!("<coverage><packages><package><classes><class name=\"Lib\" filename=\"{lib}\"><lines><line number=\"1\" hits=\"3\"/></lines></class></classes></package></packages></coverage>"),
+        )
+        .unwrap();
         let c = (run.parse)().unwrap();
         assert!(!c.unmapped);
         assert!(c.files.contains("src/Lib.cs") && c.files.contains("tests/CalcTests.cs"), "{:?}", c.files);

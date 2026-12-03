@@ -18,11 +18,7 @@ fn out(o: &std::process::Output) -> String {
 }
 
 fn node_ok() -> bool {
-    let major = Command::new("node")
-        .arg("--version")
-        .output()
-        .ok()
-        .and_then(|o| String::from_utf8_lossy(&o.stdout).trim().trim_start_matches('v').split('.').next()?.parse::<u32>().ok());
+    let major = Command::new("node").arg("--version").output().ok().and_then(|o| String::from_utf8_lossy(&o.stdout).trim().trim_start_matches('v').split('.').next()?.parse::<u32>().ok());
     if major.map(|m| m < 22).unwrap_or(true) {
         common::skip_or_fail("node22", "node 22+ not available");
         return false;

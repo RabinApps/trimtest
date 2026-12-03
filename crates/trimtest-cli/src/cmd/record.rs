@@ -36,7 +36,18 @@ pub(crate) fn record(root: &Path, o: RecordOpts, level: Level) -> Result<()> {
             // Only the affected tests need to pass for the new baseline to be trustworthy.
             let c = compute(root, None, false, Tier::Auto, &Scope::default())?;
             print_selection(&c.sel, level);
-            let code = run_selection(&RunOpts { root, adapters: &c.adapters, sel: &c.sel, dry_run: false, base_id: &c.base_id, partial: false, level, timeout, total: limit(cfg.total_timeout), flaky: &FlakyOpts::default() })?;
+            let code = run_selection(&RunOpts {
+                root,
+                adapters: &c.adapters,
+                sel: &c.sel,
+                dry_run: false,
+                base_id: &c.base_id,
+                partial: false,
+                level,
+                timeout,
+                total: limit(cfg.total_timeout),
+                flaky: &FlakyOpts::default(),
+            })?;
             if code != 0 {
                 bail!("the affected tests did not all pass (exit {code}); baseline not updated");
             }
@@ -48,7 +59,18 @@ pub(crate) fn record(root: &Path, o: RecordOpts, level: Level) -> Result<()> {
     // `--coverage` runs every test (under measurement), so a separate full run would be redundant.
     if run_first && !coverage {
         let sel = full_selection(&sc, &adapters, "recording baseline");
-        let code = run_selection(&RunOpts { root, adapters: &adapters, sel: &sel, dry_run: false, base_id: "", partial: false, level, timeout, total: limit(cfg.total_timeout), flaky: &FlakyOpts::default() })?;
+        let code = run_selection(&RunOpts {
+            root,
+            adapters: &adapters,
+            sel: &sel,
+            dry_run: false,
+            base_id: "",
+            partial: false,
+            level,
+            timeout,
+            total: limit(cfg.total_timeout),
+            flaky: &FlakyOpts::default(),
+        })?;
         if code != 0 {
             bail!("tests failed; baseline not recorded");
         }

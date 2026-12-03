@@ -105,7 +105,7 @@ fn ambiguous_test_renames_stay_conservative() {
     mv(&d, "tests/test_dup_a.py", "tests/test_dup_c.py");
     mv(&d, "tests/test_dup_b.py", "tests/test_dup_d.py");
     let sel = selection(&d);
-    assert!(sel["adapters"][0]["full"].is_string(),"ambiguous rename keeps today's full run: {sel}");
+    assert!(sel["adapters"][0]["full"].is_string(), "ambiguous rename keeps today's full run: {sel}");
     assert_eq!(picked(&sel).len(), 4);
 }
 
