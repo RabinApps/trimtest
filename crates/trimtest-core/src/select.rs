@@ -490,7 +490,7 @@ impl<'a> Pass<'a> {
 
     /// Stage 3: propagate each owned change through the reverse graph. Returns the reason to run
     /// everything when a deleted file turned out to be an orphan.
-    fn reach(&self, chosen: &mut Chosen, handled: &mut BTreeSet<String>, unobserved: &mut BTreeSet<String>) -> Option<String> {
+    fn reach(&self, chosen: &mut Chosen, handled: &mut BTreeSet<String>, observed: &mut BTreeSet<String>, unobserved: &mut BTreeSet<String>) -> Option<String> {
         let (a, graph, tests, rev) = (self.a, self.graph, self.tests, &self.rev);
         let all_changed = self.ch.all_changed;
         let deleted = self.ch.deleted;
@@ -564,8 +564,12 @@ impl<'a> Pass<'a> {
                     chosen.note(r, seed, None);
                 }
             }
-            if via.is_none() && !reached_test && !self.rec_hit.contains(seed.as_str()) && !deleted.contains(seed) {
-                unobserved.insert(seed.clone());
+            if via.is_none() {
+                if reached_test || self.rec_hit.contains(seed.as_str()) {
+                    observed.insert(seed.clone());
+                } else if !deleted.contains(seed) {
+                    unobserved.insert(seed.clone());
+                }
             }
             // A deleted file nothing is known to depend on can still break the build (a bench or
             // example target the manifest declares, a file pulled in by a macro): run everything.
@@ -748,6 +752,8 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
     let mut out = Vec::new();
     let mut handled: BTreeSet<String> = BTreeSet::new();
     let mut unobserved: BTreeSet<String> = BTreeSet::new();
+    // Changed files some adapter's test does reach: the others tracking them does not make them unobserved.
+    let mut observed: BTreeSet<String> = BTreeSet::new();
 
     for (ai, a) in adapters.iter().enumerate() {
         let graph = &scan.graphs[ai];
@@ -761,9 +767,18 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
             continue;
         }
 
+        if let Some(r) = a.run_all_reason(tests.len()).filter(|_| all_changed.iter().any(|c| a.owns(c) && !is_doc_noise(c))) {
+            // The change is covered by running everything here, so it is not "unobserved".
+            handled.extend(all_changed.iter().filter(|c| a.owns(c)).cloned());
+            sel.selected = tests.iter().map(|t| SelectedTest::full(t, &r)).collect();
+            sel.full = Some(r);
+            out.push(sel);
+            continue;
+        }
+
         let pass = Pass::new(&ch, a.as_ref(), graph, &tests);
         let mut chosen = Chosen { graph, picked: BTreeMap::new() };
-        let orphan_deleted = pass.reach(&mut chosen, &mut handled, &mut unobserved);
+        let orphan_deleted = pass.reach(&mut chosen, &mut handled, &mut observed, &mut unobserved);
         pass.narrow_by_recording(&mut chosen);
         pass.new_tests(&mut chosen);
         pass.user_mappings(&mut chosen, &mut handled);
@@ -789,6 +804,7 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
         out.push(sel);
     }
 
+    unobserved.retain(|c| !observed.contains(c));
     for c in &all_changed {
         if !handled.contains(c) && !is_doc_noise(c) {
             unobserved.insert(c.clone());

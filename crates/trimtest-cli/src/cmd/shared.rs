@@ -36,9 +36,12 @@ pub(crate) fn narrow(adapters: Vec<Box<dyn Adapter>>, mut sel: Selection, scope:
             .and_then(|(i, n)| Some((i.trim().parse::<usize>().ok()?, n.trim().parse::<usize>().ok()?)))
             .filter(|(i, n)| *n >= 1 && *i >= 1 && i <= n)
             .with_context(|| format!("--shard expects `i/n` with 1 <= i <= n, got `{spec}`"))?;
-        for a in &mut sel.adapters {
+        for (adapter, a) in adapters.iter().zip(&mut sel.adapters) {
             // A shard lists its tests explicitly; a full run becomes the explicit list of every test.
-            a.full = None;
+            // A runner whose tests cannot be seen has no list: its full run stays whole, on the first shard.
+            if !(i == 1 && a.total_tests == 0 && adapter.run_all_reason(0).is_some()) {
+                a.full = None;
+            }
             // The table covers every timed test of the adapter in the map, not just the selected ones, so a
             // test's shard never depends on what else was selected (a leftover failure, another --base).
             let timed: Vec<(&str, u64)> = map.and_then(|m| m.rec.get(&a.adapter)).map(|r| r.iter().filter_map(|(t, e)| e.dur.map(|d| (t.as_str(), d))).collect()).unwrap_or_default();
@@ -64,11 +67,19 @@ pub(crate) fn compute(root: &Path, base: Option<String>, full: bool, tier: Tier,
     }
     let map = Map::load(root)?;
     warn_if_stale(root, map.as_ref());
-    let sc = scan(root, &adapters, &cfg, map.as_ref())?;
+    let mut sc = scan(root, &adapters, &cfg, map.as_ref())?;
+    // `select --json > report.json` inside the checkout: the report being written is not part of the change.
+    let report = stdout_report(root);
+    if let Some(r) = &report {
+        sc.snap.remove(r);
+    }
     let (sel, base_id) = if full {
         (full_selection(&sc, &adapters, "--full requested"), "full".to_string())
     } else if let Some(b) = base {
-        let baseline = git_changes(root, &b)?;
+        let mut baseline = git_changes(root, &b)?;
+        if let (Baseline::Git { changed, .. }, Some(r)) = (&mut baseline, &report) {
+            changed.retain(|c| c != r);
+        }
         let (merge_base, recorded) = match (&baseline, map.as_ref()) {
             // A recording describes execution at the commit it was made; against another base it can
             // miss dependencies added since. Use it only when the base is exactly that commit.
@@ -103,7 +114,10 @@ pub(crate) fn compute(root: &Path, base: Option<String>, full: bool, tier: Tier,
     let (mut sel, mut base_id) = (sel, base_id);
     if (scope.strict || cfg.on_unobserved == trimtest_core::config::OnUnobserved::Full) && !sel.unobserved.is_empty() && sel.adapters.iter().all(|a| a.full.is_none()) {
         eprintln!("trimtest: strict: {} changed file(s) are not known to affect any test (e.g. {}); running everything", sel.unobserved.len(), sel.unobserved[0]);
-        let mut all = full_selection(&sc, &adapters, "strict: a change is not known to affect any test");
+        let named = sel.unobserved.iter().take(3).cloned().collect::<Vec<_>>().join(", ");
+        let more = sel.unobserved.len().saturating_sub(3);
+        let more = if more > 0 { format!(" and {more} more") } else { String::new() };
+        let mut all = full_selection(&sc, &adapters, &format!("strict: not known to affect any test: {named}{more}"));
         all.changed = sel.changed.clone();
         all.unobserved = sel.unobserved.clone();
         sel = all;
@@ -113,6 +127,22 @@ pub(crate) fn compute(root: &Path, base: Option<String>, full: bool, tier: Tier,
     }
     let (adapters, sel) = narrow(adapters, sel, scope, map.as_ref())?;
     Ok(Computed { adapters, sel, base_id })
+}
+
+/// The untracked file under `root` that our standard output is redirected into, if any.
+fn stdout_report(root: &Path) -> Option<String> {
+    let stdout = same_file::Handle::stdout().ok()?;
+    if !stdout.as_file().metadata().ok()?.is_file() {
+        return None;
+    }
+    let list = Proc::new("git").args(["ls-files", "-z", "--others", "--exclude-standard"]).current_dir(root).output().ok().filter(|o| o.status.success())?;
+    String::from_utf8_lossy(&list.stdout).split('\0').filter(|p| !p.is_empty()).find(|p| same_file::Handle::from_path(root.join(p)).map(|h| h == stdout).unwrap_or(false)).map(String::from)
+}
+
+/// A project with no tests (a nested example package) would make runners like pytest exit with "no tests
+/// ran", which is not a failure; one whose tests we merely cannot see still runs.
+pub(crate) fn nothing_to_run(a: &dyn Adapter, s: &trimtest_core::select::AdapterSelection) -> bool {
+    (s.full.is_none() && s.selected.is_empty()) || (s.total_tests == 0 && a.run_all_reason(0).is_none())
 }
 
 /// A map recorded long before HEAD describes a very different tree; say so once.

@@ -29,6 +29,12 @@ pub struct Peers {
     pub deno_flags: Vec<String>,
     /// The WebdriverIO config named no literal `specs`: the conventional folders are assumed.
     pub wdio_guess: bool,
+    /// A bare `node --test` script: Node picks the files itself, by name and place.
+    pub node_default: bool,
+    /// What the Vitest config includes (`None` without a config file).
+    pub vitest: Option<crate::jsdiscovery::VitestRules>,
+    /// The Playwright config of this adapter, or of a directory's unit runners (`None` without one).
+    pub playwright: Option<crate::jsdiscovery::PwRules>,
 }
 
 impl Peers {
@@ -149,7 +155,10 @@ fn candidate(p: &Peers, f: Flavor, root: &str, rel: &str, in_e2e: bool, test_glo
     let r = trimtest_core::adapter::strip_root(root, rel);
     match f {
         Flavor::Jest => !in_e2e && (suffix || r.starts_with("__tests__/") || r.contains("/__tests__/") || test_globs.iter().any(|g| trimtest_core::glob::matches(g, rel))),
-        Flavor::Vitest => !in_e2e && (suffix || test_globs.iter().any(|g| trimtest_core::glob::matches(g, rel))),
+        Flavor::Vitest => match &p.vitest {
+            Some(v) => v.matches(rel),
+            None => !in_e2e && suffix,
+        },
         Flavor::Playwright => in_e2e && (suffix || test_globs.iter().any(|g| trimtest_core::glob::matches(g, rel))),
         Flavor::Bun => !in_e2e && (suffix || stem.ends_with("_test") || stem.ends_with("_spec") || p.matches_config(f, rel)),
         Flavor::Deno => {
@@ -161,7 +170,8 @@ fn candidate(p: &Peers, f: Flavor, root: &str, rel: &str, in_e2e: bool, test_glo
         Flavor::NodeTest => {
             !in_e2e
                 && (p.matches_config(f, rel)
-                    || (plain_js(rel) || n.ends_with(".ts") || n.ends_with(".mts") || n.ends_with(".cts"))
+                    || p.node_default
+                        && (plain_js(rel) || n.ends_with(".ts") || n.ends_with(".mts") || n.ends_with(".cts"))
                         && (suffix || stem.ends_with("-test") || stem.ends_with("_test") || stem.starts_with("test-") || stem == "test" || under_test_dir(root, rel)))
         }
         Flavor::Cypress => {
@@ -520,6 +530,17 @@ pub fn detect(root: &Path, dir: &str, names: &[String], pkg: &serde_json::Value,
 
     // node:test and Bun: scripts or a source scan
     let (scan_node, scan_bun) = if has_pkg || has(&["bunfig.toml"]) { scan_imports(root, dir) } else { (false, false) };
+    // `node --test` with no paths, as opposed to `node --test some/glob`.
+    let node_script = regex::Regex::new(r"\bnode\b[^&|;]*\s--test(?:\s|$)").unwrap();
+    p.node_default = scripts.iter().flat_map(|s| s.split(['&', ';', '|'])).filter(|s| node_script.is_match(s)).any(|s| {
+        let tool = regex::Regex::new(r"\bnode\b").unwrap();
+        script_paths(
+            &[s.to_string()],
+            &tool,
+            &["--require", "-r", "--import", "--test-name-pattern", "--test-reporter", "--test-reporter-destination", "--test-concurrency", "--test-timeout", "--test-shard"],
+        )
+        .is_empty()
+    });
     if has_pkg && (script(r"\bnode\b[^&|;\n]*--test\b") || scan_node) {
         p.flavors.push(Flavor::NodeTest);
         let tool = regex::Regex::new(r"--test\b").unwrap();

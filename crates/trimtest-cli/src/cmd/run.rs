@@ -9,7 +9,7 @@ use trimtest_core::history::{History, Observed, MAX_ENTRIES};
 use trimtest_core::map::{load_failed, save_failed};
 use trimtest_core::{Adapter, Selection};
 
-use super::shared::{compute, limit, print_selection, run_command, write_last, Computed, LastCtx, Outcome, CHUNK};
+use super::shared::{compute, limit, nothing_to_run, print_selection, run_command, write_last, Computed, LastCtx, Outcome, CHUNK};
 use crate::{Level, Scope, TierArg};
 
 /// The flags of `trimtest run`.
@@ -113,7 +113,7 @@ pub(crate) fn run_selection(o: &RunOpts) -> Result<i32> {
     for (a, s) in adapters.iter().zip(&sel.adapters) {
         let tests: Vec<String> = s.selected.iter().map(|t| t.test.clone()).collect();
         let full = s.full.is_some();
-        if (!full && tests.is_empty()) || s.total_tests == 0 {
+        if nothing_to_run(a.as_ref(), s) {
             continue;
         }
         let missing = a.unrunnable(&tests);
@@ -122,6 +122,7 @@ pub(crate) fn run_selection(o: &RunOpts) -> Result<i32> {
             uncertain = true;
         }
         let adapter_start = std::time::Instant::now();
+        let full = full && !(a.full_run_needs_files() && !tests.is_empty());
         // Quarantined tests run in batches of their own, so a failure there cannot be blamed on (or hide) a test
         // that is not quarantined. They are still run.
         let batches: Vec<Vec<String>> = if full {

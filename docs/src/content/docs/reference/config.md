@@ -13,7 +13,7 @@ line of the file.
 | Key | Meaning |
 |---|---|
 | `ignore = [globs]` | files that are never tracked |
-| `tests = [globs]` | extra files that are tests |
+| `tests = [globs]` | extra files that are tests, in **every** adapter that tracks them (see [below](#the-tests-key)) |
 | `import_roots = [dirs]` | extra Python import roots |
 | `respect_gitignore = false` | also track gitignored files |
 | `on_unobserved = "full"` | what to do with a changed file no test is known to reach: `"warn"` (the default) lists it and runs only the selected tests, `"full"` runs everything |
@@ -48,6 +48,16 @@ extra = ["config/*.yml"]
 [runner]
 python = "uv run"
 ```
+
+## The `tests` key
+
+`tests` is global, not per project. A matching file counts as a test in each adapter that tracks it, so in a
+monorepo where several JavaScript projects import one shared package, a glob that matches files there makes each of
+those adapters list and run them. Write globs as narrowly as you can (`apps/web/checks/**`, not `**/*.check.ts`),
+and prefer the runner's own `include` / `testMatch`, which stays inside its project.
+
+How each adapter finds tests without it is described in
+[JavaScript and TypeScript](/languages/javascript/#which-files-are-tests).
 
 ## Notes
 

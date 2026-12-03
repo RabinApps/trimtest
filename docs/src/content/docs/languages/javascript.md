@@ -10,6 +10,21 @@ description: How trimtest handles Jest, Vitest and Playwright, tsconfig paths, w
 | Recorded tier | Jest and Vitest, function-level by name; Playwright (Chromium), file-level, adds to the static graph |
 | Runner prefix | `[runner] js`, `jest`, `vitest` or `playwright` (detected from lockfiles otherwise) |
 
+## Which files are tests
+
+| Runner | Rule |
+|---|---|
+| Vitest | `test.include` and `test.exclude` of the config, including `test.projects` and `vitest.workspace.*` objects; `*.test.*` and `*.spec.*` when there is no `include` |
+| Jest | `*.test.*`, `*.spec.*`, `__tests__/`, plus literal `testMatch` |
+| Playwright | `testDir`, `testMatch` and `testIgnore` of each config, top level and per project |
+| `node:test` | files that import `node:test`, or that a `node --test <paths>` script names; Node's naming rules only when a script runs bare `node --test` |
+| Mocha, Bun, Deno, Cypress, WebdriverIO | their config's spec globs, else their naming conventions |
+
+Configs are read, never executed. For Vitest, `include` in `coverage`, `deps` or `optimizeDeps` is not a test glob.
+`vitest.config.*` wins over `vite.config.*`. When the include needs evaluation (a spread, a variable, a
+`mergeConfig`, a project given as a file path) trimtest warns and also treats every `*.test.*` and `*.spec.*` file
+as a test. A second Vitest config that you run with `-c` is not read.
+
 ## Static graph
 
 Beyond plain imports, trimtest follows tsconfig `paths`, barrel re-exports, npm/pnpm/yarn **workspace packages**
@@ -27,6 +42,15 @@ If your config overrides the pool (Vitest `poolMatchGlobs`, for example) the rec
 tests use the static graph.
 
 ## Playwright
+
+Every `playwright.config.*` and `playwright.<name>.config.*` is its own adapter, in workspace members too:
+`playwright@apps/web` for the default config and `playwright@apps/web#local` for `playwright.local.config.ts`,
+which `run` executes with `-c playwright.local.config.ts`. There is nothing to configure: `testDir` is read from
+each config, relative to the config's directory. A selected spec runs, so CI needs whatever each config needs (a
+database, a production build). To run only some, pass `--project`.
+
+If `testDir`, `testMatch` or `projects` cannot be read without running the config, or a config matches no file,
+trimtest says so, reports the selection as uncertain and runs that whole config on any change it tracks.
 
 Playwright tests are selected from the static graph, and file paths are regex-escaped when passed to the runner
 (so `e2e/[id].spec.ts` works). E2E suites usually have no import link to the code under test: map them yourself
@@ -66,5 +90,6 @@ untraceable. `sourceMappingURL`s that point at an http server are fetched while 
 
 ## Things to know
 
+- A `node:test` full run names every test file, so it does not pick up other runners' files.
 - A lockfile or build config change forces a full run of that project.
 - `.vue`, `.svelte` and `.astro` files are tracked; their script blocks are parsed for imports.

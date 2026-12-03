@@ -3,6 +3,19 @@ title: Changelog
 description: What changed in each trimtest release.
 ---
 
+## Unreleased
+
+- Vitest: `coverage.include` and similar source globs were read as test globs, so source files were listed as tests.
+  `include`, `exclude` and `projects` are now read from the config's `test` block.
+- Playwright: configs in workspace packages were ignored when the root only depended on `@playwright/test`. Each
+  config, including `playwright.<name>.config.*`, is now its own adapter. A config whose tests cannot be seen is
+  reported and run in full.
+- `node:test`: no longer claims other runners' test files, and a full run names its files.
+- A changed file reached by one project's tests was still "unobserved" if another project tracking it had no test
+  for it, so strict mode ran everything.
+- The strict-mode reason names the files that caused it; a report redirected into the checkout is not a change;
+  `install.sh` adds itself to `GITHUB_PATH`.
+
 ## 0.1.3 - 2026-12-03
 
 - Shared baseline cache. `trimtest cache save`, `cache restore` and `cache key` store the recorded map under a key
