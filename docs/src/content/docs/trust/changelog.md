@@ -3,7 +3,7 @@ title: Changelog
 description: What changed in each trimtest release.
 ---
 
-## Unreleased
+## 0.1.3 - 2026-12-03
 
 - Shared baseline cache. `trimtest cache save`, `cache restore` and `cache key` store the recorded map under a key
   naming its commit, trimtest version and map format, in a directory (NFS, mounted bucket, `actions/cache`) or at an
