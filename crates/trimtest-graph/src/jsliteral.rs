@@ -74,11 +74,13 @@ fn mutations(root: Node, src: &[u8]) -> (Vec<String>, Vec<String>) {
     let (mut assigned, mut passed) = (Vec::new(), Vec::new());
     // `const alias = config`: writing through `alias` changes `config`.
     let mut aliases = Vec::new();
-    let base = |mut n: Node| {
+    // What a write through `n` may change: the root of its member chain, or, when that is not a plain name
+    // (`(a ? b : c).x`), every name in it.
+    let bases = |mut n: Node| {
         while let Some(o) = n.child_by_field_name("object").or_else(|| n.child_by_field_name("function")) {
             n = o;
         }
-        text(n, src).to_string()
+        names_in(n, src)
     };
     walk(root, &mut |n| match n.kind() {
         "assignment_expression" | "augmented_assignment_expression" | "update_expression" | "unary_expression" => {
@@ -91,7 +93,7 @@ fn mutations(root: Node, src: &[u8]) -> (Vec<String>, Vec<String>) {
                 if matches!(t.kind(), "object_pattern" | "array_pattern") {
                     assigned.extend(names_in(t, src));
                 } else {
-                    assigned.push(base(t));
+                    assigned.extend(bases(t));
                 }
             }
         }
@@ -99,54 +101,66 @@ fn mutations(root: Node, src: &[u8]) -> (Vec<String>, Vec<String>) {
             let f = n.child_by_field_name("function");
             let method = f.and_then(|f| f.child_by_field_name("property")).map(|p| text(p, src));
             if matches!(method, Some("push" | "unshift" | "splice" | "pop" | "shift" | "sort" | "reverse" | "fill")) {
-                assigned.extend(f.map(base));
+                assigned.extend(f.into_iter().flat_map(bases));
             }
             let args = n.child_by_field_name("arguments").map(named).unwrap_or_default();
             // These only read what they are given.
             if !matches!(f.map(|f| text(f, src)), Some("defineConfig" | "defineProject" | "defineWorkspace" | "mergeConfig" | "path.join" | "path.resolve" | "join" | "resolve")) {
-                for a in &args {
-                    if matches!(a.kind(), "identifier" | "member_expression" | "subscript_expression") {
-                        passed.push(base(*a));
-                    }
+                // Including what is wrapped in a literal: `mutate({ inner: config })`.
+                for a in args.iter().filter(|a| !is_function(**a)) {
+                    passed.extend(names_in(*a, src));
                 }
             }
             // `config.projects.forEach((p) => ..)`: writing through `p` changes `config`.
-            if let Some(owner) = f.filter(|f| f.kind() == "member_expression").map(base) {
-                for a in args.iter().filter(|a| matches!(a.kind(), "arrow_function" | "function_expression")) {
+            if let Some(f) = f.filter(|f| f.kind() == "member_expression") {
+                let owners = bases(f);
+                for a in args.iter().filter(|a| is_function(**a)) {
                     let params = ["parameters", "parameter"].iter().filter_map(|k| a.child_by_field_name(k));
-                    aliases.extend(params.flat_map(|p| names_in(p, src)).map(|name| (name, owner.clone())));
+                    for name in params.flat_map(|p| names_in(p, src)) {
+                        aliases.extend(owners.iter().map(|o| (name.clone(), o.clone())));
+                    }
                 }
             }
         }
         "for_in_statement" => {
             if let (Some(left), Some(right)) = (n.child_by_field_name("left"), n.child_by_field_name("right")) {
-                aliases.extend(names_in(left, src).into_iter().map(|a| (a, base(right))));
+                for name in names_in(left, src) {
+                    aliases.extend(bases(right).into_iter().map(|o| (name.clone(), o)));
+                }
             }
         }
         "variable_declarator" => {
-            let value = n.child_by_field_name("value").filter(|v| matches!(v.kind(), "identifier" | "member_expression" | "subscript_expression"));
-            if let (Some(name), Some(v)) = (n.child_by_field_name("name"), value) {
-                aliases.extend(names_in(name, src).into_iter().map(|a| (a, base(v))));
+            // Any name the value mentions may be reachable through the new one: `a = config`, `[config]`,
+            // `{ x: config }`, `flag ? config : other`.
+            if let (Some(name), Some(v)) = (n.child_by_field_name("name"), n.child_by_field_name("value").filter(|v| !is_function(*v))) {
+                for a in names_in(name, src) {
+                    aliases.extend(names_in(v, src).into_iter().map(|o| (a.clone(), o)));
+                }
             }
         }
         _ => {}
     });
     // Follow chains (`a = config; b = a; b.x = ..`) until nothing new is found.
     loop {
-        let more: Vec<String> = aliases.iter().filter(|(a, b)| (assigned.contains(a) || passed.contains(a)) && !assigned.contains(b)).map(|(_, b)| b.clone()).collect();
+        let more: Vec<String> = aliases.iter().filter(|(a, b)| (assigned.contains(a) || passed.contains(a)) && !passed.contains(b)).map(|(_, b)| b.clone()).collect();
         if more.is_empty() {
             break;
         }
-        assigned.extend(more);
+        // `passed` rather than `assigned`: only a shared object can change this way, never a string.
+        passed.extend(more);
     }
     (assigned, passed)
 }
 
-/// Every variable named in a pattern or parameter list.
+fn is_function(node: Node) -> bool {
+    matches!(node.kind(), "arrow_function" | "function_expression")
+}
+
+/// Every variable named in an expression, pattern or parameter list.
 fn names_in(node: Node, src: &[u8]) -> Vec<String> {
     let mut out = Vec::new();
     walk(node, &mut |n| {
-        if matches!(n.kind(), "identifier" | "shorthand_property_identifier_pattern") {
+        if matches!(n.kind(), "identifier" | "shorthand_property_identifier" | "shorthand_property_identifier_pattern") {
             out.push(text(n, src).to_string());
         }
     });

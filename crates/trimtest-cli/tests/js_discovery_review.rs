@@ -330,3 +330,56 @@ fn verify_names_the_files_of_a_full_node_test_run() {
     let text = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
     assert!(o.status.success(), "{text}");
 }
+
+#[test]
+fn an_empty_argument_or_a_joined_redirect_keeps_node_test_files() {
+    let pkg = r#"{"name":"a","scripts":{"test":"node --test --test-name-pattern '' checks/check.js"}}"#;
+    let d = project(pkg, &[("checks/check.js", "1;\n")]);
+    assert_eq!(listed(d.path(), "node-test"), ["checks/check.js"]);
+    for script in ["node --test>out.txt", "node --test>>out.txt"] {
+        let pkg = format!(r#"{{"name":"a","scripts":{{"test":"{script}"}}}}"#);
+        let d = project(&pkg, &[("test/check.js", "1;\n")]);
+        assert_eq!(listed(d.path(), "node-test"), ["test/check.js"], "{script}");
+    }
+}
+
+#[test]
+fn a_config_reached_through_a_conditional_or_a_container_is_not_trusted() {
+    for write_it in [
+        "(true ? config : other).testDir = 'journeys';",
+        "mutate({ inner: config });",
+        "mutate([config]);",
+        "mutate({ config });",
+        "const holder = { x: config };\nholder.x.testDir = 'journeys';",
+        "const holder = [config];\nholder[0].testDir = 'journeys';",
+        "const pick = flag ? config : other;\npick.testDir = 'journeys';",
+    ] {
+        let config = format!("const config = {{ testDir: 'e2e' }};\n{write_it}\nexport default config;\n");
+        let d = project(PW, &[("playwright.config.ts", &config), ("e2e/a.spec.ts", PT)]);
+        let o = tm(d.path(), &["select", "--full"]);
+        assert!(String::from_utf8_lossy(&o.stderr).contains("cannot read which tests"), "{write_it}");
+    }
+}
+
+#[test]
+fn writing_to_a_config_does_not_hide_the_strings_it_names() {
+    let config = "const dir = 'e2e';\nconst config = { testDir: dir };\nconst other = { dir };\nother.retries = 1;\nexport default config;\n";
+    let d = project(PW, &[("playwright.config.ts", config), ("e2e/a.spec.ts", PT)]);
+    assert!(!String::from_utf8_lossy(&tm(d.path(), &["select", "--full"]).stderr).contains("cannot read"));
+}
+
+#[test]
+fn a_root_ci_file_runs_every_project_even_beside_a_root_project() {
+    let d = project(
+        r#"{"name":"root","private":true,"workspaces":["apps/*"],"scripts":{"test":"node --test scripts/*.test.mjs"}}"#,
+        &[("scripts/a.test.mjs", "import 'node:test';\n"), ("apps/web/package.json", VITEST), ("apps/web/src/a.test.ts", VT), (".github/workflows/shadow.yml", "on: push\n")],
+    );
+    let p = d.path();
+    commit(p);
+    write(p, ".github/workflows/shadow.yml", "on: pull_request\n");
+    let v = json(p, &["select", "--base", "HEAD", "--json"]);
+    for a in v["adapters"].as_array().unwrap() {
+        assert_eq!(a["full"], ".github/workflows/shadow.yml is a full-run trigger", "{v}");
+    }
+    assert_eq!(v["adapters"].as_array().unwrap().len(), 2, "{v}");
+}

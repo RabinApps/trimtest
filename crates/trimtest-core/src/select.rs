@@ -435,7 +435,13 @@ fn full_run_reason(ch: &Change, a: &dyn Adapter, force_full: &Option<String>, ha
         }
         let t_hit = trigger_applies(a.root(), c) && triggers.iter().any(|g| glob::matches_trigger(g, c));
         // Cross-cutting defaults (CI, Docker, env, ...) also fire for a file outside every project (a root `.github/`).
-        let t_hit = t_hit || (ch.cfg.full_run.default_hit(c) && (trigger_applies(a.root(), c) || !ch.adapters.iter().any(|x| trigger_applies(x.root(), c))));
+        // A CI folder (`.github/`) governs everything beside it, whether or not a project sits at that level.
+        let t_hit = t_hit
+            || (ch.cfg.full_run.default_hit(c)
+                && match ci_scope(c) {
+                    Some(dir) => under_root(dir, a.root()) || under_root(a.root(), dir),
+                    None => trigger_applies(a.root(), c) || !ch.adapters.iter().any(|x| trigger_applies(x.root(), c)),
+                });
         if t_hit || extra.iter().any(|g| glob::matches_trigger(g, c)) {
             full_reason = Some(format!("{c} is a full-run trigger"));
             handled.insert(c.clone());
@@ -845,6 +851,14 @@ pub fn git_head(root: &Path) -> String {
 
 /// Does a changed file apply to an adapter rooted at `root`? Anything inside the project, or a
 /// file in one of its ancestor directories (a root lockfile or shared tsconfig).
+/// The directory holding the CI folder `changed` is in, if it is in one.
+fn ci_scope(changed: &str) -> Option<&str> {
+    [".github/", ".gitlab/", ".circleci/", ".buildkite/"].iter().find_map(|folder| {
+        let at = changed.find(folder)?;
+        (at == 0 || changed[..at].ends_with('/')).then(|| changed[..at].trim_end_matches('/'))
+    })
+}
+
 fn trigger_applies(root: &str, changed: &str) -> bool {
     under_root(root, changed) || under_root(crate::adapter::parent(changed), root)
 }

@@ -24,6 +24,11 @@ description: What changed in each trimtest release.
 - `verify` runs the same commands as `run`. A shell redirect in a `node --test` script no longer hides its test files,
   a config changed through a member argument, callback or loop is treated as unreadable, and `?(..)` in a Vitest
   `include` or `exclude` is read.
+- Config writes through conditionals, containers or objects handed to a function are noticed; empty arguments and
+  joined redirects in `node --test` scripts are read; `verify` runs the full suite whenever any adapter was only partly
+  selected.
+- A change in a CI folder such as `.github/workflows/` now runs every project, not only the ones at the repository
+  root.
 - Strict mode also runs the remaining adapters when one is already running in full.
 
 ## 0.1.3 - 2026-12-03

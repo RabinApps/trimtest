@@ -16,7 +16,7 @@ line of the file.
 | `tests = [globs]` | extra files that are tests, in **every** adapter that tracks them (see [below](#the-tests-key)) |
 | `import_roots = [dirs]` | extra Python import roots |
 | `respect_gitignore = false` | also track gitignored files |
-| `on_unobserved = "full"` | what to do with a changed file no test is known to reach: `"warn"` (the default) lists it and runs only the selected tests, `"full"` runs everything |
+| `on_unobserved = "full"` | what to do with a changed file no test is known to reach: `"warn"` (the default) lists it and runs only the selected tests, `"full"` runs everything. It also applies when some projects already run in full: those keep their reason, and every other one reports `strict: not known to affect any test:` with the files |
 | `timeout = secs` | kill a runner command that runs longer (and its descendants); its tests count as failed. `run --timeout` overrides; 0 = no limit |
 | `total_timeout = secs` | stop the whole run after this long: the running command is killed (with its descendants), the rest are not started, and their tests count as failed. `run --total-timeout` overrides; 0 = no limit |
 | `max_depth = n` | how deep project markers are searched (default 6) |
@@ -65,7 +65,8 @@ How each adapter finds tests without it is described in
   config (`.github/workflows/**`, `.gitlab-ci.yml`, `.circleci/**`, `Jenkinsfile`, ...), a `Dockerfile*` or
   `docker-compose*`, an `.env*` file, a `Makefile`/`justfile`/`tox.ini`, or a dependency manifest or lockfile
   (`package.json`, `go.mod`, `Gemfile.lock`, `pyproject.toml`, `pom.xml`, ...) runs every test of each project it applies to.
-  One inside a project applies to that project; one outside every project (a root `.github/` in a monorepo) applies to all.
+  One inside a project applies to that project; one outside every project (a root `Dockerfile` in a monorepo with no root project) applies to all. A CI folder (`.github/`, `.gitlab/`,
+  `.circleci/`, `.buildkite/`) applies to every project beside or below it, root project or not.
   Use `defaults = false` or `exclude` if your tests do not depend on such a file.
 
 - A project nested under another is its own project unless it is a workspace member of it; see

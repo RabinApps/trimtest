@@ -533,6 +533,11 @@ fn restore_mutant(path: &Path) -> Result<()> {
 
 type Judged = (Verdict, String, Vec<String>, usize, bool);
 
+/// Was what the selection ran the reference suite itself? One `(full, needs_files, total_tests)` per adapter.
+fn ran_the_reference(adapters: &[(bool, bool, usize)]) -> bool {
+    adapters.iter().all(|(full, needs_files, total)| *total == 0 && !*full || *full && !*needs_files)
+}
+
 /// Select on the mutated tree, run the selection, and consult the full suite when the selection passes.
 fn judge(root: &Path, base: Option<String>, tier: TierArg, scope: &Scope, timeout: Option<std::time::Duration>, level: Level, failed_path: &Path) -> Result<Judged> {
     // Failed-first ordering must not mask a miss.
@@ -547,7 +552,8 @@ fn judge(root: &Path, base: Option<String>, tier: TierArg, scope: &Scope, timeou
         Res::Timeout => return done(Verdict::Inconclusive, "the selected tests timed out"),
         Res::Pass => {}
     }
-    if full_sel && !sub.adapters.iter().zip(&sub.sel.adapters).any(|(a, s)| a.full_run_needs_files() && s.full.is_some()) {
+    let adapters: Vec<_> = sub.adapters.iter().zip(&sub.sel.adapters).map(|(a, s)| (s.full.is_some(), a.full_run_needs_files(), s.total_tests)).collect();
+    if full_sel && ran_the_reference(&adapters) {
         // The selection already was the full suite.
         return done(Verdict::Survived, "");
     }
@@ -656,5 +662,17 @@ mod tests {
         shuffle(&mut a, &mut Rng(7));
         shuffle(&mut b, &mut Rng(7));
         assert_eq!(a, b);
+    }
+}
+
+#[cfg(test)]
+mod reference_tests {
+    use super::ran_the_reference;
+
+    #[test]
+    fn a_partly_selected_adapter_still_needs_the_reference_suite() {
+        assert!(ran_the_reference(&[(true, false, 3), (false, false, 0)]));
+        assert!(!ran_the_reference(&[(true, false, 3), (false, false, 2)]));
+        assert!(!ran_the_reference(&[(true, true, 3)]));
     }
 }

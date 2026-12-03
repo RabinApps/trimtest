@@ -284,17 +284,21 @@ fn to_glob(dir: &str, g: &str) -> Option<String> {
 
 /// Split a command at whitespace outside quotes, dropping the quotes.
 fn shell_words(s: &str) -> Vec<String> {
-    let (mut words, mut word, mut quote) = (Vec::new(), String::new(), None);
+    // `None` between words, so that a quoted empty argument (`''`) is still one.
+    let (mut words, mut word, mut quote) = (Vec::new(), None::<String>, None);
     for c in s.chars() {
         match quote {
             Some(q) if c == q => quote = None,
-            Some(_) => word.push(c),
-            None if c == '\'' || c == '"' => quote = Some(c),
-            None if c.is_whitespace() => words.extend(Some(std::mem::take(&mut word)).filter(|w| !w.is_empty())),
-            None => word.push(c),
+            Some(_) => word.get_or_insert_with(String::new).push(c),
+            None if c == '\'' || c == '"' => {
+                quote = Some(c);
+                word.get_or_insert_with(String::new);
+            }
+            None if c.is_whitespace() => words.extend(word.take()),
+            None => word.get_or_insert_with(String::new).push(c),
         }
     }
-    words.extend(Some(word).filter(|w| !w.is_empty()));
+    words.extend(word);
     words
 }
 
@@ -550,7 +554,7 @@ pub fn detect(root: &Path, dir: &str, names: &[String], pkg: &serde_json::Value,
     // node:test and Bun: scripts or a source scan
     let (scan_node, scan_bun) = if has_pkg || has(&["bunfig.toml"]) { scan_imports(root, dir) } else { (false, false) };
     // `node --test` with no paths, as opposed to `node --test some/glob`.
-    let node_script = regex::Regex::new(r"\bnode\b[^&|;]*\s--test(?:\s|$)").unwrap();
+    let node_script = regex::Regex::new(r"\bnode\b[^&|;]*\s--test(?:\s|$|[<>])").unwrap();
     // Options of `node` that take the next word: their values are not test paths.
     const NODE_VALUES: &[&str] = &[
         "--require",
