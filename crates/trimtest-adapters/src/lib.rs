@@ -235,7 +235,6 @@ fn is_member(root: &Path, kind: &str, outer: &str, dir: &str) -> bool {
     }
 }
 
-/// Find projects by marker files (package.json, Cargo.toml, go.mod, ...) up to a few levels deep.
 /// Does a Playwright dependency without a config have specs in the conventional folders, outside the
 /// directories that have their own config?
 fn has_own_specs(root: &Path, dir: &str, configured: &[&String]) -> bool {
@@ -248,6 +247,7 @@ fn has_own_specs(root: &Path, dir: &str, configured: &[&String]) -> bool {
     })
 }
 
+/// Find projects by marker files (package.json, Cargo.toml, go.mod, ...) up to a few levels deep.
 pub fn detect(root: &Path, cfg: &trimtest_core::config::Config) -> Vec<Box<dyn Adapter>> {
     // dir -> file names present
     let mut markers: BTreeMap<String, Vec<String>> = BTreeMap::new();

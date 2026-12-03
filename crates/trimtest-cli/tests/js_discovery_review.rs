@@ -272,3 +272,61 @@ fn reading_through_an_alias_or_an_unshadowed_constant_stays_readable() {
         assert!(v["adapters"][0]["full"].is_null(), "{config}: {v}");
     }
 }
+
+#[test]
+fn a_redirect_in_a_node_test_script_is_not_a_test_path() {
+    for script in ["node --test > out.txt", "node --test >>out.txt 2>&1", "node --test 2> err.log"] {
+        let pkg = format!(r#"{{"name":"a","scripts":{{"test":"{script}"}}}}"#);
+        let d = project(&pkg, &[("test/check.js", "1;\n")]);
+        assert_eq!(listed(d.path(), "node-test"), ["test/check.js"], "{script}");
+    }
+}
+
+#[test]
+fn a_config_changed_through_a_member_argument_callback_or_loop_is_not_trusted() {
+    for write_it in [
+        "Object.assign(config.projects[0], { testDir: 'journeys' });",
+        "config.projects.forEach((p) => { p.testDir = 'journeys'; });",
+        "config.projects.map(function (p) { p.testDir = 'journeys'; return p; });",
+        "for (const p of config.projects) { p.testDir = 'journeys'; }",
+    ] {
+        let config = format!("const config = {{ projects: [{{ testDir: 'e2e' }}] }};\n{write_it}\nexport default config;\n");
+        let d = project(PW, &[("playwright.config.ts", &config), ("e2e/a.spec.ts", PT)]);
+        let o = tm(d.path(), &["select", "--full"]);
+        assert!(String::from_utf8_lossy(&o.stderr).contains("cannot read which tests"), "{write_it}");
+    }
+}
+
+#[test]
+fn vitests_default_include_written_out_is_readable() {
+    let config = "export default { test: { include: ['**/*.{test,spec}.?(c|m)[jt]s?(x)'] } };\n";
+    let d = project(VITEST, &[("vitest.config.ts", config), ("src/a.test.ts", VT), ("src/b.spec.mjs", VT), ("src/c.test.tsx", VT), ("src/d.ts", "export const d = 1;\n")]);
+    assert_eq!(listed(d.path(), "vitest"), ["src/a.test.ts", "src/b.spec.mjs", "src/c.test.tsx"]);
+    assert!(!String::from_utf8_lossy(&tm(d.path(), &["select", "--full"]).stderr).contains("cannot read"));
+}
+
+#[test]
+fn verify_names_the_files_of_a_full_node_test_run() {
+    if !Command::new("node").args(["--test", "--version"]).output().is_ok_and(|o| o.status.success()) {
+        eprintln!("skipping: node not available");
+        return;
+    }
+    // `other/x.test.js` fails under a bare `node --test`, which node-test must never run.
+    let pkg = r#"{"name":"a","scripts":{"test":"node --test checks/*.js"}}"#;
+    let d = project(
+        pkg,
+        &[
+            ("checks/a.js", "const t = require('node:test');\nconst assert = require('assert');\nconst f = require('../src');\nt('a', () => assert.strictEqual(f(1), true));\n"),
+            ("src/index.js", "module.exports = (n) => n > 0;\n"),
+            ("other/x.test.js", "process.exit(1);\n"),
+            (".gitignore", ".trimtest/\n"),
+        ],
+    );
+    let p = d.path();
+    commit(p);
+    write(p, "src/index.js", "module.exports = (n) => n > 0; // changed\nconst unused = 1;\n");
+    write(p, "package.json", &pkg.replace("\"a\"", "\"b\""));
+    let o = tm(p, &["verify", "--base", "HEAD", "--mutations", "1"]);
+    let text = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+    assert!(o.status.success(), "{text}");
+}

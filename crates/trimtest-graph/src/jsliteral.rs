@@ -75,7 +75,7 @@ fn mutations(root: Node, src: &[u8]) -> (Vec<String>, Vec<String>) {
     // `const alias = config`: writing through `alias` changes `config`.
     let mut aliases = Vec::new();
     let base = |mut n: Node| {
-        while let Some(o) = n.child_by_field_name("object") {
+        while let Some(o) = n.child_by_field_name("object").or_else(|| n.child_by_field_name("function")) {
             n = o;
         }
         text(n, src).to_string()
@@ -101,12 +101,26 @@ fn mutations(root: Node, src: &[u8]) -> (Vec<String>, Vec<String>) {
             if matches!(method, Some("push" | "unshift" | "splice" | "pop" | "shift" | "sort" | "reverse" | "fill")) {
                 assigned.extend(f.map(base));
             }
-            if !matches!(f.map(|f| text(f, src)), Some("defineConfig" | "defineProject" | "defineWorkspace" | "mergeConfig")) {
-                for a in n.child_by_field_name("arguments").map(named).unwrap_or_default() {
-                    if a.kind() == "identifier" {
-                        passed.push(text(a, src).to_string());
+            let args = n.child_by_field_name("arguments").map(named).unwrap_or_default();
+            // These only read what they are given.
+            if !matches!(f.map(|f| text(f, src)), Some("defineConfig" | "defineProject" | "defineWorkspace" | "mergeConfig" | "path.join" | "path.resolve" | "join" | "resolve")) {
+                for a in &args {
+                    if matches!(a.kind(), "identifier" | "member_expression" | "subscript_expression") {
+                        passed.push(base(*a));
                     }
                 }
+            }
+            // `config.projects.forEach((p) => ..)`: writing through `p` changes `config`.
+            if let Some(owner) = f.filter(|f| f.kind() == "member_expression").map(base) {
+                for a in args.iter().filter(|a| matches!(a.kind(), "arrow_function" | "function_expression")) {
+                    let params = ["parameters", "parameter"].iter().filter_map(|k| a.child_by_field_name(k));
+                    aliases.extend(params.flat_map(|p| names_in(p, src)).map(|name| (name, owner.clone())));
+                }
+            }
+        }
+        "for_in_statement" => {
+            if let (Some(left), Some(right)) = (n.child_by_field_name("left"), n.child_by_field_name("right")) {
+                aliases.extend(names_in(left, src).into_iter().map(|a| (a, base(right))));
             }
         }
         "variable_declarator" => {

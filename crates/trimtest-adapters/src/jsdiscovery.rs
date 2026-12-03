@@ -29,6 +29,14 @@ fn usable_glob(g: &str) -> bool {
     !["?(", "+(", "@(", "!(", "*("].iter().any(|x| g.contains(x)) && trimtest_core::glob::validate(g).is_ok()
 }
 
+/// Vitest's own default `include` uses `?(a|b)` (zero or one of these): spell out each choice, as our glob
+/// engine has no extglobs.
+fn expand_optional(g: &str) -> Vec<String> {
+    let Some((head, rest)) = g.split_once("?(") else { return vec![g.to_string()] };
+    let Some((choices, tail)) = rest.split_once(')').filter(|(c, _)| !c.contains('(')) else { return vec![g.to_string()] };
+    std::iter::once("").chain(choices.split('|')).flat_map(|c| expand_optional(&format!("{head}{c}{tail}"))).collect()
+}
+
 // ---- Vitest ---------------------------------------------------------------------------------------
 
 #[derive(Clone, Debug, Default)]
@@ -95,12 +103,13 @@ fn test_block(config: &Lit) -> TestBlock {
     };
     if let Some(v) = test.get("include") {
         let (globs, all) = strings(v);
+        let globs: Vec<String> = globs.iter().flat_map(|g| expand_optional(g)).collect();
         b.unreadable |= !all || !globs.iter().all(|g| usable_glob(g));
         b.include = Some(globs.into_iter().filter(|g| !g.starts_with('!')).collect());
     }
     // An exclude we cannot read only means fewer files are excluded.
     if let Some(v) = test.get("exclude") {
-        b.exclude = strings(v).0.into_iter().filter(|g| usable_glob(g)).collect();
+        b.exclude = strings(v).0.iter().flat_map(|g| expand_optional(g)).filter(|g| usable_glob(g)).collect();
     }
     b
 }

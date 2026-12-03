@@ -309,6 +309,9 @@ fn script_paths(scripts: &[String], tool: &regex::Regex, value_flags: &[&str]) -
                 let w = w.as_str();
                 if skip {
                     skip = false;
+                } else if w.contains(['>', '<']) {
+                    // A shell redirection, not an argument; `>` alone takes the next word as its file.
+                    skip = w.ends_with(['>', '<']);
                 } else if value_flags.contains(&w) {
                     skip = true;
                 } else if w.starts_with('-') || w.starts_with('$') || w.is_empty() {

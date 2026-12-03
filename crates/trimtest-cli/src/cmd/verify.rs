@@ -18,7 +18,7 @@ use trimtest_core::config::Config;
 use trimtest_core::map::Map;
 use trimtest_core::Selection;
 
-use super::shared::{compute, limit, run_process, Computed, Outcome, CHUNK};
+use super::shared::{compute, limit, nothing_to_run, run_process, Computed, Outcome, CHUNK};
 use crate::{Level, Scope, TierArg};
 
 /// Exit code when a mutation escaped the selected tests (see the exit-codes page).
@@ -319,14 +319,17 @@ enum Res {
 }
 
 /// Run a selection quietly (verbose shows the runner output). Stops at the first failing command.
-fn run_quiet(root: &Path, c: &Computed, timeout: Option<std::time::Duration>, level: Level) -> Result<Res> {
+fn run_quiet(root: &Path, c: &Computed, reference: bool, timeout: Option<std::time::Duration>, level: Level) -> Result<Res> {
     let mut result = Res::Pass;
     for (a, s) in c.adapters.iter().zip(&c.sel.adapters) {
         let tests: Vec<String> = s.selected.iter().map(|t| t.test.clone()).collect();
         let full = s.full.is_some();
-        if (!full && tests.is_empty()) || s.total_tests == 0 {
+        if nothing_to_run(a.as_ref(), s) {
             continue;
         }
+        // A selection runs the commands `run` would use. The reference suite keeps the bare command: it is there
+        // to find tests the selection cannot see.
+        let full = full && (reference || !(a.full_run_needs_files() && !tests.is_empty()));
         let batches: Vec<Vec<String>> = if full { vec![Vec::new()] } else { tests.chunks(CHUNK).map(|c| c.to_vec()).collect() };
         for batch in batches {
             for cmd in a.run_commands(&batch, full) {
@@ -453,7 +456,7 @@ fn verify(root: &Path, o: VerifyOpts, level: Level) -> Result<i32> {
     arm(&failed_path, std::fs::read(&failed_path).ok());
     let _ = std::fs::remove_file(&failed_path);
     // The unmodified tree must pass its own selection, or every mutation would look caught.
-    if run_quiet(root, &clean, timeout, level)? != Res::Pass {
+    if run_quiet(root, &clean, false, timeout, level)? != Res::Pass {
         bail!("the selected tests do not pass on the unmodified tree, so verification would prove nothing; fix them first (run `trimtest run`)");
     }
 
@@ -539,25 +542,25 @@ fn judge(root: &Path, base: Option<String>, tier: TierArg, scope: &Scope, timeou
     let total: usize = sub.sel.adapters.iter().map(|a| a.total_tests).sum();
     let full_sel = sub.sel.adapters.iter().any(|a| a.full.is_some());
     let done = |v: Verdict, note: &str| Ok((v, note.to_string(), selected.clone(), total, full_sel));
-    match run_quiet(root, &sub, timeout, level)? {
+    match run_quiet(root, &sub, false, timeout, level)? {
         Res::Fail => return done(Verdict::Caught, ""),
         Res::Timeout => return done(Verdict::Inconclusive, "the selected tests timed out"),
         Res::Pass => {}
     }
-    if full_sel {
+    if full_sel && !sub.adapters.iter().zip(&sub.sel.adapters).any(|(a, s)| a.full_run_needs_files() && s.full.is_some()) {
         // The selection already was the full suite.
         return done(Verdict::Survived, "");
     }
     let _ = std::fs::remove_file(failed_path);
     let full = compute(root, None, true, tier.into(), scope)?;
-    match run_quiet(root, &full, timeout, level)? {
+    match run_quiet(root, &full, true, timeout, level)? {
         Res::Pass => done(Verdict::Survived, ""),
         Res::Timeout => done(Verdict::Inconclusive, "the full suite timed out"),
         Res::Fail => {
             // The oracle fails and the selection passed. Run the selection once more: a result that flips
             // is an unstable run, not a selection miss.
             let _ = std::fs::remove_file(failed_path);
-            match run_quiet(root, &sub, timeout, level)? {
+            match run_quiet(root, &sub, false, timeout, level)? {
                 Res::Fail => done(Verdict::Unstable, "the selected tests passed once and failed on a re-run"),
                 Res::Timeout => done(Verdict::Inconclusive, "the selected tests timed out on a re-run"),
                 Res::Pass => done(Verdict::Miss, "the full suite fails on this mutation but the selected tests pass"),

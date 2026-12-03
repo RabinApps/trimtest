@@ -21,6 +21,9 @@ description: What changed in each trimtest release.
 - A config changed through an alias or destructuring, or shadowed inside a config function, is treated as
   unreadable. A `testMatch` `*` no longer takes nested files from Jest or Vitest, quoted `node --test` paths may
   contain spaces, and a changed Playwright rule reclassifies cached files.
+- `verify` runs the same commands as `run`. A shell redirect in a `node --test` script no longer hides its test files,
+  a config changed through a member argument, callback or loop is treated as unreadable, and `?(..)` in a Vitest
+  `include` or `exclude` is read.
 - Strict mode also runs the remaining adapters when one is already running in full.
 
 ## 0.1.3 - 2026-12-03
