@@ -241,7 +241,7 @@ def kill_tree(pid):
         kill_tree(int(k))
     try:
         os.kill(pid, 9)
-    except ProcessLookupError:
+    except (ProcessLookupError, PermissionError):
         pass
 
 
@@ -262,7 +262,7 @@ def run(cmd, cwd, env, timeout=900, check=False):
         if not WINDOWS:
             try:
                 os.killpg(p.pid, 9)
-            except ProcessLookupError:
+            except (ProcessLookupError, PermissionError):
                 pass
         p.communicate()
         rc, out = 124, "timeout"

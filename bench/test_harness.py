@@ -152,7 +152,10 @@ def xcode_checks():
     # The iOS twin is the same project on a simulator: same sources, a simulator requirement.
     ios = bench.REPOS["xcodeshopios"]
     assert ios["simulator"] == "iPhone" and ios["fixture"] == "xcodeshop-ios"
-    assert bench.missing_tool(dict(ios, simulator="NoSuchDevice"), dict(os.environ), system="darwin") in (None, "no NoSuchDevice simulator is installed")
+    # On a host without xcodebuild (e.g. Linux CI) the tool check short-circuits before the
+    # simulator check, so either skip reason is acceptable there; on macOS with Xcode the
+    # simulator precondition itself must be the reported reason.
+    assert bench.missing_tool(dict(ios, simulator="NoSuchDevice"), dict(os.environ), system="darwin") in (None, "xcodebuild is not installed", "no NoSuchDevice simulator is installed")
     with tempfile.TemporaryDirectory() as d:
         dest = Path(d) / "ios"
         bench.materialize_fixture("xcodeshop-ios", dest, dict(os.environ))
