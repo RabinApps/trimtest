@@ -196,8 +196,17 @@ pub trait Adapter: Send + Sync {
     fn discovery_key(&self) -> String {
         String::new()
     }
+    /// Does `resolve` follow declared names, so that a removed declaration leaves its users with no edge?
+    fn resolves_by_name(&self) -> bool {
+        false
+    }
     /// For adapters whose `resolve` follows names: what the same import would mean module by module. A changed file
     /// no test reaches by name is traced through these instead, so a missed name never means "run nothing".
+    /// A second way to measure `test`, tried when a step of `coverage` fails (a faster launch that does not suit
+    /// this project, for example).
+    fn coverage_fallback(&self, _test: &str, _abs_root: &std::path::Path, _scratch: &std::path::Path) -> Option<CoverageRun> {
+        None
+    }
     fn coarse_resolve(&self, _from: &str, _spec: &str, _idx: &Index) -> Option<Vec<String>> {
         None
     }

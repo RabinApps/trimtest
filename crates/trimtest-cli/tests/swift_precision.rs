@@ -182,3 +182,77 @@ fn init_suggests_ignoring_samples_without_doing_it() {
     let cfg = std::fs::read_to_string(d.path().join("trimtest.toml")).unwrap();
     assert!(!cfg.lines().any(|l| l.starts_with("ignore")), "{cfg}");
 }
+
+/// Record the project plus `files` and one test, apply `edit`, and return what is selected.
+fn with_extra(files: &[(&str, &str)], test: (&str, &str), edit: (&str, &str)) -> BTreeSet<String> {
+    let d = project();
+    for (p, s) in files {
+        write(d.path(), p, s);
+    }
+    write(d.path(), &format!("Tests/LibTests/{}Tests.swift", test.0), &case(test.0, test.1));
+    trimtest(d.path(), &["record"]);
+    write(d.path(), edit.0, edit.1);
+    selected(d.path(), &[])
+}
+
+#[test]
+fn prefix_and_postfix_operator_uses_are_references() {
+    let ops = "public prefix func - (v: Placement) -> Placement { v }\npublic postfix func ++ (v: Int) -> Int { v + 1 }\n";
+    for (name, body) in [("Negate", "_ = -value"), ("Bump", "_ = 1++")] {
+        let got = with_extra(&[("Sources/Lib/Unary.swift", ops)], (name, body), ("Sources/Lib/Unary.swift", &ops.replace("v + 1", "v + 2")));
+        assert_eq!(got, set(&[name]));
+    }
+}
+
+#[test]
+fn an_unparsable_file_declares_its_operator_functions() {
+    // `Tagged` is named, so the file is reached and the module-level fallback does not hide a missing operator.
+    let broken = "public struct Tagged {}\npublic func <~> (a: Int, b: Int) -> Int { a }\n((\n";
+    let d = project();
+    write(d.path(), "Sources/Lib/Broken.swift", broken);
+    write(d.path(), "Tests/LibTests/TaggedTests.swift", &case("Tagged", "_ = Tagged()"));
+    write(d.path(), "Tests/LibTests/TildeTests.swift", &case("Tilde", "_ = 1 <~> 2"));
+    trimtest(d.path(), &["record"]);
+    write(d.path(), "Sources/Lib/Broken.swift", &broken.replace("{ a }", "{ b }"));
+    assert!(selected(d.path(), &[]).contains("Tilde"));
+}
+
+#[test]
+fn a_removed_operator_keeps_its_users_against_a_git_base() {
+    let d = project();
+    write(d.path(), "Sources/Lib/Plus.swift", "infix operator +++\n");
+    write(d.path(), "Sources/Lib/String+Plus.swift", "extension String {\n    public static func +++ (a: String, b: String) -> String { a }\n    public var other: String { self }\n}\n");
+    write(d.path(), "Tests/LibTests/PlusTests.swift", &case("Plus", "_ = \"a\" +++ \"b\""));
+    // Someone still names the file, so the module-level fallback does not come to the rescue.
+    write(d.path(), "Tests/LibTests/OtherTests.swift", &case("Other", "_ = \"a\".other"));
+    let git = |a: &[&str]| assert!(Command::new("git").args(["-c", "user.email=t@t", "-c", "user.name=t"]).args(a).current_dir(d.path()).output().unwrap().status.success());
+    git(&["init", "-q"]);
+    git(&["add", "-A", "--", "Package.swift", "Sources", "Tests"]);
+    git(&["commit", "-qm", "base"]);
+    write(d.path(), "Sources/Lib/String+Plus.swift", "extension String {\n    public var other: String { self }\n}\n");
+    assert!(selected(d.path(), &["--base", "HEAD"]).contains("Plus"));
+}
+
+#[test]
+fn init_extends_an_existing_ignore_list() {
+    let d = project();
+    write(d.path(), "trimtest.toml", "ignore = [\"vendor/**\"]\n");
+    write(d.path(), "examples/demo/go.mod", "module demo\n");
+    let out = trimtest(d.path(), &["init"]);
+    assert!(out.contains("add \"examples/**\" to the `ignore` list") && !out.contains("ignore = ["), "{out}");
+}
+
+#[test]
+fn explain_hubs_names_the_file_that_was_read_not_its_reader() {
+    let d = tempfile::tempdir().unwrap();
+    write(d.path(), "go.mod", "module demo\n\ngo 1.22\n");
+    write(d.path(), "conf/load.go", "package conf\n\nimport _ \"embed\"\n\n//go:embed data.json\nvar Data string\n");
+    write(d.path(), "conf/data.json", "{}\n");
+    write(d.path(), "app/app_test.go", "package app\n\nimport (\n\t\"testing\"\n\t\"demo/conf\"\n)\n\nfunc TestA(t *testing.T) { _ = conf.Data }\n");
+    trimtest(d.path(), &["record"]);
+    write(d.path(), "conf/data.json", "{\"a\":1}\n");
+    trimtest(d.path(), &["select"]);
+    let v: serde_json::Value = serde_json::from_str(&trimtest(d.path(), &["explain", "--hubs", "--json"])).unwrap();
+    assert_eq!(v["hubs"][0]["file"], "conf/data.json", "{v}");
+    assert_eq!(v["hubs"][0]["chain"][0]["file"], "conf/data.json", "{v}");
+}

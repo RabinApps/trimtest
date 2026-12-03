@@ -345,7 +345,7 @@ fn swift_refs(node: Node, src: &[u8], out: &mut std::collections::BTreeSet<Strin
     let mut c = node.walk();
     for (i, child) in (0u32..).zip(node.children(&mut c)) {
         let field = node.field_name_for_child(i);
-        if field == Some("op") {
+        if matches!(field, Some("op" | "operation")) {
             out.insert(text(child, src).to_string());
         }
         let skip = (declares_func && after_func)
@@ -365,6 +365,10 @@ fn swift_scan_text(src: &str, out: &mut SwiftSymbols) {
     let words: Vec<&str> = code.split(|c: char| !(c.is_alphanumeric() || c == '_')).filter(|w| !w.is_empty()).collect();
     out.references.extend(words.iter().map(|w| w.to_string()));
     out.references.extend(code.split(|c: char| !"=-+!*%<>&|^~?.".contains(c)).filter(|w| !w.is_empty()).map(String::from));
+    // An operator function's name is not a word. Without a parse, treat the file as holding one that is not named.
+    if code.split("func ").skip(1).any(|rest| rest.trim_start().starts_with(|c: char| "=-+!*%<>&|^~?./".contains(c))) {
+        out.declares.insert("implicit:".into());
+    }
     for pair in words.windows(2) {
         let name = pair[1];
         match pair[0] {
@@ -415,4 +419,44 @@ pub fn swift_suites(src: &str) -> Option<Vec<String>> {
         }
     });
     Some(names.into_iter().filter(|n| !n.is_empty()).collect())
+}
+
+/// The names `xctest -XCTest` runs a file's tests by: its top-level classes and the classes it adds `test` methods
+/// to. `None` unless that is certainly every test in the file: it parses, holds no Swift Testing and no nested class,
+/// and declares at least one `test` method.
+pub fn swift_xctest_names(src: &str) -> Option<Vec<String>> {
+    if ["@Test", "@Suite", "import Testing"].iter().any(|m| src.contains(m)) {
+        return None;
+    }
+    let tree = parse(Lang::Swift, src)?;
+    if tree.root_node().has_error() {
+        return None;
+    }
+    let bytes = src.as_bytes();
+    let is = |n: Node, keyword: &str| {
+        let mut c = n.walk();
+        let found = n.kind() == "class_declaration" && n.children(&mut c).any(|k| k.kind() == keyword);
+        found
+    };
+    let mut classes = 0;
+    walk(tree.root_node(), &mut |n| classes += usize::from(is(n, "class")));
+    let mut names = std::collections::BTreeSet::new();
+    let mut has_test = false;
+    let mut c = tree.root_node().walk();
+    for node in tree.root_node().named_children(&mut c) {
+        let (class, extension) = (is(node, "class"), is(node, "extension"));
+        if !class && !extension {
+            continue;
+        }
+        classes -= usize::from(class);
+        let mut tests = false;
+        walk(node, &mut |m| tests |= m.kind() == "function_declaration" && swift_member_name(m, bytes).is_some_and(|n| n.starts_with("test")));
+        has_test |= tests;
+        let mut cc = node.walk();
+        let name = node.children(&mut cc).find(|k| matches!(k.kind(), "type_identifier" | "user_type")).map(|k| text(k, bytes).to_string())?;
+        if class || tests {
+            names.insert(name);
+        }
+    }
+    (classes == 0 && has_test && !names.contains("XCTestCase")).then(|| names.into_iter().collect())
 }

@@ -20,6 +20,10 @@ would. It falls back to the whole module when names cannot carry the dependency:
 that no test reaches by name. A file that does not parse is read word by word. `trimtest explain --hubs` shows which
 changed files select the most tests and through what.
 
+`record --coverage` on macOS builds once and runs each XCTest file with `xcrun xctest`. Files using Swift Testing or
+nested test classes, a `[runner] swift` with anything beyond `--build-system` and `--parallel`, and a launch that
+fails go through `swift test` instead.
+
 ## Recorded tier
 
 `trimtest record --coverage` runs every test file on its own under the ecosystem's coverage tooling and stores

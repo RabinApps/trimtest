@@ -102,7 +102,7 @@ pub(crate) fn hubs(root: &Path, top: usize, json: bool, base: Option<String>) ->
             // The longest chain shows the most of how the change travels.
             let chain = tests.iter().max_by_key(|c| c.len()).cloned().unwrap_or_default();
             let hops: Vec<Value> = chain.windows(2).map(|w| json!({ "file": w[0], "used_by": w[1], "names": linking_names(&adapters, &sc, &adapter, &w[1], &w[0]) })).collect();
-            let note = chain.is_empty().then_some("no chain of names: changed test, rule, or no test names it (then it is traced module by module)");
+            let note = chain.is_empty().then_some("no chain to show: recorded coverage, a changed test, a rule, or the module-level fallback");
             json!({ "file": file, "adapter": adapter, "tests": tests.len(), "chain": hops, "note": note })
         })
         .collect();

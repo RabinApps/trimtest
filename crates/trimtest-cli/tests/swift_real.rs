@@ -125,3 +125,88 @@ fn swift_name_edges_miss_no_failing_test() {
         write(root, path, original);
     }
 }
+
+/// XCTest files are measured by running the built bundle, not by one `swift test` each; Swift Testing files and a
+/// bundle that cannot be launched directly still go through `swift test`, and the recordings select the same tests.
+#[cfg(target_os = "macos")]
+#[test]
+fn swift_coverage_launches_the_built_bundle() {
+    use std::os::unix::fs::PermissionsExt;
+    let real = |tool: &str| std::env::split_paths(&path_env()).map(|d| d.join(tool)).find(|p| p.is_file());
+    let (Some(swift), Some(xcrun)) = (real("swift"), real("xcrun")) else {
+        common::skip_or_fail("swift", "swift not available");
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let root = &tmp.path().join("p");
+    write(root, "Package.swift", "// swift-tools-version:5.9\nimport PackageDescription\nlet package = Package(\n    name: \"sk\",\n    targets: [\n        .target(name: \"Lib\"),\n        .testTarget(name: \"LibTests\", dependencies: [\"Lib\"]),\n    ]\n)\n");
+    write(root, "Sources/Lib/A.swift", A);
+    write(root, "Sources/Lib/B.swift", B);
+    write(root, "Sources/Lib/C.swift", "public func third() -> Int { 3 }\n");
+    write(root, "Tests/LibTests/ATests.swift", &xctest("ATests", "XCTAssertEqual(used(1), 6)"));
+    write(root, "Tests/LibTests/BTests.swift", &xctest("BTests", "XCTAssertEqual(other(), 7)"));
+    write(root, "Tests/LibTests/CTests.swift", "import Testing\n@testable import Lib\n\n@Suite struct CTests {\n    @Test func three() { #expect(third() == 3) }\n}\n");
+
+    // Shims that log each `swift test`, and can break direct launches.
+    let bin = tmp.path().join("bin");
+    let log = tmp.path().join("log");
+    let shim = |name: &str, body: String| {
+        write(&bin, name, &format!("#!/bin/sh\n{body}"));
+        std::fs::set_permissions(bin.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    shim("swift", format!("[ \"$1\" = test ] && echo \"$@\" >> '{}'\nexec '{}' \"$@\"\n", log.display(), swift.display()));
+    shim("xcrun", format!("[ \"$1\" = xctest ] && [ -n \"$BREAK_XCTEST\" ] && exit 1\nexec '{}' \"$@\"\n", xcrun.display()));
+    let mut path = vec![bin.clone()];
+    path.extend(std::env::split_paths(&path_env()));
+    let path = std::env::join_paths(path).unwrap();
+
+    for broken in ["", "1"] {
+        let _ = std::fs::remove_file(&log);
+        let _ = std::fs::remove_dir_all(root.join(".trimtest"));
+        let o = Command::new(env!("CARGO_BIN_EXE_trimtest")).env("PATH", &path).env("BREAK_XCTEST", broken).arg("--root").arg(root).args(["record", "--coverage"]).output().unwrap();
+        assert!(o.status.success(), "{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+        assert!(String::from_utf8_lossy(&o.stdout).contains("3 measured"), "{}", String::from_utf8_lossy(&o.stdout));
+        let launches = std::fs::read_to_string(&log).unwrap_or_default();
+        assert_eq!(launches.lines().count(), if broken.is_empty() { 1 } else { 3 }, "{launches}");
+        for (file, changed, test) in [
+            ("Sources/Lib/A.swift", A.replace("x + limit", "x + limit + 0"), "ATests"),
+            ("Sources/Lib/B.swift", "public func other() -> Int { 8 }\n".into(), "BTests"),
+            ("Sources/Lib/C.swift", "public func third() -> Int { 4 }\n".into(), "CTests"),
+        ] {
+            let before = std::fs::read_to_string(root.join(file)).unwrap();
+            write(root, file, &changed);
+            assert_eq!(selected(root), set(&[&format!("Tests/LibTests/{test}.swift")]), "{file}");
+            write(root, file, &before);
+        }
+    }
+}
+
+/// With several test targets, `swift test`'s own report can describe only one bundle. Every executed file must still
+/// be recorded, whether the file is measured directly (XCTest) or through `swift test` (Swift Testing).
+#[test]
+fn swift_coverage_sees_every_test_target() {
+    let have = Command::new("swift").arg("--version").env("PATH", path_env()).output().map(|o| o.status.success()).unwrap_or(false);
+    if !have {
+        common::skip_or_fail("swift", "swift not available");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    write(root, "Package.swift", "// swift-tools-version:5.9\nimport PackageDescription\nlet package = Package(name: \"two\", targets: [\n .target(name: \"Core\"), .target(name: \"A\", dependencies: [\"Core\"]), .target(name: \"B\", dependencies: [\"Core\"]), .target(name: \"C\", dependencies: [\"Core\"]),\n .testTarget(name: \"ATests\", dependencies: [\"A\"]), .testTarget(name: \"BTests\", dependencies: [\"B\"]), .testTarget(name: \"CTests\", dependencies: [\"C\"]),\n])\n");
+    write(root, "Sources/Core/Core.swift", "public func one() -> Int { 1 }\n");
+    for m in ["A", "B", "C"] {
+        write(root, &format!("Sources/{m}/{m}.swift"), &format!("import Core\npublic func f{m}() -> Int {{ one() }}\n"));
+    }
+    write(root, "Tests/ATests/ATests.swift", "import XCTest\n@testable import A\nfinal class ATests: XCTestCase { func testIt() { XCTAssertEqual(fA(), 1) } }\n");
+    write(root, "Tests/BTests/BTests.swift", "import XCTest\n@testable import B\nfinal class BTests: XCTestCase { func testIt() { XCTAssertEqual(fB(), 1) } }\n");
+    write(root, "Tests/CTests/CTests.swift", "import Testing\n@testable import C\n@Suite struct CTests { @Test func it() { #expect(fC() == 1) } }\n");
+    let o = tm(root, &["record", "--coverage"]);
+    assert!(o.status.success(), "{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+    assert!(String::from_utf8_lossy(&o.stdout).contains("3 measured"), "{}", String::from_utf8_lossy(&o.stdout));
+    for m in ["A", "B", "C"] {
+        let file = format!("Sources/{m}/{m}.swift");
+        write(root, &file, &format!("import Core\npublic func f{m}() -> Int {{ one() + 1 }}\n"));
+        assert_eq!(selected(root), set(&[&format!("Tests/{m}Tests/{m}Tests.swift")]), "{file}");
+        write(root, &file, &format!("import Core\npublic func f{m}() -> Int {{ one() }}\n"));
+    }
+}

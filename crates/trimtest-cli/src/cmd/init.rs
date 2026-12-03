@@ -28,8 +28,13 @@ fn suggest_ignores(root: &Path) {
     }
     let list = globs.iter().map(|g| format!("\"{g}\"")).collect::<Vec<_>>().join(", ");
     println!("{} project(s) look like samples or templates: {}", projects.len(), projects.join(", "));
-    println!("if their tests need not run, add this to trimtest.toml (above any [table]); nothing is ignored until you do:");
-    println!("  ignore = [{list}]");
+    // A second `ignore` key would make the file unreadable.
+    if cfg.ignore.is_empty() {
+        println!("if their tests need not run, add this to trimtest.toml (above any [table]); nothing is ignored until you do:");
+        println!("  ignore = [{list}]");
+    } else {
+        println!("if their tests need not run, add {list} to the `ignore` list in trimtest.toml; nothing is ignored until you do");
+    }
 }
 
 pub(crate) fn init(root: &Path) -> Result<()> {

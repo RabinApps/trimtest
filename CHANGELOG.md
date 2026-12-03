@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- SwiftPM `record --coverage`: with several test targets, files executed by a `swift test` measurement could be left
+  out, so later changes to them selected nothing. Every test bundle is now read. Existing Swift recordings are
+  discarded; record again.
+- SwiftPM `record --coverage` on macOS builds once and launches the test bundle for XCTest files, several times faster.
 - SwiftPM selection now follows the names a file declares and uses instead of whole modules, so changing one type no
   longer selects every test that imports its module, and test files no longer depend on each other. A changed file no
   test reaches by name is still traced module by module, and `--base` also links the users of removed declarations.

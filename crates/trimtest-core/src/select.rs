@@ -559,12 +559,12 @@ impl<'a> Pass<'a> {
     /// version of each changed file and link whoever still names what only it declared. Only for adapters that
     /// resolve by name.
     fn keep_users_of_removed_names(&mut self, base: &str) {
+        if !self.a.resolves_by_name() {
+            return;
+        }
         let mut old = Index::default();
         for c in self.ch.all_changed.iter().filter(|c| self.a.owns(c)) {
             let Some((path, now)) = self.graph.get_key_value(c) else { continue };
-            if self.a.coarse_resolve(path, "", &Index::default()).is_none() {
-                return;
-            }
             let Some(src) = git_show(&self.ch.scan.root, base, path) else { continue };
             old.files.insert(path.clone());
             for sym in self.a.extract(path, &src).provides {
@@ -577,7 +577,8 @@ impl<'a> Pass<'a> {
             return;
         }
         for (from, e) in self.graph {
-            for spec in e.ex.imports.iter().filter(|s| s.starts_with("sym:")) {
+            // Every spec: `self:` is what reaches an operator or subscript that is never named.
+            for spec in &e.ex.imports {
                 for target in self.a.resolve(from, spec, &old) {
                     if let Some((to, _)) = self.graph.get_key_value(&target) {
                         self.rev.entry(to.as_str()).or_default().push(from.as_str());
@@ -661,9 +662,13 @@ impl<'a> Pass<'a> {
                         chain.push(p);
                         cur = p;
                     }
-                    let hops: Vec<&str> = chain.iter().rev().cloned().collect();
+                    let mut hops: Vec<&str> = chain.iter().rev().cloned().collect();
+                    // A file that reads a changed one is only the middle of the chain.
+                    if let Some(v) = via {
+                        hops.insert(0, v.as_str());
+                    }
                     chosen.add(r, hops.join(" -> "), 2, "static");
-                    chosen.note(r, seed, None);
+                    chosen.note(r, via.as_deref().unwrap_or(seed), None);
                 }
             }
             if via.is_none() && !named && !self.rec_hit.contains(seed.as_str()) && !tests.contains(&seed) {
