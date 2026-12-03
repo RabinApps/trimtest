@@ -118,7 +118,7 @@ impl Js {
     }
 
     fn in_e2e(&self, rel: &str) -> bool {
-        self.e2e_dirs.iter().any(|d| under_root(d, rel)) || self.e2e_rules.iter().any(|r| r.matches(rel))
+        self.e2e_dirs.iter().any(|d| under_root(d, rel)) || self.e2e_rules.iter().any(|r| r.matches_exactly(rel))
     }
 
     fn try_path(p: &str, idx: &Index, out: &mut Vec<String>) {
@@ -385,7 +385,7 @@ impl Adapter for Js {
     }
     fn discovery_key(&self) -> String {
         // Everything outside a source file that decides how it is extracted.
-        format!("{:?}", (&self.peers, &self.test_globs, &self.e2e_dirs, &self.setup_files, self.peer_unit_runner))
+        format!("{:?}", (&self.peers, &self.test_globs, &self.e2e_dirs, &self.e2e_rules, &self.setup_files, self.peer_unit_runner))
     }
     fn run_all_reason(&self, total_tests: usize) -> Option<String> {
         if self.flavor == Flavor::Vitest {

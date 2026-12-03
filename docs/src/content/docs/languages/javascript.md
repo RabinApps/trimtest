@@ -24,7 +24,8 @@ Configs are read, never executed. For Vitest, `include` in `coverage`, `deps` or
 `vitest.config.*` wins over `vite.config.*`. When the include needs evaluation (a spread, a variable, a
 `mergeConfig`, a project given as a file path) trimtest warns, lists every `*.test.*` and `*.spec.*` file, reports
 the selection as uncertain and runs the whole Vitest suite on any change it tracks. A config that changes its object
-after declaring it, or uses string escapes, counts as unreadable too. A second Vitest config that you run with `-c` is not read.
+after declaring it (also through an alias or destructuring), or uses string escapes, counts as unreadable too, and so
+does a value named by a constant that a config function shadows. A second Vitest config that you run with `-c` is not read.
 
 ## Static graph
 

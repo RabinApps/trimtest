@@ -57,7 +57,7 @@ jobs:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/RabinApps/trimtest/v0.1.3/install.sh | TRIMTEST_VERSION=v0.1.3 sh
-echo "$HOME/.local/bin" >> "$GITHUB_PATH"   # installers after v0.1.3 do this themselves
+echo "$HOME/.local/bin" >> "$GITHUB_PATH"   # later installers do this unless the directory is already on PATH
 ```
 
 Keep reports such as `select --json > select.json` out of the checkout (`$RUNNER_TEMP`). trimtest ignores the file

@@ -15,6 +15,9 @@
   `install.sh` adds itself to `GITHUB_PATH`.
 - A Vitest config that cannot be read now runs its whole suite on any change it tracks, and cached test
   classification is discarded when discovery rules change.
+- A config changed through an alias or destructuring, or shadowed inside a config function, is treated as
+  unreadable. A `testMatch` `*` no longer takes nested files from Jest or Vitest, quoted `node --test` paths may
+  contain spaces, and a changed Playwright rule reclassifies cached files.
 - Strict mode also runs the remaining adapters when one is already running in full.
 
 ## 0.1.3 - 2026-12-03

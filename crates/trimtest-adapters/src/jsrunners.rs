@@ -282,6 +282,22 @@ fn to_glob(dir: &str, g: &str) -> Option<String> {
     Some(if bare { format!("{}/**", p.trim_end_matches('/')) } else { p })
 }
 
+/// Split a command at whitespace outside quotes, dropping the quotes.
+fn shell_words(s: &str) -> Vec<String> {
+    let (mut words, mut word, mut quote) = (Vec::new(), String::new(), None);
+    for c in s.chars() {
+        match quote {
+            Some(q) if c == q => quote = None,
+            Some(_) => word.push(c),
+            None if c == '\'' || c == '"' => quote = Some(c),
+            None if c.is_whitespace() => words.extend(Some(std::mem::take(&mut word)).filter(|w| !w.is_empty())),
+            None => word.push(c),
+        }
+    }
+    words.extend(Some(word).filter(|w| !w.is_empty()));
+    words
+}
+
 /// Words of the commands of a script that follow `tool`, flags skipped. `value_flags` take an argument.
 fn script_paths(scripts: &[String], tool: &regex::Regex, value_flags: &[&str]) -> Vec<String> {
     let mut out = Vec::new();
@@ -289,8 +305,8 @@ fn script_paths(scripts: &[String], tool: &regex::Regex, value_flags: &[&str]) -
         for seg in s.split(['&', ';', '|']) {
             let Some(m) = tool.find(seg) else { continue };
             let mut skip = false;
-            for w in seg[m.end()..].split_whitespace() {
-                let w = w.trim_matches(|c| c == '\'' || c == '"');
+            for w in shell_words(&seg[m.end()..]) {
+                let w = w.as_str();
                 if skip {
                     skip = false;
                 } else if value_flags.contains(&w) {

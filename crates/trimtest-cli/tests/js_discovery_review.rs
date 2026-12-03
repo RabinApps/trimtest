@@ -214,3 +214,61 @@ fn a_playwright_config_without_its_own_manifest_is_discovered() {
     );
     assert_eq!(listed(d.path(), "playwright@apps/web#local"), ["apps/web/journeys/a.spec.ts"]);
 }
+
+const JEST_PW: &str = r#"{"name":"a","devDependencies":{"jest":"29","@playwright/test":"1"}}"#;
+
+#[test]
+fn a_playwright_glob_star_does_not_take_nested_files_from_jest() {
+    let config = "export default { testDir: 'tests', testMatch: 'tests/*.spec.ts' };\n";
+    let d = project(JEST_PW, &[("playwright.config.ts", config), ("tests/control.spec.ts", PT), ("tests/unit/check.spec.ts", "it('a', () => {});\n")]);
+    assert_eq!(listed(d.path(), "jest"), ["tests/unit/check.spec.ts"]);
+}
+
+#[test]
+fn a_playwright_rule_change_reclassifies_files_for_jest() {
+    let d = project(
+        JEST_PW,
+        &[("playwright.config.ts", "export default { testDir: 'e2e' };\n"), ("e2e/a.spec.ts", PT), ("e2e/b.spec.ts", PT), ("src/a.test.ts", "it('a', () => {});\n"), (".gitignore", ".trimtest/\n")],
+    );
+    let p = d.path();
+    commit(p);
+    assert!(tm(p, &["record"]).status.success());
+    write(p, "playwright.config.ts", "export default { testDir: 'e2e', testIgnore: '**/b.spec.ts' };\n");
+    assert_eq!(listed(p, "jest"), ["e2e/b.spec.ts", "src/a.test.ts"]);
+}
+
+#[test]
+fn a_quoted_node_test_path_with_spaces_is_claimed() {
+    let d = project(r#"{"name":"a","scripts":{"test":"node --test \"checks/smoke check.js\""}}"#, &[("checks/smoke check.js", "require('assert');\n")]);
+    assert_eq!(listed(d.path(), "node-test"), ["checks/smoke check.js"]);
+}
+
+#[test]
+fn a_config_changed_through_an_alias_destructuring_or_shadowing_is_not_trusted() {
+    for config in [
+        "const config = { testDir: 'e2e' };\nconst alias = config;\nalias.testDir = 'journeys';\nexport default config;\n",
+        "const config = { use: { testDir: 'e2e' } , testDir: 'e2e' };\nconst a = config;\nconst b = a;\nb.testDir = 'journeys';\nexport default config;\n",
+        "const config = { testDir: 'e2e' };\n({ d: config.testDir } = { d: 'journeys' });\nexport default config;\n",
+        "const testDir = 'e2e';\nexport default defineConfig(() => {\n  const testDir = 'journeys';\n  return { testDir };\n});\n",
+        "const testDir = 'e2e';\nexport default defineConfig(({ testDir }) => ({ testDir }));\n",
+    ] {
+        let d = project(PW, &[("playwright.config.ts", config), ("e2e/a.spec.ts", PT)]);
+        let p = d.path();
+        commit(p);
+        write(p, "e2e/a.spec.ts", "import { test } from '@playwright/test';\ntest('y', () => {});\n");
+        let v = json(p, &["select", "--base", "HEAD", "--json"]);
+        assert!(v["adapters"][0]["full"].is_string(), "{config}: {v}");
+    }
+}
+
+#[test]
+fn reading_through_an_alias_or_an_unshadowed_constant_stays_readable() {
+    for config in ["const config = { testDir: 'e2e' };\nconst alias = config;\nexport default config;\n", "const testDir = 'e2e';\nexport default defineConfig(({ mode }) => ({ testDir }));\n"] {
+        let d = project(PW, &[("playwright.config.ts", config), ("e2e/a.spec.ts", PT)]);
+        let p = d.path();
+        commit(p);
+        write(p, "e2e/a.spec.ts", "import { test } from '@playwright/test';\ntest('y', () => {});\n");
+        let v = json(p, &["select", "--base", "HEAD", "--json"]);
+        assert!(v["adapters"][0]["full"].is_null(), "{config}: {v}");
+    }
+}

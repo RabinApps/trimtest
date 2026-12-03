@@ -29,10 +29,13 @@ The v0.1.3 installer does not put its install directory on the `PATH` of later G
 yourself:
 
 ```bash
-echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+echo "${TRIMTEST_INSTALL_DIR:-$HOME/.local/bin}" >> "$GITHUB_PATH"
 ```
 
-Installers from releases after v0.1.3 do this when `GITHUB_PATH` is set.
+If you set `TRIMTEST_INSTALL_DIR` for the install step only, name that directory here instead.
+
+Installers from releases after v0.1.3 do this when `GITHUB_PATH` is set and the install directory is not already on
+the `PATH` of the install step. If only that step's `PATH` has it, add it yourself.
 
 Binaries and checksums are also on the [releases page](https://github.com/RabinApps/trimtest/releases). The
 installer refuses to install when the checksum does not match.

@@ -72,6 +72,8 @@ pub fn js_config(lang: Lang, src: &str) -> Lit {
 /// could do so. `module` is listed when something is assigned below `module.exports`.
 fn mutations(root: Node, src: &[u8]) -> (Vec<String>, Vec<String>) {
     let (mut assigned, mut passed) = (Vec::new(), Vec::new());
+    // `const alias = config`: writing through `alias` changes `config`.
+    let mut aliases = Vec::new();
     let base = |mut n: Node| {
         while let Some(o) = n.child_by_field_name("object") {
             n = o;
@@ -85,7 +87,12 @@ fn mutations(root: Node, src: &[u8]) -> (Vec<String>, Vec<String>) {
             }
             let target = n.child_by_field_name("left").or_else(|| n.child_by_field_name("argument"));
             if let Some(t) = target.filter(|t| text(*t, src) != "module.exports") {
-                assigned.push(base(t));
+                // `({ a: config.testDir } = ..)`: every name in the pattern may be written.
+                if matches!(t.kind(), "object_pattern" | "array_pattern") {
+                    assigned.extend(names_in(t, src));
+                } else {
+                    assigned.push(base(t));
+                }
             }
         }
         "call_expression" => {
@@ -102,9 +109,45 @@ fn mutations(root: Node, src: &[u8]) -> (Vec<String>, Vec<String>) {
                 }
             }
         }
+        "variable_declarator" => {
+            let value = n.child_by_field_name("value").filter(|v| matches!(v.kind(), "identifier" | "member_expression" | "subscript_expression"));
+            if let (Some(name), Some(v)) = (n.child_by_field_name("name"), value) {
+                aliases.extend(names_in(name, src).into_iter().map(|a| (a, base(v))));
+            }
+        }
         _ => {}
     });
+    // Follow chains (`a = config; b = a; b.x = ..`) until nothing new is found.
+    loop {
+        let more: Vec<String> = aliases.iter().filter(|(a, b)| (assigned.contains(a) || passed.contains(a)) && !assigned.contains(b)).map(|(_, b)| b.clone()).collect();
+        if more.is_empty() {
+            break;
+        }
+        assigned.extend(more);
+    }
     (assigned, passed)
+}
+
+/// Every variable named in a pattern or parameter list.
+fn names_in(node: Node, src: &[u8]) -> Vec<String> {
+    let mut out = Vec::new();
+    walk(node, &mut |n| {
+        if matches!(n.kind(), "identifier" | "shorthand_property_identifier_pattern") {
+            out.push(text(n, src).to_string());
+        }
+    });
+    out
+}
+
+/// Names a function binds itself: its parameters and local declarations.
+fn bound_by(function: Node, src: &[u8]) -> Vec<String> {
+    let mut out: Vec<String> = ["parameters", "parameter"].iter().filter_map(|f| function.child_by_field_name(f)).flat_map(|p| names_in(p, src)).collect();
+    walk(function, &mut |n| {
+        if matches!(n.kind(), "variable_declarator" | "function_declaration" | "class_declaration") {
+            out.extend(n.child_by_field_name("name").into_iter().flat_map(|name| names_in(name, src)));
+        }
+    });
+    out
 }
 
 /// Every literal string under an `include` that sits directly in a `test` object, wherever that object is:
@@ -213,19 +256,25 @@ fn eval(node: Node, src: &[u8], consts: &[(String, Node)], depth: u32) -> Lit {
             }
         }
         // `defineConfig(({ mode }) => ({ .. }))`, or a body with a single `return`.
-        "arrow_function" | "function_expression" => match node.child_by_field_name("body") {
-            Some(b) if b.kind() == "statement_block" => {
-                // A return anywhere else (an `if` branch) means the value depends on evaluation.
-                let mut returns = 0;
-                walk(b, &mut |n| returns += usize::from(n.kind() == "return_statement"));
-                match named(b).into_iter().find(|n| n.kind() == "return_statement") {
-                    Some(r) if returns == 1 => named(r).first().map(|n| again(*n)).unwrap_or(Lit::Opaque),
-                    _ => Lit::Opaque,
+        "arrow_function" | "function_expression" => {
+            // A top-level constant the function shadows is not what its body names.
+            let bound = bound_by(node, src);
+            let visible: Vec<(String, Node)> = consts.iter().filter(|(n, _)| !bound.contains(n)).cloned().collect();
+            let again = |n: Node| eval(n, src, &visible, depth + 1);
+            match node.child_by_field_name("body") {
+                Some(b) if b.kind() == "statement_block" => {
+                    // A return anywhere else (an `if` branch) means the value depends on evaluation.
+                    let mut returns = 0;
+                    walk(b, &mut |n| returns += usize::from(n.kind() == "return_statement"));
+                    match named(b).into_iter().find(|n| n.kind() == "return_statement") {
+                        Some(r) if returns == 1 => named(r).first().map(|n| again(*n)).unwrap_or(Lit::Opaque),
+                        _ => Lit::Opaque,
+                    }
                 }
+                Some(b) => again(b),
+                None => Lit::Opaque,
             }
-            Some(b) => again(b),
-            None => Lit::Opaque,
-        },
+        }
         _ => Lit::Opaque,
     }
 }

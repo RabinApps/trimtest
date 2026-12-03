@@ -204,7 +204,7 @@ pub struct PwProject {
 }
 
 /// One Playwright config file.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct PwRules {
     /// File name inside the project directory.
     pub config: String,
@@ -219,14 +219,31 @@ pub struct PwRules {
     pub label: String,
 }
 
+// `abs` is left out: this is part of the discovery key, which must not depend on where the checkout lives.
+impl std::fmt::Debug for PwRules {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PwRules").field("config", &self.config).field("default", &self.default).field("projects", &self.projects).field("readable", &self.readable).field("label", &self.label).finish()
+    }
+}
+
 impl PwRules {
+    /// Is `rel` a spec of this config? Read generously: a match means "run it".
     pub fn matches(&self, rel: &str) -> bool {
+        self.claims(rel, false)
+    }
+
+    /// The runner's own reading of `testMatch`, for taking a file away from the unit runners.
+    pub fn matches_exactly(&self, rel: &str) -> bool {
+        self.claims(rel, true)
+    }
+
+    fn claims(&self, rel: &str, segments: bool) -> bool {
         script(rel)
             && self.projects.iter().any(|p| {
                 trimtest_core::adapter::under_root(&p.dir, rel)
                     && !p.ignore.iter().any(|g| g.matches(&self.abs, rel, true))
                     && match &p.test_match {
-                        Some(m) => m.iter().any(|g| g.matches(&self.abs, rel, false)),
+                        Some(m) => m.iter().any(|g| g.matches(&self.abs, rel, segments)),
                         None => default_name(rel),
                     }
             })
