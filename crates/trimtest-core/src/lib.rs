@@ -2,9 +2,12 @@
 pub mod adapter;
 pub mod config;
 pub mod glob;
+pub mod history;
 pub mod map;
 pub mod proc;
+pub mod rename;
 pub mod select;
+pub mod shard;
 
 pub use adapter::{executed_by_name, executed_units, Adapter, Command, CoverageRun, Covered, EnvVars, Extracted, FuncNames, Index, Unit, UnitKind};
 pub use map::Map;

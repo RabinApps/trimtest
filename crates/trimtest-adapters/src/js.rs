@@ -2,7 +2,7 @@ use crate::jsconfig::WsPkg;
 use crate::util::*;
 use std::path::{Path, PathBuf};
 use trimtest_core::adapter::{join, normalize, parent, under_root};
-use trimtest_core::{hash_str, Adapter, Command, CoverageRun, Covered, Extracted, FuncNames, Index, Unit};
+use trimtest_core::{hash_str, Adapter, Command, CoverageRun, Covered, EnvVars, Extracted, FuncNames, Index, Unit};
 use trimtest_graph::{js_imports, js_units, token_stream, Lang};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -385,7 +385,10 @@ impl Adapter for Js {
     }
     fn spawns_processes(&self, src: &str) -> bool {
         static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+        static RUNTIME: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
         crate::util::re(&RE, r#"child_process|\bexeca\b|\bcross-spawn\b|\bnew\s+Worker\s*\(|worker_threads|\bcluster\.fork\b|\bshelljs\b|\bzx\b"#).is_match(src)
+            || (matches!(self.flavor, Flavor::Bun | Flavor::Deno)
+                && crate::util::re(&RUNTIME, r#"\bDeno\.(?:Command|run)\b|\bBun\.(?:spawn|spawnSync|\$)\b|\bBun\.\$|from\s+['"]bun['"]"#).is_match(src))
     }
     fn resolve(&self, from: &str, spec: &str, idx: &Index) -> Vec<String> {
         let mut out = Vec::new();
@@ -520,8 +523,11 @@ impl Adapter for Js {
         vec![Command { cwd: self.root.clone(), argv }]
     }
     fn coverage(&self, test: &str, abs_root: &Path, scratch: &Path) -> Option<CoverageRun> {
-        // Bun (JavaScriptCore), Deno (its own format), Cypress and WebdriverIO have no V8 recording here.
-        if matches!(self.flavor, Flavor::Bun | Flavor::Deno | Flavor::Cypress | Flavor::Wdio) {
+        // Bun and Deno report lcov, not V8 coverage; Cypress and WebdriverIO have no recording here.
+        if matches!(self.flavor, Flavor::Bun | Flavor::Deno) {
+            return self.lcov_coverage(test, abs_root, scratch);
+        }
+        if matches!(self.flavor, Flavor::Cypress | Flavor::Wdio) {
             return None;
         }
         if self.flavor == Flavor::Playwright {
@@ -562,6 +568,77 @@ impl Adapter for Js {
                         e.all.extend(names.all);
                     }
                 }
+                Ok(cov)
+            }),
+        })
+    }
+}
+
+/// A file that was loaded but left no trace in an lcov report: Bun inlines constants and Deno reports
+/// nothing for a module with no statements. A source with no call, function or class is such a candidate.
+fn has_code(src: &str) -> bool {
+    static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    crate::util::re(&RE, r"[A-Za-z0-9_$\]\)>]\s*\(|=>|\bclass\b|\bfunction\b|\bnew\s+[A-Z]").is_match(src)
+}
+
+impl Js {
+    /// Bun (`bun test --coverage`) and Deno (`deno test --coverage` then `deno coverage --lcov`).
+    /// Both leave out the test file itself, anything inlined or erased at load, and every non-script file a
+    /// module imports (JSON, text, CSS): those are kept as opaque, the ones the test statically depends on.
+    fn lcov_coverage(&self, test: &str, abs_root: &Path, scratch: &Path) -> Option<CoverageRun> {
+        let proj = abs_root.join(&self.root);
+        let bun = self.flavor == Flavor::Bun;
+        // Config that filters the report or the instrumented files would hide executed code.
+        if bun && std::fs::read_to_string(proj.join("bunfig.toml")).map(|t| t.contains("coverage")).unwrap_or(false) {
+            return None;
+        }
+        let flags = &self.peers.deno_flags;
+        if !bun && flags.iter().any(|f| f.starts_with("--coverage") || f == "--watch" || f.starts_with("--parallel") || f.starts_with("--shuffle")) {
+            return None;
+        }
+        let dir = scratch.join("lcov");
+        let lcov = scratch.join("lcov.info");
+        let mut steps: Vec<(Command, EnvVars)> = Vec::new();
+        for mut c in self.run_commands(&[test.to_string()], false) {
+            if bun {
+                c.argv.extend(["--coverage".to_string(), "--coverage-reporter=lcov".to_string(), format!("--coverage-dir={}", dir.display())]);
+            } else {
+                c.argv.push(format!("--coverage={}", dir.display()));
+            }
+            steps.push((c, vec![]));
+        }
+        if !bun {
+            steps.push((Command { cwd: self.root.clone(), argv: vec!["deno".into(), "coverage".into(), "--lcov".into(), format!("--output={}", lcov.display()), dir.display().to_string()] }, vec![]));
+        }
+        let lcov_path = if bun { dir.join("lcov.info") } else { lcov };
+        // `deno test` type-checks the module graph (every statically reachable file, executed or not), so a
+        // changed type in a file the runtime never loaded can still fail the test: keep those unless checking is off.
+        let checks = !bun && !flags.iter().any(|f| f.starts_with("--no-check"));
+        let (d1, root, test) = (dir, abs_root.to_path_buf(), test.to_string());
+        Some(CoverageRun {
+            before: Box::new(move || {
+                let _ = std::fs::remove_dir_all(&d1);
+                let _ = std::fs::create_dir_all(&d1);
+            }),
+            steps,
+            parse: Box::new(move || {
+                let mut cov = Covered::default();
+                let Ok(text) = std::fs::read_to_string(&lcov_path) else {
+                    // No report at all (a crash, a runtime too old for the reporter): nothing was measured.
+                    cov.unmapped = true;
+                    return Ok(cov);
+                };
+                for (f, _, _) in crate::cov::lcov_files(&text) {
+                    if let Some(rel) = crate::cov::to_repo_rel(&root, &proj, &f) {
+                        cov.files.insert(rel);
+                    }
+                }
+                cov.files.insert(test.clone());
+                const CODE: &[&str] = &["js", "jsx", "ts", "tsx", "mjs", "cjs", "mts", "cts"];
+                let (kind, ts): (&'static str, bool) = if checks { ("lcov-check", true) } else { ("lcov", false) };
+                cov.opaque =
+                    (*crate::cov::untraceable_files(&root, kind, CODE, &|rel, src| (ts && matches!(rel.rsplit_once('.').map(|(_, x)| x), Some("ts" | "tsx" | "mts" | "cts"))) || !has_code(src)))
+                        .clone();
                 Ok(cov)
             }),
         })
@@ -776,12 +853,15 @@ mod tests {
     }
 
     #[test]
-    fn deno_and_bun_coverage_is_none() {
+    fn cypress_and_wdio_coverage_is_none_and_bun_deno_track_whole_files() {
         let scratch = tempfile::tempdir().unwrap();
-        for f in [Flavor::Bun, Flavor::Deno, Flavor::Cypress, Flavor::Wdio] {
+        for f in [Flavor::Cypress, Flavor::Wdio] {
             let j = runner(f, "", all_peers(&[f]));
             assert!(j.coverage("a.test.ts", scratch.path(), scratch.path()).is_none(), "{f:?}");
-            assert!(j.units("a.test.ts", "export const a = 1;\n").is_none(), "{f:?} is static-only");
+        }
+        for f in [Flavor::Bun, Flavor::Deno, Flavor::Cypress, Flavor::Wdio] {
+            let j = runner(f, "", all_peers(&[f]));
+            assert!(j.units("a.test.ts", "export const a = 1;\n").is_none(), "{f:?} is tracked per file");
         }
         for f in [Flavor::Mocha, Flavor::NodeTest] {
             let j = runner(f, "", all_peers(&[f]));
@@ -877,5 +957,53 @@ mod tests {
         m.setup_files = vec!["test/setup.js".into()];
         let e = m.extract("test/a.js", "describe('a', () => {});\n");
         assert!(e.is_test && e.imports.contains(&"setup:test/setup.js".to_string()));
+    }
+
+    #[test]
+    fn bun_and_deno_measure_through_lcov_and_refuse_filtering_configs() {
+        let d = tempfile::tempdir().unwrap();
+        let scratch = tempfile::tempdir().unwrap();
+        let bun = runner(Flavor::Bun, "", all_peers(&[Flavor::Bun]));
+        let run = bun.coverage("src/a.test.ts", d.path(), scratch.path()).expect("bun is measured");
+        let argv = &run.steps[0].0.argv;
+        assert_eq!(argv[..2], ["bun", "test"]);
+        assert!(argv.contains(&"--coverage".to_string()) && argv.contains(&"--coverage-reporter=lcov".to_string()), "{argv:?}");
+        assert!(argv.iter().any(|a| a.starts_with("--coverage-dir=")) && argv.contains(&"./src/a.test.ts".to_string()), "{argv:?}");
+        std::fs::write(d.path().join("bunfig.toml"), "[test]\ncoveragePathIgnorePatterns = [\"src/gen\"]\n").unwrap();
+        assert!(bun.coverage("src/a.test.ts", d.path(), scratch.path()).is_none(), "an ignore pattern would hide executed files");
+
+        let mut peers = all_peers(&[Flavor::Deno]);
+        peers.deno_flags = v(&["--allow-read"]);
+        let deno = runner(Flavor::Deno, "", peers);
+        let run = deno.coverage("src/a_test.ts", d.path(), scratch.path()).expect("deno is measured");
+        assert_eq!(run.steps.len(), 2, "run, then export the profile as lcov");
+        assert!(run.steps[0].0.argv.iter().any(|a| a.starts_with("--coverage=")) && run.steps[0].0.argv.contains(&"--allow-read".to_string()));
+        assert_eq!(run.steps[1].0.argv[..3], ["deno", "coverage", "--lcov"]);
+    }
+
+    #[test]
+    fn lcov_measurement_keeps_the_test_file_and_untraceable_files_and_treats_a_missing_report_as_untraceable() {
+        let (d, scratch) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        for (p, c) in [("src/a.ts", "export const f = () => 1;\n"), ("src/k.ts", "export const K = 'v';\n"), ("src/data.json", "{}")] {
+            std::fs::create_dir_all(d.path().join(p).parent().unwrap()).unwrap();
+            std::fs::write(d.path().join(p), c).unwrap();
+        }
+        let bun = runner(Flavor::Bun, "", all_peers(&[Flavor::Bun]));
+        let run = bun.coverage("src/a.test.ts", d.path(), scratch.path()).unwrap();
+        (run.before)();
+        assert!((run.parse)().unwrap().unmapped, "no lcov file");
+        std::fs::write(scratch.path().join("lcov/lcov.info"), "SF:src/a.ts\nDA:1,3\nend_of_record\n").unwrap();
+        let c = (run.parse)().unwrap();
+        assert!(!c.unmapped && c.files.contains("src/a.ts") && c.files.contains("src/a.test.ts"), "{:?}", c.files);
+        assert!(c.opaque.contains("src/k.ts") && c.opaque.contains("src/data.json") && !c.opaque.contains("src/a.ts"), "{:?}", c.opaque);
+    }
+
+    #[test]
+    fn bun_and_deno_tests_that_start_programs_are_spotted() {
+        let bun = runner(Flavor::Bun, "", all_peers(&[Flavor::Bun]));
+        let deno = runner(Flavor::Deno, "", all_peers(&[Flavor::Deno]));
+        assert!(bun.spawns_processes("const p = Bun.spawn(['ls']);") && bun.spawns_processes("await Bun.$`ls`;"));
+        assert!(deno.spawns_processes("new Deno.Command('ls').outputSync();") && deno.spawns_processes("const w = new Worker(url);"));
+        assert!(!deno.spawns_processes("Deno.test('x', () => {});"));
     }
 }

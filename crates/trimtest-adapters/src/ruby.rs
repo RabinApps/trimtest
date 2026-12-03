@@ -13,7 +13,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::OnceLock;
 use trimtest_core::adapter::{join, normalize, parent, strip_root, under_root};
-use trimtest_core::{hash_str, Adapter, Command, Extracted, Index};
+use trimtest_core::{hash_str, Adapter, Command, CoverageRun, Covered, Extracted, Index};
 
 pub struct Ruby {
     pub root: String,
@@ -329,6 +329,70 @@ fn non_test(idx: &Index) -> Vec<String> {
     idx.files.iter().filter(|f| !is_test_path(f)).cloned().collect()
 }
 
+/// Loaded into every Ruby process of a measured run (through `RUBYOPT`). Ruby's own `Coverage` is what
+/// simplecov wraps; using it directly needs no gem and cannot clash with a project's `.simplecov` filters.
+/// Each process dumps the lines that ran, one `path<TAB>lines` row per loaded file, to `cov-<pid>.tsv`.
+/// A `fork` leaves a `child-<pid>` note so a child that never reports (`exit!`) is noticed; anything else
+/// that starts another program leaves `spawned`: coverage cannot see inside it.
+const COVERAGE_HOOK: &str = r##"require 'coverage'
+TRIMTEST_DIR = ENV['TRIMTEST_RB_DIR']
+if TRIMTEST_DIR && !TRIMTEST_DIR.empty?
+  if Coverage.respond_to?(:running?) && Coverage.running?
+    File.write(File.join(TRIMTEST_DIR, 'conflict'), '') rescue nil
+  else
+    Coverage.start(lines: true)
+    at_exit do
+      begin
+        res = Coverage.result
+        File.open(File.join(TRIMTEST_DIR, "cov-#{Process.pid}.tsv"), 'w') do |f|
+          res.each do |path, d|
+            lines = d.is_a?(Hash) ? (d[:lines] || []) : d
+            hit = []
+            lines.each_with_index { |c, i| hit << (i + 1) if c && c > 0 }
+            f.puts "#{path}\t#{hit.join(',')}"
+          end
+        end
+      rescue StandardError
+        nil
+      end
+    end
+    mark = lambda do |kind, pid|
+      begin
+        File.write(File.join(TRIMTEST_DIR, kind == :fork ? "child-#{pid}" : 'spawned'), '')
+      rescue StandardError
+        nil
+      end
+    end
+    forker = lambda do |priv|
+      Module.new do
+        define_method(:fork) do |*a, &b|
+          pid = super(*a, &b)
+          mark.call(:fork, pid) if pid.is_a?(Integer)
+          pid
+        end
+        private :fork if priv
+      end
+    end
+    spawner = lambda do |names, priv|
+      Module.new do
+        names.each do |n|
+          define_method(n) do |*a, &b|
+            mark.call(:spawn, nil)
+            super(*a, &b)
+          end
+          private n if priv
+        end
+      end
+    end
+    Object.prepend(forker.call(true))
+    Process.singleton_class.prepend(forker.call(false))
+    Object.prepend(spawner.call(%i[system spawn exec `], true))
+    Process.singleton_class.prepend(spawner.call(%i[spawn exec], false))
+    IO.singleton_class.prepend(spawner.call(%i[popen], false))
+  end
+end
+"##;
+
 fn arg_ok(f: &str) -> bool {
     // A leading `-` is neutralised by the `./` prefix added when building the command.
     !f.contains([':', '[', ']', '*', '?', '{', '}'])
@@ -462,6 +526,75 @@ impl Adapter for Ruby {
             cmds.push(self.minitest_cmd(Some(others)));
         }
         cmds
+    }
+
+    fn spawns_processes(&self, src: &str) -> bool {
+        static RE: OnceLock<Regex> = OnceLock::new();
+        re(&RE, r#"(?:\bsystem|\bspawn|\bexec|\bfork|popen)\s*\(|(?:\bsystem|\bspawn|\bexec)\s+["'%]|\bfork\s+(?:do|\{)|\bOpen3\b|\bPTY\b|%x[\{\(\[]|`[^`\n]*`|\bparallelize\b"#).is_match(src)
+    }
+    fn records_test_file(&self) -> bool {
+        true
+    }
+    fn tool_version(&self, abs_root: &Path) -> String {
+        crate::util::tool_output(&["ruby", "--version"], &abs_root.join(&self.root))
+    }
+    fn coverage(&self, test: &str, abs_root: &Path, scratch: &Path) -> Option<CoverageRun> {
+        let proj = abs_root.join(&self.root);
+        // simplecov/Coverage already driven by the project would fight the measurement: stay on the static graph.
+        let mentions = |f: &str| std::fs::read_to_string(proj.join(f)).map(|t| t.contains("simplecov") || t.contains("Coverage.start")).unwrap_or(false);
+        if [".simplecov", "Gemfile", "Gemfile.lock", "gems.rb", "gems.locked", ".rspec", "spec/spec_helper.rb", "spec/rails_helper.rb", "test/test_helper.rb", "spec/support/simplecov.rb"]
+            .iter()
+            .any(|f| mentions(f))
+        {
+            return None;
+        }
+        // RUBYOPT is split on spaces: a scratch path with one cannot be loaded that way.
+        let hook = scratch.join("trimtest_cov.rb");
+        if hook.to_string_lossy().contains(char::is_whitespace) || std::fs::write(&hook, COVERAGE_HOOK).is_err() {
+            return None;
+        }
+        // A spec rspec cannot take by path runs the whole suite (see `run_commands`): that is not this test's measurement.
+        if test.ends_with("_spec.rb") && !arg_ok(strip_root(&self.root, test)) {
+            return None;
+        }
+        let dir = scratch.join("rb");
+        let rubyopt = match std::env::var("RUBYOPT") {
+            Ok(o) if !o.trim().is_empty() => format!("{o} -r{}", hook.display()),
+            _ => format!("-r{}", hook.display()),
+        };
+        let env = vec![("RUBYOPT".to_string(), rubyopt), ("TRIMTEST_RB_DIR".to_string(), dir.to_string_lossy().to_string())];
+        let steps = self.run_commands(&[test.to_string()], false).into_iter().map(|c| (c, env.clone())).collect();
+        let (d1, d2, root) = (dir.clone(), dir, abs_root.to_path_buf());
+        Some(CoverageRun {
+            before: Box::new(move || {
+                let _ = std::fs::remove_dir_all(&d1);
+                let _ = std::fs::create_dir_all(&d1);
+            }),
+            steps,
+            parse: Box::new(move || {
+                let mut cov = Covered::default();
+                let outs = crate::cov::hook_outputs(&d2, "cov-", ".tsv");
+                let children = crate::cov::hook_outputs(&d2, "child-", "");
+                // No report (the process was killed, a hook was bypassed), a forked child that never reported,
+                // another program started, or someone else already measuring: the run is not traceable.
+                if outs.is_empty() || d2.join("spawned").exists() || d2.join("conflict").exists() || children.iter().any(|(c, _)| !outs.iter().any(|(p, _)| p == c)) {
+                    cov.unmapped = true;
+                    return Ok(cov);
+                }
+                for (_, text) in &outs {
+                    for path in crate::cov::ruby_coverage_tsv(text).into_keys() {
+                        if let Some(rel) = crate::cov::to_repo_rel(&root, &root, &path) {
+                            if !skipped(&rel) {
+                                cov.files.insert(rel);
+                            }
+                        }
+                    }
+                }
+                // Coverage only sees Ruby source: templates, fixtures, config and data files a test reads never show.
+                cov.opaque = (*crate::cov::untraceable_files(&root, "ruby", &["rb", "rake"], &|_, _| false)).clone();
+                Ok(cov)
+            }),
+        })
     }
 }
 
@@ -615,5 +748,55 @@ mod tests {
         // a dash-named root spec file must still be passed (with the `./` prefix), not silently skipped
         let dash = ruby(false);
         assert_eq!(dash.run_commands(&["-x_spec.rb".into()], false)[0].argv, vec!["rspec", "./-x_spec.rb"]);
+    }
+
+    #[test]
+    fn the_recorded_tier_loads_a_hook_through_rubyopt_and_steps_aside_for_simplecov() {
+        let (d, scratch) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let r = ruby(false);
+        let run = r.coverage("test/a_test.rb", d.path(), scratch.path()).expect("a Minitest file is measured");
+        assert_eq!(run.steps.len(), 1);
+        let (cmd, env) = &run.steps[0];
+        assert!(cmd.argv.contains(&"ruby".to_string()), "{:?}", cmd.argv);
+        let get = |k: &str| env.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone()).unwrap_or_default();
+        assert!(get("RUBYOPT").contains("-r") && get("RUBYOPT").contains("trimtest_cov.rb"), "{env:?}");
+        assert!(scratch.path().join("trimtest_cov.rb").is_file() && !get("TRIMTEST_RB_DIR").is_empty());
+        // A project that drives simplecov itself keeps the static graph.
+        std::fs::write(d.path().join("Gemfile"), "gem 'simplecov', require: false\n").unwrap();
+        assert!(r.coverage("test/a_test.rb", d.path(), scratch.path()).is_none());
+        // rspec cannot take a path with `:` / `[]`: the run would be the whole suite, not this file.
+        let d2 = tempfile::tempdir().unwrap();
+        assert!(r.coverage("spec/a[1]_spec.rb", d2.path(), scratch.path()).is_none());
+    }
+
+    #[test]
+    fn a_missing_report_a_child_or_a_spawn_makes_the_run_untraceable() {
+        let (d, scratch) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        std::fs::create_dir_all(d.path().join("lib")).unwrap();
+        std::fs::write(d.path().join("lib/a.rb"), "A = 1\n").unwrap();
+        let run = ruby(false).coverage("test/a_test.rb", d.path(), scratch.path()).unwrap();
+        let dir = scratch.path().join("rb");
+        let abs = |f: &str| d.path().join(f).display().to_string();
+        let parse = || (run.parse)().unwrap();
+        (run.before)();
+        assert!(parse().unmapped, "no report at all");
+        std::fs::write(dir.join("cov-10.tsv"), format!("{}\t1\n/gems/x.rb\t1\n", abs("lib/a.rb"))).unwrap();
+        let c = parse();
+        assert!(!c.unmapped && c.files.iter().eq(["lib/a.rb".to_string()].iter()), "gems outside the repo are not project files: {:?}", c.files);
+        std::fs::write(dir.join("child-11"), "").unwrap();
+        assert!(parse().unmapped, "a forked child that never reported");
+        std::fs::write(dir.join("cov-11.tsv"), "").unwrap();
+        assert!(!parse().unmapped, "the child reported");
+        std::fs::write(dir.join("spawned"), "").unwrap();
+        assert!(parse().unmapped, "another program ran");
+    }
+
+    #[test]
+    fn processes_started_by_a_test_are_spotted_in_its_source() {
+        let r = ruby(false);
+        for src in ["system('make')", "`git rev-parse HEAD`", "Open3.capture2('x')", "spawn 'x'", "fork do\nend", "IO.popen('x')", "parallelize(workers: 2)"] {
+            assert!(r.spawns_processes(src), "{src}");
+        }
+        assert!(!r.spawns_processes("expect(A.v).to eq 1\n# the system under test\n"));
     }
 }

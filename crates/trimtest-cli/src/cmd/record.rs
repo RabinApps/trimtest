@@ -7,7 +7,7 @@ use trimtest_core::map::RecEntry;
 use trimtest_core::select::{full_selection, scan, Tier};
 use trimtest_core::{Adapter, Map};
 
-use super::run::{run_selection, RunOpts};
+use super::run::{run_selection, FlakyOpts, RunOpts};
 use super::shared::{compute, limit, print_selection, run_process, Outcome};
 use crate::{Level, Scope};
 
@@ -36,7 +36,18 @@ pub(crate) fn record(root: &Path, o: RecordOpts, level: Level) -> Result<()> {
             // Only the affected tests need to pass for the new baseline to be trustworthy.
             let c = compute(root, None, false, Tier::Auto, &Scope::default())?;
             print_selection(&c.sel, level);
-            let code = run_selection(&RunOpts { root, adapters: &c.adapters, sel: &c.sel, dry_run: false, base_id: &c.base_id, partial: false, level, timeout, total: limit(cfg.total_timeout) })?;
+            let code = run_selection(&RunOpts {
+                root,
+                adapters: &c.adapters,
+                sel: &c.sel,
+                dry_run: false,
+                base_id: &c.base_id,
+                partial: false,
+                level,
+                timeout,
+                total: limit(cfg.total_timeout),
+                flaky: &FlakyOpts::default(),
+            })?;
             if code != 0 {
                 bail!("the affected tests did not all pass (exit {code}); baseline not updated");
             }
@@ -48,7 +59,18 @@ pub(crate) fn record(root: &Path, o: RecordOpts, level: Level) -> Result<()> {
     // `--coverage` runs every test (under measurement), so a separate full run would be redundant.
     if run_first && !coverage {
         let sel = full_selection(&sc, &adapters, "recording baseline");
-        let code = run_selection(&RunOpts { root, adapters: &adapters, sel: &sel, dry_run: false, base_id: "", partial: false, level, timeout, total: limit(cfg.total_timeout) })?;
+        let code = run_selection(&RunOpts {
+            root,
+            adapters: &adapters,
+            sel: &sel,
+            dry_run: false,
+            base_id: "",
+            partial: false,
+            level,
+            timeout,
+            total: limit(cfg.total_timeout),
+            flaky: &FlakyOpts::default(),
+        })?;
         if code != 0 {
             bail!("tests failed; baseline not recorded");
         }
@@ -60,6 +82,9 @@ pub(crate) fn record(root: &Path, o: RecordOpts, level: Level) -> Result<()> {
     let mut reused: Recorded = Default::default();
     if !remeasure {
         if let Some(o) = old.as_ref() {
+            // Provably renamed or moved files keep their recordings under the new path.
+            let moved = trimtest_core::rename::Renames::detect(o, &sc, &adapters).apply(o);
+            let o = moved.as_ref().unwrap_or(o);
             merge_recorded(&mut reused, reuse_recordings(&o.snap, &o.rec, &adapters, &sc));
         }
         if let Some(p) = &progress {
@@ -156,6 +181,7 @@ pub(crate) fn record_coverage(
             let Some(run) = a.coverage(test, root, &scratch) else { continue };
             supported = true;
             println!("[{}/{}] {} {}", i + 1, tests.len(), a.name(), test);
+            let started = std::time::Instant::now();
             (run.before)();
             let mut ok = true;
             let mut timed_out = false;
@@ -175,6 +201,7 @@ pub(crate) fn record_coverage(
                     }
                 }
             }
+            let dur_ms = started.elapsed().as_millis() as u64;
             if timed_out {
                 // Not a success and not a failure of the test: there is no measurement, so the static graph
                 // (which selects at least as much) keeps covering it.
@@ -243,7 +270,7 @@ pub(crate) fn record_coverage(
                 eprintln!("  warning: the measurement of {test} does not include the test file itself (it did not run under coverage); it keeps using the static graph");
                 continue;
             }
-            out.entry(a.name()).or_default().insert((*test).clone(), RecEntry { fp: entry.fp.clone(), files: files.into_iter().collect(), exec, tool: tool.clone() });
+            out.entry(a.name()).or_default().insert((*test).clone(), RecEntry { fp: entry.fp.clone(), files: files.into_iter().collect(), exec, tool: tool.clone(), dur: Some(dur_ms) });
             checkpoint(&out);
         }
         if !supported && !tests.is_empty() {

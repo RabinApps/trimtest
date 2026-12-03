@@ -8,6 +8,7 @@ use trimtest_core::select::Tier;
 use cmd::record::RecordOpts;
 use cmd::run::RunCmdOpts;
 use cmd::select::SelectOpts;
+use cmd::verify::VerifyOpts;
 
 #[derive(Parser)]
 #[command(name = "trimtest", version, about = "Run only the tests a change can reach, across languages.")]
@@ -48,7 +49,7 @@ pub(crate) struct Scope {
     /// Only these projects (substring of the name shown by `detect`, e.g. `pytest@api`); repeatable.
     #[arg(long = "project", alias = "only")]
     pub(crate) project: Vec<String>,
-    /// Run only shard `i` of `n` (e.g. `2/4`): selected tests are split by a stable hash of their path.
+    /// Run only shard `i` of `n` (e.g. `2/4`): tests with a recorded duration (`record --coverage`) are balanced by it, the rest split by a stable hash of their path; every shard job must use the same map.
     #[arg(long)]
     pub(crate) shard: Option<String>,
     /// Run everything when a changed file is not known to affect any test (also `on_unobserved = "full"`).
@@ -140,13 +141,54 @@ enum Cmd {
         /// not started, and their tests count as failed. Overrides `total_timeout`; 0 means no limit.
         #[arg(long, value_name = "SECONDS")]
         total_timeout: Option<u64>,
+        /// Re-run a failing test unit alone up to this many times; one that then passes is reported as FLAKY and
+        /// counts as passed, one that fails every attempt is a real failure. Overrides `[flaky] retries`; 0 = off.
+        #[arg(long, value_name = "N")]
+        retries: Option<u32>,
         #[arg(long, value_enum, default_value = "auto")]
         tier: TierArg,
         #[command(flatten)]
         scope: Scope,
     },
+    /// Mutate the changed code and check that the selected tests catch it (needs a baseline, like `select`).
+    Verify {
+        /// Compare against a git ref instead of the recorded map.
+        #[arg(long)]
+        base: Option<String>,
+        /// How many mutations to try, picked at random from the changed lines of changed source files.
+        #[arg(long, default_value_t = 10, value_name = "N")]
+        mutations: usize,
+        /// Seed for picking mutations; the same seed on the same change picks the same ones.
+        #[arg(long, default_value_t = 0)]
+        seed: u64,
+        /// Kill a runner command (and everything it started) after this many seconds; that mutation is
+        /// reported INCONCLUSIVE. Overrides `timeout` in trimtest.toml; default 600; 0 means no limit.
+        #[arg(long, value_name = "SECONDS")]
+        timeout: Option<u64>,
+        /// Print the result as JSON.
+        #[arg(long)]
+        json: bool,
+        #[arg(long, value_enum, default_value = "auto")]
+        tier: TierArg,
+        #[command(flatten)]
+        scope: Scope,
+    },
+    /// Share the recorded baseline between machines: save it to, or restore it from, a directory or http(s) URL.
+    Cache {
+        #[command(subcommand)]
+        cmd: cmd::cache::CacheCmd,
+    },
     /// Say why a test was (or was not) selected in the last run.
-    Explain { test: String },
+    Explain {
+        /// A test file (why it was or was not selected) or a changed source file (which tests it pulled in).
+        test: String,
+        /// Machine-readable output.
+        #[arg(long)]
+        json: bool,
+        /// Recompute against this git ref instead of reading the last `select`/`run`.
+        #[arg(long)]
+        base: Option<String>,
+    },
 }
 
 fn main() {
@@ -190,7 +232,11 @@ fn real_main() -> Result<()> {
             cmd::record::record(&root, RecordOpts { run_first: run, coverage, lenient, remeasure, update_if_green, timeout }, level)
         }
         Cmd::Select { base, full, json, paths, tier, format, exit_code, scope } => cmd::select::select_cmd(&root, SelectOpts { base, full, json, paths, tier, format, exit_code, scope }, level),
-        Cmd::Run { base, full, dry_run, timeout, total_timeout, tier, scope } => cmd::run::run_cmd(&root, RunCmdOpts { base, full, dry_run, timeout, total_timeout, tier, scope }, level),
-        Cmd::Explain { test } => cmd::inspect::explain(&root, &test),
+        Cmd::Run { base, full, dry_run, timeout, total_timeout, retries, tier, scope } => {
+            cmd::run::run_cmd(&root, RunCmdOpts { base, full, dry_run, timeout, total_timeout, tier, scope, retries }, level)
+        }
+        Cmd::Verify { base, mutations, seed, timeout, json, tier, scope } => cmd::verify::verify_cmd(&root, VerifyOpts { base, mutations, seed, timeout, json, tier, scope }, level),
+        Cmd::Cache { cmd } => cmd::cache::cache_cmd(&root, cmd),
+        Cmd::Explain { test, json, base } => cmd::explain::explain(&root, &test, json, base),
     }
 }

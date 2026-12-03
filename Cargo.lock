@@ -831,11 +831,13 @@ dependencies = [
 
 [[package]]
 name = "trimtest"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "anyhow",
  "clap",
  "dunce",
+ "libc",
+ "regex",
  "serde",
  "serde_json",
  "tempfile",
@@ -845,7 +847,7 @@ dependencies = [
 
 [[package]]
 name = "trimtest-adapters"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "anyhow",
  "dunce",
@@ -862,7 +864,7 @@ dependencies = [
 
 [[package]]
 name = "trimtest-core"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "anyhow",
  "blake3",
@@ -881,7 +883,7 @@ dependencies = [
 
 [[package]]
 name = "trimtest-graph"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "proptest",
  "regex",

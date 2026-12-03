@@ -10,6 +10,9 @@ use std::path::Path;
 pub struct Config {
     #[serde(default)]
     pub full_run: FullRun,
+    /// Flaky-test handling: retries, quarantine. Never changes which tests are selected.
+    #[serde(default)]
+    pub flaky: Flaky,
     /// glob of changed files -> globs of tests to run (for E2E suites with no import link).
     #[serde(default)]
     pub map: BTreeMap<String, Vec<String>>,
@@ -83,6 +86,7 @@ impl Default for Config {
             max_depth: None,
             project: Vec::new(),
             full_run: FullRun::default(),
+            flaky: Flaky::default(),
             map: BTreeMap::new(),
             ignore: Vec::new(),
             respect_gitignore: true,
@@ -94,12 +98,141 @@ impl Default for Config {
 }
 
 /// `[full_run]`: files that force a full run.
-#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct FullRun {
     /// Extra globs that force a full run of the project when they change.
     #[serde(default)]
     pub extra: Vec<String>,
+    /// Built-in cross-cutting triggers (CI config, Dockerfile, docker-compose, `.env*`, Makefile, tox.ini,
+    /// lockfiles and manifests, ...) that force a full run for every language. Default true; false turns them all off.
+    #[serde(default = "default_true")]
+    pub defaults: bool,
+    /// Changed files matching one of these globs never fire a built-in trigger, for example `["Dockerfile*"]`.
+    /// `extra` and each language's own triggers are unaffected.
+    #[serde(default)]
+    pub exclude: Vec<String>,
+}
+
+/// `[flaky]`: retry failing test units and quarantine known-flaky ones. Off by default.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Flaky {
+    /// Re-run a failing test unit alone up to this many times. One that then passes is reported as FLAKY and
+    /// counts as passed; one that fails every attempt is a real failure. `--retries` overrides it. 0 = off.
+    #[serde(default)]
+    pub retries: u32,
+    /// Globs of test units whose failures do not fail the run. They are still selected and run, and a failure
+    /// is printed as a QUARANTINED FAILURE. Not applied by `trimtest verify`.
+    #[serde(default)]
+    pub quarantine: Vec<String>,
+    /// Suggest (never apply) quarantining a test once it has passed only after a retry this many times.
+    #[serde(default)]
+    pub quarantine_after: Option<u32>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// Files that change how every test runs, whatever the language: CI, containers, environment, task runners and
+/// dependency manifests. A change to one is a full-run trigger for each project it can apply to. A glob without a
+/// `/` matches the file name at any depth (see `glob::matches`).
+pub const DEFAULT_FULL_RUN: &[&str] = &[
+    ".github/workflows/**",
+    ".github/actions/**",
+    ".gitlab-ci.yml",
+    ".gitlab-ci.yaml",
+    ".gitlab/**",
+    ".circleci/**",
+    ".buildkite/**",
+    ".travis.yml",
+    "azure-pipelines.yml",
+    "azure-pipelines.yaml",
+    "bitbucket-pipelines.yml",
+    "Jenkinsfile",
+    ".drone.yml",
+    "cloudbuild.yaml",
+    "cloudbuild.yml",
+    "Dockerfile",
+    "Dockerfile.*",
+    "*.dockerfile",
+    ".dockerignore",
+    "docker-compose*.yml",
+    "docker-compose*.yaml",
+    "compose.yml",
+    "compose.yaml",
+    ".env",
+    ".env.*",
+    "*.env",
+    "Makefile",
+    "makefile",
+    "GNUmakefile",
+    "justfile",
+    "Justfile",
+    "Taskfile.yml",
+    "Taskfile.yaml",
+    "tox.ini",
+    "noxfile.py",
+    "Procfile",
+    "package.json",
+    "package-lock.json",
+    "yarn.lock",
+    "pnpm-lock.yaml",
+    "pnpm-workspace.yaml",
+    "bun.lockb",
+    "bun.lock",
+    ".npmrc",
+    ".nvmrc",
+    ".node-version",
+    "go.mod",
+    "go.sum",
+    "go.work",
+    "go.work.sum",
+    "Gemfile",
+    "Gemfile.lock",
+    "*.gemspec",
+    ".ruby-version",
+    ".tool-versions",
+    "requirements*.txt",
+    "constraints*.txt",
+    "pyproject.toml",
+    "setup.cfg",
+    "setup.py",
+    "Pipfile",
+    "Pipfile.lock",
+    "poetry.lock",
+    "uv.lock",
+    ".python-version",
+    "composer.json",
+    "composer.lock",
+    "pom.xml",
+    "build.gradle",
+    "build.gradle.kts",
+    "settings.gradle",
+    "settings.gradle.kts",
+    "gradle.properties",
+    "mix.exs",
+    "mix.lock",
+    "Package.swift",
+    "Package.resolved",
+    "pubspec.yaml",
+    "pubspec.lock",
+    "Cargo.toml",
+    "Cargo.lock",
+];
+
+impl FullRun {
+    /// Does a built-in cross-cutting trigger fire for this changed path? (`exclude` globs are validated at load.)
+    pub fn default_hit(&self, path: &str) -> bool {
+        self.defaults && DEFAULT_FULL_RUN.iter().any(|g| crate::glob::matches(g, path)) && !self.exclude.iter().any(|g| crate::glob::matches(g, path))
+    }
+}
+
+impl Default for FullRun {
+    fn default() -> Self {
+        FullRun { extra: Vec::new(), defaults: true, exclude: Vec::new() }
+    }
 }
 
 impl Config {
@@ -127,7 +260,7 @@ impl Config {
             fix(d);
         }
         if windows {
-            for g in self.full_run.extra.iter_mut().chain(self.ignore.iter_mut()).chain(self.tests.iter_mut()) {
+            for g in self.full_run.extra.iter_mut().chain(self.full_run.exclude.iter_mut()).chain(self.flaky.quarantine.iter_mut()).chain(self.ignore.iter_mut()).chain(self.tests.iter_mut()) {
                 fix(g);
             }
             self.map = std::mem::take(&mut self.map)
@@ -142,7 +275,16 @@ impl Config {
 
     /// Reject bad globs up front instead of silently matching nothing.
     pub fn validate(&self) -> Result<(), String> {
-        let globs = self.full_run.extra.iter().chain(self.ignore.iter()).chain(self.tests.iter()).chain(self.map.keys()).chain(self.map.values().flatten());
+        let globs = self
+            .flaky
+            .quarantine
+            .iter()
+            .chain(self.full_run.extra.iter())
+            .chain(self.full_run.exclude.iter())
+            .chain(self.ignore.iter())
+            .chain(self.tests.iter())
+            .chain(self.map.keys())
+            .chain(self.map.values().flatten());
         for g in globs {
             crate::glob::validate(g)?;
         }
@@ -176,6 +318,27 @@ mod tests {
         u.normalize_separators(false);
         assert_eq!(u.ignore, ["vendor\\**"]);
         assert_eq!(u.project[0].dir, "svc/api");
+    }
+
+    #[test]
+    fn full_run_defaults_are_on_and_exclude_is_validated() {
+        let c = load("").unwrap();
+        assert!(c.full_run.default_hit(".github/workflows/ci.yml") && c.full_run.default_hit("svc/Dockerfile.dev") && !c.full_run.default_hit("src/app.py"));
+        let c = load("[full_run]\ndefaults = false\n").unwrap();
+        assert!(!c.full_run.default_hit("Makefile"));
+        let c = load("[full_run]\nexclude = [\"Dockerfile*\"]\n").unwrap();
+        assert!(!c.full_run.default_hit("Dockerfile") && c.full_run.default_hit("Makefile"));
+        assert!(load("[full_run]\nexclude = [\"a/[b\"]\n").is_err(), "a bad exclude glob is an error, never a silent skip");
+    }
+
+    #[test]
+    fn flaky_table_defaults_off_and_quarantine_globs_are_validated() {
+        let c = load("").unwrap();
+        assert_eq!((c.flaky.retries, c.flaky.quarantine.len(), c.flaky.quarantine_after), (0, 0, None));
+        let c = load("[flaky]\nretries = 2\nquarantine = [\"e2e/**\"]\nquarantine_after = 3\n").unwrap();
+        assert_eq!((c.flaky.retries, c.flaky.quarantine, c.flaky.quarantine_after), (2, vec!["e2e/**".to_string()], Some(3)));
+        assert!(load("[flaky]\nquarantine = [\"a/[b\"]\n").is_err());
+        assert!(load("[flaky]\nretry = 1\n").is_err());
     }
 
     #[test]

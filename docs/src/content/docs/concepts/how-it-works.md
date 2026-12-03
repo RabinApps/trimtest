@@ -22,6 +22,7 @@ Every selected test carries one or more reasons, and `trimtest explain` prints a
 | `new test` | the test file did not exist when the baseline was recorded |
 | `a.py -> tests/test_a.py` | a changed file is imported (directly or transitively) by the test |
 | `executes a.py (recorded)` | a recording shows the test ran code in the changed file |
+| `executes a.py::f (function-level)` | the test ran the changed function `f` (explain also lists the changed unit and file) |
 | `failed last run` | the test failed last time, so it always runs again first |
 | a full-run reason | a [safety rule](/concepts/safety-rules/) selected the whole project, and the reason says which |
 
@@ -34,6 +35,23 @@ measurement), `rule` (configuration) or `full` (the whole suite was selected). S
 ## Non-code files
 
 Fixtures and data files select tests whose source mentions the file name.
+
+## Renamed and moved files
+
+Fingerprints are keyed by path, so a plain `git mv` would look like a deletion plus an addition. Against a recorded
+map, trimtest matches a removed path to an added one when their content fingerprints are identical and unique on both
+sides (many identical files, such as empty `__init__.py`, are ambiguous and never matched). A match is trusted only when
+resolution is provably unchanged: the file resolves its own imports to the same files, every file that imported it is
+textually unchanged and still reaches it, it reads nothing at run time and loads nothing dynamically, it is not a scope
+file (`conftest.py`), and a moved test keeps the same scope files. When all of that holds, the old path's edges and
+recordings (`files`, `exec`) move to the new path and the old path no longer counts as a deletion, so it no longer forces
+a full run. The new path still counts as changed: a renamed test runs once (its reasons include
+`renamed from X (recording carried over)`), and tests that statically reach a moved source file are still selected;
+only recorded tests whose executed functions are identical skip it. `trimtest record` carries the recordings over too, so a
+rename does not force a re-measurement. Anything else (an importer edited to point at the new path, a broken import,
+duplicates, a different adapter owning the new path) behaves as before: the old path is a deletion and more tests run.
+A function moved between files is not matched: its callers' resolution cannot be proven, so it is treated as a deletion
+and an addition. Git baselines (`--base`) do not match renames, because no map holds the old edges.
 
 ## When trimtest cannot tell
 

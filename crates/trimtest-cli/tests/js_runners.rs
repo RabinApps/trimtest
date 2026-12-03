@@ -234,3 +234,63 @@ fn deno_static_graph_selects_importers_and_runs_with_the_tasks_permissions() {
     write(p, "deno.json", r#"{"tasks":{"test":"deno test --allow-read"},"imports":{"@/":"./src/"},"lock":false}"#);
     assert_eq!(selected(p), set(&["src/lib_test.ts", "src/other_test.ts"]));
 }
+
+#[test]
+fn bun_recorded_coverage_drops_unloaded_files_and_keeps_inlined_constants_and_data() {
+    if !have("bun") {
+        common::skip_or_fail("bun", "bun not available (set TRIMTEST_BUN_BIN)");
+        return;
+    }
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path();
+    write(p, "package.json", r#"{"name":"b","private":true,"scripts":{"test":"bun test"}}"#);
+    write(p, "src/a.ts", "export const f = (x: number) => x + 1;\n");
+    // Imported but only as a type position / never used: Bun erases the import, the file never loads.
+    write(p, "src/dead.ts", "export function dead() { return 2; }\n");
+    // Inlined into the test at load time: nothing of it is ever reported.
+    write(p, "src/konst.ts", "export const K = 'v';\n");
+    write(p, "src/data.json", "{\"n\": 1}\n");
+    write(
+        p,
+        "src/a.test.ts",
+        "import { test, expect } from 'bun:test';\nimport { f } from './a';\nimport { dead } from './dead';\nimport { K } from './konst';\nimport data from './data.json';\ntest('a', () => { expect(f(1)).toBe(2); expect(K).toBe('v'); expect(data.n).toBe(1); });\n",
+    );
+    assert!(tm(p, &["record"]).status.success());
+    let o = tm(p, &["record", "--coverage"]);
+    assert!(o.status.success(), "{}", out(&o));
+    write(p, "src/dead.ts", "export function dead() { return 3; }\n");
+    assert_eq!(selected(p), set(&[]), "dead.ts was never loaded");
+    write(p, "src/a.ts", "export const f = (x: number) => x + 2;\n");
+    assert_eq!(selected(p), set(&["src/a.test.ts"]));
+    write(p, "src/a.ts", "export const f = (x: number) => x + 1;\n");
+    write(p, "src/konst.ts", "export const K = 'w';\n");
+    assert_eq!(selected(p), set(&["src/a.test.ts"]), "an inlined constant leaves no trace in the report: kept");
+    write(p, "src/konst.ts", "export const K = 'v';\n");
+    write(p, "src/data.json", "{\"n\": 2}\n");
+    assert_eq!(selected(p), set(&["src/a.test.ts"]), "a data file is invisible to coverage: kept");
+}
+
+#[test]
+fn deno_recorded_coverage_drops_unloaded_files_without_type_checking_and_keeps_them_with_it() {
+    if !have("deno") {
+        common::skip_or_fail("deno", "deno not available (set TRIMTEST_DENO_BIN)");
+        return;
+    }
+    for (task, dead_selected) in [("deno test --allow-read --no-check", false), ("deno test --allow-read", true)] {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path();
+        write(p, "deno.json", &format!("{{\"tasks\":{{\"test\":\"{task}\"}}}}"));
+        write(p, "src/a.ts", "export const f = (x: number) => x + 1;\n");
+        write(p, "src/dead.ts", "export function dead() { return 2; }\n");
+        write(p, "src/a_test.ts", "import { f } from './a.ts';\nimport type { } from './dead.ts';\nDeno.test('a', () => { if (f(1) !== 2) throw new Error('bad'); });\n");
+        assert!(tm(p, &["record"]).status.success());
+        let o = tm(p, &["record", "--coverage"]);
+        assert!(o.status.success(), "{}", out(&o));
+        write(p, "src/dead.ts", "export function dead() { return 3; }\n");
+        let want = if dead_selected { set(&["src/a_test.ts"]) } else { set(&[]) };
+        assert_eq!(selected(p), want, "{task}: type-checking reaches files the runtime never loads");
+        write(p, "src/a.ts", "export const f = (x: number) => x + 2;\n");
+        assert_eq!(selected(p), set(&["src/a_test.ts"]), "{task}: a.ts ran");
+        assert_eq!(tm(p, &["run"]).status.code(), Some(1), "the selected test fails on the changed code");
+    }
+}

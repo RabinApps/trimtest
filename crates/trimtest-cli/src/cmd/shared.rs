@@ -14,7 +14,11 @@ use crate::{Level, Scope};
 pub(crate) const CHUNK: usize = 100;
 
 /// Keep only adapters matching `--project`, then split the selected tests into `--shard i/n`.
-pub(crate) fn narrow(adapters: Vec<Box<dyn Adapter>>, mut sel: Selection, scope: &Scope) -> Result<(Vec<Box<dyn Adapter>>, Selection)> {
+/// A test's shard is a function of the map, its name and `n` only (see `trimtest_core::shard`): tests with a
+/// recorded duration take their slot in a fixed longest-first packing of all timed tests, any other test
+/// a stable hash of its path. Durations come from the map whatever commit it describes: they only
+/// balance load, never decide what runs.
+pub(crate) fn narrow(adapters: Vec<Box<dyn Adapter>>, mut sel: Selection, scope: &Scope, map: Option<&Map>) -> Result<(Vec<Box<dyn Adapter>>, Selection)> {
     let mut adapters = adapters;
     if !scope.project.is_empty() {
         let keep: Vec<bool> = adapters.iter().map(|a| scope.project.iter().any(|p| a.name().contains(p.as_str()))).collect();
@@ -35,7 +39,11 @@ pub(crate) fn narrow(adapters: Vec<Box<dyn Adapter>>, mut sel: Selection, scope:
         for a in &mut sel.adapters {
             // A shard lists its tests explicitly; a full run becomes the explicit list of every test.
             a.full = None;
-            a.selected.retain(|t| (trimtest_core::hash_str(&t.test).bytes().fold(0usize, |h, b| h.wrapping_mul(31).wrapping_add(b as usize))) % n == i - 1);
+            // The table covers every timed test of the adapter in the map, not just the selected ones, so a
+            // test's shard never depends on what else was selected (a leftover failure, another --base).
+            let timed: Vec<(&str, u64)> = map.and_then(|m| m.rec.get(&a.adapter)).map(|r| r.iter().filter_map(|(t, e)| e.dur.map(|d| (t.as_str(), d))).collect()).unwrap_or_default();
+            let table = trimtest_core::shard::table(&timed, n);
+            a.selected.retain(|t| trimtest_core::shard::shard_of(&t.test, &table, n) == i - 1);
         }
     }
     Ok((adapters, sel))
@@ -103,7 +111,7 @@ pub(crate) fn compute(root: &Path, base: Option<String>, full: bool, tier: Tier,
             base_id = "full".to_string();
         }
     }
-    let (adapters, sel) = narrow(adapters, sel, scope)?;
+    let (adapters, sel) = narrow(adapters, sel, scope, map.as_ref())?;
     Ok(Computed { adapters, sel, base_id })
 }
 
@@ -123,10 +131,25 @@ pub(crate) fn warn_if_stale(root: &Path, map: Option<&Map>) {
     }
 }
 
+/// How the last selection was made; `explain` needs it to recompute the same question.
+pub(crate) struct LastCtx<'a> {
+    /// The `--base` as given (`None` = compared against the recorded map).
+    pub(crate) base_ref: Option<&'a str>,
+    /// The baseline id failures are scoped to (the map's commit, or the merge-base).
+    pub(crate) base_id: &'a str,
+    pub(crate) tier: Tier,
+}
+
 /// Remember the selection for `explain`. Best effort: a read-only checkout must not break `select`.
-pub(crate) fn write_last(root: &Path, sel: &Selection) {
-    if let Ok(json) = serde_json::to_string_pretty(sel) {
-        let _ = trimtest_core::map::write_atomic(&Map::dir(root).join("last-selection.json"), json.as_bytes());
+/// The selection's own JSON is kept as is; `baseline_id`, `base_ref` and `tier` are added beside it.
+pub(crate) fn write_last(root: &Path, sel: &Selection, ctx: &LastCtx) {
+    if let Ok(mut v) = serde_json::to_value(sel) {
+        v["baseline_id"] = ctx.base_id.into();
+        v["base_ref"] = ctx.base_ref.map(serde_json::Value::from).unwrap_or(serde_json::Value::Null);
+        v["tier"] = if ctx.tier == Tier::Static { "static" } else { "auto" }.into();
+        if let Ok(json) = serde_json::to_string_pretty(&v) {
+            let _ = trimtest_core::map::write_atomic(&Map::dir(root).join("last-selection.json"), json.as_bytes());
+        }
     }
 }
 

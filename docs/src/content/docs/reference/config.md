@@ -21,6 +21,11 @@ line of the file.
 | `total_timeout = secs` | stop the whole run after this long: the running command is killed (with its descendants), the rest are not started, and their tests count as failed. `run --total-timeout` overrides; 0 = no limit |
 | `max_depth = n` | how deep project markers are searched (default 6) |
 | `[full_run] extra = [globs]` | files that force a full run |
+| `[full_run] defaults = false` | turn off the built-in cross-cutting triggers (CI config, Dockerfile, docker-compose, `.env*`, Makefile, tox.ini, lockfiles and manifests); default `true` |
+| `[full_run] exclude = [globs]` | changed files that never fire a built-in trigger (`extra` and each language's own triggers are unaffected) |
+| `[flaky] retries = n` | re-run a failing test unit alone up to `n` times; one that then passes is reported as FLAKY and counts as passed. `run --retries` overrides; default 0 = off |
+| `[flaky] quarantine = [globs]` | test units whose failures do not fail the run (they still run, and are printed as QUARANTINED FAILURE). Ignored by `verify` |
+| `[flaky] quarantine_after = n` | print a suggestion to quarantine a test once it has passed only after a retry `n` times (never edits the config) |
 | `[map] "api/**" = ["web/e2e/**"]` | changed glob → test globs (suites with no import link) |
 | `[runner] python = "uv run"` | command prefix per runner (`python`, `js`, `jest`, `vitest`, `playwright`, `sql`, ...); detected from lockfiles otherwise |
 | `[[project]] kind = "python"`, `dir = "svc"` | force a project the markers cannot find |
@@ -45,6 +50,13 @@ python = "uv run"
 ```
 
 ## Notes
+
+- Built-in full-run triggers: besides each language's own (`Cargo.lock`, `conftest.py` scope, ...), a change to CI
+  config (`.github/workflows/**`, `.gitlab-ci.yml`, `.circleci/**`, `Jenkinsfile`, ...), a `Dockerfile*` or
+  `docker-compose*`, an `.env*` file, a `Makefile`/`justfile`/`tox.ini`, or a dependency manifest or lockfile
+  (`package.json`, `go.mod`, `Gemfile.lock`, `pyproject.toml`, `pom.xml`, ...) runs every test of each project it applies to.
+  One inside a project applies to that project; one outside every project (a root `.github/` in a monorepo) applies to all.
+  Use `defaults = false` or `exclude` if your tests do not depend on such a file.
 
 - A project nested under another is its own project unless it is a workspace member of it; see
   [Monorepos](/guides/monorepos/).

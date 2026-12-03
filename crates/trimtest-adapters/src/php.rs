@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use trimtest_core::adapter::{join, normalize, parent, under_root};
-use trimtest_core::{hash_str, Adapter, Command, Extracted, Index};
+use trimtest_core::{hash_str, Adapter, Command, CoverageRun, Covered, Extracted, Index};
 
 pub struct Php {
     pub root: String,
@@ -28,6 +28,20 @@ pub struct Php {
     /// Extra full-run triggers: the phpunit bootstrap file and composer `autoload.files` (repo-relative).
     pub extra_triggers: Vec<String>,
 }
+
+/// Loaded into every PHP process of a measured run (`auto_prepend_file`, set through `PHP_INI_SCAN_DIR` so it
+/// reaches PHPUnit's child processes and any wrapper script too). At shutdown each process lists the files it
+/// loaded. A coverage driver (pcov, xdebug) reports only lines that run, which cannot tell a class loaded for
+/// its constants or an empty interface from a file never loaded; the list of loaded files can, needs no
+/// driver, and is sound: a file that was never loaded cannot have changed the test's result.
+const INCLUDE_HOOK: &str = r##"<?php
+register_shutdown_function(function () {
+    $d = getenv('TRIMTEST_PHP_DIR');
+    if ($d) {
+        @file_put_contents($d . '/inc-' . getmypid() . '.txt', implode("\n", get_included_files()));
+    }
+});
+"##;
 
 fn skipped(rel: &str) -> bool {
     rel.split('/').any(|c| c == "vendor")
@@ -732,6 +746,72 @@ impl Adapter for Php {
         // PHPUnit takes a single path: one process per test file.
         rel_args(&self.root, tests).into_iter().map(|t| mk(vec![safe_arg(&t)])).collect()
     }
+
+    fn spawns_processes(&self, src: &str) -> bool {
+        // Other PHP processes report themselves (the hook rides on the environment); other programs cannot.
+        static RE: OnceLock<Regex> = OnceLock::new();
+        re(&RE, r#"\b(?:exec|shell_exec|system|passthru|proc_open|popen|pcntl_fork|pcntl_exec)\s*\(|Symfony\\Component\\Process|\bProcess::|new\s+Process\b|`[^`\n]*`"#).is_match(src)
+    }
+    fn records_test_file(&self) -> bool {
+        true
+    }
+    fn tool_version(&self, abs_root: &Path) -> String {
+        crate::util::tool_output(&["php", "--version"], &abs_root.join(&self.root))
+    }
+    fn coverage(&self, test: &str, abs_root: &Path, scratch: &Path) -> Option<CoverageRun> {
+        // The hook rides in on `php`'s own ini scanning: a custom runner prefix (docker, ssh, ...) may run another PHP.
+        if !self.prefix.is_empty() && self.prefix.first().map(|p| p != "php").unwrap_or(true) {
+            return None;
+        }
+        let ini_dir = scratch.join("ini");
+        let dir = scratch.join("php");
+        let hook = scratch.join("trimtest_inc.php");
+        std::fs::create_dir_all(&ini_dir).ok()?;
+        std::fs::write(&hook, INCLUDE_HOOK).ok()?;
+        let hook_s = hook.to_string_lossy().replace('\\', "/");
+        if hook_s.contains('"') {
+            return None;
+        }
+        std::fs::write(ini_dir.join("trimtest.ini"), format!("auto_prepend_file=\"{hook_s}\"\n")).ok()?;
+        // Our directory first, then PHP's own (the empty entry): the project's php.ini keeps applying.
+        let mut scan: Vec<PathBuf> = vec![ini_dir];
+        match std::env::var_os("PHP_INI_SCAN_DIR") {
+            Some(existing) if !existing.is_empty() => scan.extend(std::env::split_paths(&existing)),
+            _ => scan.push(PathBuf::new()),
+        }
+        let scan = std::env::join_paths(scan).ok()?;
+        let env = vec![("PHP_INI_SCAN_DIR".to_string(), scan.to_string_lossy().to_string()), ("TRIMTEST_PHP_DIR".to_string(), dir.to_string_lossy().to_string())];
+        let steps = self.run_commands(&[test.to_string()], false).into_iter().map(|c| (c, env.clone())).collect();
+        let (d1, d2, root) = (dir.clone(), dir, abs_root.to_path_buf());
+        Some(CoverageRun {
+            before: Box::new(move || {
+                let _ = std::fs::remove_dir_all(&d1);
+                let _ = std::fs::create_dir_all(&d1);
+            }),
+            steps,
+            parse: Box::new(move || {
+                let mut cov = Covered::default();
+                let outs = crate::cov::hook_outputs(&d2, "inc-", ".txt");
+                if outs.is_empty() {
+                    // The hook never ran (php_ini disabled, an unusual launcher): nothing was measured.
+                    cov.unmapped = true;
+                    return Ok(cov);
+                }
+                for (_, text) in &outs {
+                    for path in text.lines().filter(|l| !l.is_empty()) {
+                        if let Some(rel) = crate::cov::to_repo_rel(&root, &root, path) {
+                            if !skipped(&rel) {
+                                cov.files.insert(rel);
+                            }
+                        }
+                    }
+                }
+                // Templates and data files are read, not included; Blade views compile into a cache elsewhere.
+                cov.opaque = (*crate::cov::untraceable_files(&root, "php", &["php"], &|rel, _| rel.ends_with(".blade.php"))).clone();
+                Ok(cov)
+            }),
+        })
+    }
 }
 
 #[cfg(test)]
@@ -890,5 +970,45 @@ mod tests {
         let mut custom = php(false);
         custom.prefix = vec!["php".into(), "artisan".into(), "test".into()];
         assert_eq!(custom.run_commands(&[], true)[0].argv, vec!["php", "artisan", "test"]);
+    }
+
+    #[test]
+    fn the_recorded_tier_prepends_an_include_logger_through_the_ini_scan_dir() {
+        let (d, scratch) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let run = php(false).coverage("tests/UserTest.php", d.path(), scratch.path()).expect("measured");
+        assert_eq!(run.steps.len(), 1);
+        let (cmd, env) = &run.steps[0];
+        assert!(cmd.argv.iter().any(|a| a.contains("phpunit")), "{:?}", cmd.argv);
+        let get = |k: &str| env.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone()).unwrap_or_default();
+        assert!(get("PHP_INI_SCAN_DIR").contains("ini"), "{env:?}");
+        assert!(!get("TRIMTEST_PHP_DIR").is_empty());
+        let ini = std::fs::read_to_string(scratch.path().join("ini/trimtest.ini")).unwrap();
+        assert!(ini.contains("auto_prepend_file=") && ini.contains("trimtest_inc.php"), "{ini}");
+        assert!(std::fs::read_to_string(scratch.path().join("trimtest_inc.php")).unwrap().contains("get_included_files"));
+        // A launcher that is not plain `php` (docker, ssh) may run a different PHP: not measured.
+        let mut p = php(false);
+        p.prefix = vec!["docker".into(), "exec".into(), "app".into(), "phpunit".into()];
+        assert!(p.coverage("tests/UserTest.php", d.path(), scratch.path()).is_none());
+    }
+
+    #[test]
+    fn loaded_files_are_the_measurement_and_the_hook_failing_to_run_is_untraceable() {
+        let (d, scratch) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        std::fs::create_dir_all(d.path().join("src")).unwrap();
+        std::fs::write(d.path().join("src/A.php"), "<?php\n").unwrap();
+        let run = php(false).coverage("tests/UserTest.php", d.path(), scratch.path()).unwrap();
+        (run.before)();
+        assert!((run.parse)().unwrap().unmapped);
+        let abs = |f: &str| d.path().join(f).display().to_string();
+        std::fs::write(scratch.path().join("php/inc-5.txt"), format!("{}\n{}\n/usr/share/php/x.php", abs("src/A.php"), abs("vendor/p/q.php"))).unwrap();
+        let c = (run.parse)().unwrap();
+        assert!(!c.unmapped && c.files.iter().eq(["src/A.php".to_string()].iter()), "{:?}", c.files);
+    }
+
+    #[test]
+    fn processes_started_by_a_php_test_are_spotted_in_its_source() {
+        let p = php(false);
+        assert!(p.spawns_processes("<?php shell_exec('ls');") && p.spawns_processes("<?php $x = new Process(['ls']);") && p.spawns_processes("<?php `ls`;"));
+        assert!(!p.spawns_processes("<?php $this->assertSame(1, 1); // exec is a word"));
     }
 }

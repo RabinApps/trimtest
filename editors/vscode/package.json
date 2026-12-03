@@ -1,0 +1,78 @@
+{
+  "name": "trimtest-vscode",
+  "displayName": "trimtest",
+  "description": "Shows which tests trimtest would run for the current diff, and runs them on save.",
+  "version": "0.1.0",
+  "publisher": "rabinapps",
+  "license": "MIT",
+  "private": true,
+  "repository": { "type": "git", "url": "https://github.com/RabinApps/trimtest", "directory": "editors/vscode" },
+  "engines": { "vscode": "^1.85.0" },
+  "categories": ["Testing", "Other"],
+  "main": "./out/src/extension.js",
+  "activationEvents": ["workspaceContains:trimtest.toml", "workspaceContains:.trimtest", "onCommand:trimtest.refresh"],
+  "contributes": {
+    "commands": [
+      { "command": "trimtest.refresh", "title": "trimtest: Refresh affected tests", "icon": "$(refresh)" },
+      { "command": "trimtest.runAffected", "title": "trimtest: Run affected tests", "icon": "$(play)" },
+      { "command": "trimtest.explain", "title": "trimtest: Explain why a test is selected" }
+    ],
+    "viewsContainers": {
+      "activitybar": [{ "id": "trimtest", "title": "trimtest", "icon": "$(beaker)" }]
+    },
+    "views": {
+      "trimtest": [{ "id": "trimtest.affected", "name": "Affected tests" }]
+    },
+    "menus": {
+      "view/title": [
+        { "command": "trimtest.refresh", "when": "view == trimtest.affected", "group": "navigation@1" },
+        { "command": "trimtest.runAffected", "when": "view == trimtest.affected", "group": "navigation@2" }
+      ],
+      "view/item/context": [
+        { "command": "trimtest.explain", "when": "view == trimtest.affected && viewItem == test" }
+      ]
+    },
+    "configuration": {
+      "title": "trimtest",
+      "properties": {
+        "trimtest.binaryPath": {
+          "type": "string",
+          "default": "trimtest",
+          "description": "Path to the trimtest binary. The default looks it up on PATH."
+        },
+        "trimtest.baseRef": {
+          "type": "string",
+          "default": "",
+          "description": "Git ref to compare against (passed as --base). Empty uses the recorded baseline map."
+        },
+        "trimtest.tier": {
+          "type": "string",
+          "enum": ["auto", "static"],
+          "default": "auto",
+          "description": "auto uses recorded coverage where available; static uses the import graph only."
+        },
+        "trimtest.runOnSave": {
+          "type": "boolean",
+          "default": false,
+          "description": "Run the affected tests when a file is saved."
+        },
+        "trimtest.runOnSaveDebounceMs": {
+          "type": "number",
+          "default": 1000,
+          "minimum": 0,
+          "description": "Wait this long after the last save before refreshing and running."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "compile": "tsc -p .",
+    "watch": "tsc -p . --watch",
+    "test": "npm run compile && node --test \"out/test/*.test.js\""
+  },
+  "devDependencies": {
+    "@types/node": "^20.11.0",
+    "@types/vscode": "^1.85.0",
+    "typescript": "^5.4.0"
+  }
+}

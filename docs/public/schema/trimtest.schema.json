@@ -1,9 +1,54 @@
 {
   "$defs": {
+    "Flaky": {
+      "additionalProperties": false,
+      "description": "`[flaky]`: retry failing test units and quarantine known-flaky ones. Off by default.",
+      "properties": {
+        "quarantine": {
+          "default": [],
+          "description": "Globs of test units whose failures do not fail the run. They are still selected and run, and a failure\nis printed as a QUARANTINED FAILURE. Not applied by `trimtest verify`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "quarantine_after": {
+          "default": null,
+          "description": "Suggest (never apply) quarantining a test once it has passed only after a retry this many times.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "retries": {
+          "default": 0,
+          "description": "Re-run a failing test unit alone up to this many times. One that then passes is reported as FLAKY and\ncounts as passed; one that fails every attempt is a real failure. `--retries` overrides it. 0 = off.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
     "FullRun": {
       "additionalProperties": false,
       "description": "`[full_run]`: files that force a full run.",
       "properties": {
+        "defaults": {
+          "default": true,
+          "description": "Built-in cross-cutting triggers (CI config, Dockerfile, docker-compose, `.env*`, Makefile, tox.ini,\nlockfiles and manifests, ...) that force a full run for every language. Default true; false turns them all off.",
+          "type": "boolean"
+        },
+        "exclude": {
+          "default": [],
+          "description": "Changed files matching one of these globs never fire a built-in trigger, for example `[\"Dockerfile*\"]`.\n`extra` and each language's own triggers are unaffected.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "extra": {
           "default": [],
           "description": "Extra globs that force a full run of the project when they change.",
@@ -44,6 +89,10 @@
   "additionalProperties": false,
   "description": "`trimtest.toml`: every key is optional. Top-level keys must come before the first `[table]`.",
   "properties": {
+    "flaky": {
+      "$ref": "#/$defs/Flaky",
+      "description": "Flaky-test handling: retries, quarantine. Never changes which tests are selected."
+    },
     "full_run": {
       "$ref": "#/$defs/FullRun"
     },

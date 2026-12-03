@@ -37,7 +37,13 @@ ${top}
 \`\`\`
 `;
 for (const c of commands) {
-  md += `\n## trimtest ${c}\n\n\`\`\`text\n${help(c)}\n\`\`\`\n`;
+  const h = help(c);
+  md += `\n## trimtest ${c}\n\n\`\`\`text\n${h}\n\`\`\`\n`;
+  // A command that has subcommands (`cache save`, ...) gets a section per subcommand, so its flags are listed too.
+  const subs = h.includes('Commands:') ? [...h.split('Commands:')[1].split('\n\n')[0].matchAll(/^  ([a-z][a-z-]*)\s{2,}/gm)].map((m) => m[1]).filter((s) => s !== 'help') : [];
+  for (const s of subs) {
+    md += `\n## trimtest ${c} ${s}\n\n\`\`\`text\n${help(c, s)}\n\`\`\`\n`;
+  }
 }
 const file = resolve(here, '../src/content/docs/reference/cli.md');
 mkdirSync(dirname(file), { recursive: true });

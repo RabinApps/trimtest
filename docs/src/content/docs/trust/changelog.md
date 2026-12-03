@@ -3,6 +3,53 @@ title: Changelog
 description: What changed in each trimtest release.
 ---
 
+## 0.1.3 - 2026-12-03
+
+- Shared baseline cache. `trimtest cache save`, `cache restore` and `cache key` store the recorded map under a key
+  naming its commit, trimtest version and map format, in a directory (NFS, mounted bucket, `actions/cache`) or at an
+  `http(s)://` URL via `curl` (bearer token from `--token-env`, never in argv or the URL). `restore` takes the exact
+  commit or the nearest ancestor within 50 commits, validates the file before installing it, keeps an existing local map
+  unless `--force`, and on any doubt leaves `.trimtest/` untouched so selection falls back to a full run. `save`
+  refuses a dirty tree, a map not recorded at `HEAD` and a map with absolute paths, and uploads only the map. See
+  [shared baseline cache](/guides/shared-baseline-cache/).
+- Flaky-test handling. `trimtest run --retries N` (or `[flaky] retries`) re-runs a failing test unit alone up to `N`
+  times; one that passes is reported as FLAKY, counts as passed, and is recorded in `.trimtest/history.json`. `[flaky]
+  quarantine = [globs]` lets named tests keep running while their failures stop failing the run (printed as QUARANTINED
+  FAILURE), and `quarantine_after` suggests candidates. Off by default, so exit codes are unchanged unless you opt in;
+  flaky handling never changes which tests are selected, and `verify` ignores it. See [flaky tests](/guides/flaky-tests/).
+- `record --coverage` now records Ruby (RSpec, Minitest; Ruby's `Coverage`), PHP (PHPUnit, Pest; files loaded by each
+  PHP process), .NET (coverlet collector, Cobertura), Bun and Deno (lcov), file-level. Files a coverage report cannot
+  prove used (data files, inlined constants, the test project's helpers, TypeScript under Deno's type-check) stay
+  dependencies, and a run that cannot be traced falls back to every project file. See
+  [static vs recorded](/concepts/tiers/).
+- Config and dependency changes no longer select nothing. A built-in cross-cutting trigger list (CI config such as
+  `.github/workflows/**` and `.gitlab-ci.yml`, `Dockerfile*`, `docker-compose*`, `.env*`, `Makefile`, `tox.ini`,
+  lockfiles and manifests such as `package.json`, `go.mod`, `Gemfile.lock`) now forces a full run for every language
+  (previously such a file was only listed as unobserved unless a test mentioned its name). Opt out with
+  `[full_run] defaults = false` or `exclude = [...]`. Ordinary unowned files still only warn.
+- Recorded tier: adding a method that overrides one a test ran (a new `Child.run` next to an executed `Base.run`) now
+  selects that test; before, a new function was assumed never to have run. Interface and trait changes otherwise
+  already select conservatively: a changed class, trait or interface header with no named members counts as
+  module-level code, and changed names propagate to executed code that mentions them.
+- Renamed or moved files keep their baseline edges and recordings when the move is provable (identical, unique content
+  fingerprint; unchanged importers that still resolve to it; no dynamic loads, run-time reads or scope files). A renamed
+  test file no longer forces a full run because its old path "was deleted", and `record` no longer re-measures it;
+  `explain` shows `renamed from X (recording carried over)`. Ambiguous or unprovable moves behave as before. The map
+  format is unchanged.
+- `trimtest explain` answers more: a function-level pick names the changed unit and file, a header shows the baseline
+  and changed files and the kind of edge (recorded coverage or static import chain), `--json` prints it for scripts, and
+  `--base <ref>` recomputes against a git ref. For a test that was not selected it says what it can establish (a valid
+  recording that never ran the changed code, no import path from a change, or that `--tier static` would select it) and
+  says "cannot tell" for an unrecognised test or when changed files no test reaches are unaccounted for. `select --json`
+  gains `files` and `units` on selected tests; `.trimtest/last-selection.json` gains `baseline_id`, `base_ref` and `tier`.
+- `--shard i/n` balances by recorded duration. `record --coverage` now stores each test's wall time (`dur`, in
+  milliseconds; a recording carried over unchanged keeps its old one). Every timed test in the map is packed
+  longest-first onto the lightest shard into a fixed table, and a selected test takes its slot there; a test without
+  a duration keeps the stable hash split. A test's shard depends only on the map, its name and `n`, never on the
+  rest of the selection, so every test lands on exactly one shard. The map format is unchanged: `dur` is an
+  optional field, so existing maps load as before and select exactly what they did. Every shard job must use the same
+  map. See [Sharding](/guides/sharding/).
+
 ## 0.1.2 - 2026-12-02
 
 - The documentation moved to https://trimtest.dev. `trimtest init` now writes `#:schema https://trimtest.dev/schema/trimtest.schema.json`

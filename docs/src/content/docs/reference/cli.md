@@ -3,7 +3,7 @@ title: CLI reference
 description: Every trimtest command and flag, generated from the binary's own --help output.
 ---
 
-This page is generated from `trimtest --help` (version 0.1.2).
+This page is generated from `trimtest --help` (version 0.1.3).
 See also [exit codes](/reference/exit-codes/) and [`trimtest.toml`](/reference/config/).
 
 ## trimtest
@@ -21,6 +21,8 @@ Commands:
   record   Record the current tree as the baseline (optionally after a full green run)
   select   Print the tests affected by the current changes
   run      Select, then run the affected tests with each project's native runner
+  verify   Mutate the changed code and check that the selected tests catch it (needs a baseline, like `select`)
+  cache    Share the recorded baseline between machines: save it to, or restore it from, a directory or http(s) URL
   explain  Say why a test was (or was not) selected in the last run
   help     Print this message or the help of the given subcommand(s)
 
@@ -159,7 +161,7 @@ Options:
           Only these projects (substring of the name shown by `detect`, e.g. `pytest@api`); repeatable
 
       --shard <SHARD>
-          Run only shard `i` of `n` (e.g. `2/4`): selected tests are split by a stable hash of their path
+          Run only shard `i` of `n` (e.g. `2/4`): tests with a recorded duration (`record --coverage`) are balanced by it, the rest split by a stable hash of their path; every shard job must use the same map
 
       --strict
           Run everything when a changed file is not known to affect any test (also `on_unobserved = "full"`)
@@ -200,6 +202,9 @@ Options:
       --total-timeout <SECONDS>
           Stop the whole run after this many seconds: the command in flight is killed, the rest are not started, and their tests count as failed. Overrides `total_timeout`; 0 means no limit
 
+      --retries <N>
+          Re-run a failing test unit alone up to this many times; one that then passes is reported as FLAKY and counts as passed, one that fails every attempt is a real failure. Overrides `[flaky] retries`; 0 = off
+
       --tier <TIER>
           Possible values:
           - auto:   Use recorded coverage where a valid recording exists, else the static graph
@@ -211,13 +216,143 @@ Options:
           Only these projects (substring of the name shown by `detect`, e.g. `pytest@api`); repeatable
 
       --shard <SHARD>
-          Run only shard `i` of `n` (e.g. `2/4`): selected tests are split by a stable hash of their path
+          Run only shard `i` of `n` (e.g. `2/4`): tests with a recorded duration (`record --coverage`) are balanced by it, the rest split by a stable hash of their path; every shard job must use the same map
 
       --strict
           Run everything when a changed file is not known to affect any test (also `on_unobserved = "full"`)
 
   -h, --help
           Print help (see a summary with '-h')
+```
+
+## trimtest verify
+
+```text
+Mutate the changed code and check that the selected tests catch it (needs a baseline, like `select`)
+
+Usage: trimtest verify [OPTIONS]
+
+Options:
+      --base <BASE>
+          Compare against a git ref instead of the recorded map
+
+      --root <ROOT>
+          Repository root (default: current directory)
+
+      --mutations <N>
+          How many mutations to try, picked at random from the changed lines of changed source files
+          
+          [default: 10]
+
+      --verbose
+          Print more: the changed files and per-test timing
+
+      --quiet
+          Print less: only the summary lines
+
+      --seed <SEED>
+          Seed for picking mutations; the same seed on the same change picks the same ones
+          
+          [default: 0]
+
+      --timeout <SECONDS>
+          Kill a runner command (and everything it started) after this many seconds; that mutation is reported INCONCLUSIVE. Overrides `timeout` in trimtest.toml; default 600; 0 means no limit
+
+      --json
+          Print the result as JSON
+
+      --tier <TIER>
+          Possible values:
+          - auto:   Use recorded coverage where a valid recording exists, else the static graph
+          - static: Ignore recordings; import graph only
+          
+          [default: auto]
+
+      --project <PROJECT>
+          Only these projects (substring of the name shown by `detect`, e.g. `pytest@api`); repeatable
+
+      --shard <SHARD>
+          Run only shard `i` of `n` (e.g. `2/4`): tests with a recorded duration (`record --coverage`) are balanced by it, the rest split by a stable hash of their path; every shard job must use the same map
+
+      --strict
+          Run everything when a changed file is not known to affect any test (also `on_unobserved = "full"`)
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+## trimtest cache
+
+```text
+Share the recorded baseline between machines: save it to, or restore it from, a directory or http(s) URL
+
+Usage: trimtest cache [OPTIONS] <COMMAND>
+
+Commands:
+  save     Upload the recorded map (`.trimtest/map.json`) under a key naming its commit
+  restore  Install a cached map: the one for the commit, else for the nearest ancestor that has one
+  key      Print the cache key for a commit (HEAD by default), for use as a CI cache key
+  help     Print this message or the help of the given subcommand(s)
+
+Options:
+      --root <ROOT>  Repository root (default: current directory)
+      --verbose      Print more: the changed files and per-test timing
+      --quiet        Print less: only the summary lines
+  -h, --help         Print help
+```
+
+## trimtest cache save
+
+```text
+Upload the recorded map (`.trimtest/map.json`) under a key naming its commit
+
+Usage: trimtest cache save [OPTIONS]
+
+Options:
+      --root <ROOT>            Repository root (default: current directory)
+      --to <DIR|URL>           Directory (local, NFS, mounted bucket) or http(s):// URL to store it in. Default: $TRIMTEST_CACHE
+      --namespace <NAMESPACE>  Keep separate maps in one location (monorepo packages, long-lived branches): letters, digits, `.`, `_`, `-`
+      --verbose                Print more: the changed files and per-test timing
+      --allow-dirty            Save even though the working tree differs from HEAD or the map was recorded at another commit
+      --quiet                  Print less: only the summary lines
+      --token-env <VAR>        Name of an environment variable holding a bearer token for an http(s):// location (never put it in the URL)
+  -h, --help                   Print help
+```
+
+## trimtest cache restore
+
+```text
+Install a cached map: the one for the commit, else for the nearest ancestor that has one
+
+Usage: trimtest cache restore [OPTIONS]
+
+Options:
+      --from <DIR|URL>         Directory or http(s):// URL to read from. Default: $TRIMTEST_CACHE
+      --root <ROOT>            Repository root (default: current directory)
+      --commit <COMMIT>        Start from this commit instead of HEAD
+      --verbose                Print more: the changed files and per-test timing
+      --base <BASE>            Start from the merge-base of HEAD and this ref (what `select --base <ref>` compares against)
+      --quiet                  Print less: only the summary lines
+      --namespace <NAMESPACE>  Same namespace as `save`
+      --force                  Replace an existing local map. Without it a local map is always kept
+      --token-env <VAR>        Name of an environment variable holding a bearer token for an http(s):// location
+  -h, --help                   Print help
+```
+
+## trimtest cache key
+
+```text
+Print the cache key for a commit (HEAD by default), for use as a CI cache key
+
+Usage: trimtest cache key [OPTIONS]
+
+Options:
+      --commit <COMMIT>        Commit to name instead of HEAD
+      --root <ROOT>            Repository root (default: current directory)
+      --namespace <NAMESPACE>  Same namespace as `save`
+      --verbose                Print more: the changed files and per-test timing
+      --quiet                  Print less: only the summary lines
+  -h, --help                   Print help
 ```
 
 ## trimtest explain
@@ -228,10 +363,12 @@ Say why a test was (or was not) selected in the last run
 Usage: trimtest explain [OPTIONS] <TEST>
 
 Arguments:
-  <TEST>  
+  <TEST>  A test file (why it was or was not selected) or a changed source file (which tests it pulled in)
 
 Options:
+      --json         Machine-readable output
       --root <ROOT>  Repository root (default: current directory)
+      --base <BASE>  Recompute against this git ref instead of reading the last `select`/`run`
       --verbose      Print more: the changed files and per-test timing
       --quiet        Print less: only the summary lines
   -h, --help         Print help
