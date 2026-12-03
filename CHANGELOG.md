@@ -7,6 +7,7 @@
 - Playwright: configs in workspace packages were ignored when the root only depended on `@playwright/test`. Each
   config, including `playwright.<name>.config.*`, is now its own adapter. A config whose tests cannot be seen is
   reported and run in full.
+- Playwright: a config in a directory without its own `package.json` is now discovered.
 - `node:test`: no longer claims other runners' test files, and a full run names its files.
 - A changed file reached by one project's tests was still "unobserved" if another project tracking it had no test
   for it, so strict mode ran everything.

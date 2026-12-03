@@ -205,3 +205,12 @@ fn a_mutated_or_escaped_config_is_not_trusted() {
         assert!(String::from_utf8_lossy(&o.stderr).contains("cannot read which tests"), "{config}\n{v}");
     }
 }
+
+#[test]
+fn a_playwright_config_without_its_own_manifest_is_discovered() {
+    let d = project(
+        r#"{"name":"root","private":true,"workspaces":["apps/*"],"devDependencies":{"@playwright/test":"1"}}"#,
+        &[("apps/web/playwright.local.config.ts", "export default { testDir: './journeys' };\n"), ("apps/web/journeys/a.spec.ts", PT)],
+    );
+    assert_eq!(listed(d.path(), "playwright@apps/web#local"), ["apps/web/journeys/a.spec.ts"]);
+}

@@ -334,8 +334,10 @@ pub fn detect(root: &Path, cfg: &trimtest_core::config::Config) -> Vec<Box<dyn A
         }
         // JavaScript / TypeScript runners
         let has_pkg = names.iter().any(|n| n == "package.json");
-        // Bun, Deno, Mocha, Cypress projects can exist without a package.json.
-        if has_pkg || has(names, &["deno.json", "deno.jsonc", "bunfig.toml", ".mocharc.*", "cypress.config.*"]) {
+        // Bun, Deno, Mocha, Cypress projects can exist without a package.json, and so can a Playwright
+        // config, which is loaded by its path.
+        let has_pw_config = names.iter().any(|n| jsdiscovery::is_pw_config(n));
+        if has_pkg || has_pw_config || has(names, &["deno.json", "deno.jsonc", "bunfig.toml", ".mocharc.*", "cypress.config.*"]) {
             let pkg: serde_json::Value = serde_json::from_str(&read(root, dir, "package.json")).unwrap_or_default();
             let mut deps: Vec<String> = Vec::new();
             for k in ["dependencies", "devDependencies", "optionalDependencies"] {
@@ -378,7 +380,7 @@ pub fn detect(root: &Path, cfg: &trimtest_core::config::Config) -> Vec<Box<dyn A
             // Without a config here, a member below with one owns its tests; keep an adapter here only for
             // specs of this directory's own.
             let configured: Vec<&String> = markers.iter().filter(|(d, n)| *d != dir && under_root(dir, d) && n.iter().any(|n| jsdiscovery::is_pw_config(n))).map(|(d, _)| d).collect();
-            let pw = has_pkg && (!pw_configs.is_empty() || (dep(&["@playwright/test"]) && (configured.is_empty() || has_own_specs(root, dir, &configured))));
+            let pw = !pw_configs.is_empty() || (has_pkg && dep(&["@playwright/test"]) && (configured.is_empty() || has_own_specs(root, dir, &configured)));
             if pw && pw_configs.is_empty() {
                 e2e.extend(["e2e", "tests/e2e", "playwright"].iter().map(|d| join(dir, d)));
                 if !jest && !vitest {
