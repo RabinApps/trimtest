@@ -7,10 +7,12 @@
 
 use anyhow::{Context, Result};
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::path::Path;
+use trimtest_core::adapter::Index;
 use trimtest_core::config::Config;
-use trimtest_core::select::{scan, Tier};
-use trimtest_core::Map;
+use trimtest_core::select::{scan, Scan, Tier};
+use trimtest_core::{Adapter, Map};
 
 use super::shared::compute;
 use crate::Scope;
@@ -38,9 +40,9 @@ fn edge_label(kind: &str) -> &'static str {
     }
 }
 
-pub(crate) fn explain(root: &Path, path: &str, json: bool, base: Option<String>) -> Result<()> {
-    let path = path.trim_start_matches("./");
-    let (sel, source) = match &base {
+/// The stored selection of the last `select`/`run`, or a fresh one against `base`.
+fn load_selection(root: &Path, base: &Option<String>) -> Result<(Value, String)> {
+    Ok(match base {
         Some(b) => {
             let c = compute(root, Some(b.clone()), false, Tier::Auto, &Scope::default())?;
             let mut v = serde_json::to_value(&c.sel)?;
@@ -54,7 +56,113 @@ pub(crate) fn explain(root: &Path, path: &str, json: bool, base: Option<String>)
             let text = std::fs::read_to_string(&p).with_context(|| "no previous selection; run `trimtest select` first (or pass --base <ref>)")?;
             (serde_json::from_str::<Value>(&text)?, "last select/run".to_string())
         }
-    };
+    })
+}
+
+/// The adapter a changed file belongs to, and one chain per test it selected.
+type Picked = (String, Vec<Vec<String>>);
+
+/// Which changed files select the most tests, with the chain of files (and the names linking them) behind each.
+pub(crate) fn hubs(root: &Path, top: usize, json: bool, base: Option<String>) -> Result<()> {
+    let (sel, source) = load_selection(root, &base)?;
+    let cfg = Config::load(root)?;
+    let adapters = trimtest_adapters::detect(root, &cfg);
+    let map = Map::load(root)?;
+    let sc = scan(root, &adapters, &cfg, map.as_ref())?;
+
+    // changed file -> (adapter, tests it selected); intermediate file -> chains through it
+    let mut by_file: BTreeMap<String, Picked> = BTreeMap::new();
+    let mut through: BTreeMap<String, usize> = BTreeMap::new();
+    let mut full = Vec::new();
+    let mut total = 0;
+    for a in sel["adapters"].as_array().into_iter().flatten() {
+        let name = a["adapter"].as_str().unwrap_or("?").to_string();
+        total += a["total_tests"].as_u64().unwrap_or(0);
+        if let Some(r) = a["full"].as_str() {
+            full.push(json!({ "adapter": name, "reason": r }));
+            continue;
+        }
+        for t in a["selected"].as_array().into_iter().flatten() {
+            let reasons = strs(&t["reasons"]);
+            for f in strs(&t["files"]) {
+                let chain: Vec<String> = reasons.iter().find(|r| r.starts_with(&format!("{f} -> "))).map(|r| r.split(" -> ").map(String::from).collect()).unwrap_or_default();
+                for mid in chain.iter().skip(1).take(chain.len().saturating_sub(2)) {
+                    *through.entry(mid.clone()).or_default() += 1;
+                }
+                by_file.entry(f).or_insert_with(|| (name.clone(), Vec::new())).1.push(chain);
+            }
+        }
+    }
+    let mut ranked: Vec<_> = by_file.into_iter().collect();
+    ranked.sort_by(|a, b| b.1 .1.len().cmp(&a.1 .1.len()).then(a.0.cmp(&b.0)));
+    let hubs: Vec<Value> = ranked
+        .into_iter()
+        .take(top)
+        .map(|(file, (adapter, tests))| {
+            // The longest chain shows the most of how the change travels.
+            let chain = tests.iter().max_by_key(|c| c.len()).cloned().unwrap_or_default();
+            let hops: Vec<Value> = chain.windows(2).map(|w| json!({ "file": w[0], "used_by": w[1], "names": linking_names(&adapters, &sc, &adapter, &w[1], &w[0]) })).collect();
+            let note = chain.is_empty().then_some("no chain to show: recorded coverage, a changed test, a rule, or the module-level fallback");
+            json!({ "file": file, "adapter": adapter, "tests": tests.len(), "chain": hops, "note": note })
+        })
+        .collect();
+    let mut shared: Vec<(String, usize)> = through.into_iter().collect();
+    shared.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    let shared: Vec<Value> = shared.into_iter().take(top).map(|(file, chains)| json!({ "file": file, "chains": chains })).collect();
+    let report = json!({ "source": source, "total_tests": total, "hubs": hubs, "shared": shared, "full": full });
+    if json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(());
+    }
+    println!("changed files by tests selected ({source}, {total} tests in all):");
+    for h in report["hubs"].as_array().into_iter().flatten() {
+        println!("  {:>5}  {}", h["tests"], h["file"].as_str().unwrap_or("?"));
+        if let Some(n) = h["note"].as_str() {
+            println!("           {n}");
+        }
+        for hop in h["chain"].as_array().into_iter().flatten() {
+            let names = strs(&hop["names"]);
+            let why = if names.is_empty() { String::new() } else { format!("  (names {})", names.join(", ")) };
+            println!("           <- {}{why}", hop["used_by"].as_str().unwrap_or("?"));
+        }
+    }
+    for f in report["full"].as_array().into_iter().flatten() {
+        println!("  {} runs everything: {}", f["adapter"].as_str().unwrap_or("?"), f["reason"].as_str().unwrap_or("?"));
+    }
+    if !shared_is_empty(&report) {
+        println!("files most chains pass through:");
+        for s in report["shared"].as_array().into_iter().flatten() {
+            println!("  {:>5}  {}", s["chains"], s["file"].as_str().unwrap_or("?"));
+        }
+    }
+    Ok(())
+}
+
+fn shared_is_empty(report: &Value) -> bool {
+    report["shared"].as_array().is_none_or(|a| a.is_empty())
+}
+
+/// Up to three names by which `from` reaches `to`.
+fn linking_names(adapters: &[Box<dyn Adapter>], sc: &Scan, adapter: &str, from: &str, to: &str) -> Vec<String> {
+    let Some((a, g)) = adapters.iter().zip(&sc.graphs).find(|(a, _)| a.name() == adapter) else { return vec![] };
+    let Some(entry) = g.get(from) else { return vec![] };
+    // An index holding only the target, so resolving an import answers "does it lead there?".
+    let mut idx = Index::default();
+    idx.files.insert(to.to_string());
+    for (path, e) in g {
+        for sym in &e.ex.provides {
+            // Type declarations elsewhere still decide how an extension is reached.
+            if path == to || sym.starts_with("type:") {
+                idx.provides.entry(sym.clone()).or_default().push(path.clone());
+            }
+        }
+    }
+    entry.ex.imports.iter().filter_map(|spec| spec.strip_prefix("sym:").filter(|_| a.resolve(from, spec, &idx).iter().any(|t| t == to))).take(3).map(String::from).collect()
+}
+
+pub(crate) fn explain(root: &Path, path: &str, json: bool, base: Option<String>) -> Result<()> {
+    let path = path.trim_start_matches("./");
+    let (sel, source) = load_selection(root, &base)?;
     let report = report(root, path, &sel, &source);
     if json {
         println!("{}", serde_json::to_string_pretty(&report)?);

@@ -29,6 +29,8 @@ pub struct Js {
     pub aliases: Vec<(String, Vec<String>)>,
     /// Both Jest and Vitest are configured here: each test file belongs to exactly one of them.
     pub peer_unit_runner: bool,
+    /// Readable Playwright configs of this directory: unit runners leave exactly the files they match.
+    pub e2e_rules: Vec<crate::jsdiscovery::PwRules>,
     /// Launcher prefix (`pnpm exec`, `yarn`, `bunx`); empty = `npx`.
     pub prefix: Vec<String>,
     /// tsconfig `baseUrl` (repo-relative): bare specifiers are also tried against it.
@@ -116,7 +118,7 @@ impl Js {
     }
 
     fn in_e2e(&self, rel: &str) -> bool {
-        self.e2e_dirs.iter().any(|d| under_root(d, rel))
+        self.e2e_dirs.iter().any(|d| under_root(d, rel)) || self.e2e_rules.iter().any(|r| r.matches_exactly(rel))
     }
 
     fn try_path(p: &str, idx: &Index, out: &mut Vec<String>) {
@@ -320,10 +322,10 @@ impl Adapter for Js {
             Flavor::Cypress => "cypress",
             Flavor::Wdio => "wdio",
         };
-        if self.root.is_empty() {
-            f.into()
-        } else {
-            format!("{f}@{}", self.root)
+        let name = if self.root.is_empty() { f.to_string() } else { format!("{f}@{}", self.root) };
+        match (self.flavor, &self.peers.playwright) {
+            (Flavor::Playwright, Some(pw)) if !pw.default => format!("{name}#{}", pw.label),
+            _ => name,
         }
     }
     fn root(&self) -> &str {
@@ -344,16 +346,25 @@ impl Adapter for Js {
             None => other_imports(rel, src),
         };
         // Tests belong to this project only; workspace siblings are sources here.
-        let candidate = under_root(&self.root, rel) && (is_test_candidate(rel, self.flavor) || self.test_globs.iter().any(|g| trimtest_core::glob::matches(g, rel)));
-        let is_test = if self.peers.any_new() {
+        let by_name = || is_test_candidate(rel, self.flavor) || self.test_globs.iter().any(|g| trimtest_core::glob::matches(g, rel));
+        let candidate = under_root(&self.root, rel)
+            && match (self.flavor, &self.peers.vitest) {
+                (Flavor::Vitest, Some(v)) => v.matches(rel),
+                _ => by_name(),
+            };
+        // An explicit Vitest `include` says what runs, wherever it lies.
+        let skip_e2e = !(self.flavor == Flavor::Vitest && self.peers.vitest.is_some()) && self.in_e2e(rel);
+        let is_test = if let (Flavor::Playwright, Some(pw)) = (self.flavor, &self.peers.playwright) {
+            under_root(&self.root, rel) && pw.matches(rel)
+        } else if self.peers.any_new() {
             // Another runner than Jest/Vitest/Playwright is configured here: one owner per source.
             under_root(&self.root, rel) && crate::jsrunners::owner(&self.peers, &self.root, rel, src, self.in_e2e(rel), &self.test_globs) == Some(self.flavor)
         } else {
             match self.flavor {
                 Flavor::Playwright => candidate && self.in_e2e(rel),
-                Flavor::Vitest if self.peer_unit_runner => candidate && !self.in_e2e(rel) && uses_vitest(src),
+                Flavor::Vitest if self.peer_unit_runner => candidate && !skip_e2e && uses_vitest(src),
                 Flavor::Jest if self.peer_unit_runner => candidate && !self.in_e2e(rel) && !uses_vitest(src),
-                _ => candidate && !self.in_e2e(rel),
+                _ => candidate && !skip_e2e,
             }
         };
         if is_test {
@@ -371,6 +382,28 @@ impl Adapter for Js {
             return None;
         }
         Some(js_units(Lang::from_path(rel)?, src)?.into_iter().map(crate::util::raw_unit).collect())
+    }
+    fn discovery_key(&self) -> String {
+        // Everything outside a source file that decides how it is extracted.
+        format!("{:?}", (&self.peers, &self.test_globs, &self.e2e_dirs, &self.e2e_rules, &self.setup_files, self.peer_unit_runner))
+    }
+    fn run_all_reason(&self, total_tests: usize) -> Option<String> {
+        if self.flavor == Flavor::Vitest {
+            return self.peers.vitest.as_ref().and_then(|v| v.unreadable.as_ref()).map(|c| format!("cannot read which tests {c} includes"));
+        }
+        let pw = self.peers.playwright.as_ref().filter(|_| self.flavor == Flavor::Playwright)?;
+        let config = join(&self.root, &pw.config);
+        if !pw.readable {
+            Some(format!("cannot read which tests {config} runs"))
+        } else if total_tests == 0 {
+            Some(format!("{config} is configured but no test file was found for it"))
+        } else {
+            None
+        }
+    }
+    fn full_run_needs_files(&self) -> bool {
+        // A bare `node --test` globs every test-like file, including other runners'.
+        self.flavor == Flavor::NodeTest
     }
     fn records_test_file(&self) -> bool {
         !matches!(self.flavor, Flavor::Bun | Flavor::Deno | Flavor::Cypress | Flavor::Wdio)
@@ -480,6 +513,7 @@ impl Adapter for Js {
                 "vitest.workspace.*",
                 "vite.config.*",
                 "playwright.config.*",
+                "playwright.*.config.*",
                 "babel.config.*",
                 ".babelrc",
                 "*.setup.*",
@@ -507,6 +541,11 @@ impl Adapter for Js {
             _ => unreachable!("new-style runners build their own commands"),
         };
         let mut argv: Vec<String> = launcher.into_iter().chain(tool.iter().map(|s| s.to_string())).collect();
+        if self.flavor == Flavor::Playwright {
+            if let Some(pw) = self.peers.playwright.as_ref().filter(|p| !p.default) {
+                argv.extend(["-c".to_string(), pw.config.clone()]);
+            }
+        }
         if !all {
             if self.flavor == Flavor::Jest {
                 argv.push("--runTestsByPath".into());
@@ -657,6 +696,7 @@ mod tests {
             e2e_dirs: vec![if root.is_empty() { "e2e".into() } else { format!("{root}/e2e") }],
             aliases: vec![],
             peer_unit_runner: false,
+            e2e_rules: Vec::new(),
             prefix: vec![],
             base_url: None,
             workspace: vec![],
@@ -761,6 +801,7 @@ mod tests {
             e2e_dirs: vec![],
             aliases: vec![],
             peer_unit_runner: false,
+            e2e_rules: Vec::new(),
             prefix: vec![],
             base_url: None,
             workspace: vec![],

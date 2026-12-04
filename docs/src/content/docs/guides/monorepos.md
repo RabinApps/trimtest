@@ -20,6 +20,11 @@ of their parent, so a change in one member can select tests in another.
 
 A project with no tests runs no commands, so a nested example package does not make a runner fail with "no tests ran".
 
+Workspace members that have their own Playwright config are detected as Playwright projects of their own; see
+[JavaScript and TypeScript](/languages/javascript/#playwright).
+
+A changed file counts as unobserved only when no test in any project reaches it.
+
 ## Controlling detection
 
 ```toml

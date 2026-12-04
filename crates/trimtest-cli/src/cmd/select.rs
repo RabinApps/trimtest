@@ -4,7 +4,7 @@ use anyhow::{Context, Result};
 use std::path::Path;
 use trimtest_core::{Adapter, Selection};
 
-use super::shared::{compute, print_selection, write_last, Computed, LastCtx, CHUNK};
+use super::shared::{compute, nothing_to_run, print_selection, run_shape, write_last, Computed, LastCtx};
 use crate::{Format, Level, Scope, TierArg};
 
 /// The flags of `trimtest select`.
@@ -61,19 +61,18 @@ pub(crate) fn github_output(adapters: &[Box<dyn Adapter>], sel: &Selection) -> R
     for (a, s) in adapters.iter().zip(&sel.adapters) {
         let tests: Vec<String> = s.selected.iter().map(|t| t.test.clone()).collect();
         let full = s.full.is_some();
-        // Nothing to run: a project with no tests (a nested example package) would make runners like
-        // pytest exit with "no tests ran", which is not a failure of the code under test.
-        if (!full && tests.is_empty()) || s.total_tests == 0 {
+        if nothing_to_run(a.as_ref(), s) {
             continue;
         }
         count += if full { s.total_tests } else { tests.len() };
-        for batch in if full { vec![Vec::new()] } else { tests.chunks(CHUNK).map(|c| c.to_vec()).collect() } {
+        let (full, size) = run_shape(a.as_ref(), s);
+        for batch in if full { vec![Vec::new()] } else { tests.chunks(size).map(|c| c.to_vec()).collect() } {
             for c in a.run_commands(&batch, full) {
                 matrix.push(serde_json::json!({ "adapter": a.name(), "cwd": if c.cwd.is_empty() { ".".to_string() } else { c.cwd.clone() }, "command": c.argv.join(" ") }));
             }
         }
     }
-    let body = format!("any={}\ncount={}\nmatrix={}\n", count > 0, count, serde_json::to_string(&serde_json::json!({ "include": matrix }))?);
+    let body = format!("any={}\ncount={}\nmatrix={}\n", !matrix.is_empty(), count, serde_json::to_string(&serde_json::json!({ "include": matrix }))?);
     match std::env::var("GITHUB_OUTPUT") {
         Ok(path) if !path.is_empty() => {
             use std::io::Write;
@@ -91,7 +90,11 @@ pub(crate) fn uncertainty(adapters: &[Box<dyn Adapter>], sel: &Selection) -> Vec
     let mut out = Vec::new();
     for (a, s) in adapters.iter().zip(&sel.adapters) {
         let tests: Vec<String> = s.selected.iter().map(|t| t.test.clone()).collect();
-        if (s.full.is_none() && tests.is_empty()) || s.total_tests == 0 {
+        // Configured but nothing found: never let that read as "nothing to run".
+        if let Some(r) = a.run_all_reason(s.total_tests) {
+            out.push(format!("{}: {r}", s.adapter));
+        }
+        if nothing_to_run(a.as_ref(), s) {
             continue;
         }
         let missing = a.unrunnable(&tests);

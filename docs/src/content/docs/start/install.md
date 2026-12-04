@@ -19,6 +19,15 @@ cargo install --git https://github.com/RabinApps/trimtest trimtest
 cargo install --path crates/trimtest-cli
 ```
 
+In CI, pin the installer script as well as the binary, so neither changes under you:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/RabinApps/trimtest/v0.1.4/install.sh | TRIMTEST_VERSION=v0.1.4 sh
+```
+
+The installer adds its install directory to the `PATH` of later GitHub Actions steps when `GITHUB_PATH` is set and
+the directory is not already on the `PATH` of the install step. If only that step's `PATH` has it, add it yourself.
+
 Binaries and checksums are also on the [releases page](https://github.com/RabinApps/trimtest/releases). The
 installer refuses to install when the checksum does not match.
 

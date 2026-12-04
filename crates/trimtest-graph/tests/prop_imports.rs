@@ -33,7 +33,17 @@ fn cut(s: &str, at: usize) -> &str {
 
 /// Python keywords short enough for the generators below (`as`, `if`, `in`, ...). `from as import a` is not
 /// Python: tree-sitter-python 0.25 rejects it, so the file correctly falls back to the wildcard.
-const PY_KEYWORDS: [&str; 15] = ["as", "if", "in", "is", "or", "of", "not", "and", "def", "del", "for", "try", "nonlocal", "from", "pass"];
+const PY_KEYWORDS: [&str; 26] = [
+    "as", "if", "in", "is", "or", "of", "not", "and", "def", "del", "for", "try", "nonlocal", "from", "pass", "elif", "else", "with", "async", "await", "break", "class", "raise", "while", "yield",
+    "exec",
+];
+
+#[test]
+fn every_python_keyword_the_generators_can_produce_is_excluded() {
+    for k in ["as", "if", "in", "is", "or", "and", "def", "del", "for", "not", "try", "elif", "else", "from", "pass", "with", "async", "await", "break", "class", "raise", "while", "yield"] {
+        assert!(PY_KEYWORDS.contains(&k), "{k}");
+    }
+}
 
 fn ident(pattern: &'static str) -> impl Strategy<Value = String> {
     pattern.prop_filter("a Python keyword is not an identifier", |s| !PY_KEYWORDS.contains(&s.as_str()))

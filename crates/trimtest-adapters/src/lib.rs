@@ -8,6 +8,7 @@ mod elixir;
 mod go;
 mod js;
 mod jsconfig;
+mod jsdiscovery;
 mod jsrunners;
 mod jvm;
 mod maestro;
@@ -234,6 +235,18 @@ fn is_member(root: &Path, kind: &str, outer: &str, dir: &str) -> bool {
     }
 }
 
+/// Does a Playwright dependency without a config have specs in the conventional folders, outside the
+/// directories that have their own config?
+fn has_own_specs(root: &Path, dir: &str, configured: &[&String]) -> bool {
+    ["e2e", "tests", "playwright"].iter().any(|folder| {
+        ignore::WalkBuilder::new(root.join(join(dir, folder))).build().flatten().any(|e| {
+            let name = e.file_name().to_string_lossy();
+            let rel = e.path().strip_prefix(root).map(|p| p.to_string_lossy().replace('\\', "/")).unwrap_or_default();
+            e.file_type().is_some_and(|t| t.is_file()) && (name.contains(".spec.") || name.contains(".test.")) && !rel.contains("node_modules/") && !configured.iter().any(|c| under_root(c, &rel))
+        })
+    })
+}
+
 /// Find projects by marker files (package.json, Cargo.toml, go.mod, ...) up to a few levels deep.
 pub fn detect(root: &Path, cfg: &trimtest_core::config::Config) -> Vec<Box<dyn Adapter>> {
     // dir -> file names present
@@ -281,7 +294,6 @@ pub fn detect(root: &Path, cfg: &trimtest_core::config::Config) -> Vec<Box<dyn A
     }
     let has = |names: &[String], pats: &[&str]| names.iter().any(|n| pats.iter().any(|p| trimtest_core::glob::matches(p, n)));
 
-    let test_dir_re = regex::Regex::new(r#"testDir\s*:\s*(?:(?:path\.)?(?:join|resolve)\(\s*__dirname\s*,\s*)?['"`]([^'"`]+)['"`]"#).unwrap();
     let mut out: Vec<Box<dyn Adapter>> = Vec::new();
     let mut taken: BTreeMap<&'static str, Vec<String>> = BTreeMap::new();
     let mut claim = |kind: &'static str, dir: &str| -> bool {
@@ -322,8 +334,10 @@ pub fn detect(root: &Path, cfg: &trimtest_core::config::Config) -> Vec<Box<dyn A
         }
         // JavaScript / TypeScript runners
         let has_pkg = names.iter().any(|n| n == "package.json");
-        // Bun, Deno, Mocha, Cypress projects can exist without a package.json.
-        if has_pkg || has(names, &["deno.json", "deno.jsonc", "bunfig.toml", ".mocharc.*", "cypress.config.*"]) {
+        // Bun, Deno, Mocha, Cypress projects can exist without a package.json, and so can a Playwright
+        // config, which is loaded by its path.
+        let has_pw_config = names.iter().any(|n| jsdiscovery::is_pw_config(n));
+        if has_pkg || has_pw_config || has(names, &["deno.json", "deno.jsonc", "bunfig.toml", ".mocharc.*", "cypress.config.*"]) {
             let pkg: serde_json::Value = serde_json::from_str(&read(root, dir, "package.json")).unwrap_or_default();
             let mut deps: Vec<String> = Vec::new();
             for k in ["dependencies", "devDependencies", "optionalDependencies"] {
@@ -334,7 +348,6 @@ pub fn detect(root: &Path, cfg: &trimtest_core::config::Config) -> Vec<Box<dyn A
             let dep = |ns: &[&str]| deps.iter().any(|d| ns.contains(&d.as_str()));
             let jest = has_pkg && (dep(&["jest", "ts-jest", "babel-jest", "@jest/core"]) || has(names, &["jest.config.*"]));
             let vitest = has_pkg && (dep(&["vitest"]) || has(names, &["vitest.config.*", "vitest.workspace.*"]));
-            let pw = has_pkg && (dep(&["@playwright/test"]) || has(names, &["playwright.config.*"]));
             let tsconfig = jsconfig::load_tsconfig(root, dir);
             let mut aliases = tsconfig.aliases.clone();
             aliases.extend(jsconfig::package_imports(root, dir));
@@ -347,24 +360,31 @@ pub fn detect(root: &Path, cfg: &trimtest_core::config::Config) -> Vec<Box<dyn A
             }
             let extra_dirs: Vec<String> = workspace.iter().filter(|p| !under_root(dir, &p.dir)).map(|p| p.dir.clone()).collect();
             let rc = jsconfig::runner_config(root, dir, names);
-            // Playwright test dir(s): configured `testDir`, else conventional e2e/tests folders.
-            let mut e2e: Vec<String> = Vec::new();
-            if pw {
-                let cfg_name = names.iter().find(|n| n.starts_with("playwright.config."));
-                let cfg = cfg_name.map(|n| read(root, dir, n)).unwrap_or_default();
-                if let Some(c) = test_dir_re.captures(&cfg) {
-                    if let Some(p) = normalize(&join(dir, &c[1])) {
-                        e2e.push(p);
-                    }
-                } else {
-                    eprintln!(
-                        "trimtest: warning: no literal `testDir` in the Playwright config under `{}`; assuming e2e/ and tests/e2e/ (declare it as a string, or add [tests] globs)",
-                        if dir.is_empty() { "." } else { dir.as_str() }
-                    );
-                    e2e.extend(["e2e", "tests/e2e", "playwright"].iter().map(|d| join(dir, d)));
-                    if !jest && !vitest {
-                        e2e.push(join(dir, "tests"));
-                    }
+            let pw_configs = jsdiscovery::playwright_configs(root, dir, names);
+            // Readable configs say exactly which files are Playwright's. Otherwise whole folders are set aside.
+            // A guess made for an unreadable config must not take `tests/` away from the unit runners, and a
+            // config whose testDir is the project itself must not take everything.
+            let e2e_rules: Vec<jsdiscovery::PwRules> = pw_configs
+                .iter()
+                .filter(|c| c.readable)
+                .cloned()
+                .map(|mut c| {
+                    c.projects.retain(|p| p.dir != *dir);
+                    c
+                })
+                .collect();
+            let guessed = |d: &str| d == join(dir, "tests") && (jest || vitest);
+            let mut e2e: Vec<String> = pw_configs.iter().filter(|c| !c.readable).flat_map(|c| c.projects.iter().map(|p| p.dir.clone())).filter(|d| d != dir && !guessed(d)).collect();
+            e2e.sort();
+            e2e.dedup();
+            // Without a config here, a member below with one owns its tests; keep an adapter here only for
+            // specs of this directory's own.
+            let configured: Vec<&String> = markers.iter().filter(|(d, n)| *d != dir && under_root(dir, d) && n.iter().any(|n| jsdiscovery::is_pw_config(n))).map(|(d, _)| d).collect();
+            let pw = !pw_configs.is_empty() || (has_pkg && dep(&["@playwright/test"]) && (configured.is_empty() || has_own_specs(root, dir, &configured)));
+            if pw && pw_configs.is_empty() {
+                e2e.extend(["e2e", "tests/e2e", "playwright"].iter().map(|d| join(dir, d)));
+                if !jest && !vitest {
+                    e2e.push(join(dir, "tests"));
                 }
             }
             // Detox (Jest-driven device e2e): its tests must not be handed to Jest/Vitest.
@@ -379,6 +399,7 @@ pub fn detect(root: &Path, cfg: &trimtest_core::config::Config) -> Vec<Box<dyn A
                     if dir.is_empty() { "." } else { dir.as_str() }
                 );
             }
+            peers.vitest = if vitest { jsdiscovery::vitest_rules(root, dir, names) } else { None };
             let (deno_aliases, exact_imports) = jsrunners::deno_imports(root, dir, names);
             if peers.has(Flavor::Deno) {
                 aliases.extend(deno_aliases);
@@ -405,7 +426,9 @@ pub fn detect(root: &Path, cfg: &trimtest_core::config::Config) -> Vec<Box<dyn A
                     },
                 )
             })) {
-                if flag && claim(kind, dir) {
+                // A directory with its own Playwright config is a project even inside a workspace that has one.
+                let own_config = flavor == Flavor::Playwright && !pw_configs.is_empty();
+                if flag && (claim(kind, dir) || own_config) {
                     let mut setup_files = rc.setup_files.clone();
                     match flavor {
                         Flavor::Mocha => setup_files.extend(jsrunners::mocha_setup(root, dir, names, &pkg, &scripts)),
@@ -417,22 +440,28 @@ pub fn detect(root: &Path, cfg: &trimtest_core::config::Config) -> Vec<Box<dyn A
                     setup_files.dedup();
                     // `bunx`/`pnpm exec` launchers are for npm-installed tools; node, bun and deno run directly.
                     let launcher_lock: &[(&str, &[&str])] = if matches!(flavor, Flavor::NodeTest | Flavor::Bun | Flavor::Deno) { &[] } else { lockfiles };
-                    out.push(Box::new(js::Js {
-                        root: dir.clone(),
-                        abs: root.join(dir),
-                        flavor,
-                        e2e_dirs: e2e.clone(),
-                        aliases: aliases.clone(),
-                        base_url: tsconfig.base_url.clone(),
-                        workspace: workspace.clone(),
-                        extra_dirs: extra_dirs.clone(),
-                        test_globs: rc.test_globs.clone(),
-                        setup_files,
-                        peer_unit_runner: jest && vitest,
-                        prefix: runner_prefix(cfg, &[kind, "js"], root, dir, launcher_lock),
-                        peers: peers.clone(),
-                        exact_imports: exact_imports.clone(),
-                    }));
+                    let variants: Vec<Option<jsdiscovery::PwRules>> = if own_config { pw_configs.iter().cloned().map(Some).collect() } else { vec![None] };
+                    for playwright in variants {
+                        let mut peers = peers.clone();
+                        peers.playwright = playwright;
+                        out.push(Box::new(js::Js {
+                            root: dir.clone(),
+                            abs: root.join(dir),
+                            flavor,
+                            e2e_dirs: e2e.clone(),
+                            aliases: aliases.clone(),
+                            base_url: tsconfig.base_url.clone(),
+                            workspace: workspace.clone(),
+                            extra_dirs: extra_dirs.clone(),
+                            test_globs: rc.test_globs.clone(),
+                            setup_files: setup_files.clone(),
+                            peer_unit_runner: jest && vitest,
+                            e2e_rules: e2e_rules.clone(),
+                            prefix: runner_prefix(cfg, &[kind, "js"], root, dir, launcher_lock),
+                            peers,
+                            exact_imports: exact_imports.clone(),
+                        }));
+                    }
                 }
             }
         }
@@ -498,7 +527,11 @@ pub fn detect(root: &Path, cfg: &trimtest_core::config::Config) -> Vec<Box<dyn A
         }
         // SwiftPM
         if names.iter().any(|n| n == "Package.swift") && claim("swift", dir) {
-            out.push(Box::new(swift::Swift { root: dir.clone(), abs: root.join(dir), targets: swift::parse_package(&read(root, dir, "Package.swift")) }));
+            let mut test_cmd = runner_prefix(cfg, &["swift"], root, dir, &[]);
+            if test_cmd.is_empty() {
+                test_cmd = vec!["swift".into(), "test".into()];
+            }
+            out.push(Box::new(swift::Swift { root: dir.clone(), abs: root.join(dir), targets: swift::parse_package(&read(root, dir, "Package.swift")), test_cmd, bundles: Default::default() }));
         }
         // Xcode projects: `Foo.xcodeproj/project.pbxproj`, one adapter per project bundle.
         if dir.ends_with(".xcodeproj")
@@ -648,6 +681,7 @@ mod arg_safety {
             e2e_dirs: vec![],
             aliases: vec![],
             peer_unit_runner: false,
+            e2e_rules: Vec::new(),
             prefix: vec![],
             base_url: None,
             workspace: vec![],

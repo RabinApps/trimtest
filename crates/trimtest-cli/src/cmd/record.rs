@@ -5,6 +5,7 @@ use std::path::Path;
 use trimtest_core::config::Config;
 use trimtest_core::map::RecEntry;
 use trimtest_core::select::{full_selection, scan, Tier};
+use trimtest_core::CoverageRun;
 use trimtest_core::{Adapter, Map};
 
 use super::run::{run_selection, FlakyOpts, RunOpts};
@@ -178,27 +179,29 @@ pub(crate) fn record_coverage(
             std::fs::create_dir_all(&scratch)?;
             // A unit with nothing to measure (doctest-only file, unsupported runner) keeps the static graph;
             // the others of this adapter are still measured.
-            let Some(run) = a.coverage(test, root, &scratch) else { continue };
+            let Some(mut run) = a.coverage(test, root, &scratch) else { continue };
             supported = true;
             println!("[{}/{}] {} {}", i + 1, tests.len(), a.name(), test);
             let started = std::time::Instant::now();
-            (run.before)();
-            let mut ok = true;
-            let mut timed_out = false;
-            for (cmd, env) in &run.steps {
-                let dir = root.join(&cmd.cwd);
-                let outcome = run_process(trimtest_core::proc::command(&cmd.argv, &dir).envs(env.iter().map(|(k, v)| (k, v))), timeout)
-                    .with_context(|| format!("failed to start `{}` (is it installed?)", cmd.argv[0]))?;
-                match outcome {
-                    Outcome::Passed => {}
-                    Outcome::Failed => {
-                        ok = false;
-                        break;
+            let measure = |run: &CoverageRun| -> Result<(bool, bool)> {
+                (run.before)();
+                for (cmd, env) in &run.steps {
+                    let dir = root.join(&cmd.cwd);
+                    let outcome = run_process(trimtest_core::proc::command(&cmd.argv, &dir).envs(env.iter().map(|(k, v)| (k, v))), timeout)
+                        .with_context(|| format!("failed to start `{}` (is it installed?)", cmd.argv[0]))?;
+                    match outcome {
+                        Outcome::Passed => {}
+                        Outcome::Failed => return Ok((false, false)),
+                        Outcome::TimedOut => return Ok((true, true)),
                     }
-                    Outcome::TimedOut => {
-                        timed_out = true;
-                        break;
-                    }
+                }
+                Ok((true, false))
+            };
+            let (mut ok, mut timed_out) = measure(&run)?;
+            if !ok {
+                if let Some(other) = a.coverage_fallback(test, root, &scratch) {
+                    run = other;
+                    (ok, timed_out) = measure(&run)?;
                 }
             }
             let dur_ms = started.elapsed().as_millis() as u64;

@@ -6,8 +6,23 @@ description: The static import graph, the recorded coverage tier, which language
 ## Static tier
 
 The static tier uses only the import graph. It needs no recording and works with `--base <ref>`. It is precise
-where imports are explicit (Dart, Go, TS/JS, Rust, Python), module-level for Swift, and conservative around
+where imports are explicit (Dart, Go, TS/JS, Rust, Python), name-based for SwiftPM (below), module-level for
+Objective-C and Xcode, and conservative around
 dynamic features (reflection, dependency injection, `eval`, macros, named Zig modules, Playwright E2E).
+
+### SwiftPM
+
+Swift has no per-file imports inside a module, so a file depends on the files that declare a name it uses: types,
+top-level declarations, extension members, and, for extensions, the extended type or the project protocol conformed to.
+trimtest reads the syntax, not the compiler's types, so a common member name can link more files than the compiler
+would. It falls back to the whole module when names cannot carry the dependency: macro targets, C-family sources,
+`NSClassFromString` and similar, subscripts and operators added to types the project does not own, and a changed file
+that no test reaches by name. A file that does not parse is read word by word. `trimtest explain --hubs` shows which
+changed files select the most tests and through what.
+
+`record --coverage` on macOS builds once and runs each XCTest file with `xcrun xctest`. Files using Swift Testing or
+nested test classes, a `[runner] swift` with anything beyond `--build-system` and `--parallel`, and a launch that
+fails go through `swift test` instead.
 
 ## Recorded tier
 

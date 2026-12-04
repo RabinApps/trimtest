@@ -1,5 +1,46 @@
 # Changelog
 
+## 0.1.4 - 2026-12-04
+
+- SwiftPM `record --coverage`: with several test targets, files executed by a `swift test` measurement could be left
+  out, so later changes to them selected nothing. Every test bundle is now read. Existing Swift recordings are
+  discarded; record again.
+- SwiftPM `record --coverage` on macOS builds once and launches the test bundle for XCTest files, several times faster.
+- SwiftPM selection now follows the names a file declares and uses instead of whole modules, so changing one type no
+  longer selects every test that imports its module, and test files no longer depend on each other. A changed file no
+  test reaches by name is still traced module by module, and `--base` also links the users of removed declarations.
+- SwiftPM: a selection of every test runs one bare `swift test`; a partial one is a single command.
+- SwiftPM: `[runner] swift` replaces `swift test` (for `--parallel`, `--build-system`, ...).
+- SwiftPM and Xcode: `--filter` / `-only-testing` could skip tests in a file with a top-level `@Test` function, or in an
+  `enum`, `actor` or extension suite beside a class or struct.
+- `explain --hubs` lists the changed files that select the most tests, with the chain that does it.
+- `init` suggests an `ignore` line for projects under sample, example, template or demo directories.
+- Vitest: `coverage.include` and similar source globs were read as test globs, so source files were listed as tests.
+  `include`, `exclude` and `projects` are now read from the config's `test` block.
+- Playwright: configs in workspace packages were ignored when the root only depended on `@playwright/test`. Each
+  config, including `playwright.<name>.config.*`, is now its own adapter. A config whose tests cannot be seen is
+  reported and run in full.
+- Playwright: a config in a directory without its own `package.json` is now discovered.
+- `node:test`: no longer claims other runners' test files, and a full run names its files.
+- A changed file reached by one project's tests was still "unobserved" if another project tracking it had no test
+  for it, so strict mode ran everything.
+- The strict-mode reason names the files that caused it; a report redirected into the checkout is not a change;
+  `install.sh` adds itself to `GITHUB_PATH`.
+- A Vitest config that cannot be read now runs its whole suite on any change it tracks, and cached test
+  classification is discarded when discovery rules change.
+- A config changed through an alias or destructuring, or shadowed inside a config function, is treated as
+  unreadable. A `testMatch` `*` no longer takes nested files from Jest or Vitest, quoted `node --test` paths may
+  contain spaces, and a changed Playwright rule reclassifies cached files.
+- `verify` runs the same commands as `run`. A shell redirect in a `node --test` script no longer hides its test files,
+  a config changed through a member argument, callback or loop is treated as unreadable, and `?(..)` in a Vitest
+  `include` or `exclude` is read.
+- Config writes through conditionals, containers or objects handed to a function are noticed; empty arguments and
+  joined redirects in `node --test` scripts are read; `verify` runs the full suite whenever any adapter was only partly
+  selected.
+- A change in a CI folder such as `.github/workflows/` now runs every project, not only the ones at the repository
+  root.
+- Strict mode also runs the remaining adapters when one is already running in full.
+
 ## 0.1.3 - 2026-12-03
 
 - Shared baseline cache. `trimtest cache save`, `cache restore` and `cache key` store the recorded map under a key

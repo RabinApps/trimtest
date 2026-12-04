@@ -132,6 +132,15 @@ pub struct Scan {
     pub ignored_truncated: bool,
 }
 
+fn discovery_hash(a: &dyn Adapter) -> String {
+    let key = a.discovery_key();
+    if key.is_empty() {
+        key
+    } else {
+        crate::hash_str(&key)
+    }
+}
+
 pub fn scan(root: &Path, adapters: &[Box<dyn Adapter>], cfg: &Config, old: Option<&Map>) -> Result<Scan> {
     let mut snap = BTreeMap::new();
     let mut sources = BTreeMap::new();
@@ -223,7 +232,7 @@ pub fn scan(root: &Path, adapters: &[Box<dyn Adapter>], cfg: &Config, old: Optio
     let old = old.filter(|m| m.tool == crate::map::TOOL_VERSION);
     let mut graphs = Vec::new();
     for a in adapters {
-        let old_cache = old.and_then(|m| m.cache.get(&a.name()));
+        let old_cache = old.filter(|m| m.discovery.get(&a.name()).cloned().unwrap_or_default() == discovery_hash(a.as_ref())).and_then(|m| m.cache.get(&a.name()));
         let mut entries: BTreeMap<String, CacheEntry> = BTreeMap::new();
         let mut idx = Index::default();
         for rel in paths.iter().filter(|p| a.owns(p)) {
@@ -274,6 +283,7 @@ impl Scan {
             cache.insert(a.name(), g.clone());
         }
         Map {
+            discovery: adapters.iter().map(|a| (a.name(), discovery_hash(a.as_ref()))).collect(),
             version: crate::map::MAP_VERSION,
             tool: crate::map::TOOL_VERSION.to_string(),
             created: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0),
@@ -412,6 +422,8 @@ struct Pass<'a> {
     cur_tool: String,
     /// Changed files some valid recording executed.
     rec_hit: BTreeSet<&'a str>,
+    /// Module-level reverse graph (`Adapter::coarse_resolve`), built when a changed file needs it.
+    coarse: std::cell::OnceCell<Option<HashMap<&'a str, Vec<&'a str>>>>,
 }
 
 /// Stage 1: why this adapter must run everything, if it must.
@@ -425,7 +437,13 @@ fn full_run_reason(ch: &Change, a: &dyn Adapter, force_full: &Option<String>, ha
         }
         let t_hit = trigger_applies(a.root(), c) && triggers.iter().any(|g| glob::matches_trigger(g, c));
         // Cross-cutting defaults (CI, Docker, env, ...) also fire for a file outside every project (a root `.github/`).
-        let t_hit = t_hit || (ch.cfg.full_run.default_hit(c) && (trigger_applies(a.root(), c) || !ch.adapters.iter().any(|x| trigger_applies(x.root(), c))));
+        // A CI folder (`.github/`) governs everything beside it, whether or not a project sits at that level.
+        let t_hit = t_hit
+            || (ch.cfg.full_run.default_hit(c)
+                && match ci_scope(c) {
+                    Some(dir) => under_root(dir, a.root()) || under_root(a.root(), dir),
+                    None => trigger_applies(a.root(), c) || !ch.adapters.iter().any(|x| trigger_applies(x.root(), c)),
+                });
         if t_hit || extra.iter().any(|g| glob::matches_trigger(g, c)) {
             full_reason = Some(format!("{c} is a full-run trigger"));
             handled.insert(c.clone());
@@ -469,7 +487,7 @@ impl<'a> Pass<'a> {
         let rec: Option<&BTreeMap<String, RecEntry>> = if ch.tier == Tier::Auto { ch.recorded.and_then(|m| m.rec.get(&a.name())) } else { None };
         // A recording is also stale when the coverage tool changed since it was made.
         let cur_tool = if rec.is_some() { a.tool_version(&ch.scan.root) } else { String::new() };
-        let mut pass = Pass { ch, a, graph, tests, rev, rec, cur_tool, rec_hit: BTreeSet::new() };
+        let mut pass = Pass { ch, a, graph, tests, rev, rec, cur_tool, rec_hit: BTreeSet::new(), coarse: Default::default() };
         if let Some(r) = rec {
             for (t, e) in r {
                 if pass.valid_rec(t).is_some() {
@@ -484,13 +502,95 @@ impl<'a> Pass<'a> {
         pass
     }
 
+    fn coarse_graph(&self) -> Option<&HashMap<&'a str, Vec<&'a str>>> {
+        self.coarse
+            .get_or_init(|| {
+                let mut idx = Index::default();
+                idx.files.extend(self.graph.keys().cloned());
+                let mut rev: HashMap<&str, Vec<&str>> = HashMap::new();
+                // Many files share an import (`self:`), and resolving one walks every file.
+                for (from, e) in self.graph {
+                    for spec in &e.ex.imports {
+                        if spec.starts_with("sym:") {
+                            continue;
+                        }
+                        for target in self.a.coarse_resolve(from, spec, &idx)? {
+                            if let Some((to, _)) = self.graph.get_key_value(&target) {
+                                if to != from {
+                                    rev.entry(to.as_str()).or_default().push(from.as_str());
+                                }
+                            }
+                        }
+                    }
+                }
+                Some(rev)
+            })
+            .as_ref()
+    }
+
+    /// Tests that reach `seed` module by module, for a file none reaches by name.
+    fn coarse_reach(&self, chosen: &mut Chosen, seed: &str) -> bool {
+        let Some(rev) = self.coarse_graph() else { return false };
+        let mut seen: BTreeSet<&str> = BTreeSet::new();
+        let mut queue: Vec<&str> = vec![seed];
+        while let Some(n) = queue.pop() {
+            for &imp in rev.get(n).into_iter().flatten() {
+                if seen.insert(imp) {
+                    queue.push(imp);
+                }
+            }
+        }
+        let mut reached = false;
+        for t in seen {
+            if self.graph.get(t).is_some_and(|e| e.ex.is_test) && self.valid_rec(t).is_none() {
+                chosen.add(t, format!("no test names anything in {seed}; its module is imported"), 2, "static");
+                chosen.note(t, seed, None);
+                reached = true;
+            }
+        }
+        reached
+    }
+
     fn valid_rec(&self, t: &str) -> Option<&'a RecEntry> {
         self.rec.and_then(|r| r.get(t)).filter(|e| self.graph.get(t).map(|g| g.fp == e.fp).unwrap_or(false) && (e.tool.is_empty() || e.tool == self.cur_tool))
     }
 
+    /// Without a map, a declaration removed or renamed since `base` has no edge left from its users. Read the old
+    /// version of each changed file and link whoever still names what only it declared. Only for adapters that
+    /// resolve by name.
+    fn keep_users_of_removed_names(&mut self, base: &str) {
+        if !self.a.resolves_by_name() {
+            return;
+        }
+        let mut old = Index::default();
+        for c in self.ch.all_changed.iter().filter(|c| self.a.owns(c)) {
+            let Some((path, now)) = self.graph.get_key_value(c) else { continue };
+            let Some(src) = git_show(&self.ch.scan.root, base, path) else { continue };
+            old.files.insert(path.clone());
+            for sym in self.a.extract(path, &src).provides {
+                if !now.ex.provides.contains(&sym) {
+                    old.provides.entry(sym).or_default().push(path.clone());
+                }
+            }
+        }
+        if old.provides.is_empty() {
+            return;
+        }
+        for (from, e) in self.graph {
+            // Every spec: `self:` is what reaches an operator or subscript that is never named.
+            for spec in &e.ex.imports {
+                for target in self.a.resolve(from, spec, &old) {
+                    if let Some((to, _)) = self.graph.get_key_value(&target) {
+                        self.rev.entry(to.as_str()).or_default().push(from.as_str());
+                    }
+                }
+            }
+        }
+    }
+
     /// Stage 3: propagate each owned change through the reverse graph. Returns the reason to run
     /// everything when a deleted file turned out to be an orphan.
-    fn reach(&self, chosen: &mut Chosen, handled: &mut BTreeSet<String>, unobserved: &mut BTreeSet<String>) -> Option<String> {
+    fn reach(&self, chosen: &mut Chosen, handled: &mut BTreeSet<String>, observed: &mut BTreeSet<String>, unobserved: &mut BTreeSet<String>) -> Option<String> {
         let (a, graph, tests, rev) = (self.a, self.graph, self.tests, &self.rev);
         let all_changed = self.ch.all_changed;
         let deleted = self.ch.deleted;
@@ -516,6 +616,8 @@ impl<'a> Pass<'a> {
             seen.insert(seed.as_str());
             queue.push_back(seed.as_str());
             let mut reached_test = false;
+            // Reached by name, whether or not a recording then rules that test out.
+            let mut named = false;
             while let Some(n) = queue.pop_front() {
                 if let Some(importers) = rev.get(n) {
                     for &imp in importers {
@@ -530,6 +632,7 @@ impl<'a> Pass<'a> {
                 if !graph.get(r).map(|e| e.ex.is_test).unwrap_or(false) {
                     continue;
                 }
+                named = true;
                 if r != seed.as_str() {
                     if let Some(e) = self.valid_rec(r) {
                         // Measured execution replaces the static guess for this test (see below). A changed data
@@ -559,13 +662,24 @@ impl<'a> Pass<'a> {
                         chain.push(p);
                         cur = p;
                     }
-                    let hops: Vec<&str> = chain.iter().rev().cloned().collect();
+                    let mut hops: Vec<&str> = chain.iter().rev().cloned().collect();
+                    // A file that reads a changed one is only the middle of the chain.
+                    if let Some(v) = via {
+                        hops.insert(0, v.as_str());
+                    }
                     chosen.add(r, hops.join(" -> "), 2, "static");
-                    chosen.note(r, seed, None);
+                    chosen.note(r, via.as_deref().unwrap_or(seed), None);
                 }
             }
-            if via.is_none() && !reached_test && !self.rec_hit.contains(seed.as_str()) && !deleted.contains(seed) {
-                unobserved.insert(seed.clone());
+            if via.is_none() && !named && !self.rec_hit.contains(seed.as_str()) && !tests.contains(&seed) {
+                reached_test |= self.coarse_reach(chosen, seed);
+            }
+            if via.is_none() {
+                if reached_test || self.rec_hit.contains(seed.as_str()) {
+                    observed.insert(seed.clone());
+                } else if !deleted.contains(seed) {
+                    unobserved.insert(seed.clone());
+                }
             }
             // A deleted file nothing is known to depend on can still break the build (a bench or
             // example target the manifest declares, a file pulled in by a macro): run everything.
@@ -745,9 +859,16 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
     let all_changed: Vec<String> = changed.iter().chain(deleted.iter()).cloned().collect();
     let ch = Change { scan, adapters, cfg, all_changed: &all_changed, deleted: &deleted, old_map, recorded, tier };
 
+    let merge_base = match baseline {
+        Baseline::Git { merge_base, .. } => Some(merge_base.as_str()),
+        Baseline::Map(_) => None,
+    };
+
     let mut out = Vec::new();
     let mut handled: BTreeSet<String> = BTreeSet::new();
     let mut unobserved: BTreeSet<String> = BTreeSet::new();
+    // Changed files some adapter's test does reach: the others tracking them does not make them unobserved.
+    let mut observed: BTreeSet<String> = BTreeSet::new();
 
     for (ai, a) in adapters.iter().enumerate() {
         let graph = &scan.graphs[ai];
@@ -761,9 +882,21 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
             continue;
         }
 
-        let pass = Pass::new(&ch, a.as_ref(), graph, &tests);
+        if let Some(r) = a.run_all_reason(tests.len()).filter(|_| all_changed.iter().any(|c| a.owns(c) && !is_doc_noise(c))) {
+            // The change is covered by running everything here, so it is not "unobserved".
+            handled.extend(all_changed.iter().filter(|c| a.owns(c)).cloned());
+            sel.selected = tests.iter().map(|t| SelectedTest::full(t, &r)).collect();
+            sel.full = Some(r);
+            out.push(sel);
+            continue;
+        }
+
+        let mut pass = Pass::new(&ch, a.as_ref(), graph, &tests);
+        if let Some(base) = merge_base {
+            pass.keep_users_of_removed_names(base);
+        }
         let mut chosen = Chosen { graph, picked: BTreeMap::new() };
-        let orphan_deleted = pass.reach(&mut chosen, &mut handled, &mut unobserved);
+        let orphan_deleted = pass.reach(&mut chosen, &mut handled, &mut observed, &mut unobserved);
         pass.narrow_by_recording(&mut chosen);
         pass.new_tests(&mut chosen);
         pass.user_mappings(&mut chosen, &mut handled);
@@ -789,6 +922,7 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
         out.push(sel);
     }
 
+    unobserved.retain(|c| !observed.contains(c));
     for c in &all_changed {
         if !handled.contains(c) && !is_doc_noise(c) {
             unobserved.insert(c.clone());
@@ -809,6 +943,11 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
     Ok(Selection { baseline: label, changed: all_changed, unobserved: unobserved.into_iter().collect(), adapters: out })
 }
 
+fn git_show(root: &Path, rev: &str, rel: &str) -> Option<String> {
+    let o = Proc::new("git").args(["show", &format!("{rev}:./{rel}")]).current_dir(root).output().ok().filter(|o| o.status.success())?;
+    Some(crate::adapter::normalize_eol(&String::from_utf8_lossy(&o.stdout)).into_owned())
+}
+
 fn short(sha: &str) -> String {
     sha.chars().take(10).collect()
 }
@@ -819,6 +958,14 @@ pub fn git_head(root: &Path) -> String {
 
 /// Does a changed file apply to an adapter rooted at `root`? Anything inside the project, or a
 /// file in one of its ancestor directories (a root lockfile or shared tsconfig).
+/// The directory holding the CI folder `changed` is in, if it is in one.
+fn ci_scope(changed: &str) -> Option<&str> {
+    [".github/", ".gitlab/", ".circleci/", ".buildkite/"].iter().find_map(|folder| {
+        let at = changed.find(folder)?;
+        (at == 0 || changed[..at].ends_with('/')).then(|| changed[..at].trim_end_matches('/'))
+    })
+}
+
 fn trigger_applies(root: &str, changed: &str) -> bool {
     under_root(root, changed) || under_root(crate::adapter::parent(changed), root)
 }

@@ -16,14 +16,15 @@ name = "trimtest"
 path = "src/main.rs"
 
 [dependencies]
-trimtest-core = { path = "../trimtest-core", version = "0.1.3" }
-trimtest-adapters = { path = "../trimtest-adapters", version = "0.1.3" }
+trimtest-core = { path = "../trimtest-core", version = "0.1.4" }
+trimtest-adapters = { path = "../trimtest-adapters", version = "0.1.4" }
 anyhow.workspace = true
 dunce.workspace = true
 clap.workspace = true
 serde_json.workspace = true
 serde.workspace = true
 regex.workspace = true
+same-file = "1"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

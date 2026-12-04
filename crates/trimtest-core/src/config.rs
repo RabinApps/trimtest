@@ -25,8 +25,9 @@ pub struct Config {
     /// Extra globs of files that are tests (for naming conventions trimtest does not know).
     #[serde(default)]
     pub tests: Vec<String>,
-    /// Command prefix per runner kind (`python`, `unittest`, `nose2`, `behave`, `js`, `jest`, `vitest`, `playwright`, `mocha`, `node-test`, `bun`, `deno`, `cypress`, `wdio`, `patrol`, `ruby`, `rspec`, `minitest`, `php`, `phpunit`, `pest`, `sql`, `pg_prove`, `psql`), e.g.
-    /// `python = "uv run"`, `js = "pnpm exec"`. Overrides what is detected from lockfiles.
+    /// Command prefix per runner kind (`python`, `unittest`, `nose2`, `behave`, `js`, `jest`, `vitest`, `playwright`, `mocha`, `node-test`, `bun`, `deno`, `cypress`, `wdio`, `patrol`, `ruby`, `rspec`, `minitest`, `php`, `phpunit`, `pest`, `sql`, `pg_prove`, `psql`, `swift`), e.g.
+    /// `python = "uv run"`, `js = "pnpm exec"`. Overrides what is detected from lockfiles. `swift` is not a prefix: it
+    /// replaces `swift test` itself, e.g. `swift = "swift test --build-system swiftbuild --parallel"`.
     #[serde(default)]
     pub runner: BTreeMap<String, String>,
     /// Extra directories (repo-relative) searched when resolving Python imports.
@@ -246,6 +247,12 @@ impl Config {
         cfg.normalize_separators(cfg!(windows));
         cfg.validate().map_err(|e| anyhow::anyhow!("{}: {e}", p.display()))?;
         Ok(cfg)
+    }
+
+    /// Whether trimtest.toml sets this top-level key, even to its default value.
+    pub fn sets(root: &Path, key: &str) -> bool {
+        let text = std::fs::read_to_string(root.join("trimtest.toml")).unwrap_or_default();
+        toml::from_str::<toml::Table>(&text).is_ok_and(|t| t.contains_key(key))
     }
 
     /// Paths and globs in the config use `/` as the separator. On Windows people write `\`, which a glob

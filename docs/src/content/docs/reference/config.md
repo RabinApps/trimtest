@@ -13,10 +13,10 @@ line of the file.
 | Key | Meaning |
 |---|---|
 | `ignore = [globs]` | files that are never tracked |
-| `tests = [globs]` | extra files that are tests |
+| `tests = [globs]` | extra files that are tests, in **every** adapter that tracks them (see [below](#the-tests-key)) |
 | `import_roots = [dirs]` | extra Python import roots |
 | `respect_gitignore = false` | also track gitignored files |
-| `on_unobserved = "full"` | what to do with a changed file no test is known to reach: `"warn"` (the default) lists it and runs only the selected tests, `"full"` runs everything |
+| `on_unobserved = "full"` | what to do with a changed file no test is known to reach: `"warn"` (the default) lists it and runs only the selected tests, `"full"` runs everything. It also applies when some projects already run in full: those keep their reason, and every other one reports `strict: not known to affect any test:` with the files |
 | `timeout = secs` | kill a runner command that runs longer (and its descendants); its tests count as failed. `run --timeout` overrides; 0 = no limit |
 | `total_timeout = secs` | stop the whole run after this long: the running command is killed (with its descendants), the rest are not started, and their tests count as failed. `run --total-timeout` overrides; 0 = no limit |
 | `max_depth = n` | how deep project markers are searched (default 6) |
@@ -27,7 +27,7 @@ line of the file.
 | `[flaky] quarantine = [globs]` | test units whose failures do not fail the run (they still run, and are printed as QUARANTINED FAILURE). Ignored by `verify` |
 | `[flaky] quarantine_after = n` | print a suggestion to quarantine a test once it has passed only after a retry `n` times (never edits the config) |
 | `[map] "api/**" = ["web/e2e/**"]` | changed glob → test globs (suites with no import link) |
-| `[runner] python = "uv run"` | command prefix per runner (`python`, `js`, `jest`, `vitest`, `playwright`, `sql`, ...); detected from lockfiles otherwise |
+| `[runner] python = "uv run"` | command prefix per runner (`python`, `js`, `jest`, `vitest`, `playwright`, `sql`, ...); detected from lockfiles otherwise. `swift` replaces `swift test` itself, e.g. `"swift test --build-system swiftbuild --parallel"` |
 | `[[project]] kind = "python"`, `dir = "svc"` | force a project the markers cannot find |
 
 ## Example
@@ -49,13 +49,24 @@ extra = ["config/*.yml"]
 python = "uv run"
 ```
 
+## The `tests` key
+
+`tests` is global, not per project. A matching file counts as a test in each adapter that tracks it, so in a
+monorepo where several JavaScript projects import one shared package, a glob that matches files there makes each of
+those adapters list and run them. Write globs as narrowly as you can (`apps/web/checks/**`, not `**/*.check.ts`),
+and prefer the runner's own `include` / `testMatch`, which stays inside its project.
+
+How each adapter finds tests without it is described in
+[JavaScript and TypeScript](/languages/javascript/#which-files-are-tests).
+
 ## Notes
 
 - Built-in full-run triggers: besides each language's own (`Cargo.lock`, `conftest.py` scope, ...), a change to CI
   config (`.github/workflows/**`, `.gitlab-ci.yml`, `.circleci/**`, `Jenkinsfile`, ...), a `Dockerfile*` or
   `docker-compose*`, an `.env*` file, a `Makefile`/`justfile`/`tox.ini`, or a dependency manifest or lockfile
   (`package.json`, `go.mod`, `Gemfile.lock`, `pyproject.toml`, `pom.xml`, ...) runs every test of each project it applies to.
-  One inside a project applies to that project; one outside every project (a root `.github/` in a monorepo) applies to all.
+  One inside a project applies to that project; one outside every project (a root `Dockerfile` in a monorepo with no root project) applies to all. A CI folder (`.github/`, `.gitlab/`,
+  `.circleci/`, `.buildkite/`) applies to every project beside or below it, root project or not.
   Use `defaults = false` or `exclude` if your tests do not depend on such a file.
 
 - A project nested under another is its own project unless it is a workspace member of it; see

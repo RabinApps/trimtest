@@ -9,7 +9,7 @@ use trimtest_core::history::{History, Observed, MAX_ENTRIES};
 use trimtest_core::map::{load_failed, save_failed};
 use trimtest_core::{Adapter, Selection};
 
-use super::shared::{compute, limit, print_selection, run_command, write_last, Computed, LastCtx, Outcome, CHUNK};
+use super::shared::{compute, limit, nothing_to_run, print_selection, run_command, run_shape, write_last, Computed, LastCtx, Outcome};
 use crate::{Level, Scope, TierArg};
 
 /// The flags of `trimtest run`.
@@ -112,8 +112,7 @@ pub(crate) fn run_selection(o: &RunOpts) -> Result<i32> {
     let mut quarantined_failed: Vec<String> = Vec::new();
     for (a, s) in adapters.iter().zip(&sel.adapters) {
         let tests: Vec<String> = s.selected.iter().map(|t| t.test.clone()).collect();
-        let full = s.full.is_some();
-        if (!full && tests.is_empty()) || s.total_tests == 0 {
+        if nothing_to_run(a.as_ref(), s) {
             continue;
         }
         let missing = a.unrunnable(&tests);
@@ -122,13 +121,18 @@ pub(crate) fn run_selection(o: &RunOpts) -> Result<i32> {
             uncertain = true;
         }
         let adapter_start = std::time::Instant::now();
+        let (mut full, size) = run_shape(a.as_ref(), s);
+        // A quarantined test must stay in a batch of its own, which one bare command cannot do.
+        if s.full.is_none() && tests.iter().any(|t| flaky.quarantined(t)) {
+            full = false;
+        }
         // Quarantined tests run in batches of their own, so a failure there cannot be blamed on (or hide) a test
         // that is not quarantined. They are still run.
         let batches: Vec<Vec<String>> = if full {
             vec![Vec::new()]
         } else {
             let (q, rest): (Vec<String>, Vec<String>) = tests.iter().cloned().partition(|t| flaky.quarantined(t));
-            rest.chunks(CHUNK).chain(q.chunks(CHUNK)).map(|c| c.to_vec()).collect()
+            rest.chunks(size).chain(q.chunks(size)).map(|c| c.to_vec()).collect()
         };
         for batch in batches {
             let ran: &[String] = if full { &tests } else { &batch };
