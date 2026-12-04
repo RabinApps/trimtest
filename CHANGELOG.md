@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- SwiftPM `record --coverage`: with several test targets, files executed by a `swift test` measurement could be left
+  out, so later changes to them selected nothing. Every test bundle is now read. Existing Swift recordings are
+  discarded; record again.
+- SwiftPM `record --coverage` on macOS builds once and launches the test bundle for XCTest files, several times faster.
+- SwiftPM selection now follows the names a file declares and uses instead of whole modules, so changing one type no
+  longer selects every test that imports its module, and test files no longer depend on each other. A changed file no
+  test reaches by name is still traced module by module, and `--base` also links the users of removed declarations.
+- SwiftPM: a selection of every test runs one bare `swift test`; a partial one is a single command.
+- SwiftPM: `[runner] swift` replaces `swift test` (for `--parallel`, `--build-system`, ...).
+- SwiftPM and Xcode: `--filter` / `-only-testing` could skip tests in a file with a top-level `@Test` function, or in an
+  `enum`, `actor` or extension suite beside a class or struct.
+- `explain --hubs` lists the changed files that select the most tests, with the chain that does it.
+- `init` suggests an `ignore` line for projects under sample, example, template or demo directories.
 - Vitest: `coverage.include` and similar source globs were read as test globs, so source files were listed as tests.
   `include`, `exclude` and `projects` are now read from the config's `test` block.
 - Playwright: configs in workspace packages were ignored when the root only depended on `@playwright/test`. Each

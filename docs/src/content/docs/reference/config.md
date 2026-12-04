@@ -27,7 +27,7 @@ line of the file.
 | `[flaky] quarantine = [globs]` | test units whose failures do not fail the run (they still run, and are printed as QUARANTINED FAILURE). Ignored by `verify` |
 | `[flaky] quarantine_after = n` | print a suggestion to quarantine a test once it has passed only after a retry `n` times (never edits the config) |
 | `[map] "api/**" = ["web/e2e/**"]` | changed glob → test globs (suites with no import link) |
-| `[runner] python = "uv run"` | command prefix per runner (`python`, `js`, `jest`, `vitest`, `playwright`, `sql`, ...); detected from lockfiles otherwise |
+| `[runner] python = "uv run"` | command prefix per runner (`python`, `js`, `jest`, `vitest`, `playwright`, `sql`, ...); detected from lockfiles otherwise. `swift` replaces `swift test` itself, e.g. `"swift test --build-system swiftbuild --parallel"` |
 | `[[project]] kind = "python"`, `dir = "svc"` | force a project the markers cannot find |
 
 ## Example

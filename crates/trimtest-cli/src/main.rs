@@ -181,7 +181,11 @@ enum Cmd {
     /// Say why a test was (or was not) selected in the last run.
     Explain {
         /// A test file (why it was or was not selected) or a changed source file (which tests it pulled in).
-        test: String,
+        #[arg(required_unless_present = "hubs", conflicts_with = "hubs")]
+        test: Option<String>,
+        /// Instead of one test: the changed files that selected the most tests, and the chain that does it.
+        #[arg(long, value_name = "N", num_args = 0..=1, default_missing_value = "10")]
+        hubs: Option<usize>,
         /// Machine-readable output.
         #[arg(long)]
         json: bool,
@@ -237,6 +241,9 @@ fn real_main() -> Result<()> {
         }
         Cmd::Verify { base, mutations, seed, timeout, json, tier, scope } => cmd::verify::verify_cmd(&root, VerifyOpts { base, mutations, seed, timeout, json, tier, scope }, level),
         Cmd::Cache { cmd } => cmd::cache::cache_cmd(&root, cmd),
-        Cmd::Explain { test, json, base } => cmd::explain::explain(&root, &test, json, base),
+        Cmd::Explain { test, hubs, json, base } => match hubs {
+            Some(n) => cmd::explain::hubs(&root, n, json, base),
+            None => cmd::explain::explain(&root, test.as_deref().unwrap_or_default(), json, base),
+        },
     }
 }

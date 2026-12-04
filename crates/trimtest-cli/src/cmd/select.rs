@@ -4,7 +4,7 @@ use anyhow::{Context, Result};
 use std::path::Path;
 use trimtest_core::{Adapter, Selection};
 
-use super::shared::{compute, nothing_to_run, print_selection, write_last, Computed, LastCtx, CHUNK};
+use super::shared::{compute, nothing_to_run, print_selection, run_shape, write_last, Computed, LastCtx};
 use crate::{Format, Level, Scope, TierArg};
 
 /// The flags of `trimtest select`.
@@ -65,8 +65,8 @@ pub(crate) fn github_output(adapters: &[Box<dyn Adapter>], sel: &Selection) -> R
             continue;
         }
         count += if full { s.total_tests } else { tests.len() };
-        let full = full && !(a.full_run_needs_files() && !tests.is_empty());
-        for batch in if full { vec![Vec::new()] } else { tests.chunks(CHUNK).map(|c| c.to_vec()).collect() } {
+        let (full, size) = run_shape(a.as_ref(), s);
+        for batch in if full { vec![Vec::new()] } else { tests.chunks(size).map(|c| c.to_vec()).collect() } {
             for c in a.run_commands(&batch, full) {
                 matrix.push(serde_json::json!({ "adapter": a.name(), "cwd": if c.cwd.is_empty() { ".".to_string() } else { c.cwd.clone() }, "command": c.argv.join(" ") }));
             }

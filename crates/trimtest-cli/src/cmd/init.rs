@@ -1,7 +1,41 @@
 //! `trimtest init`.
 
 use anyhow::Result;
+use std::collections::BTreeSet;
 use std::path::Path;
+use trimtest_core::config::Config;
+
+/// Directory names that usually hold sample or template projects rather than the code under test.
+const SAMPLE_DIRS: &[&str] = &["example", "examples", "sample", "samples", "template", "templates", "demo", "demos"];
+
+/// Say which detected projects look like samples. Ignoring them would stop their tests from ever running, so that
+/// stays the user's decision.
+fn suggest_ignores(root: &Path) {
+    let Ok(cfg) = Config::load(root) else { return };
+    let mut globs = BTreeSet::new();
+    let mut projects = Vec::new();
+    for a in trimtest_adapters::detect(root, &cfg) {
+        let parts: Vec<&str> = a.root().split('/').collect();
+        let Some(at) = parts.iter().position(|p| SAMPLE_DIRS.contains(&p.to_ascii_lowercase().as_str())) else { continue };
+        let glob = format!("{}/**", parts[..=at].join("/"));
+        if !cfg.ignore.contains(&glob) {
+            globs.insert(glob);
+            projects.push(a.name());
+        }
+    }
+    if globs.is_empty() {
+        return;
+    }
+    let list = globs.iter().map(|g| format!("\"{g}\"")).collect::<Vec<_>>().join(", ");
+    println!("{} project(s) look like samples or templates: {}", projects.len(), projects.join(", "));
+    // A second `ignore` key would make the file unreadable.
+    if !Config::sets(root, "ignore") {
+        println!("if their tests need not run, add this to trimtest.toml (above any [table]); nothing is ignored until you do:");
+        println!("  ignore = [{list}]");
+    } else {
+        println!("if their tests need not run, add {list} to the `ignore` list in trimtest.toml; nothing is ignored until you do");
+    }
+}
 
 pub(crate) fn init(root: &Path) -> Result<()> {
     let cfg = root.join("trimtest.toml");
@@ -19,6 +53,7 @@ pub(crate) fn init(root: &Path) -> Result<()> {
         std::fs::write(&gi, format!("{cur}{sep}.trimtest/\n"))?;
         println!("added .trimtest/ to .gitignore");
     }
+    suggest_ignores(root);
     println!("next: `trimtest detect`, then `trimtest record --run`");
     Ok(())
 }

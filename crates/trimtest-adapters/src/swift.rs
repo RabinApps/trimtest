@@ -3,9 +3,10 @@ use regex::Regex;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+use std::time::Duration;
 use trimtest_core::adapter::{join, strip_root, under_root};
 use trimtest_core::{Adapter, Command, CoverageRun, Covered, Extracted, Index, Unit};
-use trimtest_graph::swift_units;
+use trimtest_graph::{swift_suites, swift_symbols, swift_units, swift_xctest_names};
 
 pub(crate) const SWIFT_STYLE: Style = Style {
     line_comment: "//",
@@ -73,6 +74,8 @@ pub struct SwiftTarget {
     /// Directory relative to the package root.
     pub path: String,
     pub test: bool,
+    /// A `.macro` target: its uses expand to code that names nothing, so importers depend on all of it.
+    pub is_macro: bool,
     pub deps: Vec<String>,
 }
 
@@ -127,7 +130,7 @@ pub fn parse_package(text: &str) -> Vec<SwiftTarget> {
                 }
             }
         }
-        let t = SwiftTarget { name: name.clone(), path, test: is_test, deps: deps.clone() };
+        let t = SwiftTarget { name: name.clone(), path, test: is_test, is_macro: &m[1] == "macro", deps: deps.clone() };
         // `.target(name: "Foo")` inside a `dependencies:` list repeats a name without a body: keep the
         // declaration that carries the most information.
         match by_name.get(&name) {
@@ -140,10 +143,31 @@ pub fn parse_package(text: &str) -> Vec<SwiftTarget> {
     by_name.into_values().collect()
 }
 
+/// The most characters one filtered command carries, runner included. Windows stops at 32,767.
+const MAX_COMMAND_CHARS: usize = 30_000;
+
+/// An argument's length on a Windows command line, at worst: a space, two quotes and every `"` or `\` escaped.
+fn quoted_len(arg: &str) -> usize {
+    arg.len() + arg.matches(['"', '\\']).count() + 3
+}
+
+/// How long building the test bundles may take. The per-measurement timeout does not cover it.
+const BUILD_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+
+/// The output of a command that succeeded before `limit`.
+fn succeed_within(argv: &[&str], dir: &Path, limit: Duration) -> Option<std::process::Output> {
+    let argv: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
+    trimtest_core::proc::output_with_timeout(&mut trimtest_core::proc::command(&argv, dir), limit).ok().filter(|o| o.status.success())
+}
+
 pub struct Swift {
     pub root: String,
     pub abs: PathBuf,
     pub targets: Vec<SwiftTarget>,
+    /// The command filters are appended to: `swift test`, or `[runner] swift`.
+    pub test_cmd: Vec<String>,
+    /// Where the coverage-instrumented test bundles are, once built; `None` when they cannot be launched directly.
+    pub bundles: OnceLock<Option<PathBuf>>,
 }
 
 /// Objective-C test methods: `- (void)testSomething`, in any spacing.
@@ -211,11 +235,9 @@ pub(crate) fn swift_is_test(src: &str) -> bool {
     TEST.get_or_init(|| Regex::new(r"XCTestCase|@Test\b|@Suite\b|import\s+Testing").unwrap()).is_match(src)
 }
 
-/// The class and struct names a Swift file declares: what `--filter` / `-only-testing` name a test by.
+/// What `--filter` / `-only-testing` name the tests of a Swift file by; empty means the whole target.
 pub(crate) fn swift_types(src: &str) -> Vec<String> {
-    static TYPE: OnceLock<Regex> = OnceLock::new();
-    let ty = TYPE.get_or_init(|| Regex::new(r"(?m)^\s*(?:@\w+(?:\([^)]*\))?\s+)*(?:final\s+|public\s+|open\s+)*(?:class|struct)\s+(\w+)").unwrap());
-    ty.captures_iter(src).map(|c| c[1].to_string()).collect()
+    swift_suites(src).unwrap_or_default()
 }
 
 /// Files a `#import "path.h"` / `<Module/path.h>` may name: relative to the including file first, then any owned file
@@ -278,6 +300,188 @@ impl Swift {
         argv
     }
 
+    /// Can code in `from` use a declaration of `to`? Only a test target's own files see what it declares.
+    fn visible(&self, from: &str, to: &str) -> bool {
+        match self.target_info(to) {
+            Some((_, name, true)) => matches!(self.target_info(from), Some((_, f, _)) if f == name || self.targets.iter().any(|t| t.name == f && t.deps.contains(&name))),
+            _ => true,
+        }
+    }
+
+    /// Files a name used in `from` may refer to (see `SwiftSymbols::declares`).
+    fn named(&self, from: &str, name: &str, idx: &Index) -> Vec<String> {
+        let ours = |t: &str| idx.provides.contains_key(&format!("type:{t}"));
+        let mut out = idx.provided(&format!("n:{name}"));
+        if ours(name) {
+            out.extend(idx.provided(&format!("ext:{name}")));
+        } else {
+            out.extend(idx.provided(&format!("xref:{name}")));
+        }
+        let prefix = format!("conf:{name}:");
+        for (key, files) in idx.provides.range(prefix.clone()..).take_while(|(k, _)| k.starts_with(&prefix)) {
+            if !ours(&key[prefix.len()..]) {
+                out.extend(files.iter().cloned());
+            }
+        }
+        // Neither side of the conformance is ours: only the extended type's name can lead to it.
+        if !ours(name) {
+            let prefix = format!("xconf:{name}:");
+            for (key, files) in idx.provides.range(prefix.clone()..).take_while(|(k, _)| k.starts_with(&prefix)) {
+                if !ours(&key[prefix.len()..]) {
+                    out.extend(files.iter().cloned());
+                }
+            }
+        }
+        out.retain(|f| self.visible(from, f));
+        out
+    }
+
+    /// Extensions of types we do not own whose members run without being named (subscripts, operators).
+    fn unnameable(&self, from: &str, idx: &Index) -> Vec<String> {
+        let mut out = Vec::new();
+        for (key, files) in idx.provides.range("implicit:".to_string()..).take_while(|(k, _)| k.starts_with("implicit:")) {
+            if !idx.provides.contains_key(&format!("type:{}", &key["implicit:".len()..])) {
+                out.extend(files.iter().filter(|f| self.visible(from, f)).cloned());
+            }
+        }
+        out
+    }
+
+    /// Everything a module import or target membership could mean: the whole directory.
+    fn module_level(&self, from: &str, spec: &str, idx: &Index) -> Vec<String> {
+        if spec == "self:" {
+            let Some((dir, _, _)) = self.target_info(from) else { return vec![] };
+            return idx.under(&dir);
+        }
+        if let Some(path) = spec.strip_prefix("hdr:") {
+            return resolve_header(from, path, idx);
+        }
+        let Some(m) = spec.strip_prefix("mod:") else { return vec![] };
+        idx.under(&self.dir_of_target(m))
+    }
+
+    /// Build the test bundles once, with coverage, and return their directory. Only for the plain `swift test`
+    /// command (plus `--build-system` / `--parallel`): anything else may set up an environment a direct launch would
+    /// lack.
+    fn built_bundles(&self, proj: &Path) -> Option<&PathBuf> {
+        self.bundles
+            .get_or_init(|| {
+                if !cfg!(target_os = "macos") || self.test_cmd.len() < 2 || self.test_cmd[..2] != ["swift", "test"] {
+                    return None;
+                }
+                let mut build: Vec<&str> = vec!["swift", "build", "--build-tests", "--enable-code-coverage"];
+                let mut rest = self.test_cmd[2..].iter();
+                while let Some(arg) = rest.next() {
+                    match arg.as_str() {
+                        "--parallel" | "--no-parallel" => {}
+                        "--build-system" => build.extend(["--build-system", rest.next()?.as_str()]),
+                        _ => return None,
+                    }
+                }
+                let run = |argv: &[&str]| succeed_within(argv, proj, BUILD_TIMEOUT);
+                run(&build)?;
+                build.push("--show-bin-path");
+                let out = run(&build)?;
+                Some(PathBuf::from(String::from_utf8_lossy(&out.stdout).trim()))
+            })
+            .as_ref()
+    }
+
+    /// Measure an XCTest file by launching its built bundle, which skips what `swift test` does around each run.
+    fn direct_coverage(&self, test: &str, abs_root: &Path, scratch: &Path) -> Option<CoverageRun> {
+        let (_, target, _) = self.target_info(test)?;
+        let src = std::fs::read_to_string(abs_root.join(test)).ok()?;
+        let names = swift_xctest_names(&src)?;
+        let proj = abs_root.join(&self.root);
+        let bin = self.built_bundles(&proj)?;
+        // One bundle per target (swiftbuild), or one for the whole package (the older build system).
+        let own = bin.join(format!("{target}.xctest"));
+        let bundle = if own.is_dir() {
+            own
+        } else {
+            let mut all = std::fs::read_dir(bin).ok()?.flatten().map(|e| e.path()).filter(|p| p.to_string_lossy().ends_with("PackageTests.xctest"));
+            let first = all.next()?;
+            if all.next().is_some() {
+                return None;
+            }
+            first
+        };
+        let binary = bundle_binary(&bundle)?;
+        let module = target.replace('-', "_");
+        let filter = names.iter().map(|n| format!("{module}.{n}")).collect::<Vec<_>>().join(",");
+        let argv = vec!["xcrun".into(), "xctest".into(), "-XCTest".into(), filter, bundle.to_str()?.to_string()];
+        let env = vec![("LLVM_PROFILE_FILE".to_string(), scratch.join("%m-%p.profraw").to_str()?.to_string())];
+        let (root, scratch, test) = (abs_root.to_path_buf(), scratch.to_path_buf(), test.to_string());
+        Some(CoverageRun {
+            before: Box::new(|| {}),
+            steps: vec![(Command { cwd: self.root.clone(), argv }, env)],
+            parse: Box::new(move || {
+                let profile = scratch.join("merged.profdata");
+                let mut merge = std::process::Command::new("xcrun");
+                merge.args(["llvm-profdata", "merge", "-sparse", "-o"]).arg(&profile);
+                merge.args(std::fs::read_dir(&scratch)?.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "profraw")));
+                anyhow::ensure!(merge.status()?.success(), "llvm-profdata could not merge the profile of {test}");
+                let mut cov = Covered::default();
+                add_covered(&mut cov, &root, &export(&profile, &binary)?)?;
+                // `xctest` exits 0 when a filter matches nothing. A test file that did not run was not measured.
+                cov.unmapped = !cov.files.contains(&test);
+                // A profile per measurement adds up to hundreds of megabytes over a large suite.
+                let _ = std::fs::remove_dir_all(&scratch);
+                Ok(cov)
+            }),
+        })
+    }
+
+    fn swift_test_coverage(&self, test: &str, abs_root: &Path) -> Option<CoverageRun> {
+        let mut argv = self.test_cmd.clone();
+        argv.push("--enable-code-coverage".into());
+        argv.extend(self.filter_args(&[test.to_string()]));
+        let proj = abs_root.join(&self.root);
+        let (root, build) = (abs_root.to_path_buf(), proj.join(".build"));
+        let clean = build.clone();
+        // With several test targets there can be a bundle each, and `swift test` writes a report about only one of
+        // them. Its merged profile covers them all, so export every bundle from it.
+        let several = cfg!(target_os = "macos") && self.targets.iter().filter(|t| t.test).count() > 1;
+        let binaries: Vec<PathBuf> = if several { self.built_bundles(&proj).map(|bin| bundle_binaries(bin)).unwrap_or_default() } else { Vec::new() };
+        Some(CoverageRun {
+            // Profiles of earlier runs would be merged into this one.
+            before: Box::new(move || {
+                for d in codecov_dirs(&clean) {
+                    let _ = std::fs::remove_dir_all(d);
+                }
+            }),
+            steps: vec![(Command { cwd: self.root.clone(), argv }, vec![])],
+            parse: Box::new(move || {
+                let mut cov = Covered::default();
+                let mut found = false;
+                for d in codecov_dirs(&build) {
+                    for e in std::fs::read_dir(&d)?.flatten() {
+                        let p = e.path();
+                        if p.extension().is_some_and(|x| x == "json") {
+                            found = true;
+                            add_covered(&mut cov, &root, &std::fs::read_to_string(&p)?)?;
+                        }
+                    }
+                    let profile = d.join("default.profdata");
+                    if profile.is_file() {
+                        for binary in &binaries {
+                            add_covered(&mut cov, &root, &export(&profile, binary)?)?;
+                        }
+                    }
+                }
+                anyhow::ensure!(found, "swift test produced no coverage report");
+                // Bundles we cannot find: what the one report leaves out is unknown.
+                // That holds even more when the report does not include the test file.
+                cov.unmapped = several && binaries.is_empty();
+                Ok(cov)
+            }),
+        })
+    }
+
+    fn measurable(&self, test: &str) -> bool {
+        matches!(self.target_info(test), Some((_, _, true))) && matches!(ext(test), "swift" | "m" | "mm")
+    }
+
     fn dir_of_target(&self, name: &str) -> String {
         match self.targets.iter().find(|t| t.name == name) {
             Some(t) => join(&self.root, &t.path),
@@ -324,30 +528,73 @@ impl Adapter for Swift {
             let is_test = in_tests && matches!(ext(rel), "m" | "mm") && (objc_test_method().is_match(src) || objc_named_test_case().is_match(src));
             return Extracted { imports: imports.into_iter().collect(), provides: vec![], is_test, reads: vec![] };
         }
-        let imports = swift_imports(src);
+        let mut imports = swift_imports(src);
+        let symbols = swift_symbols(src);
+        imports.extend(symbols.references.iter().map(|n| format!("sym:{n}")));
+        if symbols.dynamic {
+            imports.insert(trimtest_core::adapter::ANY_SPEC.into());
+        }
         let is_test = matches!(self.target_info(rel), Some((_, _, true))) && swift_is_test(src);
-        Extracted { imports: imports.into_iter().collect(), provides: vec![], is_test, reads: vec![] }
+        Extracted { imports: imports.into_iter().collect(), provides: symbols.declares.into_iter().collect(), is_test, reads: vec![] }
     }
     fn resolve(&self, from: &str, spec: &str, idx: &Index) -> Vec<String> {
+        if let Some(name) = spec.strip_prefix("sym:") {
+            return self.named(from, name, idx);
+        }
+        // C-family code is not read for names: it depends, and is depended on, by module.
+        if ext(from) != "swift" || spec.starts_with("hdr:") {
+            return self.module_level(from, spec, idx);
+        }
+        let whole = spec.strip_prefix("mod:").is_some_and(|m| self.targets.iter().any(|t| t.name == m && t.is_macro));
+        let mut out = self.module_level(from, spec, idx);
+        if !whole {
+            out.retain(|f| ext(f) != "swift");
+        }
         if spec == "self:" {
-            let Some((dir, _, _)) = self.target_info(from) else { return vec![] };
-            return idx.under(&dir);
+            out.extend(self.unnameable(from, idx));
         }
-        if let Some(path) = spec.strip_prefix("hdr:") {
-            return resolve_header(from, path, idx);
-        }
-        let Some(m) = spec.strip_prefix("mod:") else { return vec![] };
-        idx.under(&self.dir_of_target(m))
+        out
+    }
+    fn resolves_by_name(&self) -> bool {
+        true
+    }
+    fn coarse_resolve(&self, from: &str, spec: &str, idx: &Index) -> Option<Vec<String>> {
+        Some(self.module_level(from, spec, idx))
+    }
+    fn discovery_key(&self) -> String {
+        "swift-symbols-1".into()
+    }
+    fn full_selection_is_unfiltered(&self) -> bool {
+        true
+    }
+    fn batch_size(&self) -> Option<usize> {
+        Some(usize::MAX)
     }
     fn full_run_triggers(&self) -> Vec<String> {
         ["Package.swift", "Package.resolved", "*.xcconfig", ".swift-version"].iter().map(|s| s.to_string()).collect()
     }
     fn run_commands(&self, tests: &[String], all: bool) -> Vec<Command> {
-        let mut argv: Vec<String> = vec!["swift".into(), "test".into()];
-        if !all {
-            argv.extend(self.filter_args(tests));
+        let command = |filters: &[String]| {
+            let mut argv = self.test_cmd.clone();
+            argv.extend_from_slice(filters);
+            Command { cwd: self.root.clone(), argv }
+        };
+        let filters = if all { Vec::new() } else { self.filter_args(tests) };
+        // Windows caps a command line near 32,767 characters, so a very long selection takes several commands.
+        let mut out = Vec::new();
+        let runner: usize = self.test_cmd.iter().map(|a| quoted_len(a)).sum();
+        let (mut start, mut length) = (0, runner);
+        for (i, pair) in filters.chunks(2).enumerate() {
+            let size: usize = pair.iter().map(|a| quoted_len(a)).sum();
+            // At least one filter per command, however long the runner is.
+            if length + size > MAX_COMMAND_CHARS && i * 2 > start {
+                out.push(command(&filters[start..i * 2]));
+                (start, length) = (i * 2, runner);
+            }
+            length += size;
         }
-        vec![Command { cwd: self.root.clone(), argv }]
+        out.push(command(&filters[start..]));
+        out
     }
     fn units(&self, rel: &str, src: &str) -> Option<Vec<Unit>> {
         if ext(rel) != "swift" {
@@ -360,52 +607,50 @@ impl Adapter for Swift {
         crate::util::re(&RE, r"\bProcess\(\)|\bNSTask\b|posix_spawn|\bPipe\(\)|\bNSPipe\b|\bpopen\(|\bsystem\(|\bfork\(|\bexecv[pe]?\(").is_match(src)
     }
     fn tool_version(&self, abs_root: &Path) -> String {
-        tool_output(&["swift", "--version"], &abs_root.join(&self.root))
+        // Recordings made before every test bundle was exported can miss files: the suffix retires them.
+        format!("{} (all bundles)", tool_output(&["swift", "--version"], &abs_root.join(&self.root)))
     }
-    fn coverage(&self, test: &str, abs_root: &Path, _scratch: &Path) -> Option<CoverageRun> {
-        let (_, _, is_test) = self.target_info(test)?;
-        if !is_test || !matches!(ext(test), "swift" | "m" | "mm") {
+    fn coverage(&self, test: &str, abs_root: &Path, scratch: &Path) -> Option<CoverageRun> {
+        if !self.measurable(test) {
             return None;
         }
-        let mut argv: Vec<String> = vec!["swift".into(), "test".into(), "--enable-code-coverage".into()];
-        argv.extend(self.filter_args(&[test.to_string()]));
-        let proj = abs_root.join(&self.root);
-        let (root, build) = (abs_root.to_path_buf(), proj.join(".build"));
-        let clean = build.clone();
-        Some(CoverageRun {
-            // Profiles of earlier runs would be merged into this one.
-            before: Box::new(move || {
-                for d in codecov_dirs(&clean) {
-                    let _ = std::fs::remove_dir_all(d);
-                }
-            }),
-            steps: vec![(Command { cwd: self.root.clone(), argv }, vec![])],
-            parse: Box::new(move || {
-                let mut cov = Covered::default();
-                let mut found = false;
-                for d in codecov_dirs(&build) {
-                    for e in std::fs::read_dir(&d)?.flatten() {
-                        let p = e.path();
-                        if p.extension().is_some_and(|x| x == "json") {
-                            found = true;
-                            for (f, lines, covered, count) in crate::cov::llvm_cov_segments(&std::fs::read_to_string(&p)?)? {
-                                let Some(rel) = crate::cov::to_repo_rel(&root, &root, &f) else { continue };
-                                if covered > 0 {
-                                    cov.files.insert(rel.clone());
-                                    cov.lines.entry(rel.clone()).or_default().extend(lines);
-                                }
-                                if count == 0 {
-                                    cov.opaque.insert(rel);
-                                }
-                            }
-                        }
-                    }
-                }
-                anyhow::ensure!(found, "swift test produced no coverage report");
-                Ok(cov)
-            }),
-        })
+        let direct = if ext(test) == "swift" { self.direct_coverage(test, abs_root, scratch) } else { None };
+        direct.or_else(|| self.swift_test_coverage(test, abs_root))
     }
+    fn coverage_fallback(&self, test: &str, abs_root: &Path, _scratch: &Path) -> Option<CoverageRun> {
+        self.measurable(test).then(|| self.swift_test_coverage(test, abs_root)).flatten()
+    }
+}
+
+/// Add what one llvm-cov JSON export says was executed.
+fn add_covered(cov: &mut Covered, root: &Path, json: &str) -> anyhow::Result<()> {
+    for (f, lines, covered, count) in crate::cov::llvm_cov_segments(json)? {
+        let Some(rel) = crate::cov::to_repo_rel(root, root, &f) else { continue };
+        if covered > 0 {
+            cov.files.insert(rel.clone());
+            cov.lines.entry(rel.clone()).or_default().extend(lines);
+        }
+        if count == 0 {
+            cov.opaque.insert(rel);
+        }
+    }
+    Ok(())
+}
+
+/// The executable inside a `.xctest` bundle.
+fn bundle_binary(bundle: &Path) -> Option<PathBuf> {
+    Some(bundle.join("Contents/MacOS").join(bundle.file_stem()?)).filter(|b| b.is_file())
+}
+
+fn bundle_binaries(bin: &Path) -> Vec<PathBuf> {
+    std::fs::read_dir(bin).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "xctest")).filter_map(|p| bundle_binary(&p)).collect()
+}
+
+/// llvm-cov's JSON report of one binary under a merged profile.
+fn export(profile: &Path, binary: &Path) -> anyhow::Result<String> {
+    let out = std::process::Command::new("xcrun").args(["llvm-cov", "export", "-instr-profile"]).arg(profile).arg(binary).output()?;
+    anyhow::ensure!(out.status.success(), "llvm-cov could not export {}: {}", binary.display(), String::from_utf8_lossy(&out.stderr));
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 /// Every `codecov` directory under SwiftPM's build directory (its location depends on the build system in use).
@@ -454,7 +699,7 @@ let package = Package(name: "P", targets: [
     }
 
     fn swift(targets: &str) -> Swift {
-        Swift { root: String::new(), abs: PathBuf::new(), targets: parse_package(targets) }
+        Swift { root: String::new(), abs: PathBuf::new(), targets: parse_package(targets), test_cmd: vec!["swift".into(), "test".into()], bundles: Default::default() }
     }
 
     const PKG: &str = r#".target(name: "Core"), .target(name: "Feature", dependencies: ["Core"]), .testTarget(name: "FeatureTests", dependencies: ["Feature"])"#;
@@ -540,5 +785,56 @@ let package = Package(name: "P", targets: [
             assert!(a.spawns_processes(src), "{src}");
         }
         assert!(!a.spawns_processes("[self.system update]; int filesystem = 1;"));
+    }
+
+    #[test]
+    fn a_long_filter_list_is_split_into_commands_windows_can_spawn() {
+        let a = swift(PKG);
+        // No files on disk: each test selects by target, so name many targets' worth of long filters.
+        let dir = tempfile::tempdir().unwrap();
+        let tests: Vec<String> = (0..1500)
+            .map(|i| {
+                let rel = format!("Tests/FeatureTests/T{i}.swift");
+                std::fs::create_dir_all(dir.path().join("Tests/FeatureTests")).unwrap();
+                std::fs::write(dir.path().join(&rel), format!("final class AVeryDescriptiveSuiteName{i}Tests {{}}")).unwrap();
+                rel
+            })
+            .collect();
+        let a = Swift { abs: dir.path().to_path_buf(), ..a };
+        let commands = a.run_commands(&tests, false);
+        assert!(commands.len() > 1);
+        assert!(commands.iter().all(|c| c.argv.iter().map(|x| x.len() + 1).sum::<usize>() < 32_000));
+        let filters: usize = commands.iter().map(|c| c.argv.iter().filter(|x| *x == "--filter").count()).sum();
+        assert_eq!(filters, 1500);
+
+        // A long `[runner] swift` counts against the same limit.
+        let long = std::iter::once("swift".to_string()).chain((0..500).map(|i| format!("-Xswiftc=-DFLAG_{i}"))).collect();
+        let a = Swift { test_cmd: long, ..a };
+        let commands = a.run_commands(&tests, false);
+        assert!(commands.iter().all(|c| c.argv.iter().map(|x| x.len() + 3).sum::<usize>() < 32_767));
+        let filters: usize = commands.iter().map(|c| c.argv.iter().filter(|x| *x == "--filter").count()).sum();
+        assert_eq!(filters, 1500);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_stalled_bundle_build_is_given_up() {
+        let started = std::time::Instant::now();
+        assert!(succeed_within(&["sleep", "20"], Path::new("."), Duration::from_millis(300)).is_none());
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn unknown_bundles_leave_a_report_without_the_test_file_unmapped() {
+        let dir = tempfile::tempdir().unwrap();
+        let codecov = dir.path().join(".build/debug/codecov");
+        std::fs::create_dir_all(&codecov).unwrap();
+        // An extra runner flag means the bundles are not built, so only `swift test`'s own report is read.
+        let a = swift(r#".target(name: "Core"), .testTarget(name: "ATests"), .testTarget(name: "BTests")"#);
+        let a = Swift { abs: dir.path().to_path_buf(), test_cmd: vec!["swift".into(), "test".into(), "-v".into()], ..a };
+        let run = a.swift_test_coverage("Tests/ATests/ATests.swift", dir.path()).unwrap();
+        std::fs::write(codecov.join("p.json"), r#"{"data":[{"files":[]}]}"#).unwrap();
+        assert!((run.parse)().unwrap().unmapped);
     }
 }
