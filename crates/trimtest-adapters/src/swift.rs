@@ -143,7 +143,9 @@ fn literal_dependencies(args: &str) -> bool {
         }
     }
     entries.push(&list[start..]);
-    entries.iter().map(|e| e.trim()).all(|e| e.is_empty() || entry.is_match(e))
+    // A call must end the entry: nothing may follow its closing parenthesis.
+    let whole = |e: &str| e.starts_with('"') || e.find('(').and_then(|open| matching(e, open)) == Some(e.len() - 1);
+    entries.iter().map(|e| e.trim()).all(|e| e.is_empty() || (entry.is_match(e) && whole(e)))
 }
 
 /// Targets, their directories (default `Sources/<name>`, `Tests/<name>`) and dependencies.
@@ -755,6 +757,7 @@ mod tests {
         .byName(name: "E"),]"#
         ));
         assert!(open("shared") && open(r#"["B"] + shared"#) && open("[shared]") && open("[.target(name: other)]"));
+        assert!(open(r#"[.target(name: "B") + helper(x)]"#) && open(r#"[.target(name: "B").with(y)]"#));
         let later = parse_package(
             r#".target(name: "A")
 for t in package.targets { t.dependencies.append("B") }"#,

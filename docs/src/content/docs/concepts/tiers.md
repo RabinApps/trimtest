@@ -15,7 +15,8 @@ dynamic features (reflection, dependency injection, `eval`, macros, named Zig mo
 Swift has no per-file imports inside a module, so a file depends on the files that declare a name it uses: types,
 top-level declarations, extension members, and, for extensions, the extended type or the project protocol conformed to.
 Only the file's own target and the targets it depends on in `Package.swift` count; dependencies that are computed
-rather than written out are not restricted. `private` and `fileprivate` declarations are not reachable by name, and a
+rather than written out are not restricted, and if the manifest adds dependencies after declaring a target, or
+computes a target's name, no target is. `private` and `fileprivate` declarations are not reachable by name, and a
 member added by an extension of a project class, struct, enum or actor is reached through that type.
 trimtest reads the syntax, not the compiler's types, so a common member name can link more files than the compiler
 would. It falls back to the whole module when names cannot carry the dependency: macro targets, C-family sources,

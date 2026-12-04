@@ -30,7 +30,7 @@ fn write(root: &Path, rel: &str, text: &str) {
 
 fn trimtest(root: &Path, args: &[&str]) -> String {
     let o = Command::new(env!("CARGO_BIN_EXE_trimtest")).args(args).current_dir(root).output().unwrap();
-    assert!(o.status.code() != Some(2), "{}", String::from_utf8_lossy(&o.stderr));
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     String::from_utf8_lossy(&o.stdout).into_owned()
 }
 
@@ -70,10 +70,15 @@ fn dependencies_that_cannot_be_read_restrict_nothing() {
 
 #[test]
 fn a_file_private_declaration_is_not_reachable_by_name() {
-    let extra = [("Sources/Kit/Probe.swift", "public struct Probe {}\nfileprivate func get() -> Int { 1 }\n")];
-    let selected = after(TARGETS, &extra, "Sources/Kit/Probe.swift", "public struct Probe {}\nfileprivate func get() -> Int { 2 }\n");
+    // `ProbeTests` reaches the file by its type, so no module-level fallback hides what `get` links.
+    let extra = [
+        ("Sources/Kit/Probe.swift", "public struct Probe { public init() {} }\nfileprivate func get() -> Int { 1 }\n"),
+        ("Tests/KitTests/ProbeTests.swift", "import XCTest\n@testable import Kit\nfinal class ProbeTests: XCTestCase { func testIt() { _ = Probe() } }\n"),
+    ];
+    let selected = after(TARGETS, &extra, "Sources/Kit/Probe.swift", "public struct Probe { public init() {} }\nfileprivate func get() -> Int { 2 }\n");
     // Nothing reaches it by name, so it is traced module by module: the library's users, not by `get`.
-    assert!(!selected.contains("Reload"), "{selected:?}");
+    // `Store` calls a `get` of its own; the file-private one must not link it.
+    assert_eq!(selected, set(&["Probe"]));
 }
 
 #[test]
