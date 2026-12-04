@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.4 - 2026-12-04
 
 - SwiftPM `record --coverage`: with several test targets, files executed by a `swift test` measurement could be left
   out, so later changes to them selected nothing. Every test bundle is now read. Existing Swift recordings are
