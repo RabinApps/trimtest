@@ -48,3 +48,24 @@ fn an_escaped_func_is_not_a_function_header() {
     let s = swift_symbols(&format!("let `func` = 0\nextension Host {{\n    struct Token {{}}\n}}\n{UNREADABLE}"));
     assert!(s.declares.contains("n:Token"), "{:?}", s.declares);
 }
+
+#[test]
+fn a_spaced_member_init_is_not_a_function_header() {
+    for dot in [" . ", " .\n ", " . /* a */ "] {
+        let s = swift_symbols(&format!("let make: () -> String = String{dot}init;\nextension String {{\n    func marker() {{}}\n}}\n{UNREADABLE}"));
+        assert!(s.declares.contains("member:marker:String"), "{dot:?}: {:?}", s.declares);
+    }
+}
+
+#[test]
+fn an_escaped_keyword_in_a_repaired_body_is_still_a_use() {
+    let s = swift_symbols("func f() {\n    `repeat`()\n    do {} catch E.a, E.b {}\n}\n");
+    assert!(s.references.contains("repeat"), "{:?}", s.references);
+}
+
+#[test]
+fn an_objc_name_in_a_comment_or_string_declares_nothing() {
+    for src in ["// @objc(Worker)\nlet a = 1\n", "/* @objc(Worker) */\nlet a = 1\n", "let a = \"@objc(Worker)\"\n"] {
+        assert!(!declares(src).contains(&"n:Worker".to_string()), "{src}");
+    }
+}

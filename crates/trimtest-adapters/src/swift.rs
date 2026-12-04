@@ -171,7 +171,9 @@ pub fn parse_package(text: &str) -> Vec<SwiftTarget> {
         // A computed path leaves that target's files unknown, and with them what is outside every target.
         all_open |= path_label.find_iter(args).count() != literal_path.find_iter(args).count();
         let is_test = &m[1] == "testTarget";
-        let path = path_re.captures(args).map(|c| c[1].trim_matches('/').to_string()).unwrap_or_else(|| format!("{}/{}", if is_test { "Tests" } else { "Sources" }, name));
+        let path = path_re.captures(args).map(|c| c[1].trim_start_matches("./").trim_matches('/').to_string()).unwrap_or_else(|| format!("{}/{}", if is_test { "Tests" } else { "Sources" }, name));
+        // The package root, `.` and `..` cannot be matched against file paths, so such a layout is not complete.
+        all_open |= path.split('/').any(|part| matches!(part, "" | "." | ".."));
         let mut deps = Vec::new();
         if let Some(di) = args.find("dependencies") {
             if let Some(rel_open) = args[di..].find('[') {
@@ -651,7 +653,7 @@ impl Adapter for Swift {
         Some(self.module_level(from, spec, idx))
     }
     fn discovery_key(&self) -> String {
-        "swift-symbols-6".into()
+        "swift-symbols-7".into()
     }
     fn full_selection_is_unfiltered(&self) -> bool {
         true
