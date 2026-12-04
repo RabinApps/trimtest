@@ -152,7 +152,7 @@ fn linking_names(adapters: &[Box<dyn Adapter>], sc: &Scan, adapter: &str, from: 
     for (path, e) in g {
         for sym in &e.ex.provides {
             // Type declarations elsewhere still decide how an extension is reached.
-            if path == to || sym.starts_with("type:") {
+            if path == to || sym.starts_with("type:") || sym.starts_with("own:") {
                 idx.provides.entry(sym.clone()).or_default().push(path.clone());
             }
         }

@@ -175,7 +175,8 @@ fn swift_type(node: Node, prefix: &str, src: &[u8], units: &mut Vec<RawUnit>, us
 
 /// What a Swift file declares and names, for file-to-file edges.
 ///
-/// `declares` keys: `n:X` (a name other files reach this file by), `type:X` (a type of the project),
+/// `declares` keys: `n:X` (a name other files reach this file by), `type:X` (a type of the project), `own:X` (declares
+/// the top-level non-protocol type X), `member:m:X` (an extension of X has a member m),
 /// `ext:X` (extends X; counts for references to X when X is a project type), `xref:X` (counts for references
 /// to X when X is *not* a project type: an initializer), `conf:P:X` (conforms X to P; counts for references to P
 /// when X is not a project type), `xconf:X:P` (the same, for references to X when neither X nor P is ours), `implicit:X` (has members of X the compiler calls without naming them).
@@ -240,12 +241,24 @@ fn swift_decl_names(node: Node, src: &[u8]) -> Vec<String> {
     names
 }
 
+/// Marked `private` or `fileprivate` (`private(set)` only restricts the setter): no other file can name it.
+fn swift_file_private(node: Node, src: &[u8]) -> bool {
+    let mut c = node.walk();
+    let found = node.children(&mut c).filter(|n| n.kind() == "modifiers").any(|m| {
+        let mut mc = m.walk();
+        let hidden = m.children(&mut mc).any(|v| v.kind() == "visibility_modifier" && matches!(text(v, src), "private" | "fileprivate"));
+        hidden
+    });
+    found
+}
+
 fn swift_declare(node: Node, src: &[u8], out: &mut SwiftSymbols) {
     if node.kind() == "precedence_group_declaration" {
         out.declares.insert("implicit:".into());
     }
     if !SWIFT_TYPES.contains(&node.kind()) {
-        for n in swift_decl_names(node, src) {
+        let names = if swift_file_private(node, src) { Vec::new() } else { swift_decl_names(node, src) };
+        for n in names {
             out.declares.insert(format!("n:{n}"));
         }
         return;
@@ -255,8 +268,14 @@ fn swift_declare(node: Node, src: &[u8], out: &mut SwiftSymbols) {
     if kids.iter().any(|k| k.kind() == "extension") {
         swift_declare_extension(node, &kids, src, out);
     } else if let Some(name) = kids.iter().find(|k| k.kind() == "type_identifier").map(|k| text(*k, src)) {
-        out.declares.insert(format!("n:{name}"));
+        let private = swift_file_private(node, src);
+        if !private {
+            out.declares.insert(format!("n:{name}"));
+        }
         out.declares.insert(format!("type:{name}"));
+        if !private && kids.iter().any(|k| matches!(k.kind(), "class" | "struct" | "enum" | "actor")) {
+            out.declares.insert(format!("own:{name}"));
+        }
         swift_nested_types(node, src, out);
     }
 }
@@ -288,6 +307,9 @@ fn swift_declare_extension(node: Node, kids: &[Node], src: &[u8], out: &mut Swif
         })
         .unwrap_or_default();
     out.declares.insert(format!("ext:{target}"));
+    // `extension Other.Name` need not mean our `Name`, so its members stay reachable by name alone.
+    let qualified = kids.iter().find(|k| k.kind() == "user_type").is_none_or(|u| text(*u, src).contains('.'));
+    let hidden_extension = swift_file_private(node, src);
     for k in kids.iter().filter(|k| k.kind() == "inheritance_specifier") {
         let mut protocols = std::collections::BTreeSet::new();
         swift_refs(*k, src, &mut protocols);
@@ -320,8 +342,8 @@ fn swift_declare_extension(node: Node, kids: &[Node], src: &[u8], out: &mut Swif
                     let operator = !n.starts_with(|c: char| c.is_alphanumeric() || c == '_' || c == '`');
                     if operator || IMPLICIT_MEMBERS.contains(&n.as_str()) {
                         out.declares.insert(format!("implicit:{target}"));
-                    } else {
-                        out.declares.insert(format!("n:{n}"));
+                    } else if !hidden_extension && !swift_file_private(m, src) {
+                        out.declares.insert(if qualified { format!("n:{n}") } else { format!("member:{n}:{target}") });
                     }
                 }
             }
@@ -359,6 +381,58 @@ fn swift_refs(node: Node, src: &[u8], out: &mut std::collections::BTreeSet<Strin
     }
 }
 
+/// For each word of `code`, whether it sits inside a function or initializer body. `None` when the braces cannot be
+/// followed, which keeps every declaration. Words are split as `swift_scan_text` splits them.
+fn swift_local_words(code: &str) -> Option<Vec<bool>> {
+    // Raw strings and block comments can hold braces this does not track.
+    if code.contains("#\"") || code.contains("/*") || code.contains("\"\"\"") {
+        return None;
+    }
+    let mut bodies: Vec<bool> = Vec::new();
+    let (mut out, mut word, mut header) = (Vec::new(), String::new(), false);
+    let (mut quoted, mut comment, mut chars) = (false, false, code.chars().peekable());
+    while let Some(c) = chars.next() {
+        if c.is_alphanumeric() || c == '_' {
+            word.push(c);
+            continue;
+        }
+        if !word.is_empty() {
+            out.push(bodies.last() == Some(&true));
+            header |= !quoted && matches!(word.as_str(), "func" | "init" | "deinit");
+            word.clear();
+        }
+        // Words in a trailing comment still count as words; its quotes and braces do not.
+        comment = c != '\n' && (comment || (!quoted && c == '/' && chars.peek() == Some(&'/')));
+        if comment {
+            continue;
+        }
+        match c {
+            // Only a quote or backslash is consumed: an escaped letter starts a word, as the word list has it.
+            '\\' if quoted => {
+                // An interpolation holding quotes or braces of its own is not followed.
+                if chars.next_if_eq(&'(').is_some() && chars.clone().take_while(|c| *c != ')').any(|c| matches!(c, '"' | '{' | '}' | '(')) {
+                    return None;
+                }
+                chars.next_if(|c| matches!(c, '"' | '\\'));
+            }
+            '"' => quoted = !quoted,
+            '{' if !quoted => {
+                bodies.push(header || bodies.last() == Some(&true));
+                header = false;
+            }
+            '}' if !quoted => {
+                bodies.pop()?;
+                header = false;
+            }
+            _ => {}
+        }
+    }
+    if !word.is_empty() {
+        out.push(bodies.last() == Some(&true));
+    }
+    (bodies.is_empty() && !quoted).then_some(out)
+}
+
 /// A file that does not parse: every word is a reference and every word after a declaring keyword is declared.
 fn swift_scan_text(src: &str, out: &mut SwiftSymbols) {
     let code: String = src.lines().map(|l| if l.trim_start().starts_with("//") { "" } else { l }).collect::<Vec<_>>().join("\n");
@@ -371,8 +445,12 @@ fn swift_scan_text(src: &str, out: &mut SwiftSymbols) {
     if code.split("func").skip(1).any(operator) {
         out.declares.insert("implicit:".into());
     }
-    for pair in words.windows(2) {
+    let locals = swift_local_words(&code);
+    for (at, pair) in words.windows(2).enumerate() {
         let name = pair[1];
+        if matches!(pair[0], "func" | "var" | "let" | "case") && locals.as_ref().is_some_and(|l| l.get(at) == Some(&true)) {
+            continue;
+        }
         match pair[0] {
             "class" | "struct" | "enum" | "actor" | "protocol" => {
                 out.declares.insert(format!("n:{name}"));

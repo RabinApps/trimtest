@@ -3,6 +3,17 @@ title: Changelog
 description: What changed in each trimtest release.
 ---
 
+## Unreleased
+
+- SwiftPM selection follows `Package.swift`: a file only reaches by name its own target and the targets it depends on,
+  so a change in an executable no longer selects the tests of the libraries it uses. A target whose dependencies are
+  computed rather than written out is not restricted; if dependencies are added after declaration, or a target's name
+  is computed, no target is.
+- SwiftPM: `private` and `fileprivate` declarations, and function locals in files that do not parse, no longer link
+  other files by name.
+- SwiftPM: a member added by an extension of a project class, struct, enum or actor is reached through that type, not
+  by the member's name alone.
+
 ## 0.1.4 - 2026-12-04
 
 - SwiftPM `record --coverage`: with several test targets, files executed by a `swift test` measurement could be left
