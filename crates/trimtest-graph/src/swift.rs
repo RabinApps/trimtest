@@ -292,7 +292,9 @@ fn swift_bodies(mask: &[u8]) -> Option<Vec<std::ops::Range<usize>>> {
             continue;
         }
         if let Some(s) = word_start.take() {
-            header |= matches!(&mask[s..i], b"func" | b"init" | b"deinit") && (s == 0 || !matches!(mask[s - 1], b'.' | b'`'));
+            // `String . init` is a member, however it is spaced (comments are blank in the mask).
+            let member = mask[..s].iter().rev().find(|c| !c.is_ascii_whitespace()) == Some(&b'.');
+            header |= matches!(&mask[s..i], b"func" | b"init" | b"deinit") && !member && (s == 0 || mask[s - 1] != b'`');
         }
         match c {
             b'(' => parens += 1,
@@ -396,6 +398,8 @@ fn swift_repaired(src: &str, out: &mut SwiftSymbols) -> bool {
     for r in bodies {
         let code = String::from_utf8_lossy(&mask[r]).into_owned();
         out.references.extend(code.split(|c: char| !(c.is_alphanumeric() || c == '_')).filter(|w| w.starts_with(|c: char| !c.is_ascii_digit()) && !KEYWORDS.contains(w)).map(String::from));
+        // Between backticks even a keyword is a name.
+        out.references.extend(code.split('`').skip(1).step_by(2).filter(|w| !w.is_empty() && w.chars().all(|c| c.is_alphanumeric() || c == '_')).map(String::from));
         out.references.extend(code.split(|c: char| !"=-+!*%<>&|^~?.".contains(c)).filter(|w| !w.is_empty()).map(String::from));
     }
     true
@@ -454,7 +458,10 @@ pub fn swift_symbols(src: &str) -> SwiftSymbols {
     // The runtime knows such a class by this name, however private it is to Swift.
     static OBJC_NAME: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     let objc = OBJC_NAME.get_or_init(|| regex::Regex::new(r"@(?:objc|_objcRuntimeName)\s*\(\s*(\w+)\s*\)").unwrap());
-    out.declares.extend(objc.captures_iter(src).map(|c| format!("n:{}", &c[1])));
+    // Not one written in a comment or a string. Without a readable mask, every match counts.
+    let mask = swift_code_mask(src);
+    let in_code = |at: usize| mask.as_ref().is_none_or(|m| m[at] == b'@');
+    out.declares.extend(objc.captures_iter(src).filter(|c| in_code(c.get(0).unwrap().start())).map(|c| format!("n:{}", &c[1])));
     out
 }
 

@@ -144,3 +144,18 @@ fn a_computed_target_path_restricts_nothing() {
         assert!(selected.contains("Value"), "{path}: {selected:?}");
     }
 }
+
+#[test]
+fn a_target_at_the_package_root_is_not_cut_off() {
+    for path in [".", "./", "Custom/../Flat"] {
+        let (dir, file) = if path.ends_with("Flat") { (path, "Flat/Value.swift") } else { (path, "Value.swift") };
+        let targets = format!("{TARGETS}  .target(name: \"Flat\", path: \"{dir}\", sources: [\"Value.swift\"]),\n  .testTarget(name: \"FlatTests\", dependencies: [\"Flat\"]),\n");
+        let extra = [
+            ("Custom/keep.txt", ""),
+            (file, "public func flatValue() -> Int { 1 }\n"),
+            ("Tests/FlatTests/ValueTests.swift", "import XCTest\n@testable import Flat\nfinal class ValueTests: XCTestCase { func testIt() { _ = flatValue() } }\n"),
+        ];
+        let selected = after(&targets, &extra, file, "public func flatValue() -> Int { 2 }\n");
+        assert!(selected.contains("Value"), "{path}: {selected:?}");
+    }
+}

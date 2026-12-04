@@ -5,13 +5,13 @@ description: What changed in each trimtest release.
 
 ## Unreleased
 
-- SwiftPM: `NSClassFromString("Name")` and `objc_getClass("Name")` with a literal name link only that class. One such
-  line (`NSClassFromString("XCTestCase")`) made its file depend on every file in the package. A name given by
-  `@objc(Name)` is found too.
+- SwiftPM: `NSClassFromString("Name")` and `objc_getClass("Name")` with a plain literal name, in a file the Swift grammar reads, link only
+  that class. One such line (`NSClassFromString("XCTestCase")`) made its file depend on every file in the package. A name given by `@objc(Name)` is found too.
 - SwiftPM: a file the Swift grammar cannot read inside a function body keeps ordinary declaration rules, instead of
   exposing every property and word.
 - SwiftPM: files outside every target (scripts beside the package) no longer link to files in targets, when every
-  target is readable and its directory exists.
+  target is readable and its directory exists. A target at the package root, or with `.` or `..` inside its path,
+  turns this off.
 - SwiftPM: a target `path:` that is computed rather than written out no longer restricts any links.
 - Builds from `develop` report `0.1.5-dev`.
 - SwiftPM selection follows `Package.swift`: a file only reaches by name its own target and the targets it depends on,
