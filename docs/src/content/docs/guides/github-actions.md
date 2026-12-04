@@ -56,8 +56,8 @@ jobs:
 `TRIMTEST_VERSION` pins only the binary. Fetch the script from the same tag to pin both:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/RabinApps/trimtest/v0.1.3/install.sh | TRIMTEST_VERSION=v0.1.3 sh
-echo "$HOME/.local/bin" >> "$GITHUB_PATH"   # later installers do this unless the directory is already on PATH
+curl -fsSL https://raw.githubusercontent.com/RabinApps/trimtest/v0.1.4/install.sh | TRIMTEST_VERSION=v0.1.4 sh
+echo "$HOME/.local/bin" >> "$GITHUB_PATH"   # the installer does this unless the directory is already on PATH
 ```
 
 Keep reports such as `select --json > select.json` out of the checkout (`$RUNNER_TEMP`). trimtest ignores the file
