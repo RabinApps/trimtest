@@ -91,3 +91,28 @@ fn a_member_of_an_extension_is_reached_through_its_own_type() {
     // `StoreTests` calls another `get` and never names `Job`.
     assert_eq!(after(TARGETS, &extra, "Sources/Kit/Job+Run.swift", "extension Job {\n    public func get() -> Int { 2 }\n}\n"), set(&["Job"]));
 }
+
+#[test]
+fn a_literal_class_lookup_does_not_depend_on_everything() {
+    let flag = "public let underTest = NSClassFromString(\"XCTestCase\") != nil\n";
+    let extra = [("Sources/Kit/Flag.swift", flag), ("Tests/KitTests/FlagTests.swift", "import XCTest\n@testable import Kit\nfinal class FlagTests: XCTestCase { func testIt() { _ = underTest } }\n")];
+    assert_eq!(after(TARGETS, &extra, "Sources/tool/Reload.swift", "func reload() -> Int { 3 }\n"), set(&["Reload"]));
+}
+
+#[test]
+fn a_literal_class_lookup_reaches_that_class_in_any_target() {
+    let extra = [
+        ("Sources/Kit/Flag.swift", "public let found = NSClassFromString(\"tool.Worker\") != nil\n"),
+        ("Sources/tool/Worker.swift", "class Worker {}\n"),
+        ("Tests/KitTests/FlagTests.swift", "import XCTest\n@testable import Kit\nfinal class FlagTests: XCTestCase { func testIt() { _ = found } }\n"),
+    ];
+    assert_eq!(after(TARGETS, &extra, "Sources/tool/Worker.swift", "class Worker { func go() {} }\n"), set(&["Flag"]));
+}
+
+#[test]
+fn a_script_outside_every_target_links_nothing() {
+    // `tool` is not in the script's reach, nor the script in anyone's: it is compiled into no target.
+    let extra = [("scripts/icons.swift", "func reload() -> Int { 9 }\n")];
+    assert_eq!(after(TARGETS, &extra, "Sources/tool/Reload.swift", "func reload() -> Int { 3 }\n"), set(&["Reload"]));
+    assert_eq!(after(TARGETS, &extra, "scripts/icons.swift", "func reload() -> Int { 8 }\n"), set(&[]));
+}
