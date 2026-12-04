@@ -1,0 +1,88 @@
+//! SwiftPM name edges follow `Package.swift`: a file only reaches its own target and the targets it depends on.
+
+use std::collections::BTreeSet;
+use std::path::Path;
+use std::process::Command;
+
+const TARGETS: &str = r#"  .target(name: "Kit"),
+  .executableTarget(name: "tool", dependencies: ["Kit"]),
+  .executableTarget(name: "app", dependencies: ["Kit"]),
+  .testTarget(name: "KitTests", dependencies: ["Kit"]),
+  .testTarget(name: "toolTests", dependencies: ["tool"]),
+  .testTarget(name: "appTests", dependencies: [.target(name: "app")]),
+"#;
+
+const FILES: &[(&str, &str)] = &[
+    // `reload` is also the name of a command in `tool`, which `Kit` cannot see.
+    ("Sources/Kit/Store.swift", "public struct Store {\n    public init() {}\n    public func get() -> Int { reload() }\n    func reload() -> Int { 1 }\n}\n"),
+    ("Sources/tool/Reload.swift", "func reload() -> Int { 2 }\n"),
+    ("Sources/app/Main.swift", "import Kit\nfunc appValue() -> Int { Store().get() }\n"),
+    ("Tests/KitTests/StoreTests.swift", "import XCTest\n@testable import Kit\nfinal class StoreTests: XCTestCase { func testIt() { _ = Store().get() } }\n"),
+    ("Tests/toolTests/ReloadTests.swift", "import XCTest\n@testable import tool\nfinal class ReloadTests: XCTestCase { func testIt() { _ = reload() } }\n"),
+    ("Tests/appTests/AppTests.swift", "import XCTest\n@testable import app\nfinal class AppTests: XCTestCase { func testIt() { _ = appValue() } }\n"),
+];
+
+fn write(root: &Path, rel: &str, text: &str) {
+    let p = root.join(rel);
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    std::fs::write(p, text).unwrap();
+}
+
+fn trimtest(root: &Path, args: &[&str]) -> String {
+    let o = Command::new(env!("CARGO_BIN_EXE_trimtest")).args(args).current_dir(root).output().unwrap();
+    assert!(o.status.code() != Some(2), "{}", String::from_utf8_lossy(&o.stderr));
+    String::from_utf8_lossy(&o.stdout).into_owned()
+}
+
+/// Record the package (with `extra` files), make one edit, and return the selected test file names.
+fn after(targets: &str, extra: &[(&str, &str)], rel: &str, text: &str) -> BTreeSet<String> {
+    let d = tempfile::tempdir().unwrap();
+    write(d.path(), "Package.swift", &format!("// swift-tools-version:5.9\nimport PackageDescription\nlet package = Package(name: \"p\", targets: [\n{targets}])\n"));
+    for (p, s) in FILES.iter().chain(extra) {
+        write(d.path(), p, s);
+    }
+    trimtest(d.path(), &["record"]);
+    write(d.path(), rel, text);
+    trimtest(d.path(), &["select", "--paths"]).lines().map(|l| l.rsplit('/').next().unwrap().trim_end_matches("Tests.swift").to_string()).collect()
+}
+
+fn set(v: &[&str]) -> BTreeSet<String> {
+    v.iter().map(|s| s.to_string()).collect()
+}
+
+#[test]
+fn a_dependency_does_not_reach_the_targets_that_depend_on_it() {
+    assert_eq!(after(TARGETS, &[], "Sources/tool/Reload.swift", "func reload() -> Int { 3 }\n"), set(&["Reload"]));
+}
+
+#[test]
+fn a_dependency_change_still_reaches_its_dependents() {
+    let edited = FILES[0].1.replace("{ 1 }", "{ 11 }");
+    assert_eq!(after(TARGETS, &[], "Sources/Kit/Store.swift", &edited), set(&["Store", "App"]));
+}
+
+#[test]
+fn dependencies_that_cannot_be_read_restrict_nothing() {
+    // `Kit` may depend on anything here, so its use of `reload` may be the one in `tool`.
+    let computed = TARGETS.replace(".target(name: \"Kit\")", ".target(name: \"Kit\", dependencies: shared)");
+    assert_eq!(after(&computed, &[], "Sources/tool/Reload.swift", "func reload() -> Int { 3 }\n"), set(&["Reload", "Store", "App"]));
+}
+
+#[test]
+fn a_file_private_declaration_is_not_reachable_by_name() {
+    let extra = [("Sources/Kit/Probe.swift", "public struct Probe {}\nfileprivate func get() -> Int { 1 }\n")];
+    let selected = after(TARGETS, &extra, "Sources/Kit/Probe.swift", "public struct Probe {}\nfileprivate func get() -> Int { 2 }\n");
+    // Nothing reaches it by name, so it is traced module by module: the library's users, not by `get`.
+    assert!(!selected.contains("Reload"), "{selected:?}");
+}
+
+#[test]
+fn a_member_of_an_extension_is_reached_through_its_own_type() {
+    let extra = [
+        ("Sources/Kit/Job.swift", "public struct Job { public init() {} }\n"),
+        ("Sources/Kit/Job+Run.swift", "extension Job {\n    public func get() -> Int { 1 }\n}\n"),
+        ("Tests/KitTests/JobTests.swift", "import XCTest\n@testable import Kit\nfinal class JobTests: XCTestCase { func testIt() { _ = Job().get() } }\n"),
+    ];
+    // `StoreTests` calls another `get` and never names `Job`.
+    assert_eq!(after(TARGETS, &extra, "Sources/Kit/Job+Run.swift", "extension Job {\n    public func get() -> Int { 2 }\n}\n"), set(&["Job"]));
+}

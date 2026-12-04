@@ -77,6 +77,8 @@ pub struct SwiftTarget {
     /// A `.macro` target: its uses expand to code that names nothing, so importers depend on all of it.
     pub is_macro: bool,
     pub deps: Vec<String>,
+    /// The dependencies could not be read from the manifest, so this target may depend on any other.
+    pub open_deps: bool,
 }
 
 /// Index of the `)` / `]` matching the opener at `open`, skipping string literals.
@@ -106,6 +108,44 @@ fn matching(text: &str, open: usize) -> Option<usize> {
     None
 }
 
+/// Is a `dependencies:` value a literal list this parser reads completely? A variable, a helper call or `+ more`
+/// means it may name targets that are not seen here.
+fn literal_dependencies(args: &str) -> bool {
+    static LABEL: OnceLock<Regex> = OnceLock::new();
+    static ENTRY: OnceLock<Regex> = OnceLock::new();
+    static COMMENT: OnceLock<Regex> = OnceLock::new();
+    let label = LABEL.get_or_init(|| Regex::new(r"\bdependencies\s*:\s*").unwrap());
+    let Some(m) = label.find(args) else { return true };
+    let open = m.end();
+    if !args[open..].starts_with('[') {
+        return false;
+    }
+    let Some(close) = matching(args, open) else { return false };
+    let after = args[close + 1..].trim_start();
+    if !(after.is_empty() || after.starts_with(',') || after.starts_with("//")) {
+        return false;
+    }
+    let comment = COMMENT.get_or_init(|| Regex::new(r"(?m)(^|\s)//.*$").unwrap());
+    let list = comment.replace_all(&args[open + 1..close], "$1");
+    let entry = ENTRY.get_or_init(|| Regex::new(r#"(?s)^(?:"[^"\\]*"|\.(?:target|product|byName)\s*\(\s*name\s*:\s*"[^"\\]*".*\))$"#).unwrap());
+    let (mut depth, mut start, mut quoted) = (0i32, 0, false);
+    let mut entries = Vec::new();
+    for (i, c) in list.char_indices() {
+        match c {
+            '"' => quoted = !quoted,
+            '(' | '[' if !quoted => depth += 1,
+            ')' | ']' if !quoted => depth -= 1,
+            ',' if !quoted && depth == 0 => {
+                entries.push(&list[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    entries.push(&list[start..]);
+    entries.iter().map(|e| e.trim()).all(|e| e.is_empty() || entry.is_match(e))
+}
+
 /// Targets, their directories (default `Sources/<name>`, `Tests/<name>`) and dependencies.
 pub fn parse_package(text: &str) -> Vec<SwiftTarget> {
     let kind = Regex::new(r"\.(target|executableTarget|testTarget|macro|plugin|systemLibrary)\s*\(").unwrap();
@@ -113,12 +153,17 @@ pub fn parse_package(text: &str) -> Vec<SwiftTarget> {
     let path_re = Regex::new(r#"\bpath\s*:\s*"([^"]+)""#).unwrap();
     let str_re = Regex::new(r#""([^"]+)""#).unwrap();
     let mut by_name: BTreeMap<String, SwiftTarget> = BTreeMap::new();
+    // Dependencies added after the fact, or a target whose name is computed, can connect any two targets.
+    let mut all_open = Regex::new(r"\.dependencies\s*(?:\.\s*(?:append|insert)|\+=|=[^=])").unwrap().is_match(text);
     for m in kind.captures_iter(text) {
         let whole = m.get(0).unwrap();
         let open = whole.end() - 1;
         let Some(close) = matching(text, open) else { continue };
         let args = &text[open + 1..close];
-        let Some(name) = name_re.captures(args).map(|c| c[1].to_string()) else { continue };
+        let Some(name) = name_re.captures(args).map(|c| c[1].to_string()) else {
+            all_open = true;
+            continue;
+        };
         let is_test = &m[1] == "testTarget";
         let path = path_re.captures(args).map(|c| c[1].trim_matches('/').to_string()).unwrap_or_else(|| format!("{}/{}", if is_test { "Tests" } else { "Sources" }, name));
         let mut deps = Vec::new();
@@ -130,17 +175,21 @@ pub fn parse_package(text: &str) -> Vec<SwiftTarget> {
                 }
             }
         }
-        let t = SwiftTarget { name: name.clone(), path, test: is_test, is_macro: &m[1] == "macro", deps: deps.clone() };
+        let t = SwiftTarget { name: name.clone(), path, test: is_test, is_macro: &m[1] == "macro", deps: deps.clone(), open_deps: !literal_dependencies(args) };
         // `.target(name: "Foo")` inside a `dependencies:` list repeats a name without a body: keep the
         // declaration that carries the most information.
+        let open_deps = t.open_deps || by_name.get(&name).is_some_and(|old| old.open_deps);
         match by_name.get(&name) {
             Some(old) if !old.deps.is_empty() || old.path != format!("Sources/{name}") => {}
             _ => {
-                by_name.insert(name, t);
+                by_name.insert(name.clone(), t);
             }
         }
+        if let Some(kept) = by_name.get_mut(&name) {
+            kept.open_deps = open_deps;
+        }
     }
-    by_name.into_values().collect()
+    by_name.into_values().map(|t| SwiftTarget { open_deps: t.open_deps || all_open, ..t }).collect()
 }
 
 /// The most characters one filtered command carries, runner included. Windows stops at 32,767.
@@ -300,12 +349,23 @@ impl Swift {
         argv
     }
 
-    /// Can code in `from` use a declaration of `to`? Only a test target's own files see what it declares.
+    /// Can code in `from` use a declaration of `to`? Only its own target and the targets that one depends on, directly
+    /// or not. A file outside every known target, or unreadable dependencies, rule nothing out.
     fn visible(&self, from: &str, to: &str) -> bool {
-        match self.target_info(to) {
-            Some((_, name, true)) => matches!(self.target_info(from), Some((_, f, _)) if f == name || self.targets.iter().any(|t| t.name == f && t.deps.contains(&name))),
-            _ => true,
+        let (Some((_, from, _)), Some((_, to, _))) = (self.target_info(from), self.target_info(to)) else { return true };
+        if from == to || self.targets.is_empty() {
+            return true;
         }
+        let mut seen = BTreeSet::new();
+        let mut queue = vec![from.as_str()];
+        while let Some(name) = queue.pop() {
+            let Some(t) = self.targets.iter().find(|t| t.name == name) else { continue };
+            if t.open_deps || t.deps.contains(&to) {
+                return true;
+            }
+            queue.extend(t.deps.iter().map(String::as_str).filter(|d| seen.insert(*d)));
+        }
+        false
     }
 
     /// Files a name used in `from` may refer to (see `SwiftSymbols::declares`).
@@ -331,6 +391,13 @@ impl Swift {
                     out.extend(files.iter().cloned());
                 }
             }
+        }
+        // A member of an extension of one of our own types is reached through that type's name, which whoever holds
+        // such a value names, directly or through the file that hands it over.
+        let prefix = format!("member:{name}:");
+        for (key, files) in idx.provides.range(prefix.clone()..).take_while(|(k, _)| k.starts_with(&prefix)) {
+            let own = idx.provided(&format!("own:{}", &key[prefix.len()..]));
+            out.extend(files.iter().filter(|f| !own.iter().any(|o| self.visible(f, o))).cloned());
         }
         out.retain(|f| self.visible(from, f));
         out
@@ -562,7 +629,7 @@ impl Adapter for Swift {
         Some(self.module_level(from, spec, idx))
     }
     fn discovery_key(&self) -> String {
-        "swift-symbols-1".into()
+        "swift-symbols-2".into()
     }
     fn full_selection_is_unfiltered(&self) -> bool {
         true
@@ -679,6 +746,21 @@ fn codecov_dirs(build: &Path) -> Vec<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dependencies_are_open_only_when_unreadable() {
+        let open = |deps: &str| parse_package(&format!(r#".target(name: "A", dependencies: {deps})"#))[0].open_deps;
+        assert!(!open(
+            r#"["B", .product(name: "C", package: "d", condition: .when(platforms: [.macOS])), // note
+        .byName(name: "E"),]"#
+        ));
+        assert!(open("shared") && open(r#"["B"] + shared"#) && open("[shared]") && open("[.target(name: other)]"));
+        let later = parse_package(
+            r#".target(name: "A")
+for t in package.targets { t.dependencies.append("B") }"#,
+        );
+        assert!(later[0].open_deps);
+    }
 
     #[test]
     fn package_targets() {
