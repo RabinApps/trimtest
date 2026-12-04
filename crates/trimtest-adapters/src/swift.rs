@@ -219,6 +219,7 @@ pub struct Swift {
     pub test_cmd: Vec<String>,
     /// Where the coverage-instrumented test bundles are, once built; `None` when they cannot be launched directly.
     pub bundles: OnceLock<Option<PathBuf>>,
+    pub complete: OnceLock<bool>,
 }
 
 /// Objective-C test methods: `- (void)testSomething`, in any spacing.
@@ -354,7 +355,13 @@ impl Swift {
     /// Can code in `from` use a declaration of `to`? Only its own target and the targets that one depends on, directly
     /// or not. A file outside every known target, or unreadable dependencies, rule nothing out.
     fn visible(&self, from: &str, to: &str) -> bool {
-        let (Some((_, from, _)), Some((_, to, _))) = (self.target_info(from), self.target_info(to)) else { return true };
+        let (f, t) = (self.target_info(from), self.target_info(to));
+        // A script beside the package is compiled into no target, so nothing can name what is in it, or it in them.
+        // Only when every target was found where the manifest says: otherwise the file may belong to the missing one.
+        if from != to && (f.is_none() || t.is_none()) && self.complete() {
+            return false;
+        }
+        let (Some((_, from, _)), Some((_, to, _))) = (f, t) else { return true };
         if from == to || self.targets.is_empty() {
             return true;
         }
@@ -368,6 +375,11 @@ impl Swift {
             queue.extend(t.deps.iter().map(String::as_str).filter(|d| seen.insert(*d)));
         }
         false
+    }
+
+    /// Does every declared target have sources where this reading of the manifest puts it, with nothing computed?
+    fn complete(&self) -> bool {
+        *self.complete.get_or_init(|| !self.targets.is_empty() && self.targets.iter().all(|t| !t.open_deps && self.abs.join(&t.path).is_dir()))
     }
 
     /// Files a name used in `from` may refer to (see `SwiftSymbols::declares`).
@@ -600,6 +612,7 @@ impl Adapter for Swift {
         let mut imports = swift_imports(src);
         let symbols = swift_symbols(src);
         imports.extend(symbols.references.iter().map(|n| format!("sym:{n}")));
+        imports.extend(symbols.looked_up.iter().map(|n| format!("rt:{n}")));
         if symbols.dynamic {
             imports.insert(trimtest_core::adapter::ANY_SPEC.into());
         }
@@ -609,6 +622,9 @@ impl Adapter for Swift {
     fn resolve(&self, from: &str, spec: &str, idx: &Index) -> Vec<String> {
         if let Some(name) = spec.strip_prefix("sym:") {
             return self.named(from, name, idx);
+        }
+        if let Some(name) = spec.strip_prefix("rt:") {
+            return idx.provided(&format!("n:{name}"));
         }
         // C-family code is not read for names: it depends, and is depended on, by module.
         if ext(from) != "swift" || spec.starts_with("hdr:") {
@@ -631,7 +647,7 @@ impl Adapter for Swift {
         Some(self.module_level(from, spec, idx))
     }
     fn discovery_key(&self) -> String {
-        "swift-symbols-2".into()
+        "swift-symbols-5".into()
     }
     fn full_selection_is_unfiltered(&self) -> bool {
         true
@@ -784,7 +800,7 @@ let package = Package(name: "P", targets: [
     }
 
     fn swift(targets: &str) -> Swift {
-        Swift { root: String::new(), abs: PathBuf::new(), targets: parse_package(targets), test_cmd: vec!["swift".into(), "test".into()], bundles: Default::default() }
+        Swift { root: String::new(), abs: PathBuf::new(), targets: parse_package(targets), test_cmd: vec!["swift".into(), "test".into()], bundles: Default::default(), complete: Default::default() }
     }
 
     const PKG: &str = r#".target(name: "Core"), .target(name: "Feature", dependencies: ["Core"]), .testTarget(name: "FeatureTests", dependencies: ["Feature"])"#;

@@ -531,7 +531,14 @@ pub fn detect(root: &Path, cfg: &trimtest_core::config::Config) -> Vec<Box<dyn A
             if test_cmd.is_empty() {
                 test_cmd = vec!["swift".into(), "test".into()];
             }
-            out.push(Box::new(swift::Swift { root: dir.clone(), abs: root.join(dir), targets: swift::parse_package(&read(root, dir, "Package.swift")), test_cmd, bundles: Default::default() }));
+            out.push(Box::new(swift::Swift {
+                root: dir.clone(),
+                abs: root.join(dir),
+                targets: swift::parse_package(&read(root, dir, "Package.swift")),
+                test_cmd,
+                bundles: Default::default(),
+                complete: Default::default(),
+            }));
         }
         // Xcode projects: `Foo.xcodeproj/project.pbxproj`, one adapter per project bundle.
         if dir.ends_with(".xcodeproj")

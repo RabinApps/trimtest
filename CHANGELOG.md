@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- SwiftPM: `NSClassFromString("Name")` and `objc_getClass("Name")` with a literal name link only that class. One such
+  line (`NSClassFromString("XCTestCase")`) made its file depend on every file in the package.
+- SwiftPM: a file the Swift grammar cannot read inside a function body keeps ordinary declaration rules, instead of
+  exposing every property and word.
+- SwiftPM: files outside every target (scripts beside the package) no longer link to files in targets.
+- Builds from `develop` report `0.1.5-dev`.
 - SwiftPM selection follows `Package.swift`: a file only reaches by name its own target and the targets it depends on,
   so a change in an executable no longer selects the tests of the libraries it uses. A target whose dependencies are
   computed rather than written out is not restricted; if dependencies are added after declaration, or a target's name
