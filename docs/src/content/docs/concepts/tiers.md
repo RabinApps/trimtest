@@ -29,6 +29,32 @@ changed files select the most tests and through what.
 nested test classes, a `[runner] swift` with anything beyond `--build-system` and `--parallel`, and a launch that
 fails go through `swift test` instead.
 
+#### Large packages: record coverage
+
+In a large package, names link most library files to each other, so the static tier can select nearly every test for a
+small library change. Recorded coverage is what narrows it:
+
+```sh
+trimtest record --coverage --lenient
+```
+
+`--lenient` carries on when a test file fails when run on its own; without it, one such failure means no baseline is
+saved. Those files are not measured and keep using the static graph.
+
+As an example, in one SwiftPM package with 482 Swift test files, changing one line of behaviour in a library file
+selected 475 files statically and between 15 and 87 with a recording. Your numbers depend on how your code is
+connected.
+
+Know the costs before you rely on it:
+
+- **Time.** The first recording of that package took about an hour and a half. Later recordings re-measure only the
+  tests whose test file or executed files changed.
+- **Disk.** It needs a full build with coverage instrumentation (3.4 GB for that package).
+- **A floor of always-selected tests.** A test file that [starts other processes](#tests-that-start-other-processes)
+  is recorded as depending on every project file, so any source change selects it. That package had 14 such files.
+- **Small changes elsewhere can select more.** A change in an executable that selects only its own tests statically
+  also selects those 14 with a recording. `--tier static` ignores recordings.
+
 ## Recorded tier
 
 `trimtest record --coverage` runs every test file on its own under the ecosystem's coverage tooling and stores
@@ -119,6 +145,6 @@ which would make recordings *less* safe, so they are deliberately not recorded.
 ## Tests that start other processes
 
 Tests that spawn child processes (Rust `Command::new`/`CARGO_BIN_EXE_*`, Python `subprocess`/`os.system`, JVM
-`ProcessBuilder`) cannot be measured through their children. `record --coverage` records them as depending on
+`ProcessBuilder`, Swift `Process()`/`Pipe()`) cannot be measured through their children. `record --coverage` records them as depending on
 every file of the project, so they run on any change. Node children inherit the V8 coverage environment, so Jest
 and Vitest are measured normally.
