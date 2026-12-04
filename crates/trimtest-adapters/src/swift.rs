@@ -3,6 +3,7 @@ use regex::Regex;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+use std::time::Duration;
 use trimtest_core::adapter::{join, strip_root, under_root};
 use trimtest_core::{Adapter, Command, CoverageRun, Covered, Extracted, Index, Unit};
 use trimtest_graph::{swift_suites, swift_symbols, swift_units, swift_xctest_names};
@@ -148,6 +149,15 @@ const MAX_COMMAND_CHARS: usize = 30_000;
 /// An argument's length on a Windows command line, at worst: a space, two quotes and every `"` or `\` escaped.
 fn quoted_len(arg: &str) -> usize {
     arg.len() + arg.matches(['"', '\\']).count() + 3
+}
+
+/// How long building the test bundles may take. The per-measurement timeout does not cover it.
+const BUILD_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+
+/// The output of a command that succeeded before `limit`.
+fn succeed_within(argv: &[&str], dir: &Path, limit: Duration) -> Option<std::process::Output> {
+    let argv: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
+    trimtest_core::proc::output_with_timeout(&mut trimtest_core::proc::command(&argv, dir), limit).ok().filter(|o| o.status.success())
 }
 
 pub struct Swift {
@@ -368,10 +378,7 @@ impl Swift {
                         _ => return None,
                     }
                 }
-                let run = |argv: &[&str]| {
-                    let argv: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
-                    trimtest_core::proc::command(&argv, proj).output().ok().filter(|o| o.status.success())
-                };
+                let run = |argv: &[&str]| succeed_within(argv, proj, BUILD_TIMEOUT);
                 run(&build)?;
                 build.push("--show-bin-path");
                 let out = run(&build)?;
@@ -436,7 +443,6 @@ impl Swift {
         // them. Its merged profile covers them all, so export every bundle from it.
         let several = cfg!(target_os = "macos") && self.targets.iter().filter(|t| t.test).count() > 1;
         let binaries: Vec<PathBuf> = if several { self.built_bundles(&proj).map(|bin| bundle_binaries(bin)).unwrap_or_default() } else { Vec::new() };
-        let test = test.to_string();
         Some(CoverageRun {
             // Profiles of earlier runs would be merged into this one.
             before: Box::new(move || {
@@ -465,7 +471,8 @@ impl Swift {
                 }
                 anyhow::ensure!(found, "swift test produced no coverage report");
                 // Bundles we cannot find: what the one report leaves out is unknown.
-                cov.unmapped = several && binaries.is_empty() && cov.files.contains(&test);
+                // That holds even more when the report does not include the test file.
+                cov.unmapped = several && binaries.is_empty();
                 Ok(cov)
             }),
         })
@@ -807,5 +814,27 @@ let package = Package(name: "P", targets: [
         assert!(commands.iter().all(|c| c.argv.iter().map(|x| x.len() + 3).sum::<usize>() < 32_767));
         let filters: usize = commands.iter().map(|c| c.argv.iter().filter(|x| *x == "--filter").count()).sum();
         assert_eq!(filters, 1500);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_stalled_bundle_build_is_given_up() {
+        let started = std::time::Instant::now();
+        assert!(succeed_within(&["sleep", "20"], Path::new("."), Duration::from_millis(300)).is_none());
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn unknown_bundles_leave_a_report_without_the_test_file_unmapped() {
+        let dir = tempfile::tempdir().unwrap();
+        let codecov = dir.path().join(".build/debug/codecov");
+        std::fs::create_dir_all(&codecov).unwrap();
+        // An extra runner flag means the bundles are not built, so only `swift test`'s own report is read.
+        let a = swift(r#".target(name: "Core"), .testTarget(name: "ATests"), .testTarget(name: "BTests")"#);
+        let a = Swift { abs: dir.path().to_path_buf(), test_cmd: vec!["swift".into(), "test".into(), "-v".into()], ..a };
+        let run = a.swift_test_coverage("Tests/ATests/ATests.swift", dir.path()).unwrap();
+        std::fs::write(codecov.join("p.json"), r#"{"data":[{"files":[]}]}"#).unwrap();
+        assert!((run.parse)().unwrap().unmapped);
     }
 }

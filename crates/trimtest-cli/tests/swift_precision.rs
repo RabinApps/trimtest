@@ -120,7 +120,8 @@ fn unparsable_and_conditional_files_are_still_reached_by_name() {
 #[test]
 fn a_removed_declaration_keeps_its_users_against_a_git_base() {
     let d = project();
-    let git = |a: &[&str]| assert!(Command::new("git").args(["-c", "user.email=t@t", "-c", "user.name=t"]).args(a).current_dir(d.path()).output().unwrap().status.success());
+    let git =
+        |a: &[&str]| assert!(Command::new("git").args(["-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false"]).args(a).current_dir(d.path()).output().unwrap().status.success());
     git(&["init", "-q"]);
     git(&["add", "-A", "--", "Package.swift", "Sources", "Tests"]);
     git(&["commit", "-qm", "base"]);
@@ -231,7 +232,8 @@ fn a_removed_operator_keeps_its_users_against_a_git_base() {
     write(d.path(), "Tests/LibTests/PlusTests.swift", &case("Plus", "_ = \"a\" +++ \"b\""));
     // Someone still names the file, so the module-level fallback does not come to the rescue.
     write(d.path(), "Tests/LibTests/OtherTests.swift", &case("Other", "_ = \"a\".other"));
-    let git = |a: &[&str]| assert!(Command::new("git").args(["-c", "user.email=t@t", "-c", "user.name=t"]).args(a).current_dir(d.path()).output().unwrap().status.success());
+    let git =
+        |a: &[&str]| assert!(Command::new("git").args(["-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false"]).args(a).current_dir(d.path()).output().unwrap().status.success());
     git(&["init", "-q"]);
     git(&["add", "-A", "--", "Package.swift", "Sources", "Tests"]);
     git(&["commit", "-qm", "base"]);
