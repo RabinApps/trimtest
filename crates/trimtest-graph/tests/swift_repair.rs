@@ -32,3 +32,19 @@ fn an_interpolation_does_not_hide_later_bodies() {
     let src = "struct A {\n    let s = \"a \\(1) b\"\n    func f() {\n        do {} catch E.a, E.b {}\n    }\n}\n";
     assert_eq!(declares(src), ["n:A", "own:A", "type:A"]);
 }
+
+const UNREADABLE: &str = "func broken() {\n    do {} catch E.a, E.b {}\n}\n";
+
+#[test]
+fn a_contextual_keyword_in_a_repaired_body_is_still_a_use() {
+    for name in ["open", "await"] {
+        let s = swift_symbols(&format!("func f() {{\n    {name}()\n    do {{}} catch E.a, E.b {{}}\n}}\n"));
+        assert!(s.references.contains(name), "{name}: {:?}", s.references);
+    }
+}
+
+#[test]
+fn an_escaped_func_is_not_a_function_header() {
+    let s = swift_symbols(&format!("let `func` = 0\nextension Host {{\n    struct Token {{}}\n}}\n{UNREADABLE}"));
+    assert!(s.declares.contains("n:Token"), "{:?}", s.declares);
+}
