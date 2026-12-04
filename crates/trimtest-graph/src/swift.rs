@@ -268,9 +268,12 @@ fn swift_declare(node: Node, src: &[u8], out: &mut SwiftSymbols) {
     if kids.iter().any(|k| k.kind() == "extension") {
         swift_declare_extension(node, &kids, src, out);
     } else if let Some(name) = kids.iter().find(|k| k.kind() == "type_identifier").map(|k| text(*k, src)) {
-        out.declares.insert(format!("n:{name}"));
+        let private = swift_file_private(node, src);
+        if !private {
+            out.declares.insert(format!("n:{name}"));
+        }
         out.declares.insert(format!("type:{name}"));
-        if !swift_file_private(node, src) && kids.iter().any(|k| matches!(k.kind(), "class" | "struct" | "enum" | "actor")) {
+        if !private && kids.iter().any(|k| matches!(k.kind(), "class" | "struct" | "enum" | "actor")) {
             out.declares.insert(format!("own:{name}"));
         }
         swift_nested_types(node, src, out);
@@ -382,12 +385,12 @@ fn swift_refs(node: Node, src: &[u8], out: &mut std::collections::BTreeSet<Strin
 /// followed, which keeps every declaration. Words are split as `swift_scan_text` splits them.
 fn swift_local_words(code: &str) -> Option<Vec<bool>> {
     // Raw strings and block comments can hold braces this does not track.
-    if code.contains("#\"") || code.contains("/*") {
+    if code.contains("#\"") || code.contains("/*") || code.contains("\"\"\"") {
         return None;
     }
     let mut bodies: Vec<bool> = Vec::new();
     let (mut out, mut word, mut header) = (Vec::new(), String::new(), false);
-    let (mut quoted, mut chars) = (false, code.chars());
+    let (mut quoted, mut comment, mut chars) = (false, false, code.chars().peekable());
     while let Some(c) = chars.next() {
         if c.is_alphanumeric() || c == '_' {
             word.push(c);
@@ -398,12 +401,19 @@ fn swift_local_words(code: &str) -> Option<Vec<bool>> {
             header |= !quoted && matches!(word.as_str(), "func" | "init" | "deinit");
             word.clear();
         }
+        // Words in a trailing comment still count as words; its quotes and braces do not.
+        comment = c != '\n' && (comment || (!quoted && c == '/' && chars.peek() == Some(&'/')));
+        if comment {
+            continue;
+        }
         match c {
+            // Only a quote or backslash is consumed: an escaped letter starts a word, as the word list has it.
             '\\' if quoted => {
                 // An interpolation holding quotes or braces of its own is not followed.
-                if chars.next() == Some('(') && chars.clone().take_while(|c| *c != ')').any(|c| matches!(c, '"' | '{' | '}' | '(')) {
+                if chars.next_if_eq(&'(').is_some() && chars.clone().take_while(|c| *c != ')').any(|c| matches!(c, '"' | '{' | '}' | '(')) {
                     return None;
                 }
+                chars.next_if(|c| matches!(c, '"' | '\\'));
             }
             '"' => quoted = !quoted,
             '{' if !quoted => {
