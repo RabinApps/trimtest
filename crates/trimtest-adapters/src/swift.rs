@@ -154,6 +154,8 @@ pub fn parse_package(text: &str) -> Vec<SwiftTarget> {
     let name_re = Regex::new(r#"\bname\s*:\s*"([^"]+)""#).unwrap();
     let path_re = Regex::new(r#"\bpath\s*:\s*"([^"]+)""#).unwrap();
     let str_re = Regex::new(r#""([^"]+)""#).unwrap();
+    let path_label = Regex::new(r"\bpath\s*:").unwrap();
+    let literal_path = Regex::new(r#"\bpath\s*:\s*"[^"\\]*"\s*(?:,|$)"#).unwrap();
     let mut by_name: BTreeMap<String, SwiftTarget> = BTreeMap::new();
     // Dependencies added after the fact, or a target whose name is computed, can connect any two targets.
     let mut all_open = Regex::new(r"\.dependencies\s*(?:\.\s*(?:append|insert)|\+=|=[^=])").unwrap().is_match(text);
@@ -166,6 +168,8 @@ pub fn parse_package(text: &str) -> Vec<SwiftTarget> {
             all_open = true;
             continue;
         };
+        // A computed path leaves that target's files unknown, and with them what is outside every target.
+        all_open |= path_label.find_iter(args).count() != literal_path.find_iter(args).count();
         let is_test = &m[1] == "testTarget";
         let path = path_re.captures(args).map(|c| c[1].trim_matches('/').to_string()).unwrap_or_else(|| format!("{}/{}", if is_test { "Tests" } else { "Sources" }, name));
         let mut deps = Vec::new();
@@ -647,7 +651,7 @@ impl Adapter for Swift {
         Some(self.module_level(from, spec, idx))
     }
     fn discovery_key(&self) -> String {
-        "swift-symbols-5".into()
+        "swift-symbols-6".into()
     }
     fn full_selection_is_unfiltered(&self) -> bool {
         true

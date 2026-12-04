@@ -292,7 +292,7 @@ fn swift_bodies(mask: &[u8]) -> Option<Vec<std::ops::Range<usize>>> {
             continue;
         }
         if let Some(s) = word_start.take() {
-            header |= matches!(&mask[s..i], b"func" | b"init" | b"deinit") && (s == 0 || mask[s - 1] != b'.');
+            header |= matches!(&mask[s..i], b"func" | b"init" | b"deinit") && (s == 0 || !matches!(mask[s - 1], b'.' | b'`'));
         }
         match c {
             b'(' => parens += 1,
@@ -334,7 +334,6 @@ const KEYWORDS: &[&str] = &[
     "inout",
     "internal",
     "let",
-    "open",
     "operator",
     "private",
     "protocol",
@@ -364,7 +363,6 @@ const KEYWORDS: &[&str] = &[
     "where",
     "while",
     "as",
-    "await",
     "false",
     "is",
     "nil",
@@ -453,6 +451,10 @@ pub fn swift_symbols(src: &str) -> SwiftSymbols {
             }
         }
     }
+    // The runtime knows such a class by this name, however private it is to Swift.
+    static OBJC_NAME: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let objc = OBJC_NAME.get_or_init(|| regex::Regex::new(r"@(?:objc|_objcRuntimeName)\s*\(\s*(\w+)\s*\)").unwrap());
+    out.declares.extend(objc.captures_iter(src).map(|c| format!("n:{}", &c[1])));
     out
 }
 

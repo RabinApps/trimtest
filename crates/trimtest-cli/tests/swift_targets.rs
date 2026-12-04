@@ -116,3 +116,31 @@ fn a_script_outside_every_target_links_nothing() {
     assert_eq!(after(TARGETS, &extra, "Sources/tool/Reload.swift", "func reload() -> Int { 3 }\n"), set(&["Reload"]));
     assert_eq!(after(TARGETS, &extra, "scripts/icons.swift", "func reload() -> Int { 8 }\n"), set(&[]));
 }
+
+#[test]
+fn a_literal_class_lookup_reaches_a_class_by_its_objc_name() {
+    for decl in ["@objc(RuntimeWorker) class Worker: NSObject {}", "@objc(RuntimeWorker)\nprivate final class Worker: NSObject {}"] {
+        let worker = format!("import Foundation\n{decl}\n");
+        let extra = [
+            ("Sources/Kit/Flag.swift", "public let found = NSClassFromString(\"RuntimeWorker\") != nil\n"),
+            ("Sources/tool/Worker.swift", worker.as_str()),
+            ("Tests/KitTests/FlagTests.swift", "import XCTest\n@testable import Kit\nfinal class FlagTests: XCTestCase { func testIt() { _ = found } }\n"),
+        ];
+        assert_eq!(after(TARGETS, &extra, "Sources/tool/Worker.swift", &format!("{worker}// edited\nlet more = 1\n")), set(&["Flag"]), "{decl}");
+    }
+}
+
+#[test]
+fn a_computed_target_path_restricts_nothing() {
+    // `Extra` really lives in `Custom/Extra`; the default folder exists too.
+    for path in ["extraPath", "\"Custom/\" + name", "\"\\(root)/Extra\""] {
+        let targets = format!("{TARGETS}  .target(name: \"Extra\", path: {path}),\n  .testTarget(name: \"ExtraTests\", dependencies: [\"Extra\"]),\n");
+        let extra = [
+            ("Sources/Extra/Old.swift", "public let old = 0\n"),
+            ("Custom/Extra/Value.swift", "public func extraValue() -> Int { 1 }\n"),
+            ("Tests/ExtraTests/ValueTests.swift", "import XCTest\n@testable import Extra\nfinal class ValueTests: XCTestCase { func testIt() { _ = extraValue() } }\n"),
+        ];
+        let selected = after(&targets, &extra, "Custom/Extra/Value.swift", "public func extraValue() -> Int { 2 }\n");
+        assert!(selected.contains("Value"), "{path}: {selected:?}");
+    }
+}
