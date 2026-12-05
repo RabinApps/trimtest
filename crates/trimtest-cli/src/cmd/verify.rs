@@ -13,9 +13,10 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
-use trimtest_core::adapter::join;
+use trimtest_core::adapter::{join, Adapter};
 use trimtest_core::config::Config;
 use trimtest_core::map::Map;
+use trimtest_core::select::AdapterSelection;
 use trimtest_core::Selection;
 
 use super::shared::{compute, limit, nothing_to_run, run_process, run_shape, Computed, Outcome};
@@ -318,39 +319,77 @@ enum Res {
     Timeout,
 }
 
-/// Run a selection quietly (verbose shows the runner output). Stops at the first failing command.
-fn run_quiet(root: &Path, c: &Computed, reference: bool, timeout: Option<std::time::Duration>, level: Level) -> Result<Res> {
+/// Run one adapter's part of a selection. A failing command ends it; a timed-out one is remembered and the
+/// next command still runs.
+fn run_adapter(root: &Path, a: &dyn Adapter, s: &AdapterSelection, reference: bool, timeout: Option<std::time::Duration>, level: Level) -> Result<Res> {
     let mut result = Res::Pass;
-    for (a, s) in c.adapters.iter().zip(&c.sel.adapters) {
-        let tests: Vec<String> = s.selected.iter().map(|t| t.test.clone()).collect();
-        let full = s.full.is_some();
-        if nothing_to_run(a.as_ref(), s) {
-            continue;
-        }
-        // A selection runs the commands `run` would use. The reference suite keeps the bare command: it is there
-        // to find tests the selection cannot see.
-        let (shaped, size) = run_shape(a.as_ref(), s);
-        let full = if reference { full } else { shaped };
-        let batches: Vec<Vec<String>> = if full { vec![Vec::new()] } else { tests.chunks(size).map(|c| c.to_vec()).collect() };
-        for batch in batches {
-            for cmd in a.run_commands(&batch, full) {
-                if INTERRUPTED.load(Ordering::SeqCst) {
-                    bail!("interrupted");
-                }
-                let dir = root.join(join("", &cmd.cwd));
-                let mut p = trimtest_core::proc::command(&cmd.argv, &dir);
-                if level != Level::Verbose {
-                    p.stdout(Stdio::null()).stderr(Stdio::null());
-                }
-                match run_process(&mut p, timeout).with_context(|| format!("failed to start `{}`; is it installed?", cmd.argv[0]))? {
-                    Outcome::Passed => {}
-                    Outcome::Failed => return Ok(Res::Fail),
-                    Outcome::TimedOut => result = Res::Timeout,
-                }
+    let tests: Vec<String> = s.selected.iter().map(|t| t.test.clone()).collect();
+    let full = s.full.is_some();
+    if nothing_to_run(a, s) {
+        return Ok(result);
+    }
+    // A selection runs the commands `run` would use. The reference suite keeps the bare command: it is there
+    // to find tests the selection cannot see.
+    let (shaped, size) = run_shape(a, s);
+    let full = if reference { full } else { shaped };
+    let batches: Vec<Vec<String>> = if full { vec![Vec::new()] } else { tests.chunks(size).map(|c| c.to_vec()).collect() };
+    for batch in batches {
+        for cmd in a.run_commands(&batch, full) {
+            if INTERRUPTED.load(Ordering::SeqCst) {
+                bail!("interrupted");
+            }
+            let dir = root.join(join("", &cmd.cwd));
+            let mut p = trimtest_core::proc::command(&cmd.argv, &dir);
+            if level != Level::Verbose {
+                p.stdout(Stdio::null()).stderr(Stdio::null());
+            }
+            match run_process(&mut p, timeout).with_context(|| format!("failed to start `{}`; is it installed?", cmd.argv[0]))? {
+                Outcome::Passed => {}
+                Outcome::Failed => return Ok(Res::Fail),
+                Outcome::TimedOut => result = Res::Timeout,
             }
         }
     }
     Ok(result)
+}
+
+/// Run a selection quietly (verbose shows the runner output). Stops at the first failing command.
+fn run_quiet(root: &Path, c: &Computed, reference: bool, timeout: Option<std::time::Duration>, level: Level) -> Result<Res> {
+    let mut result = Res::Pass;
+    for (a, s) in c.adapters.iter().zip(&c.sel.adapters) {
+        match run_adapter(root, a.as_ref(), s, reference, timeout, level)? {
+            Res::Fail => return Ok(Res::Fail),
+            Res::Timeout => result = Res::Timeout,
+            Res::Pass => {}
+        }
+    }
+    Ok(result)
+}
+
+/// What the reference suite did, project by project: the ones that failed and whether any timed out.
+struct Reference {
+    failed: std::collections::BTreeSet<String>,
+    timed_out: bool,
+}
+
+/// Run the whole reference suite without stopping at the first failing project, so the failures can be
+/// attributed: a project that already fails on the unmodified tree must not be blamed on a mutation.
+fn run_reference(root: &Path, c: &Computed, timeout: Option<std::time::Duration>, level: Level) -> Result<Reference> {
+    let mut r = Reference { failed: Default::default(), timed_out: false };
+    for (a, s) in c.adapters.iter().zip(&c.sel.adapters) {
+        match run_adapter(root, a.as_ref(), s, true, timeout, level)? {
+            Res::Fail => {
+                r.failed.insert(s.adapter.clone());
+            }
+            Res::Timeout => {
+                // Cannot be told from a failure when the unmodified tree does it too.
+                r.timed_out = true;
+                r.failed.insert(s.adapter.clone());
+            }
+            Res::Pass => {}
+        }
+    }
+    Ok(r)
 }
 
 fn selected_tests(sel: &Selection) -> Vec<String> {
@@ -462,16 +501,23 @@ fn verify(root: &Path, o: VerifyOpts, level: Level) -> Result<i32> {
     }
 
     let mut reports: Vec<Report> = Vec::new();
+    // How the unmodified tree fares on the whole reference suite, found the first time a judgement needs it.
+    let mut clean_reference: Option<Reference> = None;
     for cand in &all {
         let path = root.join(&cand.file);
         let original = std::fs::read(&path).with_context(|| format!("cannot read {}", cand.file))?;
         let text = originals.get(&cand.file).cloned().unwrap_or_default();
         let Some((mutant, before, after)) = mutate(&text, cand) else { continue };
         // Armed before the write: a signal between the two still finds the original to put back.
-        arm(&path, Some(original));
+        arm(&path, Some(original.clone()));
+        let mutant_bytes = mutant.clone().into_bytes();
         let written = std::fs::write(&path, mutant).with_context(|| format!("cannot write {}", cand.file));
         let judged = match written {
-            Ok(()) => judge(root, base.clone(), tier, &scope, timeout, level, &failed_path),
+            Ok(()) => {
+                // The reference suite's verdict on the unmutated tree needs the original back for a while.
+                let swap = |mutated: bool| std::fs::write(&path, if mutated { &mutant_bytes } else { &original }).with_context(|| format!("cannot write {}", cand.file));
+                judge(root, base.clone(), tier, &scope, timeout, level, &failed_path, &mut clean_reference, &swap)
+            }
             Err(e) => Err(e),
         };
         // Only the mutated file goes back now; the lastfailed entry (first in the list) stays armed.
@@ -540,7 +586,21 @@ fn ran_the_reference(adapters: &[(bool, bool, usize)]) -> bool {
 }
 
 /// Select on the mutated tree, run the selection, and consult the full suite when the selection passes.
-fn judge(root: &Path, base: Option<String>, tier: TierArg, scope: &Scope, timeout: Option<std::time::Duration>, level: Level, failed_path: &Path) -> Result<Judged> {
+///
+/// The full suite is judged project by project against the same run on the unmodified tree: a project that
+/// already fails there (a missing fixture, a broken toolchain) is not evidence about this mutation.
+#[allow(clippy::too_many_arguments)]
+fn judge(
+    root: &Path,
+    base: Option<String>,
+    tier: TierArg,
+    scope: &Scope,
+    timeout: Option<std::time::Duration>,
+    level: Level,
+    failed_path: &Path,
+    clean_reference: &mut Option<Reference>,
+    swap: &dyn Fn(bool) -> Result<()>,
+) -> Result<Judged> {
     // Failed-first ordering must not mask a miss.
     let _ = std::fs::remove_file(failed_path);
     let sub = compute(root, base.clone(), false, tier.into(), scope)?;
@@ -560,19 +620,35 @@ fn judge(root: &Path, base: Option<String>, tier: TierArg, scope: &Scope, timeou
     }
     let _ = std::fs::remove_file(failed_path);
     let full = compute(root, None, true, tier.into(), scope)?;
-    match run_quiet(root, &full, true, timeout, level)? {
-        Res::Pass => done(Verdict::Survived, ""),
-        Res::Timeout => done(Verdict::Inconclusive, "the full suite timed out"),
-        Res::Fail => {
-            // The oracle fails and the selection passed. Run the selection once more: a result that flips
-            // is an unstable run, not a selection miss.
-            let _ = std::fs::remove_file(failed_path);
-            match run_quiet(root, &sub, false, timeout, level)? {
-                Res::Fail => done(Verdict::Unstable, "the selected tests passed once and failed on a re-run"),
-                Res::Timeout => done(Verdict::Inconclusive, "the selected tests timed out on a re-run"),
-                Res::Pass => done(Verdict::Miss, "the full suite fails on this mutation but the selected tests pass"),
-            }
-        }
+    let mutated = run_reference(root, &full, timeout, level)?;
+    if mutated.failed.is_empty() {
+        return done(if mutated.timed_out { Verdict::Inconclusive } else { Verdict::Survived }, if mutated.timed_out { "the full suite timed out" } else { "" });
+    }
+    if clean_reference.is_none() {
+        // Take the mutation out, run the same reference suite, put it back.
+        swap(false)?;
+        let _ = std::fs::remove_file(failed_path);
+        let clean_full = compute(root, None, true, tier.into(), scope);
+        let measured = clean_full.and_then(|c| run_reference(root, &c, timeout, level));
+        swap(true)?;
+        *clean_reference = Some(measured?);
+    }
+    let clean = clean_reference.as_ref().expect("measured above");
+    let newly: Vec<&String> = mutated.failed.difference(&clean.failed).collect();
+    if newly.is_empty() {
+        // Everything that fails here fails on the unmodified tree too: the mutation changed nothing the suite
+        // can see. Say which projects could not be judged.
+        let blind: Vec<&str> = mutated.failed.iter().map(String::as_str).collect();
+        let note = format!("not judged: {} already fail(s) on the unmodified tree", blind.join(", "));
+        return done(if mutated.timed_out || clean.timed_out { Verdict::Inconclusive } else { Verdict::Survived }, &note);
+    }
+    // The oracle newly fails and the selection passed. Run the selection once more: a result that flips
+    // is an unstable run, not a selection miss.
+    let _ = std::fs::remove_file(failed_path);
+    match run_quiet(root, &sub, false, timeout, level)? {
+        Res::Fail => done(Verdict::Unstable, "the selected tests passed once and failed on a re-run"),
+        Res::Timeout => done(Verdict::Inconclusive, "the selected tests timed out on a re-run"),
+        Res::Pass => done(Verdict::Miss, "the full suite fails on this mutation but the selected tests pass"),
     }
 }
 
