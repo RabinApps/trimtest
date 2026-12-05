@@ -302,7 +302,14 @@ fn blank_c_comments(src: &str) -> String {
 /// or names with `objc_runtime_name`; `rt:*` is a name that cannot be read, so any lookup may mean it. A macro may
 /// spell a class name (`rtname:X` is that class if some file provides `macro:X`) or write whole classes (`rtmaker:`).
 fn objc_runtime_names(src: &str) -> BTreeSet<String> {
-    let src = &blank_c_comments(src);
+    // Read the text as written and as the preprocessor sees it (lines spliced, comments gone). A scanner slip, such
+    // as a C++ raw string or an unterminated comment, can only add names this way, never hide one.
+    let mut out = objc_runtime_names_in(src);
+    out.extend(objc_runtime_names_in(&blank_c_comments(&src.replace("\\\r\n", "").replace("\\\n", ""))));
+    out
+}
+
+fn objc_runtime_names_in(src: &str) -> BTreeSet<String> {
     static IMPL: OnceLock<Regex> = OnceLock::new();
     static ALIAS: OnceLock<Regex> = OnceLock::new();
     static DEFINE: OnceLock<Regex> = OnceLock::new();
@@ -946,9 +953,19 @@ let package = Package(name: "P", targets: [
         let names = |s: &str| objc_runtime_names(s);
         assert!(names("@implementation /* note */ Worker\n@end\n").contains("rt:Worker"));
         assert!(names("@implementation // note\n Worker\n@end\n").contains("rt:Worker"));
-        // A comment spelling the keyword is not an implementation, and a string keeps its slashes.
-        assert!(!names("// @implementation Ghost\n").contains("rt:Ghost"));
+        // A string keeps its slashes.
         assert!(names("__attribute__((objc_runtime_name(\"M.A//B\")))\n@interface H : NSObject\n@end\n").contains("rt:A//B"));
+    }
+
+    #[test]
+    fn a_comment_scanner_slip_never_hides_a_class() {
+        let names = |s: &str| objc_runtime_names(s);
+        // A C++ raw string holds a quote and `/*`, and no `*/` follows.
+        assert!(names("const char *s = R\"(\" /*)\";\n@implementation Worker\n@end\n").contains("rt:Worker"));
+        // The preprocessor joins a continued line comment with the next line before it looks for `/*`.
+        assert!(names("// continued comment \\\nignored /*\n@implementation Worker\n@end\n").contains("rt:Worker"));
+        // An unterminated block comment.
+        assert!(names("/* open\n@implementation Worker\n@end\n").contains("rt:Worker"));
     }
 
     #[test]
