@@ -159,6 +159,8 @@ pub fn parse_package(text: &str) -> Vec<SwiftTarget> {
     let mut by_name: BTreeMap<String, SwiftTarget> = BTreeMap::new();
     // Dependencies added after the fact, or a target whose name is computed, can connect any two targets.
     let mut all_open = Regex::new(r"\.dependencies\s*(?:\.\s*(?:append|insert)|\+=|=[^=])").unwrap().is_match(text);
+    // Which branch of `#if` is compiled is not known here, so neither is the layout.
+    all_open |= Regex::new(r"(?m)^[ \t]*#if\b").unwrap().is_match(text);
     for m in kind.captures_iter(text) {
         let whole = m.get(0).unwrap();
         let open = whole.end() - 1;
@@ -244,6 +246,14 @@ pub(crate) fn objc_named_test_case() -> &'static Regex {
 pub(crate) fn objc_classes(src: &str) -> Vec<String> {
     static R: OnceLock<Regex> = OnceLock::new();
     let r = R.get_or_init(|| Regex::new(r"(?m)^\s*@implementation\s+(\w+)\s*(?:\{|$|//|/\*)").unwrap());
+    r.captures_iter(src).map(|c| c[1].to_string()).collect()
+}
+
+/// Names a literal runtime lookup may find a C-family file by: the classes it implements or extends with a category,
+/// and names given with `objc_runtime_name`.
+fn objc_runtime_names(src: &str) -> BTreeSet<String> {
+    static R: OnceLock<Regex> = OnceLock::new();
+    let r = R.get_or_init(|| Regex::new(r#"(?:@implementation\s+|objc_runtime_name\s*\(\s*")(\w+)"#).unwrap());
     r.captures_iter(src).map(|c| c[1].to_string()).collect()
 }
 
@@ -613,7 +623,8 @@ impl Adapter for Swift {
             // An Objective-C XCTest class: `- (void)testX` methods, in a test target.
             let in_tests = matches!(self.target_info(rel), Some((_, _, true)));
             let is_test = in_tests && matches!(ext(rel), "m" | "mm") && (objc_test_method().is_match(src) || objc_named_test_case().is_match(src));
-            return Extracted { imports: imports.into_iter().collect(), provides: vec![], is_test, reads: vec![] };
+            let provides = objc_runtime_names(src).into_iter().map(|n| format!("rt:{n}")).collect();
+            return Extracted { imports: imports.into_iter().collect(), provides, is_test, reads: vec![] };
         }
         let mut imports = swift_imports(src);
         let symbols = swift_symbols(src);
@@ -630,7 +641,9 @@ impl Adapter for Swift {
             return self.named(from, name, idx);
         }
         if let Some(name) = spec.strip_prefix("rt:") {
-            return idx.provided(&format!("n:{name}"));
+            let mut out = idx.provided(&format!("n:{name}"));
+            out.extend(idx.provided(&format!("rt:{name}")));
+            return out;
         }
         // C-family code is not read for names: it depends, and is depended on, by module.
         if ext(from) != "swift" || spec.starts_with("hdr:") {
@@ -653,7 +666,7 @@ impl Adapter for Swift {
         Some(self.module_level(from, spec, idx))
     }
     fn discovery_key(&self) -> String {
-        "swift-symbols-7".into()
+        "swift-symbols-8".into()
     }
     fn full_selection_is_unfiltered(&self) -> bool {
         true
