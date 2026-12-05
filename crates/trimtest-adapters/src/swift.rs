@@ -263,10 +263,46 @@ pub(crate) fn objc_classes(src: &str) -> Vec<String> {
     r.captures_iter(src).map(|c| c[1].to_string()).collect()
 }
 
+/// `src` with every comment turned into whitespace (a line comment keeps its newline), strings and characters kept
+/// whole: the preprocessor does the same, so `@implementation /* note */ Worker` is the class `Worker`.
+fn blank_c_comments(src: &str) -> String {
+    let b = src.as_bytes();
+    let mut out = String::with_capacity(src.len());
+    let (mut i, mut start) = (0, 0);
+    while i < b.len() {
+        match b[i] {
+            q @ (b'"' | b'\'') => {
+                i += 1;
+                while i < b.len() && b[i] != q && b[i] != b'\n' {
+                    i += if b[i] == b'\\' { 2 } else { 1 };
+                }
+                i = (i + 1).min(b.len());
+            }
+            b'/' if b.get(i + 1) == Some(&b'/') => {
+                out.push_str(&src[start..i]);
+                while i < b.len() && b[i] != b'\n' {
+                    i += 1;
+                }
+                start = i;
+            }
+            b'/' if b.get(i + 1) == Some(&b'*') => {
+                out.push_str(&src[start..i]);
+                out.push(' ');
+                i = src[i + 2..].find("*/").map_or(b.len(), |n| i + 2 + n + 2);
+                start = i;
+            }
+            _ => i += 1,
+        }
+    }
+    out.push_str(&src[start.min(b.len())..]);
+    out
+}
+
 /// What a literal runtime lookup may find a C-family file by. `rt:X` is a class it implements, extends with a category
 /// or names with `objc_runtime_name`; `rt:*` is a name that cannot be read, so any lookup may mean it. A macro may
 /// spell a class name (`rtname:X` is that class if some file provides `macro:X`) or write whole classes (`rtmaker:`).
 fn objc_runtime_names(src: &str) -> BTreeSet<String> {
+    let src = &blank_c_comments(src);
     static IMPL: OnceLock<Regex> = OnceLock::new();
     static ALIAS: OnceLock<Regex> = OnceLock::new();
     static DEFINE: OnceLock<Regex> = OnceLock::new();
@@ -903,6 +939,16 @@ let package = Package(name: "P", targets: [
         // Only inside a test target, and only a method that returns void and starts with `test`.
         assert!(!t("Sources/Feature/A.m", case), "a source target holds no tests");
         assert!(!t("Tests/FeatureTests/A.m", "@implementation X\n- (int)testValue { return 1; }\n- (void)contest {}\n@end"));
+    }
+
+    #[test]
+    fn a_comment_between_implementation_tokens_does_not_hide_the_class() {
+        let names = |s: &str| objc_runtime_names(s);
+        assert!(names("@implementation /* note */ Worker\n@end\n").contains("rt:Worker"));
+        assert!(names("@implementation // note\n Worker\n@end\n").contains("rt:Worker"));
+        // A comment spelling the keyword is not an implementation, and a string keeps its slashes.
+        assert!(!names("// @implementation Ghost\n").contains("rt:Ghost"));
+        assert!(names("__attribute__((objc_runtime_name(\"M.A//B\")))\n@interface H : NSObject\n@end\n").contains("rt:A//B"));
     }
 
     #[test]

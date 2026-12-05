@@ -3,9 +3,10 @@
 ## Unreleased
 
 - SwiftPM: `NSClassFromString("Name")` and `objc_getClass("Name")` with a literal `Name` or `Module.Name` (not a mangled `_Tt` one), in a file the Swift grammar reads, link only
-  that class. One such line (`NSClassFromString("XCTestCase")`) made its file depend on every file in the package. A name given by `@objc(Name)` is found too, as are Objective-C classes.
+  the Swift files that declare that class, instead of every file in the package. A name given by `@objc(Name)` is found too, as are Objective-C classes. Every Objective-C
+  file that implements a class is also linked, because a build setting can rename a class where no source shows it.
 - SwiftPM: a file the Swift grammar cannot read inside a function body keeps ordinary declaration rules, instead of
-  exposing every property and word.
+  exposing every property and word. A file that contains `#/` or `\/` anywhere, even in a comment, is read word by word instead.
 - SwiftPM: files outside every target (scripts beside the package) no longer link to files in targets, when every
   target is readable and its directory exists. A target at the package root, or with `.` or `..` inside its path,
   turns this off.
