@@ -262,3 +262,21 @@ fn ctrl_c_puts_the_original_file_back() {
     assert_eq!(status.code(), Some(130));
     assert_eq!(std::fs::read_to_string(d.path().join("src/math.js")).unwrap(), edited, "the original is back after Ctrl-C");
 }
+
+#[test]
+fn a_failing_test_in_the_mutated_project_leaves_a_survivor_inconclusive() {
+    if !node_ok() {
+        return;
+    }
+    // Project `a` already fails, so its result cannot show whether a mutation in it broke some other test there.
+    let src = "exports.add = (a, b) => a + b;\n";
+    let test = "const test = require('node:test');\nconst assert = require('node:assert');\nconst { add } = require('../src/m');\ntest('add', () => assert.strictEqual(add(1, 2), 3));\n";
+    let broken = "const test = require('node:test');\ntest('needs a fixture that is not here', () => { throw new Error('fixture missing'); });\n";
+    let d = recorded(&[("a/package.json", PKG), ("a/src/m.js", src), ("a/test/m.test.js", test), ("a/test/broken.test.js", broken)]);
+    write(d.path(), "a/src/m.js", "exports.add = (a, b) => a + b;\nexports.unused = () => 1 + 2;\n");
+    let o = tm(d.path(), &["verify", "--json", "--mutations", "3"]);
+    let text = out(&o);
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap_or_else(|_| panic!("{text}"));
+    let got = verdicts(&v);
+    assert!(!got.contains(&"SURVIVED".to_string()) && got.contains(&"INCONCLUSIVE".to_string()), "{got:?}: {text}");
+}
