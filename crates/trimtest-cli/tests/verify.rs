@@ -280,3 +280,85 @@ fn a_failing_test_in_the_mutated_project_leaves_a_survivor_inconclusive() {
     let got = verdicts(&v);
     assert!(!got.contains(&"SURVIVED".to_string()) && got.contains(&"INCONCLUSIVE".to_string()), "{got:?}: {text}");
 }
+
+const ALWAYS_FAILS: &str = "const test = require('node:test');\ntest('needs a fixture that is not here', () => { throw new Error('fixture missing'); });\n";
+
+/// The verdicts after adding an unused function (`1 + 2`, which gets mutated) to `a/src/m.js`.
+fn verdicts_for_unused_code(extra: &[(&str, &str)], args: &[&str]) -> (Vec<String>, String) {
+    let src = "exports.add = (a, b) => a + b;\n";
+    let test = "const test = require('node:test');\nconst assert = require('node:assert');\nconst { add } = require('../src/m');\ntest('add', () => assert.strictEqual(add(1, 2), 3));\n";
+    let mut files = vec![("a/package.json", PKG), ("a/src/m.js", src), ("a/test/m.test.js", test), ("trimtest.toml", "ignore = [\"*/legacy/**\"]\n")];
+    files.extend_from_slice(extra);
+    let d = recorded(&files);
+    write(d.path(), "a/src/m.js", "exports.add = (a, b) => a + b;\nexports.unused = () => 1 + 2;\n");
+    let o = tm(d.path(), &[&["verify", "--json", "--mutations", "3"], args].concat());
+    let text = out(&o);
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap_or_else(|_| panic!("{text}"));
+    // Line 2 is the unused function; line 1 is covered and simply caught.
+    let unused = v["mutations"].as_array().unwrap().iter().filter(|m| m["line"] == 2).map(|m| m["verdict"].as_str().unwrap().to_string()).collect();
+    (unused, text)
+}
+
+#[test]
+fn a_mutation_that_repairs_its_own_failing_project_is_inconclusive() {
+    if !node_ok() {
+        return;
+    }
+    // Fails on the unmodified tree and passes once `1 + 2` is mutated: `a` could not be judged either way.
+    let legacy = "const test = require('node:test');\ntest('old', () => { if (require('node:fs').readFileSync('src/m.js', 'utf8').includes('1 + 2')) throw new Error('old'); });\n";
+    for neighbour in [vec![], vec![("b/package.json", PKG), ("b/test/b.test.js", ALWAYS_FAILS)]] {
+        let (got, text) = verdicts_for_unused_code(&[vec![("a/legacy/old.test.js", legacy)], neighbour].concat(), &[]);
+        assert_eq!(got, ["INCONCLUSIVE"], "{text}");
+    }
+}
+
+#[test]
+fn a_timeout_on_the_unmodified_tree_only_is_inconclusive() {
+    if !node_ok() {
+        return;
+    }
+    let hang = "const test = require('node:test');\ntest('hangs', async () => { if (require('node:fs').readFileSync('../a/src/m.js', 'utf8').includes('1 + 2')) await new Promise((r) => setTimeout(r, 20000)); });\n";
+    let (got, text) = verdicts_for_unused_code(&[("b/package.json", PKG), ("b/test/b.test.js", "require('node:test')('ok', () => {});\n"), ("b/legacy/hang.test.js", hang)], &["--timeout", "3"]);
+    assert_eq!(got, ["INCONCLUSIVE"], "{text}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_timeout_is_kept_when_a_later_command_cannot_start() {
+    use std::os::unix::fs::PermissionsExt;
+    if !node_ok() {
+        return;
+    }
+    // Ruby project `b` runs `rspec`, which hangs, and then `rake`, which is not installed. `a` really fails on the
+    // mutation, but with a timeout in the run that proves nothing.
+    let legacy = "const test = require('node:test');\nconst assert = require('node:assert');\nconst { rate } = require('../src/rate');\ntest('rate adds', () => assert.strictEqual(rate(1, 2), 3));\n";
+    let d = tempfile::tempdir().unwrap();
+    for (p, c) in [
+        ("a/package.json", PKG),
+        ("trimtest.toml", "ignore = [\"a/legacy/**\"]\n"),
+        ("a/src/rate.js", RATE),
+        ("a/test/rate.test.js", RATE_TEST),
+        ("a/legacy/rate.test.js", legacy),
+        ("b/Gemfile", "source 'https://rubygems.org'\ngem 'rspec'\ngem 'minitest'\ngem 'rake'\n"),
+        ("b/Rakefile", "task :test\n"),
+        ("b/spec/x_spec.rb", "RSpec.describe('x') { it('y') {} }\n"),
+        ("b/test/x_test.rb", "require 'minitest/autorun'\nclass XTest < Minitest::Test\n  def test_x; end\nend\n"),
+    ] {
+        write(d.path(), p, c);
+    }
+    let bin = tempfile::tempdir().unwrap();
+    for tool in ["node", "git", "sleep"] {
+        let found = Command::new("sh").arg("-c").arg(format!("command -v {tool}")).output().unwrap();
+        std::os::unix::fs::symlink(String::from_utf8_lossy(&found.stdout).trim(), bin.path().join(tool)).unwrap();
+    }
+    write(bin.path(), "rspec", "#!/bin/sh\nexec sleep 20\n");
+    std::fs::set_permissions(bin.path().join("rspec"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let run = |args: &[&str]| Command::new(env!("CARGO_BIN_EXE_trimtest")).env("PATH", bin.path()).arg("--root").arg(d.path()).args(args).output().unwrap();
+    let o = run(&["record"]);
+    assert!(o.status.success(), "{}", out(&o));
+    write(d.path(), "a/src/rate.js", "exports.rate = (a, b) => a + b + 0;\n");
+    let o = run(&["verify", "--json", "--mutations", "1", "--timeout", "3"]);
+    let text = out(&o);
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap_or_else(|_| panic!("{text}"));
+    assert_eq!(verdicts(&v), ["INCONCLUSIVE"], "{text}");
+}
