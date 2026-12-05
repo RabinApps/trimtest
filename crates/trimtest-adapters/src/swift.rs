@@ -487,6 +487,11 @@ impl Swift {
     /// Files a literal runtime lookup of `name` may reach.
     fn looked_up(&self, name: &str, idx: &Index) -> Vec<String> {
         let mut out: BTreeSet<String> = [format!("n:{name}"), format!("rt:{name}"), format!("ext:{name}"), "rt:*".into()].iter().flat_map(|k| idx.provided(k)).collect();
+        // A class renamed with `@objc(name)` is extended under its Swift name.
+        let alias = format!("rtalias:{name}:");
+        for key in idx.provides.range(alias.clone()..).take_while(|(k, _)| k.starts_with(&alias)).map(|(k, _)| k) {
+            out.extend(idx.provided(&format!("ext:{}", &key[alias.len()..])));
+        }
         for spelled in idx.provides.keys().filter_map(|k| k.strip_prefix("rtname:")) {
             if idx.provides.contains_key(&format!("macro:{spelled}")) {
                 out.extend(idx.provided(&format!("rtname:{spelled}")));
@@ -1009,6 +1014,20 @@ let package = Package(name: "P", targets: [
         idx.provides.insert("ext:Worker".to_string(), vec!["Sources/Kit/WorkerExt.swift".to_string()]);
         assert_eq!(a.looked_up("Worker", &idx), vec!["Sources/Kit/WorkerExt.swift"]);
         assert!(a.looked_up("Other", &idx).is_empty());
+    }
+
+    #[test]
+    fn a_literal_lookup_reaches_an_extension_of_a_renamed_class() {
+        let a = swift(PKG);
+        let mut idx = Index::default();
+        for f in ["Sources/Kit/Worker.swift", "Sources/Kit/WorkerExt.swift"] {
+            idx.files.insert(f.to_string());
+        }
+        // `@objc(Worker) class InternalWorker`: the runtime knows `Worker`, the extension says `InternalWorker`.
+        idx.provides.insert("n:Worker".to_string(), vec!["Sources/Kit/Worker.swift".to_string()]);
+        idx.provides.insert("rtalias:Worker:InternalWorker".to_string(), vec!["Sources/Kit/Worker.swift".to_string()]);
+        idx.provides.insert("ext:InternalWorker".to_string(), vec!["Sources/Kit/WorkerExt.swift".to_string()]);
+        assert_eq!(a.looked_up("Worker", &idx), vec!["Sources/Kit/Worker.swift", "Sources/Kit/WorkerExt.swift"]);
     }
 
     #[test]
