@@ -379,12 +379,6 @@ fn newly_unrunnable(mutated: &Reference, clean: &Reference, newly: &[&String]) -
     !newly.is_empty() && newly.iter().all(|p| mutated.unrunnable.contains(*p) && !clean.unrunnable.contains(*p))
 }
 
-/// Did the unmodified tree's full run, if one is cached yet, time out? A timeout in either run makes a verdict
-/// inconclusive.
-fn clean_timed_out(clean: &Option<Reference>) -> bool {
-    clean.as_ref().is_some_and(|c| c.timed_out)
-}
-
 /// Run the whole reference suite without stopping at the first failing project, so the failures can be
 /// attributed: a project that already fails on the unmodified tree must not be blamed on a mutation.
 fn run_reference(root: &Path, c: &Computed, timeout: Option<std::time::Duration>, level: Level) -> Result<Reference> {
@@ -638,10 +632,8 @@ fn judge(
     }
     let adapters: Vec<_> = sub.adapters.iter().zip(&sub.sel.adapters).map(|(a, s)| (s.full.is_some(), a.full_run_needs_files(), s.total_tests)).collect();
     if full_sel && ran_the_reference(&adapters) {
-        if clean_timed_out(clean_reference) {
-            return done(Verdict::Inconclusive, "a project timed out in the full suite, here or on the unmodified tree");
-        }
-        // The selection already was the full suite.
+        // The selection already was the full suite and it passed without a timeout: there is no failure to
+        // attribute, so nothing to compare with the unmodified tree.
         return done(Verdict::Survived, "");
     }
     let _ = std::fs::remove_file(failed_path);
@@ -737,14 +729,6 @@ mod tests {
         assert!(!newly_unrunnable(&reference(&["a"], &[]), &clean, &[&a]));
         // A genuine new failure beside the unavailable runner is still a miss to report.
         assert!(!newly_unrunnable(&mutated, &clean, &[&a, &b]), "a really failed here, so the verdict is not only about b");
-    }
-
-    #[test]
-    fn a_cached_timeout_on_the_unmodified_tree_blocks_a_survivor() {
-        let timed = Reference { timed_out: true, ..reference(&["a"], &[]) };
-        assert!(clean_timed_out(&Some(timed)));
-        assert!(!clean_timed_out(&Some(reference(&["a"], &[]))));
-        assert!(!clean_timed_out(&None), "nothing cached yet: keep the shortcut");
     }
 
     #[test]
