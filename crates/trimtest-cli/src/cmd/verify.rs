@@ -368,13 +368,21 @@ fn run_quiet(root: &Path, c: &Computed, reference: bool, timeout: Option<std::ti
 /// What the reference suite did, project by project: the ones that failed and whether any timed out.
 struct Reference {
     failed: std::collections::BTreeSet<String>,
+    /// Projects whose runner could not start. Also in `failed`, so they never turn a verdict into a MISS.
+    unrunnable: std::collections::BTreeSet<String>,
     timed_out: bool,
+}
+
+/// Is a project that newly fails one whose runner could not start in this run but did on the unmodified tree?
+/// Nothing failed there, so it says nothing about the selection.
+fn newly_unrunnable(mutated: &Reference, clean: &Reference, newly: &[&String]) -> bool {
+    newly.iter().any(|p| mutated.unrunnable.contains(*p) && !clean.unrunnable.contains(*p))
 }
 
 /// Run the whole reference suite without stopping at the first failing project, so the failures can be
 /// attributed: a project that already fails on the unmodified tree must not be blamed on a mutation.
 fn run_reference(root: &Path, c: &Computed, timeout: Option<std::time::Duration>, level: Level) -> Result<Reference> {
-    let mut r = Reference { failed: Default::default(), timed_out: false };
+    let mut r = Reference { failed: Default::default(), unrunnable: Default::default(), timed_out: false };
     for (a, s) in c.adapters.iter().zip(&c.sel.adapters) {
         let mut timed_out = false;
         let ran = run_adapter(root, a.as_ref(), s, true, timeout, level, &mut timed_out);
@@ -393,6 +401,7 @@ fn run_reference(root: &Path, c: &Computed, timeout: Option<std::time::Duration>
                 // A runner that cannot start (a tool that is not installed) is that project's problem, and it is
                 // the same on both trees: record it and keep what the other projects showed.
                 r.failed.insert(s.adapter.clone());
+                r.unrunnable.insert(s.adapter.clone());
             }
         }
     }
@@ -644,6 +653,10 @@ fn judge(
         // A timeout is not a failure: with one in either run the difference proves nothing about the selection.
         return done(Verdict::Inconclusive, "a project timed out in the full suite, here or on the unmodified tree");
     }
+    if newly_unrunnable(&mutated, clean, &newly) {
+        // A runner that could not start is not a test failure, and it started on the unmodified tree.
+        return done(Verdict::Inconclusive, "a project's runner could not start in the full suite, though it did on the unmodified tree");
+    }
     if newly.is_empty() {
         // Nothing fails that did not already: say which projects could not be judged.
         let blind: Vec<&str> = clean.failed.iter().map(String::as_str).collect();
@@ -699,6 +712,21 @@ fn emit_json(json: bool, sel: &Selection, reports: &[Report], code: i32, names: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn reference(failed: &[&str], unrunnable: &[&str]) -> Reference {
+        Reference { failed: failed.iter().map(|s| s.to_string()).collect(), unrunnable: unrunnable.iter().map(|s| s.to_string()).collect(), timed_out: false }
+    }
+
+    #[test]
+    fn a_runner_that_could_not_start_only_here_is_not_a_new_failure() {
+        let (b, a) = ("b".to_string(), "a".to_string());
+        let mutated = reference(&["a", "b"], &["b"]);
+        let clean = reference(&["a"], &[]);
+        assert!(newly_unrunnable(&mutated, &clean, &[&b]), "b did not start here and ran fine on the unmodified tree");
+        // A start error on both trees is the same on both, and a real failure is still a failure.
+        assert!(!newly_unrunnable(&reference(&["b"], &["b"]), &reference(&["b"], &["b"]), &[&b]));
+        assert!(!newly_unrunnable(&reference(&["a"], &[]), &clean, &[&a]));
+    }
 
     #[test]
     fn hunks_give_new_file_lines() {
