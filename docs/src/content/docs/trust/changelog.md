@@ -12,8 +12,8 @@ description: What changed in each trimtest release.
 - SwiftPM: files outside every target (scripts beside the package) no longer link to files in targets, when every
   target is readable and its directory exists. A target at the package root, or with `.` or `..` inside its path,
   turns this off.
-- SwiftPM: a target `path:` that is computed rather than written out, or an `#if` in `Package.swift`, no longer
-  restricts any links.
+- SwiftPM: a target `path:` that is computed rather than written out, an `#if` in `Package.swift`, or a path or
+  name set after a target is declared, no longer restricts any links.
 - Builds from `develop` report `0.1.5-dev`.
 - SwiftPM selection follows `Package.swift`: a file only reaches by name its own target and the targets it depends on,
   so a change in an executable no longer selects the tests of the libraries it uses. A target whose dependencies are

@@ -206,3 +206,57 @@ fn every_path_of_a_conditional_target_is_searched() {
     let selected = after(&targets, &extra, "LinuxSources/Extra/Hidden.swift", "fileprivate let hidden = 2\n");
     assert!(selected.contains("Value"), "{selected:?}");
 }
+
+/// A `Legacy` Objective-C target and a Swift test that reaches `Worker` only by its runtime name.
+fn looked_up_worker(files: &[(&str, &str)], edited: &str) -> BTreeSet<String> {
+    let targets = format!("{TARGETS}  .target(name: \"Legacy\"),\n");
+    let mut extra = vec![
+        ("Sources/Kit/Flag.swift", "public let found = NSClassFromString(\"Worker\") != nil\n"),
+        ("Tests/KitTests/FlagTests.swift", "import XCTest\n@testable import Kit\nfinal class FlagTests: XCTestCase { func testIt() { _ = found } }\n"),
+    ];
+    extra.extend_from_slice(files);
+    let src = files.iter().find(|f| f.0 == edited).unwrap().1;
+    after(&targets, &extra, edited, &format!("{src}int more = 1;\n"))
+}
+
+#[test]
+fn a_dotted_objc_runtime_name_is_found() {
+    let src = "__attribute__((objc_runtime_name(\"Legacy.Worker\")))\n@interface Hidden : NSObject\n@end\n";
+    let selected = looked_up_worker(&[("Sources/Legacy/Hidden.m", src)], "Sources/Legacy/Hidden.m");
+    assert!(selected.contains("Flag"), "{selected:?}");
+}
+
+#[test]
+fn a_class_named_by_a_macro_is_found() {
+    let m = "Sources/Legacy/Worker.m";
+    let cases: &[&[(&str, &str)]] = &[
+        &[(m, "#define IMPL Worker\n@implementation IMPL\n@end\n")],
+        &[("Sources/Legacy/Names.h", "#define ImplName Worker\n"), (m, "#import \"Names.h\"\n@implementation ImplName\n@end\n")],
+        // Defined by a build setting, so nowhere in the sources.
+        &[(m, "@implementation WORKER_CLASS\n@end\n")],
+        &[("Sources/Legacy/Make.h", "#define MAKE(n) \\\n  @implementation n \\\n  @end\n"), (m, "#import \"Make.h\"\nMAKE(Worker)\n")],
+        &[(m, "__attribute__((objc_runtime_name(ALIAS)))\n@interface Hidden : NSObject\n@end\n")],
+    ];
+    for files in cases {
+        let selected = looked_up_worker(files, m);
+        assert!(selected.contains("Flag"), "{files:?}: {selected:?}");
+    }
+}
+
+#[test]
+fn an_ordinary_objc_class_is_not_reached_by_another_name() {
+    let selected = looked_up_worker(&[("Sources/Legacy/Other.m", "#define LIMIT 3\n@implementation Other\n@end\n")], "Sources/Legacy/Other.m");
+    assert!(!selected.contains("Flag"), "{selected:?}");
+}
+
+#[test]
+fn a_path_set_after_the_declaration_restricts_nothing() {
+    let manifest = format!("{TARGETS}  .target(name: \"Extra\"),\n  .testTarget(name: \"ExtraTests\", dependencies: [\"Extra\"]),\n]\n)\nfor t in package.targets where t.name == \"Extra\" {{ t.path = \"Custom/Extra\" }}\nlet unused = [\n");
+    let extra = [
+        ("Sources/Extra/Old.swift", "public let old = 0\n"),
+        ("Custom/Extra/Value.swift", "public func extraValue() -> Int { 1 }\n"),
+        ("Tests/ExtraTests/ValueTests.swift", "import XCTest\n@testable import Extra\nfinal class ValueTests: XCTestCase { func testIt() { _ = extraValue() } }\n"),
+    ];
+    let selected = after(&manifest, &extra, "Custom/Extra/Value.swift", "public func extraValue() -> Int { 2 }\n");
+    assert!(selected.contains("Value"), "{selected:?}");
+}

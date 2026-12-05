@@ -159,6 +159,8 @@ pub fn parse_package(text: &str) -> Vec<SwiftTarget> {
     let mut by_name: BTreeMap<String, SwiftTarget> = BTreeMap::new();
     // Dependencies added after the fact, or a target whose name is computed, can connect any two targets.
     let mut all_open = Regex::new(r"\.dependencies\s*(?:\.\s*(?:append|insert)|\+=|=[^=])").unwrap().is_match(text);
+    // So can a path or name set on a target after it is declared.
+    all_open |= Regex::new(r"\.(?:path|name)\s*(?:=[^=]|\+=)").unwrap().is_match(text);
     // Which branch of `#if` is compiled is not known here, so neither is the layout.
     let conditional = Regex::new(r"(?m)^[ \t]*#if\b").unwrap().is_match(text);
     all_open |= conditional;
@@ -261,12 +263,40 @@ pub(crate) fn objc_classes(src: &str) -> Vec<String> {
     r.captures_iter(src).map(|c| c[1].to_string()).collect()
 }
 
-/// Names a literal runtime lookup may find a C-family file by: the classes it implements or extends with a category,
-/// and names given with `objc_runtime_name`.
+/// What a literal runtime lookup may find a C-family file by. `rt:X` is a class it implements, extends with a category
+/// or names with `objc_runtime_name`; `rt:*` is a name that cannot be read, so any lookup may mean it. A macro may
+/// spell a class name (`rtname:X` is that class if some file provides `macro:X`) or write whole classes (`rtmaker:`).
 fn objc_runtime_names(src: &str) -> BTreeSet<String> {
-    static R: OnceLock<Regex> = OnceLock::new();
-    let r = R.get_or_init(|| Regex::new(r#"(?:@implementation\s+|objc_runtime_name\s*\(\s*")(\w+)"#).unwrap());
-    r.captures_iter(src).map(|c| c[1].to_string()).collect()
+    static IMPL: OnceLock<Regex> = OnceLock::new();
+    static ALIAS: OnceLock<Regex> = OnceLock::new();
+    static DEFINE: OnceLock<Regex> = OnceLock::new();
+    let implementation = IMPL.get_or_init(|| Regex::new(r"@implementation\s+(\w+)").unwrap());
+    let alias = ALIAS.get_or_init(|| Regex::new(r#"\bobjc_runtime_name\s*\(\s*(?:"([^"\\]*)"\s*\))?"#).unwrap());
+    let define = DEFINE.get_or_init(|| Regex::new(r"(?m)^[ \t]*#[ \t]*define[ \t]+(\w+)((?:.*\\\r?\n)*.*)").unwrap());
+    let mut out = BTreeSet::from(["native:".to_string()]);
+    for c in define.captures_iter(src) {
+        out.insert(format!("macro:{}", &c[1]));
+        if c[2].contains("@implementation") || c[2].contains("objc_runtime_name") {
+            out.insert("rtmaker:".into());
+        }
+    }
+    // Definitions are not uses.
+    let code = define.replace_all(src, "");
+    for c in implementation.captures_iter(&code) {
+        let name = &c[1];
+        out.insert(format!("rt:{name}"));
+        out.insert(format!("rtname:{name}"));
+        // `WORKER_CLASS` may come from a build setting, which no source file shows.
+        if name.contains('_') && !name.chars().any(char::is_lowercase) {
+            out.insert("rt:*".into());
+        }
+    }
+    for c in alias.captures_iter(&code) {
+        // A lookup keeps the part after the last dot, and so does this.
+        let name = c.get(1).and_then(|m| m.as_str().rsplit('.').next());
+        out.insert(format!("rt:{}", name.unwrap_or("*")));
+    }
+    out
 }
 
 /// Import specs of a C-family file: `mod:<Module>` for `@import M;` and `<M/Header.h>`, `hdr:<path>` for a header named
@@ -408,6 +438,21 @@ impl Swift {
     /// Does every declared target have sources where this reading of the manifest puts it, with nothing computed?
     fn complete(&self) -> bool {
         *self.complete.get_or_init(|| !self.targets.is_empty() && self.targets.iter().all(|t| !t.open_deps && self.abs.join(&t.path).is_dir()))
+    }
+
+    /// Files a literal runtime lookup of `name` may reach.
+    fn looked_up(&self, name: &str, idx: &Index) -> Vec<String> {
+        let mut out: BTreeSet<String> = [format!("n:{name}"), format!("rt:{name}"), "rt:*".into()].iter().flat_map(|k| idx.provided(k)).collect();
+        for spelled in idx.provides.keys().filter_map(|k| k.strip_prefix("rtname:")) {
+            if idx.provides.contains_key(&format!("macro:{spelled}")) {
+                out.extend(idx.provided(&format!("rtname:{spelled}")));
+            }
+        }
+        // Where a macro writes classes, its users show neither the class nor its name.
+        if idx.provides.contains_key("rtmaker:") {
+            out.extend(idx.provided("native:"));
+        }
+        out.into_iter().collect()
     }
 
     /// Files a name used in `from` may refer to (see `SwiftSymbols::declares`).
@@ -636,7 +681,7 @@ impl Adapter for Swift {
             // An Objective-C XCTest class: `- (void)testX` methods, in a test target.
             let in_tests = matches!(self.target_info(rel), Some((_, _, true)));
             let is_test = in_tests && matches!(ext(rel), "m" | "mm") && (objc_test_method().is_match(src) || objc_named_test_case().is_match(src));
-            let provides = objc_runtime_names(src).into_iter().map(|n| format!("rt:{n}")).collect();
+            let provides = objc_runtime_names(src).into_iter().collect();
             return Extracted { imports: imports.into_iter().collect(), provides, is_test, reads: vec![] };
         }
         let mut imports = swift_imports(src);
@@ -654,9 +699,7 @@ impl Adapter for Swift {
             return self.named(from, name, idx);
         }
         if let Some(name) = spec.strip_prefix("rt:") {
-            let mut out = idx.provided(&format!("n:{name}"));
-            out.extend(idx.provided(&format!("rt:{name}")));
-            return out;
+            return self.looked_up(name, idx);
         }
         // C-family code is not read for names: it depends, and is depended on, by module.
         if ext(from) != "swift" || spec.starts_with("hdr:") {
@@ -679,7 +722,7 @@ impl Adapter for Swift {
         Some(self.module_level(from, spec, idx))
     }
     fn discovery_key(&self) -> String {
-        "swift-symbols-9".into()
+        "swift-symbols-10".into()
     }
     fn full_selection_is_unfiltered(&self) -> bool {
         true
