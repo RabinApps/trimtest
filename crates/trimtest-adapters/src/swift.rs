@@ -1002,6 +1002,16 @@ let package = Package(name: "P", targets: [
     }
 
     #[test]
+    fn a_literal_lookup_reaches_a_file_that_only_extends_the_class() {
+        let a = swift(PKG);
+        let mut idx = Index::default();
+        idx.files.insert("Sources/Kit/WorkerExt.swift".to_string());
+        idx.provides.insert("ext:Worker".to_string(), vec!["Sources/Kit/WorkerExt.swift".to_string()]);
+        assert_eq!(a.looked_up("Worker", &idx), vec!["Sources/Kit/WorkerExt.swift"]);
+        assert!(a.looked_up("Other", &idx).is_empty());
+    }
+
+    #[test]
     fn objc_headers_resolve_relative_and_by_suffix() {
         let a = swift(PKG);
         let mut idx = Index::default();
