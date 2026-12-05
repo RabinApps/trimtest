@@ -522,7 +522,7 @@ fn verify(root: &Path, o: VerifyOpts, level: Level) -> Result<i32> {
             Ok(()) => {
                 // The reference suite's verdict on the unmutated tree needs the original back for a while.
                 let swap = |mutated: bool| std::fs::write(&path, if mutated { &mutant_bytes } else { &original }).with_context(|| format!("cannot write {}", cand.file));
-                judge(root, base.clone(), tier, &scope, timeout, level, &failed_path, &mut clean_reference, &swap)
+                judge(root, base.clone(), tier, &scope, timeout, level, &failed_path, &mut clean_reference, &swap, &cand.file)
             }
             Err(e) => Err(e),
         };
@@ -567,7 +567,7 @@ fn verify(root: &Path, o: VerifyOpts, level: Level) -> Result<i32> {
     if count(Verdict::Miss) > 0 {
         say("a MISS means the full suite fails on the mutated code but the selected tests pass: trimtest would have let it through (please report it)".to_string());
     } else if count(Verdict::Survived) > 0 {
-        say("SURVIVED means the full suite shows no new failure either: the mutation says nothing about selection, only about the suite (a note names any project that already fails on the unmodified tree and could not be judged)".to_string());
+        say("SURVIVED means the full suite shows no new failure either: the mutation says nothing about selection, only about the suite (a note names any project that already fails on the unmodified tree and could not be judged; if the mutated file is in one, the verdict is INCONCLUSIVE)".to_string());
     }
     emit_json(json, &clean.sel, &reports, code, &names)?;
     Ok(code)
@@ -606,6 +606,7 @@ fn judge(
     failed_path: &Path,
     clean_reference: &mut Option<Reference>,
     swap: &dyn Fn(bool) -> Result<()>,
+    mutated_file: &str,
 ) -> Result<Judged> {
     // Failed-first ordering must not mask a miss.
     let _ = std::fs::remove_file(failed_path);
@@ -650,7 +651,9 @@ fn judge(
         // can see. Say which projects could not be judged.
         let blind: Vec<&str> = mutated.failed.iter().map(String::as_str).collect();
         let note = format!("not judged: {} already fail(s) on the unmodified tree", blind.join(", "));
-        return done(if mutated.timed_out || clean.timed_out { Verdict::Inconclusive } else { Verdict::Survived }, &note);
+        // In the mutated file's own project that failure can hide one the mutation caused: nothing is shown.
+        let hidden = full.adapters.iter().zip(&full.sel.adapters).any(|(a, s)| a.owns(mutated_file) && mutated.failed.contains(&s.adapter));
+        return done(if hidden || mutated.timed_out || clean.timed_out { Verdict::Inconclusive } else { Verdict::Survived }, &note);
     }
     // The oracle newly fails and the selection passed. Run the selection once more: a result that flips
     // is an unstable run, not a selection miss.
