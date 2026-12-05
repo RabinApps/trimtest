@@ -377,16 +377,22 @@ struct Reference {
 fn run_reference(root: &Path, c: &Computed, timeout: Option<std::time::Duration>, level: Level) -> Result<Reference> {
     let mut r = Reference { failed: Default::default(), timed_out: false };
     for (a, s) in c.adapters.iter().zip(&c.sel.adapters) {
-        match run_adapter(root, a.as_ref(), s, true, timeout, level)? {
-            Res::Fail => {
+        match run_adapter(root, a.as_ref(), s, true, timeout, level) {
+            Ok(Res::Fail) => {
                 r.failed.insert(s.adapter.clone());
             }
-            Res::Timeout => {
+            Ok(Res::Timeout) => {
                 // Cannot be told from a failure when the unmodified tree does it too.
                 r.timed_out = true;
                 r.failed.insert(s.adapter.clone());
             }
-            Res::Pass => {}
+            Ok(Res::Pass) => {}
+            Err(e) if INTERRUPTED.load(Ordering::SeqCst) => return Err(e),
+            Err(_) => {
+                // A runner that cannot start (a tool that is not installed) is that project's problem, and it is
+                // the same on both trees: record it and keep what the other projects showed.
+                r.failed.insert(s.adapter.clone());
+            }
         }
     }
     Ok(r)
@@ -561,7 +567,7 @@ fn verify(root: &Path, o: VerifyOpts, level: Level) -> Result<i32> {
     if count(Verdict::Miss) > 0 {
         say("a MISS means the full suite fails on the mutated code but the selected tests pass: trimtest would have let it through (please report it)".to_string());
     } else if count(Verdict::Survived) > 0 {
-        say("SURVIVED means the full suite passes too: the mutation says nothing about selection, only about the suite".to_string());
+        say("SURVIVED means the full suite shows no new failure either: the mutation says nothing about selection, only about the suite (a note names any project that already fails on the unmodified tree and could not be judged)".to_string());
     }
     emit_json(json, &clean.sel, &reports, code, &names)?;
     Ok(code)
@@ -635,6 +641,10 @@ fn judge(
     }
     let clean = clean_reference.as_ref().expect("measured above");
     let newly: Vec<&String> = mutated.failed.difference(&clean.failed).collect();
+    if !newly.is_empty() && (mutated.timed_out || clean.timed_out) {
+        // A timeout is not a failure: with one in either run the difference proves nothing about the selection.
+        return done(Verdict::Inconclusive, "a project timed out in the full suite, here or on the unmodified tree");
+    }
     if newly.is_empty() {
         // Everything that fails here fails on the unmodified tree too: the mutation changed nothing the suite
         // can see. Say which projects could not be judged.
