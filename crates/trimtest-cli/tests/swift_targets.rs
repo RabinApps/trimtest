@@ -295,14 +295,13 @@ fn an_objc_file_whose_class_no_scanner_can_read_is_still_found() {
 
 #[test]
 fn a_lookup_reaches_an_objc_extension_of_the_class() {
-    let targets = format!("{TARGETS}");
     let extra = [
         ("Sources/Kit/Worker.swift", "@objc(Worker) public class Worker: NSObject {}\n"),
         ("Sources/Kit/WorkerExt.swift", "public extension Worker { @objc func doWork() {} }\n"),
         ("Sources/Kit/Flag.swift", "public let found = NSClassFromString(\"Worker\") != nil\n"),
         ("Tests/KitTests/FlagTests.swift", "import XCTest\n@testable import Kit\nfinal class FlagTests: XCTestCase { func testIt() { _ = found } }\n"),
     ];
-    let selected = after(&targets, &extra, "Sources/Kit/WorkerExt.swift", "public extension Worker { @objc func doWork() { _ = 1 } }\n");
+    let selected = after(TARGETS, &extra, "Sources/Kit/WorkerExt.swift", "public extension Worker { @objc func doWork() { _ = 1 } }\n");
     assert!(selected.contains("Flag"), "{selected:?}");
 }
 
