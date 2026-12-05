@@ -42,9 +42,8 @@ trimtest record --coverage --lenient
 `--lenient` carries on when a test file fails when run on its own; without it, one such failure means no baseline is
 saved. Those files are not measured and keep using the static graph.
 
-As an example, in one SwiftPM package with 482 Swift test files, changing one line of behaviour in a library file
-selected 475 files statically and between 15 and 87 with a recording. Your numbers depend on how your code is
-connected.
+In a large SwiftPM package, changing one line of behaviour in a library file can select most of the test files
+statically and far fewer with a recording. How many depends on how your code is connected.
 
 Know the costs before you rely on it:
 
