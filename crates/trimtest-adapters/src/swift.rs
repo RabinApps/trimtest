@@ -172,7 +172,8 @@ pub fn parse_package(text: &str) -> Vec<SwiftTarget> {
         let open = whole.end() - 1;
         let Some(close) = matching(text, open) else { continue };
         let args = &text[open + 1..close];
-        let Some(name) = name_re.captures(args).map(|c| c[1].to_string()) else {
+        // A comment may come before the name: `.testTarget(/* tests */ name: "T")`.
+        let Some(name) = name_re.captures(&blank_c_comments(args)).map(|c| c[1].to_string()) else {
             all_open = true;
             continue;
         };
@@ -485,7 +486,7 @@ impl Swift {
 
     /// Files a literal runtime lookup of `name` may reach.
     fn looked_up(&self, name: &str, idx: &Index) -> Vec<String> {
-        let mut out: BTreeSet<String> = [format!("n:{name}"), format!("rt:{name}"), "rt:*".into()].iter().flat_map(|k| idx.provided(k)).collect();
+        let mut out: BTreeSet<String> = [format!("n:{name}"), format!("rt:{name}"), format!("ext:{name}"), "rt:*".into()].iter().flat_map(|k| idx.provided(k)).collect();
         for spelled in idx.provides.keys().filter_map(|k| k.strip_prefix("rtname:")) {
             if idx.provides.contains_key(&format!("macro:{spelled}")) {
                 out.extend(idx.provided(&format!("rtname:{spelled}")));
@@ -724,7 +725,13 @@ impl Adapter for Swift {
             // An Objective-C XCTest class: `- (void)testX` methods, in a test target.
             let in_tests = matches!(self.target_info(rel), Some((_, _, true)));
             let is_test = in_tests && matches!(ext(rel), "m" | "mm") && (objc_test_method().is_match(src) || objc_named_test_case().is_match(src));
-            let provides = objc_runtime_names(src).into_iter().collect();
+            let mut provides = objc_runtime_names(src);
+            // A class can be written where no scanner sees it: by a macro from a build setting or a header outside the
+            // index, or behind text a scanner misreads. Any Objective-C file may be the class a literal lookup names.
+            if matches!(ext(rel), "m" | "mm") {
+                provides.insert("rt:*".into());
+            }
+            let provides = provides.into_iter().collect();
             return Extracted { imports: imports.into_iter().collect(), provides, is_test, reads: vec![] };
         }
         let mut imports = swift_imports(src);

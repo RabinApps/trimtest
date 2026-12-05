@@ -271,9 +271,50 @@ fn a_mixed_case_class_named_by_a_build_setting_is_found() {
 }
 
 #[test]
-fn an_objc_file_with_no_class_is_not_reached_by_a_runtime_name() {
-    let selected = looked_up_worker(&[("Sources/Legacy/Util.m", "#define LIMIT 3\nint limit(void) { return LIMIT; }\n")], "Sources/Legacy/Util.m");
+fn a_c_file_with_no_class_is_not_reached_by_a_runtime_name() {
+    let selected = looked_up_worker(&[("Sources/Legacy/Util.c", "#define LIMIT 3\nint limit(void) { return LIMIT; }\n")], "Sources/Legacy/Util.c");
     assert!(!selected.contains("Flag"), "{selected:?}");
+}
+
+#[test]
+fn an_objc_file_whose_class_no_scanner_can_read_is_still_found() {
+    let m = "Sources/Legacy/Worker.m";
+    let cases: &[(&str, &[(&str, &str)])] = &[
+        // A C++ raw string hides the `@implementation` from a comment scanner.
+        ("Sources/Legacy/Worker.mm", &[("Sources/Legacy/Worker.mm", "const char *s = R\"(\" /*)\";\n@implementation /* note */ Worker\n@end\n")]),
+        // `IMPL` is written by a build setting as `@implementation Worker`.
+        (m, &[(m, "IMPL\n- (void)run {}\n@end\n")]),
+        // The macro lives in a header outside every target.
+        (m, &[(m, "#import \"../../Make.h\"\nMAKE_WORKER\n")]),
+    ];
+    for (edited, files) in cases {
+        let selected = looked_up_worker(files, edited);
+        assert!(selected.contains("Flag"), "{files:?}: {selected:?}");
+    }
+}
+
+#[test]
+fn a_lookup_reaches_an_objc_extension_of_the_class() {
+    let targets = format!("{TARGETS}");
+    let extra = [
+        ("Sources/Kit/Worker.swift", "@objc(Worker) public class Worker: NSObject {}\n"),
+        ("Sources/Kit/WorkerExt.swift", "public extension Worker { @objc func doWork() {} }\n"),
+        ("Sources/Kit/Flag.swift", "public let found = NSClassFromString(\"Worker\") != nil\n"),
+        ("Tests/KitTests/FlagTests.swift", "import XCTest\n@testable import Kit\nfinal class FlagTests: XCTestCase { func testIt() { _ = found } }\n"),
+    ];
+    let selected = after(&targets, &extra, "Sources/Kit/WorkerExt.swift", "public extension Worker { @objc func doWork() { _ = 1 } }\n");
+    assert!(selected.contains("Flag"), "{selected:?}");
+}
+
+#[test]
+fn a_target_with_a_leading_comment_keeps_its_test_files() {
+    let targets = format!("{TARGETS}  .target(name: \"Extra\"),\n  .testTarget(/* tests */ name: \"ExtraTests\", dependencies: [\"Extra\"]),\n");
+    let extra = [
+        ("Sources/Extra/Value.swift", "public func extraValue() -> Int { 1 }\n"),
+        ("Tests/ExtraTests/ValueTests.swift", "import XCTest\n@testable import Extra\nfinal class ValueTests: XCTestCase { func testIt() { _ = extraValue() } }\n"),
+    ];
+    let selected = after(&targets, &extra, "Sources/Extra/Value.swift", "public func extraValue() -> Int { 2 }\n");
+    assert!(selected.contains("Value"), "{selected:?}");
 }
 
 #[test]
