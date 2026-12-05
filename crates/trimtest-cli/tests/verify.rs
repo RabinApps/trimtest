@@ -84,6 +84,65 @@ fn a_mutation_only_a_test_trimtest_cannot_trace_catches_is_a_miss() {
     assert_eq!(std::fs::read_to_string(d.path().join("src/rate.js")).unwrap(), edited, "the tree is restored even after a miss");
 }
 
+/// Two node projects: `a` is the one being changed, `b` fails on the unmodified tree for reasons of its own
+/// (a missing fixture, a broken toolchain). Returns the repo with `a`'s source edited to `edited`.
+fn with_a_project_that_already_fails(a_src: &str, a_test: &str, edited: &str) -> tempfile::TempDir {
+    let always_fails = "const test = require('node:test');\ntest('needs a fixture that is not here', () => { throw new Error('fixture missing'); });\n";
+    let d = recorded(&[("a/package.json", PKG), ("a/src/m.js", a_src), ("a/test/m.test.js", a_test), ("b/package.json", PKG), ("b/test/b.test.js", always_fails)]);
+    write(d.path(), "a/src/m.js", edited);
+    d
+}
+
+#[test]
+fn a_project_that_fails_on_the_unmodified_tree_does_not_turn_a_survivor_into_a_miss() {
+    if !node_ok() {
+        return;
+    }
+    // `unused` is exercised by no test anywhere, so no suite can notice the mutation: it survives. Project `b`
+    // fails with or without it; that failure says nothing about the mutation or the selection.
+    let src = "exports.add = (a, b) => a + b;\n";
+    let test = "const test = require('node:test');\nconst assert = require('node:assert');\nconst { add } = require('../src/m');\ntest('add', () => assert.strictEqual(add(1, 2), 3));\n";
+    let edited = "exports.add = (a, b) => a + b;\nexports.unused = () => 1 + 2;\n";
+    let d = with_a_project_that_already_fails(src, test, edited);
+    let o = tm(d.path(), &["verify", "--json", "--mutations", "3"]);
+    let text = out(&o);
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap_or_else(|_| panic!("{text}"));
+    let got = verdicts(&v);
+    assert!(!got.contains(&"MISS".to_string()), "{got:?}: {text}");
+    assert!(got.contains(&"SURVIVED".to_string()), "{got:?}: {text}");
+    assert_eq!(o.status.code(), Some(0), "{text}");
+    let note = v["mutations"].as_array().unwrap().iter().find(|m| m["verdict"] == "SURVIVED").unwrap()["note"].as_str().unwrap().to_string();
+    assert!(note.contains("node-test@b"), "the note names the project it could not judge: {note}");
+}
+
+#[test]
+fn a_real_miss_is_still_reported_beside_a_project_that_already_fails() {
+    if !node_ok() {
+        return;
+    }
+    // Same shape as the plain miss test, with a failing neighbour: `a` passes on the clean tree and fails when
+    // mutated, so the full suite newly fails in `a` while the selection (which cannot see `legacy/`) passes.
+    let rate = "exports.rate = (a, b) => a + b;\n";
+    let rate_test = "const test = require('node:test');\nconst assert = require('node:assert');\nconst { rate } = require('../src/rate');\ntest('rate exists', () => assert.strictEqual(typeof rate, 'function'));\n";
+    let legacy = "const test = require('node:test');\nconst assert = require('node:assert');\nconst { rate } = require('../src/rate');\ntest('rate adds', () => assert.strictEqual(rate(1, 2), 3));\n";
+    let always_fails = "const test = require('node:test');\ntest('needs a fixture that is not here', () => { throw new Error('fixture missing'); });\n";
+    let d = recorded(&[
+        ("a/package.json", PKG),
+        ("trimtest.toml", "ignore = [\"a/legacy/**\"]\n"),
+        ("a/src/rate.js", rate),
+        ("a/test/rate.test.js", rate_test),
+        ("a/legacy/rate.test.js", legacy),
+        ("b/package.json", PKG),
+        ("b/test/b.test.js", always_fails),
+    ]);
+    write(d.path(), "a/src/rate.js", "exports.rate = (a, b) => a + b + 0;\n");
+    let o = tm(d.path(), &["verify", "--json", "--mutations", "3"]);
+    let text = out(&o);
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap_or_else(|_| panic!("{text}"));
+    assert!(verdicts(&v).contains(&"MISS".to_string()), "{text}");
+    assert_eq!(o.status.code(), Some(4), "{text}");
+}
+
 #[test]
 fn nothing_changed_means_nothing_to_verify() {
     if !node_ok() {
