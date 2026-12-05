@@ -151,7 +151,8 @@ fn literal_dependencies(args: &str) -> bool {
 /// Targets, their directories (default `Sources/<name>`, `Tests/<name>`) and dependencies.
 pub fn parse_package(text: &str) -> Vec<SwiftTarget> {
     let kind = Regex::new(r"\.(target|executableTarget|testTarget|macro|plugin|systemLibrary)\s*\(").unwrap();
-    let name_re = Regex::new(r#"\bname\s*:\s*"([^"]+)""#).unwrap();
+    // The target's own name is its first argument; a `name:` further in belongs to a dependency or a product.
+    let name_re = Regex::new(r#"^\s*name\s*:\s*"([^"\\]+)"\s*(?:,|$)"#).unwrap();
     let path_re = Regex::new(r#"\bpath\s*:\s*"([^"]+)""#).unwrap();
     let str_re = Regex::new(r#""([^"]+)""#).unwrap();
     let path_label = Regex::new(r"\bpath\s*:").unwrap();

@@ -174,6 +174,23 @@ fn a_conditional_target_layout_restricts_nothing() {
 }
 
 #[test]
+fn a_local_dependency_name_is_not_taken_for_the_target_name() {
+    // `zedName` is computed, so the target is unknown; the first quoted `name:` is the dependency `Helper`.
+    let targets =
+        format!("{TARGETS}  .target(name: zedName, dependencies: [.target(name: \"Helper\")]),\n  .target(name: \"Helper\"),\n  .testTarget(name: \"ZedTests\", dependencies: [\"Helper\"]),\n");
+    let extra = [
+        ("Sources/Zed/Value.swift", "public func zedValue() -> Int { 1 }\n"),
+        ("Sources/Helper/Help.swift", "public func help() -> Int { 1 }\n"),
+        // A computed runtime lookup elsewhere reaches a test, which would disable the coarse fallback.
+        ("Sources/Kit/Flag.swift", "public func find(_ n: String) -> AnyClass? { NSClassFromString(n) }\n"),
+        ("Tests/KitTests/FindTests.swift", "import XCTest\n@testable import Kit\nfinal class FindTests: XCTestCase { func testIt() { _ = find(\"x\") } }\n"),
+        ("Tests/ZedTests/ValueTests.swift", "import XCTest\n@testable import Zed\nfinal class ValueTests: XCTestCase { func testIt() { _ = zedValue() } }\n"),
+    ];
+    let selected = after(&targets, &extra, "Sources/Zed/Value.swift", "public func zedValue() -> Int { 2 }\n");
+    assert!(selected.contains("Value"), "{selected:?}");
+}
+
+#[test]
 fn a_literal_class_lookup_reaches_an_objective_c_class() {
     let targets = format!("{TARGETS}  .target(name: \"Legacy\"),\n");
     for imp in [
