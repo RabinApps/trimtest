@@ -286,10 +286,9 @@ fn objc_runtime_names(src: &str) -> BTreeSet<String> {
         let name = &c[1];
         out.insert(format!("rt:{name}"));
         out.insert(format!("rtname:{name}"));
-        // `WORKER_CLASS` may come from a build setting, which no source file shows.
-        if name.contains('_') && !name.chars().any(char::is_lowercase) {
-            out.insert("rt:*".into());
-        }
+        // Any class name may come from a build setting (`-DWorkerImpl=Worker`, an xcconfig), which no source file
+        // shows, so a class implementation answers every literal lookup.
+        out.insert("rt:*".into());
     }
     for c in alias.captures_iter(&code) {
         // A lookup keeps the part after the last dot, and so does this.
