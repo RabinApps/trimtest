@@ -465,7 +465,14 @@ pub fn swift_symbols(src: &str) -> SwiftSymbols {
     // Not one written in a comment or a string. Without a readable mask, every match counts.
     let mask = swift_code_mask(src);
     let in_code = |at: usize| mask.as_ref().is_none_or(|m| m[at] == b'@');
-    out.declares.extend(objc.captures_iter(src).filter(|c| in_code(c.get(0).unwrap().start())).map(|c| format!("n:{}", &c[1])));
+    let runtime: Vec<String> = objc.captures_iter(src).filter(|c| in_code(c.get(0).unwrap().start())).map(|c| c[1].to_string()).collect();
+    out.declares.extend(runtime.iter().map(|n| format!("n:{n}")));
+    // `@objc(Worker) class InternalWorker`: a lookup of `Worker` also means what extends `InternalWorker`. Any type of
+    // the file may be the renamed one, which is more than needed and so still sound.
+    let types: Vec<String> = out.declares.iter().filter_map(|d| d.strip_prefix("type:").map(String::from)).collect();
+    for n in &runtime {
+        out.declares.extend(types.iter().map(|t| format!("rtalias:{n}:{t}")));
+    }
     out
 }
 

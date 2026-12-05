@@ -36,6 +36,13 @@ fn an_interpolation_does_not_hide_later_bodies() {
 const UNREADABLE: &str = "func broken() {\n    do {} catch E.a, E.b {}\n}\n";
 
 #[test]
+fn a_renamed_class_publishes_its_swift_name_beside_its_runtime_name() {
+    let s = swift_symbols("@objc(Worker) public class InternalWorker: NSObject {}\n");
+    assert!(s.declares.contains("n:Worker"), "{:?}", s.declares);
+    assert!(s.declares.contains("rtalias:Worker:InternalWorker"), "{:?}", s.declares);
+}
+
+#[test]
 fn a_contextual_keyword_in_a_repaired_body_is_still_a_use() {
     for name in ["open", "await"] {
         let s = swift_symbols(&format!("func f() {{\n    {name}()\n    do {{}} catch E.a, E.b {{}}\n}}\n"));
