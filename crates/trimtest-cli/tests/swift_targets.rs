@@ -192,3 +192,17 @@ fn a_literal_class_lookup_reaches_an_objective_c_class() {
         assert!(selected.contains("Flag"), "{imp}: {selected:?}");
     }
 }
+
+#[test]
+fn every_path_of_a_conditional_target_is_searched() {
+    // The path read first belongs to a branch that is not the one on disk here.
+    let targets = format!("{TARGETS}#if os(macOS)\n  .target(name: \"Extra\", path: \"MacSources/Extra\"),\n  .testTarget(name: \"ExtraTests\", dependencies: [\"Extra\"], path: \"MacTests/Extra\"),\n#else\n  .target(name: \"Extra\", path: \"LinuxSources/Extra\"),\n  .testTarget(name: \"ExtraTests\", dependencies: [\"Extra\"], path: \"LinuxTests/Extra\"),\n#endif\n");
+    // Nothing names what changes, so only the module links it to the test.
+    let extra = [
+        ("MacSources/Extra/Old.swift", "public let old = 0\n"),
+        ("LinuxSources/Extra/Hidden.swift", "fileprivate let hidden = 1\n"),
+        ("LinuxTests/Extra/ValueTests.swift", "import XCTest\n@testable import Extra\nfinal class ValueTests: XCTestCase { func testIt() {} }\n"),
+    ];
+    let selected = after(&targets, &extra, "LinuxSources/Extra/Hidden.swift", "fileprivate let hidden = 2\n");
+    assert!(selected.contains("Value"), "{selected:?}");
+}

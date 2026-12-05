@@ -20,7 +20,7 @@ computes a target's name or `path:`, or uses `#if`, no target is. `private` and 
 member added by an extension of a project class, struct, enum or actor is reached through that type.
 trimtest reads the syntax, not the compiler's types, so a common member name can link more files than the compiler
 would. It falls back to the whole module when names cannot carry the dependency: macro targets, C-family sources,
-`NSClassFromString` and similar with a computed name (a plain literal class name, in a file that parses, links only that class), subscripts and operators added to types the project does not own, and a changed file
+`NSClassFromString` and similar with a computed name (a literal `Name` or `Module.Name`, not a mangled `_Tt` one, in a file that parses, links only that class), subscripts and operators added to types the project does not own, and a changed file
 that no test reaches by name. A file the grammar cannot read inside a function body is read as usual with those bodies taken as plain words; any
 other file that does not parse is read word by word. `trimtest explain --hubs` shows which
 changed files select the most tests and through what.

@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- SwiftPM: `NSClassFromString("Name")` and `objc_getClass("Name")` with a plain literal name, in a file the Swift grammar reads, link only
+- SwiftPM: `NSClassFromString("Name")` and `objc_getClass("Name")` with a literal `Name` or `Module.Name` (not a mangled `_Tt` one), in a file the Swift grammar reads, link only
   that class. One such line (`NSClassFromString("XCTestCase")`) made its file depend on every file in the package. A name given by `@objc(Name)` is found too, as are Objective-C classes.
 - SwiftPM: a file the Swift grammar cannot read inside a function body keeps ordinary declaration rules, instead of
   exposing every property and word.

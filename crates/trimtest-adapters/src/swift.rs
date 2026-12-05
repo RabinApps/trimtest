@@ -160,7 +160,10 @@ pub fn parse_package(text: &str) -> Vec<SwiftTarget> {
     // Dependencies added after the fact, or a target whose name is computed, can connect any two targets.
     let mut all_open = Regex::new(r"\.dependencies\s*(?:\.\s*(?:append|insert)|\+=|=[^=])").unwrap().is_match(text);
     // Which branch of `#if` is compiled is not known here, so neither is the layout.
-    all_open |= Regex::new(r"(?m)^[ \t]*#if\b").unwrap().is_match(text);
+    let conditional = Regex::new(r"(?m)^[ \t]*#if\b").unwrap().is_match(text);
+    all_open |= conditional;
+    // Under `#if` a target may be declared once per branch, each somewhere else: every place is kept.
+    let mut declared: Vec<SwiftTarget> = Vec::new();
     for m in kind.captures_iter(text) {
         let whole = m.get(0).unwrap();
         let open = whole.end() - 1;
@@ -186,6 +189,9 @@ pub fn parse_package(text: &str) -> Vec<SwiftTarget> {
             }
         }
         let t = SwiftTarget { name: name.clone(), path, test: is_test, is_macro: &m[1] == "macro", deps: deps.clone(), open_deps: !literal_dependencies(args) };
+        if conditional {
+            declared.push(t.clone());
+        }
         // `.target(name: "Foo")` inside a `dependencies:` list repeats a name without a body: keep the
         // declaration that carries the most information.
         let open_deps = t.open_deps || by_name.get(&name).is_some_and(|old| old.open_deps);
@@ -199,7 +205,13 @@ pub fn parse_package(text: &str) -> Vec<SwiftTarget> {
             kept.open_deps = open_deps;
         }
     }
-    by_name.into_values().map(|t| SwiftTarget { open_deps: t.open_deps || all_open, ..t }).collect()
+    let mut out: Vec<SwiftTarget> = by_name.into_values().collect();
+    for t in declared {
+        if !out.iter().any(|o| o.name == t.name && o.path == t.path) {
+            out.push(t);
+        }
+    }
+    out.into_iter().map(|t| SwiftTarget { open_deps: t.open_deps || all_open, ..t }).collect()
 }
 
 /// The most characters one filtered command carries, runner included. Windows stops at 32,767.
@@ -454,7 +466,7 @@ impl Swift {
             return resolve_header(from, path, idx);
         }
         let Some(m) = spec.strip_prefix("mod:") else { return vec![] };
-        idx.under(&self.dir_of_target(m))
+        self.dirs_of_target(m).iter().flat_map(|d| idx.under(d)).collect()
     }
 
     /// Build the test bundles once, with coverage, and return their directory. Only for the plain `swift test`
@@ -538,7 +550,7 @@ impl Swift {
         let clean = build.clone();
         // With several test targets there can be a bundle each, and `swift test` writes a report about only one of
         // them. Its merged profile covers them all, so export every bundle from it.
-        let several = cfg!(target_os = "macos") && self.targets.iter().filter(|t| t.test).count() > 1;
+        let several = cfg!(target_os = "macos") && self.targets.iter().filter(|t| t.test).map(|t| &t.name).collect::<BTreeSet<_>>().len() > 1;
         let binaries: Vec<PathBuf> = if several { self.built_bundles(&proj).map(|bin| bundle_binaries(bin)).unwrap_or_default() } else { Vec::new() };
         Some(CoverageRun {
             // Profiles of earlier runs would be merged into this one.
@@ -579,11 +591,12 @@ impl Swift {
         matches!(self.target_info(test), Some((_, _, true))) && matches!(ext(test), "swift" | "m" | "mm")
     }
 
-    fn dir_of_target(&self, name: &str) -> String {
-        match self.targets.iter().find(|t| t.name == name) {
-            Some(t) => join(&self.root, &t.path),
-            None => join(&join(&self.root, "Sources"), name),
+    fn dirs_of_target(&self, name: &str) -> Vec<String> {
+        let dirs: Vec<String> = self.targets.iter().filter(|t| t.name == name).map(|t| join(&self.root, &t.path)).collect();
+        if dirs.is_empty() {
+            return vec![join(&join(&self.root, "Sources"), name)];
         }
+        dirs
     }
 }
 
@@ -666,7 +679,7 @@ impl Adapter for Swift {
         Some(self.module_level(from, spec, idx))
     }
     fn discovery_key(&self) -> String {
-        "swift-symbols-8".into()
+        "swift-symbols-9".into()
     }
     fn full_selection_is_unfiltered(&self) -> bool {
         true
