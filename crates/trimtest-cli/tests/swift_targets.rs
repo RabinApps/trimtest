@@ -244,8 +244,18 @@ fn a_class_named_by_a_macro_is_found() {
 }
 
 #[test]
-fn an_ordinary_objc_class_is_not_reached_by_another_name() {
-    let selected = looked_up_worker(&[("Sources/Legacy/Other.m", "#define LIMIT 3\n@implementation Other\n@end\n")], "Sources/Legacy/Other.m");
+fn a_mixed_case_class_named_by_a_build_setting_is_found() {
+    // `-DWorkerImpl=Worker` or an xcconfig makes this the class `Worker`; no source file says so.
+    let m = "Sources/Legacy/Worker.m";
+    for name in ["WorkerImpl", "Prefix_Worker", "Impl"] {
+        let selected = looked_up_worker(&[(m, &format!("@implementation {name}\n@end\n"))], m);
+        assert!(selected.contains("Flag"), "{name}: {selected:?}");
+    }
+}
+
+#[test]
+fn an_objc_file_with_no_class_is_not_reached_by_a_runtime_name() {
+    let selected = looked_up_worker(&[("Sources/Legacy/Util.m", "#define LIMIT 3\nint limit(void) { return LIMIT; }\n")], "Sources/Legacy/Util.m");
     assert!(!selected.contains("Flag"), "{selected:?}");
 }
 
