@@ -143,6 +143,69 @@ fn a_real_miss_is_still_reported_beside_a_project_that_already_fails() {
     assert_eq!(o.status.code(), Some(4), "{text}");
 }
 
+const RATE: &str = "exports.rate = (a, b) => a + b;\n";
+const RATE_TEST: &str =
+    "const test = require('node:test');\nconst assert = require('node:assert');\nconst { rate } = require('../src/rate');\ntest('rate exists', () => assert.strictEqual(typeof rate, 'function'));\n";
+
+#[test]
+fn a_timeout_in_the_mutated_run_is_inconclusive_not_a_miss() {
+    if !node_ok() {
+        return;
+    }
+    // `legacy/` is hidden from trimtest but not from `node --test`. Its test passes at once on the unmodified tree
+    // and hangs when `rate` is mutated to subtract, so the full suite times out on the mutation only: that says
+    // nothing about whether the selection missed it.
+    let legacy = "const test = require('node:test');\nconst assert = require('node:assert');\nconst { rate } = require('../src/rate');\ntest('rate adds', async () => { if (rate(1, 2) !== 3) await new Promise((r) => setTimeout(r, 20000)); assert.ok(true); });\n";
+    let d = recorded(&[("a/package.json", PKG), ("trimtest.toml", "ignore = [\"a/legacy/**\"]\n"), ("a/src/rate.js", RATE), ("a/test/rate.test.js", RATE_TEST), ("a/legacy/rate.test.js", legacy)]);
+    write(d.path(), "a/src/rate.js", "exports.rate = (a, b) => a + b + 0;\n");
+    let o = tm(d.path(), &["verify", "--json", "--mutations", "3", "--timeout", "3"]);
+    let text = out(&o);
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap_or_else(|_| panic!("{text}"));
+    let got = verdicts(&v);
+    assert!(!got.contains(&"MISS".to_string()), "{got:?}: {text}");
+    assert!(got.contains(&"INCONCLUSIVE".to_string()), "{got:?}: {text}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_runner_that_cannot_start_does_not_hide_a_real_miss_in_another_project() {
+    if !node_ok() {
+        return;
+    }
+    // Project `a` really fails on the mutation while the selection passes. Project `b` is Go, and there is no `go`
+    // on this PATH: its runner cannot start, which must not throw away what was learned about `a`.
+    let legacy = "const test = require('node:test');\nconst assert = require('node:assert');\nconst { rate } = require('../src/rate');\ntest('rate adds', () => assert.strictEqual(rate(1, 2), 3));\n";
+    let d = tempfile::tempdir().unwrap();
+    for (p, c) in [
+        ("a/package.json", PKG),
+        ("trimtest.toml", "ignore = [\"a/legacy/**\"]\n"),
+        ("a/src/rate.js", RATE),
+        ("a/test/rate.test.js", RATE_TEST),
+        ("a/legacy/rate.test.js", legacy),
+        ("b/go.mod", "module b\n\ngo 1.21\n"),
+        ("b/x.go", "package b\n\nfunc X() int { return 1 }\n"),
+        ("b/x_test.go", "package b\n\nimport \"testing\"\n\nfunc TestX(t *testing.T) { if X() != 1 { t.Fatal(\"x\") } }\n"),
+    ] {
+        write(d.path(), p, c);
+    }
+    // A PATH holding only node and git: nothing else, so `go` cannot be found.
+    let bin = tempfile::tempdir().unwrap();
+    for tool in ["node", "git"] {
+        let found = Command::new("sh").arg("-c").arg(format!("command -v {tool}")).output().unwrap();
+        let src = String::from_utf8_lossy(&found.stdout).trim().to_string();
+        assert!(!src.is_empty(), "{tool} is needed for this test");
+        std::os::unix::fs::symlink(src, bin.path().join(tool)).unwrap();
+    }
+    let run = |args: &[&str]| Command::new(env!("CARGO_BIN_EXE_trimtest")).env("PATH", bin.path()).arg("--root").arg(d.path()).args(args).output().unwrap();
+    let o = run(&["record"]);
+    assert!(o.status.success(), "{}", out(&o));
+    write(d.path(), "a/src/rate.js", "exports.rate = (a, b) => a + b + 0;\n");
+    let o = run(&["verify", "--json", "--mutations", "3"]);
+    let text = out(&o);
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap_or_else(|_| panic!("{text}"));
+    assert!(verdicts(&v).contains(&"MISS".to_string()), "{text}");
+}
+
 #[test]
 fn nothing_changed_means_nothing_to_verify() {
     if !node_ok() {
