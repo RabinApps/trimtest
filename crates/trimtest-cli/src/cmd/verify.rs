@@ -319,14 +319,13 @@ enum Res {
     Timeout,
 }
 
-/// Run one adapter's part of a selection. A failing command ends it; a timed-out one is remembered and the
-/// next command still runs.
-fn run_adapter(root: &Path, a: &dyn Adapter, s: &AdapterSelection, reference: bool, timeout: Option<std::time::Duration>, level: Level) -> Result<Res> {
-    let mut result = Res::Pass;
+/// Run one adapter's part of a selection. A failing command ends it; a timed-out one sets `timed_out` (kept even
+/// when a later command cannot start) and the next command still runs.
+fn run_adapter(root: &Path, a: &dyn Adapter, s: &AdapterSelection, reference: bool, timeout: Option<std::time::Duration>, level: Level, timed_out: &mut bool) -> Result<Res> {
     let tests: Vec<String> = s.selected.iter().map(|t| t.test.clone()).collect();
     let full = s.full.is_some();
     if nothing_to_run(a, s) {
-        return Ok(result);
+        return Ok(Res::Pass);
     }
     // A selection runs the commands `run` would use. The reference suite keeps the bare command: it is there
     // to find tests the selection cannot see.
@@ -346,18 +345,18 @@ fn run_adapter(root: &Path, a: &dyn Adapter, s: &AdapterSelection, reference: bo
             match run_process(&mut p, timeout).with_context(|| format!("failed to start `{}`; is it installed?", cmd.argv[0]))? {
                 Outcome::Passed => {}
                 Outcome::Failed => return Ok(Res::Fail),
-                Outcome::TimedOut => result = Res::Timeout,
+                Outcome::TimedOut => *timed_out = true,
             }
         }
     }
-    Ok(result)
+    Ok(if *timed_out { Res::Timeout } else { Res::Pass })
 }
 
 /// Run a selection quietly (verbose shows the runner output). Stops at the first failing command.
 fn run_quiet(root: &Path, c: &Computed, reference: bool, timeout: Option<std::time::Duration>, level: Level) -> Result<Res> {
     let mut result = Res::Pass;
     for (a, s) in c.adapters.iter().zip(&c.sel.adapters) {
-        match run_adapter(root, a.as_ref(), s, reference, timeout, level)? {
+        match run_adapter(root, a.as_ref(), s, reference, timeout, level, &mut false)? {
             Res::Fail => return Ok(Res::Fail),
             Res::Timeout => result = Res::Timeout,
             Res::Pass => {}
@@ -377,13 +376,15 @@ struct Reference {
 fn run_reference(root: &Path, c: &Computed, timeout: Option<std::time::Duration>, level: Level) -> Result<Reference> {
     let mut r = Reference { failed: Default::default(), timed_out: false };
     for (a, s) in c.adapters.iter().zip(&c.sel.adapters) {
-        match run_adapter(root, a.as_ref(), s, true, timeout, level) {
+        let mut timed_out = false;
+        let ran = run_adapter(root, a.as_ref(), s, true, timeout, level, &mut timed_out);
+        r.timed_out |= timed_out;
+        match ran {
             Ok(Res::Fail) => {
                 r.failed.insert(s.adapter.clone());
             }
             Ok(Res::Timeout) => {
                 // Cannot be told from a failure when the unmodified tree does it too.
-                r.timed_out = true;
                 r.failed.insert(s.adapter.clone());
             }
             Ok(Res::Pass) => {}
@@ -628,9 +629,6 @@ fn judge(
     let _ = std::fs::remove_file(failed_path);
     let full = compute(root, None, true, tier.into(), scope)?;
     let mutated = run_reference(root, &full, timeout, level)?;
-    if mutated.failed.is_empty() {
-        return done(if mutated.timed_out { Verdict::Inconclusive } else { Verdict::Survived }, if mutated.timed_out { "the full suite timed out" } else { "" });
-    }
     if clean_reference.is_none() {
         // Take the mutation out, run the same reference suite, put it back.
         swap(false)?;
@@ -647,13 +645,17 @@ fn judge(
         return done(Verdict::Inconclusive, "a project timed out in the full suite, here or on the unmodified tree");
     }
     if newly.is_empty() {
-        // Everything that fails here fails on the unmodified tree too: the mutation changed nothing the suite
-        // can see. Say which projects could not be judged.
-        let blind: Vec<&str> = mutated.failed.iter().map(String::as_str).collect();
-        let note = format!("not judged: {} already fail(s) on the unmodified tree", blind.join(", "));
+        // Nothing fails that did not already: say which projects could not be judged.
+        let blind: Vec<&str> = clean.failed.iter().map(String::as_str).collect();
+        let timed_out = mutated.timed_out || clean.timed_out;
+        let note = match (blind.is_empty(), timed_out) {
+            (false, _) => format!("not judged: {} already fail(s) on the unmodified tree", blind.join(", ")),
+            (true, true) => "the full suite timed out".to_string(),
+            (true, false) => String::new(),
+        };
         // In the mutated file's own project that failure can hide one the mutation caused: nothing is shown.
-        let hidden = full.adapters.iter().zip(&full.sel.adapters).any(|(a, s)| a.owns(mutated_file) && mutated.failed.contains(&s.adapter));
-        return done(if hidden || mutated.timed_out || clean.timed_out { Verdict::Inconclusive } else { Verdict::Survived }, &note);
+        let hidden = full.adapters.iter().zip(&full.sel.adapters).any(|(a, s)| a.owns(mutated_file) && clean.failed.contains(&s.adapter));
+        return done(if hidden || timed_out { Verdict::Inconclusive } else { Verdict::Survived }, &note);
     }
     // The oracle newly fails and the selection passed. Run the selection once more: a result that flips
     // is an unstable run, not a selection miss.
