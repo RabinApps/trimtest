@@ -208,8 +208,12 @@ const IMPLICIT_MEMBERS: &[&str] = &[
 ];
 
 /// `src` with comments and the text of string literals blanked, so braces and words that are left are code.
-/// Interpolations stay. `None` when a string or comment never ends.
+/// Interpolations stay. `None` when a string or comment never ends, or a regex literal may hide where one starts.
 fn swift_code_mask(src: &str) -> Option<Vec<u8>> {
+    // `#///#` and `/\//` hold slashes and quotes that are not comments or strings.
+    if src.contains("#/") || src.contains("\\/") {
+        return None;
+    }
     let b = src.as_bytes();
     let mut out = b.to_vec();
     // (number of `#`, multi-line) of the open string; interpolations push the parenthesis depth to return at.

@@ -69,3 +69,11 @@ fn an_objc_name_in_a_comment_or_string_declares_nothing() {
         assert!(!declares(src).contains(&"n:Worker".to_string()), "{src}");
     }
 }
+
+#[test]
+fn an_objc_name_after_an_extended_regex_literal_is_still_declared() {
+    for regex in ["#///#", "#/a\"b/#", "#//*/#", "##//##"] {
+        let src = format!("let slash = {regex}; @objc(RuntimeWorker) class Worker: NSObject {{}}\n");
+        assert!(declares(&src).contains(&"n:RuntimeWorker".to_string()), "{src}");
+    }
+}
