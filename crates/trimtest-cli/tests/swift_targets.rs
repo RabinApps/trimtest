@@ -159,3 +159,36 @@ fn a_target_at_the_package_root_is_not_cut_off() {
         assert!(selected.contains("Value"), "{path}: {selected:?}");
     }
 }
+
+#[test]
+fn a_conditional_target_layout_restricts_nothing() {
+    // Only one branch is the real layout, and the manifest does not say which.
+    let targets = format!("{TARGETS}#if os(macOS)\n  .target(name: \"Extra\", path: \"MacSources/Extra\"),\n#else\n  .target(name: \"Extra\"),\n#endif\n  .testTarget(name: \"ExtraTests\", dependencies: [\"Extra\"]),\n");
+    let extra = [
+        ("MacSources/Extra/Old.swift", "public let old = 0\n"),
+        ("Sources/Extra/Value.swift", "public func extraValue() -> Int { 1 }\n"),
+        ("Tests/ExtraTests/ValueTests.swift", "import XCTest\n@testable import Extra\nfinal class ValueTests: XCTestCase { func testIt() { _ = extraValue() } }\n"),
+    ];
+    let selected = after(&targets, &extra, "Sources/Extra/Value.swift", "public func extraValue() -> Int { 2 }\n");
+    assert!(selected.contains("Value"), "{selected:?}");
+}
+
+#[test]
+fn a_literal_class_lookup_reaches_an_objective_c_class() {
+    let targets = format!("{TARGETS}  .target(name: \"Legacy\"),\n");
+    for imp in [
+        "@implementation Worker\n@end\n",
+        "@implementation Worker : NSObject\n@end\n",
+        "@implementation Worker (More)\n@end\n",
+        "__attribute__((objc_runtime_name(\"Worker\")))\n@interface Hidden : NSObject\n@end\n",
+    ] {
+        let src = format!("#import <Foundation/Foundation.h>\n{imp}");
+        let extra = [
+            ("Sources/Kit/Flag.swift", "public let found = NSClassFromString(\"Worker\") != nil\n"),
+            ("Sources/Legacy/Worker.m", src.as_str()),
+            ("Tests/KitTests/FlagTests.swift", "import XCTest\n@testable import Kit\nfinal class FlagTests: XCTestCase { func testIt() { _ = found } }\n"),
+        ];
+        let selected = after(&targets, &extra, "Sources/Legacy/Worker.m", &format!("{src}int more = 1;\n"));
+        assert!(selected.contains("Flag"), "{imp}: {selected:?}");
+    }
+}
