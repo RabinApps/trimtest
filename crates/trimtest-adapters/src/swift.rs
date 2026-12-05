@@ -151,23 +151,38 @@ fn literal_dependencies(args: &str) -> bool {
 /// Targets, their directories (default `Sources/<name>`, `Tests/<name>`) and dependencies.
 pub fn parse_package(text: &str) -> Vec<SwiftTarget> {
     let kind = Regex::new(r"\.(target|executableTarget|testTarget|macro|plugin|systemLibrary)\s*\(").unwrap();
-    let name_re = Regex::new(r#"\bname\s*:\s*"([^"]+)""#).unwrap();
+    // The target's own name is its first argument; a `name:` further in belongs to a dependency or a product.
+    let name_re = Regex::new(r#"^\s*name\s*:\s*"([^"\\]+)"\s*(?:,|$)"#).unwrap();
     let path_re = Regex::new(r#"\bpath\s*:\s*"([^"]+)""#).unwrap();
     let str_re = Regex::new(r#""([^"]+)""#).unwrap();
+    let path_label = Regex::new(r"\bpath\s*:").unwrap();
+    let literal_path = Regex::new(r#"\bpath\s*:\s*"[^"\\]*"\s*(?:,|$)"#).unwrap();
     let mut by_name: BTreeMap<String, SwiftTarget> = BTreeMap::new();
     // Dependencies added after the fact, or a target whose name is computed, can connect any two targets.
     let mut all_open = Regex::new(r"\.dependencies\s*(?:\.\s*(?:append|insert)|\+=|=[^=])").unwrap().is_match(text);
+    // So can a path or name set on a target after it is declared.
+    all_open |= Regex::new(r"\.(?:path|name)\s*(?:=[^=]|\+=)").unwrap().is_match(text);
+    // Which branch of `#if` is compiled is not known here, so neither is the layout.
+    let conditional = Regex::new(r"(?m)^[ \t]*#if\b").unwrap().is_match(text);
+    all_open |= conditional;
+    // Under `#if` a target may be declared once per branch, each somewhere else: every place is kept.
+    let mut declared: Vec<SwiftTarget> = Vec::new();
     for m in kind.captures_iter(text) {
         let whole = m.get(0).unwrap();
         let open = whole.end() - 1;
         let Some(close) = matching(text, open) else { continue };
         let args = &text[open + 1..close];
-        let Some(name) = name_re.captures(args).map(|c| c[1].to_string()) else {
+        // A comment may come before the name: `.testTarget(/* tests */ name: "T")`.
+        let Some(name) = name_re.captures(&blank_c_comments(args)).map(|c| c[1].to_string()) else {
             all_open = true;
             continue;
         };
+        // A computed path leaves that target's files unknown, and with them what is outside every target.
+        all_open |= path_label.find_iter(args).count() != literal_path.find_iter(args).count();
         let is_test = &m[1] == "testTarget";
-        let path = path_re.captures(args).map(|c| c[1].trim_matches('/').to_string()).unwrap_or_else(|| format!("{}/{}", if is_test { "Tests" } else { "Sources" }, name));
+        let path = path_re.captures(args).map(|c| c[1].trim_start_matches("./").trim_matches('/').to_string()).unwrap_or_else(|| format!("{}/{}", if is_test { "Tests" } else { "Sources" }, name));
+        // The package root, `.` and `..` cannot be matched against file paths, so such a layout is not complete.
+        all_open |= path.split('/').any(|part| matches!(part, "" | "." | ".."));
         let mut deps = Vec::new();
         if let Some(di) = args.find("dependencies") {
             if let Some(rel_open) = args[di..].find('[') {
@@ -178,6 +193,9 @@ pub fn parse_package(text: &str) -> Vec<SwiftTarget> {
             }
         }
         let t = SwiftTarget { name: name.clone(), path, test: is_test, is_macro: &m[1] == "macro", deps: deps.clone(), open_deps: !literal_dependencies(args) };
+        if conditional {
+            declared.push(t.clone());
+        }
         // `.target(name: "Foo")` inside a `dependencies:` list repeats a name without a body: keep the
         // declaration that carries the most information.
         let open_deps = t.open_deps || by_name.get(&name).is_some_and(|old| old.open_deps);
@@ -191,7 +209,13 @@ pub fn parse_package(text: &str) -> Vec<SwiftTarget> {
             kept.open_deps = open_deps;
         }
     }
-    by_name.into_values().map(|t| SwiftTarget { open_deps: t.open_deps || all_open, ..t }).collect()
+    let mut out: Vec<SwiftTarget> = by_name.into_values().collect();
+    for t in declared {
+        if !out.iter().any(|o| o.name == t.name && o.path == t.path) {
+            out.push(t);
+        }
+    }
+    out.into_iter().map(|t| SwiftTarget { open_deps: t.open_deps || all_open, ..t }).collect()
 }
 
 /// The most characters one filtered command carries, runner included. Windows stops at 32,767.
@@ -219,6 +243,7 @@ pub struct Swift {
     pub test_cmd: Vec<String>,
     /// Where the coverage-instrumented test bundles are, once built; `None` when they cannot be launched directly.
     pub bundles: OnceLock<Option<PathBuf>>,
+    pub complete: OnceLock<bool>,
 }
 
 /// Objective-C test methods: `- (void)testSomething`, in any spacing.
@@ -238,6 +263,84 @@ pub(crate) fn objc_classes(src: &str) -> Vec<String> {
     static R: OnceLock<Regex> = OnceLock::new();
     let r = R.get_or_init(|| Regex::new(r"(?m)^\s*@implementation\s+(\w+)\s*(?:\{|$|//|/\*)").unwrap());
     r.captures_iter(src).map(|c| c[1].to_string()).collect()
+}
+
+/// `src` with every comment turned into whitespace (a line comment keeps its newline), strings and characters kept
+/// whole: the preprocessor does the same, so `@implementation /* note */ Worker` is the class `Worker`.
+fn blank_c_comments(src: &str) -> String {
+    let b = src.as_bytes();
+    let mut out = String::with_capacity(src.len());
+    let (mut i, mut start) = (0, 0);
+    while i < b.len() {
+        match b[i] {
+            q @ (b'"' | b'\'') => {
+                i += 1;
+                while i < b.len() && b[i] != q && b[i] != b'\n' {
+                    i += if b[i] == b'\\' { 2 } else { 1 };
+                }
+                i = (i + 1).min(b.len());
+            }
+            b'/' if b.get(i + 1) == Some(&b'/') => {
+                out.push_str(&src[start..i]);
+                while i < b.len() && b[i] != b'\n' {
+                    i += 1;
+                }
+                start = i;
+            }
+            b'/' if b.get(i + 1) == Some(&b'*') => {
+                out.push_str(&src[start..i]);
+                out.push(' ');
+                i = src[i + 2..].find("*/").map_or(b.len(), |n| i + 2 + n + 2);
+                start = i;
+            }
+            _ => i += 1,
+        }
+    }
+    out.push_str(&src[start.min(b.len())..]);
+    out
+}
+
+/// What a literal runtime lookup may find a C-family file by. `rt:X` is a class it implements, extends with a category
+/// or names with `objc_runtime_name`; `rt:*` is a name that cannot be read, so any lookup may mean it. A macro may
+/// spell a class name (`rtname:X` is that class if some file provides `macro:X`) or write whole classes (`rtmaker:`).
+fn objc_runtime_names(src: &str) -> BTreeSet<String> {
+    // Read the text as written and as the preprocessor sees it (lines spliced, comments gone). A scanner slip, such
+    // as a C++ raw string or an unterminated comment, can only add names this way, never hide one.
+    let mut out = objc_runtime_names_in(src);
+    out.extend(objc_runtime_names_in(&blank_c_comments(&src.replace("\\\r\n", "").replace("\\\n", ""))));
+    out
+}
+
+fn objc_runtime_names_in(src: &str) -> BTreeSet<String> {
+    static IMPL: OnceLock<Regex> = OnceLock::new();
+    static ALIAS: OnceLock<Regex> = OnceLock::new();
+    static DEFINE: OnceLock<Regex> = OnceLock::new();
+    let implementation = IMPL.get_or_init(|| Regex::new(r"@implementation\s+(\w+)").unwrap());
+    let alias = ALIAS.get_or_init(|| Regex::new(r#"\bobjc_runtime_name\s*\(\s*(?:"([^"\\]*)"\s*\))?"#).unwrap());
+    let define = DEFINE.get_or_init(|| Regex::new(r"(?m)^[ \t]*#[ \t]*define[ \t]+(\w+)((?:.*\\\r?\n)*.*)").unwrap());
+    let mut out = BTreeSet::from(["native:".to_string()]);
+    for c in define.captures_iter(src) {
+        out.insert(format!("macro:{}", &c[1]));
+        if c[2].contains("@implementation") || c[2].contains("objc_runtime_name") {
+            out.insert("rtmaker:".into());
+        }
+    }
+    // Definitions are not uses.
+    let code = define.replace_all(src, "");
+    for c in implementation.captures_iter(&code) {
+        let name = &c[1];
+        out.insert(format!("rt:{name}"));
+        out.insert(format!("rtname:{name}"));
+        // Any class name may come from a build setting (`-DWorkerImpl=Worker`, an xcconfig), which no source file
+        // shows, so a class implementation answers every literal lookup.
+        out.insert("rt:*".into());
+    }
+    for c in alias.captures_iter(&code) {
+        // A lookup keeps the part after the last dot, and so does this.
+        let name = c.get(1).and_then(|m| m.as_str().rsplit('.').next());
+        out.insert(format!("rt:{}", name.unwrap_or("*")));
+    }
+    out
 }
 
 /// Import specs of a C-family file: `mod:<Module>` for `@import M;` and `<M/Header.h>`, `hdr:<path>` for a header named
@@ -354,7 +457,13 @@ impl Swift {
     /// Can code in `from` use a declaration of `to`? Only its own target and the targets that one depends on, directly
     /// or not. A file outside every known target, or unreadable dependencies, rule nothing out.
     fn visible(&self, from: &str, to: &str) -> bool {
-        let (Some((_, from, _)), Some((_, to, _))) = (self.target_info(from), self.target_info(to)) else { return true };
+        let (f, t) = (self.target_info(from), self.target_info(to));
+        // A script beside the package is compiled into no target, so nothing can name what is in it, or it in them.
+        // Only when every target was found where the manifest says: otherwise the file may belong to the missing one.
+        if from != to && (f.is_none() || t.is_none()) && self.complete() {
+            return false;
+        }
+        let (Some((_, from, _)), Some((_, to, _))) = (f, t) else { return true };
         if from == to || self.targets.is_empty() {
             return true;
         }
@@ -368,6 +477,31 @@ impl Swift {
             queue.extend(t.deps.iter().map(String::as_str).filter(|d| seen.insert(*d)));
         }
         false
+    }
+
+    /// Does every declared target have sources where this reading of the manifest puts it, with nothing computed?
+    fn complete(&self) -> bool {
+        *self.complete.get_or_init(|| !self.targets.is_empty() && self.targets.iter().all(|t| !t.open_deps && self.abs.join(&t.path).is_dir()))
+    }
+
+    /// Files a literal runtime lookup of `name` may reach.
+    fn looked_up(&self, name: &str, idx: &Index) -> Vec<String> {
+        let mut out: BTreeSet<String> = [format!("n:{name}"), format!("rt:{name}"), format!("ext:{name}"), "rt:*".into()].iter().flat_map(|k| idx.provided(k)).collect();
+        // A class renamed with `@objc(name)` is extended under its Swift name.
+        let alias = format!("rtalias:{name}:");
+        for key in idx.provides.range(alias.clone()..).take_while(|(k, _)| k.starts_with(&alias)).map(|(k, _)| k) {
+            out.extend(idx.provided(&format!("ext:{}", &key[alias.len()..])));
+        }
+        for spelled in idx.provides.keys().filter_map(|k| k.strip_prefix("rtname:")) {
+            if idx.provides.contains_key(&format!("macro:{spelled}")) {
+                out.extend(idx.provided(&format!("rtname:{spelled}")));
+            }
+        }
+        // Where a macro writes classes, its users show neither the class nor its name.
+        if idx.provides.contains_key("rtmaker:") {
+            out.extend(idx.provided("native:"));
+        }
+        out.into_iter().collect()
     }
 
     /// Files a name used in `from` may refer to (see `SwiftSymbols::declares`).
@@ -426,7 +560,7 @@ impl Swift {
             return resolve_header(from, path, idx);
         }
         let Some(m) = spec.strip_prefix("mod:") else { return vec![] };
-        idx.under(&self.dir_of_target(m))
+        self.dirs_of_target(m).iter().flat_map(|d| idx.under(d)).collect()
     }
 
     /// Build the test bundles once, with coverage, and return their directory. Only for the plain `swift test`
@@ -510,7 +644,7 @@ impl Swift {
         let clean = build.clone();
         // With several test targets there can be a bundle each, and `swift test` writes a report about only one of
         // them. Its merged profile covers them all, so export every bundle from it.
-        let several = cfg!(target_os = "macos") && self.targets.iter().filter(|t| t.test).count() > 1;
+        let several = cfg!(target_os = "macos") && self.targets.iter().filter(|t| t.test).map(|t| &t.name).collect::<BTreeSet<_>>().len() > 1;
         let binaries: Vec<PathBuf> = if several { self.built_bundles(&proj).map(|bin| bundle_binaries(bin)).unwrap_or_default() } else { Vec::new() };
         Some(CoverageRun {
             // Profiles of earlier runs would be merged into this one.
@@ -551,11 +685,12 @@ impl Swift {
         matches!(self.target_info(test), Some((_, _, true))) && matches!(ext(test), "swift" | "m" | "mm")
     }
 
-    fn dir_of_target(&self, name: &str) -> String {
-        match self.targets.iter().find(|t| t.name == name) {
-            Some(t) => join(&self.root, &t.path),
-            None => join(&join(&self.root, "Sources"), name),
+    fn dirs_of_target(&self, name: &str) -> Vec<String> {
+        let dirs: Vec<String> = self.targets.iter().filter(|t| t.name == name).map(|t| join(&self.root, &t.path)).collect();
+        if dirs.is_empty() {
+            return vec![join(&join(&self.root, "Sources"), name)];
         }
+        dirs
     }
 }
 
@@ -595,11 +730,19 @@ impl Adapter for Swift {
             // An Objective-C XCTest class: `- (void)testX` methods, in a test target.
             let in_tests = matches!(self.target_info(rel), Some((_, _, true)));
             let is_test = in_tests && matches!(ext(rel), "m" | "mm") && (objc_test_method().is_match(src) || objc_named_test_case().is_match(src));
-            return Extracted { imports: imports.into_iter().collect(), provides: vec![], is_test, reads: vec![] };
+            let mut provides = objc_runtime_names(src);
+            // A class can be written where no scanner sees it: by a macro from a build setting or a header outside the
+            // index, or behind text a scanner misreads. Any Objective-C file may be the class a literal lookup names.
+            if matches!(ext(rel), "m" | "mm") {
+                provides.insert("rt:*".into());
+            }
+            let provides = provides.into_iter().collect();
+            return Extracted { imports: imports.into_iter().collect(), provides, is_test, reads: vec![] };
         }
         let mut imports = swift_imports(src);
         let symbols = swift_symbols(src);
         imports.extend(symbols.references.iter().map(|n| format!("sym:{n}")));
+        imports.extend(symbols.looked_up.iter().map(|n| format!("rt:{n}")));
         if symbols.dynamic {
             imports.insert(trimtest_core::adapter::ANY_SPEC.into());
         }
@@ -609,6 +752,9 @@ impl Adapter for Swift {
     fn resolve(&self, from: &str, spec: &str, idx: &Index) -> Vec<String> {
         if let Some(name) = spec.strip_prefix("sym:") {
             return self.named(from, name, idx);
+        }
+        if let Some(name) = spec.strip_prefix("rt:") {
+            return self.looked_up(name, idx);
         }
         // C-family code is not read for names: it depends, and is depended on, by module.
         if ext(from) != "swift" || spec.starts_with("hdr:") {
@@ -631,7 +777,7 @@ impl Adapter for Swift {
         Some(self.module_level(from, spec, idx))
     }
     fn discovery_key(&self) -> String {
-        "swift-symbols-2".into()
+        "swift-symbols-10".into()
     }
     fn full_selection_is_unfiltered(&self) -> bool {
         true
@@ -784,7 +930,7 @@ let package = Package(name: "P", targets: [
     }
 
     fn swift(targets: &str) -> Swift {
-        Swift { root: String::new(), abs: PathBuf::new(), targets: parse_package(targets), test_cmd: vec!["swift".into(), "test".into()], bundles: Default::default() }
+        Swift { root: String::new(), abs: PathBuf::new(), targets: parse_package(targets), test_cmd: vec!["swift".into(), "test".into()], bundles: Default::default(), complete: Default::default() }
     }
 
     const PKG: &str = r#".target(name: "Core"), .target(name: "Feature", dependencies: ["Core"]), .testTarget(name: "FeatureTests", dependencies: ["Feature"])"#;
@@ -816,6 +962,26 @@ let package = Package(name: "P", targets: [
     }
 
     #[test]
+    fn a_comment_between_implementation_tokens_does_not_hide_the_class() {
+        let names = |s: &str| objc_runtime_names(s);
+        assert!(names("@implementation /* note */ Worker\n@end\n").contains("rt:Worker"));
+        assert!(names("@implementation // note\n Worker\n@end\n").contains("rt:Worker"));
+        // A string keeps its slashes.
+        assert!(names("__attribute__((objc_runtime_name(\"M.A//B\")))\n@interface H : NSObject\n@end\n").contains("rt:A//B"));
+    }
+
+    #[test]
+    fn a_comment_scanner_slip_never_hides_a_class() {
+        let names = |s: &str| objc_runtime_names(s);
+        // A C++ raw string holds a quote and `/*`, and no `*/` follows.
+        assert!(names("const char *s = R\"(\" /*)\";\n@implementation Worker\n@end\n").contains("rt:Worker"));
+        // The preprocessor joins a continued line comment with the next line before it looks for `/*`.
+        assert!(names("// continued comment \\\nignored /*\n@implementation Worker\n@end\n").contains("rt:Worker"));
+        // An unterminated block comment.
+        assert!(names("/* open\n@implementation Worker\n@end\n").contains("rt:Worker"));
+    }
+
+    #[test]
     fn objc_filters_name_the_implemented_classes_but_not_categories() {
         let src = "@implementation A\n@end\n@implementation B {\n int x;\n}\n@end\n@implementation A (Extra)\n@end\n";
         assert_eq!(objc_classes(src), vec!["A", "B"]);
@@ -838,6 +1004,30 @@ let package = Package(name: "P", targets: [
         // Raw string literals in C++ confuse a C scanner, so those files hash their bytes.
         assert_ne!(fp_native("a.mm", "auto s = R\"(say \"hi\" // x)\";"), fp_native("a.mm", "auto s = R\"(say \"hi\" // y)\";"));
         let _ = fp("int x = '"); // an unterminated literal must not panic
+    }
+
+    #[test]
+    fn a_literal_lookup_reaches_a_file_that_only_extends_the_class() {
+        let a = swift(PKG);
+        let mut idx = Index::default();
+        idx.files.insert("Sources/Kit/WorkerExt.swift".to_string());
+        idx.provides.insert("ext:Worker".to_string(), vec!["Sources/Kit/WorkerExt.swift".to_string()]);
+        assert_eq!(a.looked_up("Worker", &idx), vec!["Sources/Kit/WorkerExt.swift"]);
+        assert!(a.looked_up("Other", &idx).is_empty());
+    }
+
+    #[test]
+    fn a_literal_lookup_reaches_an_extension_of_a_renamed_class() {
+        let a = swift(PKG);
+        let mut idx = Index::default();
+        for f in ["Sources/Kit/Worker.swift", "Sources/Kit/WorkerExt.swift"] {
+            idx.files.insert(f.to_string());
+        }
+        // `@objc(Worker) class InternalWorker`: the runtime knows `Worker`, the extension says `InternalWorker`.
+        idx.provides.insert("n:Worker".to_string(), vec!["Sources/Kit/Worker.swift".to_string()]);
+        idx.provides.insert("rtalias:Worker:InternalWorker".to_string(), vec!["Sources/Kit/Worker.swift".to_string()]);
+        idx.provides.insert("ext:InternalWorker".to_string(), vec!["Sources/Kit/WorkerExt.swift".to_string()]);
+        assert_eq!(a.looked_up("Worker", &idx), vec!["Sources/Kit/Worker.swift", "Sources/Kit/WorkerExt.swift"]);
     }
 
     #[test]

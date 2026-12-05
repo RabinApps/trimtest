@@ -184,8 +184,10 @@ fn swift_type(node: Node, prefix: &str, src: &[u8], units: &mut Vec<RawUnit>, us
 pub struct SwiftSymbols {
     pub declares: std::collections::BTreeSet<String>,
     pub references: std::collections::BTreeSet<String>,
-    /// Looks types or selectors up by string, so it may reach anything.
+    /// Looks types or selectors up by a computed string, so it may reach anything.
     pub dynamic: bool,
+    /// Class names looked up by a literal string. The runtime finds them whatever the targets' dependencies say.
+    pub looked_up: std::collections::BTreeSet<String>,
 }
 
 /// Extension members that run without their name appearing at the use site.
@@ -205,8 +207,241 @@ const IMPLICIT_MEMBERS: &[&str] = &[
     "buildFinalResult",
 ];
 
+/// `src` with comments and the text of string literals blanked, so braces and words that are left are code.
+/// Interpolations stay. `None` when a string or comment never ends, or a regex literal may hide where one starts.
+fn swift_code_mask(src: &str) -> Option<Vec<u8>> {
+    // `#///#` and `/\//` hold slashes and quotes that are not comments or strings.
+    if src.contains("#/") || src.contains("\\/") {
+        return None;
+    }
+    let b = src.as_bytes();
+    let mut out = b.to_vec();
+    // (number of `#`, multi-line) of the open string; interpolations push the parenthesis depth to return at.
+    let mut strings: Vec<(usize, bool, i32)> = Vec::new();
+    let (mut i, mut comment, mut line_comment, mut in_string, mut depth) = (0, 0usize, false, false, 0i32);
+    let blank = |out: &mut Vec<u8>, from: usize, n: usize| out[from..from + n].iter_mut().filter(|c| **c != b'\n').for_each(|c| *c = b' ');
+    while i < b.len() {
+        let rest = &b[i..];
+        let mut n = 1;
+        if line_comment {
+            line_comment = b[i] != b'\n';
+            blank(&mut out, i, 1);
+        } else if comment > 0 {
+            if rest.starts_with(b"*/") {
+                comment -= 1;
+                n = 2;
+            } else if rest.starts_with(b"/*") {
+                comment += 1;
+                n = 2;
+            }
+            blank(&mut out, i, n);
+        } else if in_string {
+            let &(hashes, multi, _) = strings.last()?;
+            let quotes = if multi { 3 } else { 1 };
+            let closes = rest.len() >= quotes + hashes && rest[..quotes].iter().all(|c| *c == b'"') && rest[quotes..quotes + hashes].iter().all(|c| *c == b'#');
+            let escape = rest[0] == b'\\' && rest.len() > hashes + 1 && rest[1..=hashes].iter().all(|c| *c == b'#');
+            if closes {
+                strings.pop();
+                in_string = false;
+                n = quotes + hashes;
+                blank(&mut out, i, n);
+            } else if escape && rest[hashes + 1] == b'(' {
+                strings.last_mut()?.2 = depth;
+                depth += 1;
+                in_string = false;
+                n = hashes + 2;
+                blank(&mut out, i, n - 1);
+            } else {
+                n = if escape { hashes + 2 } else { 1 };
+                blank(&mut out, i, n);
+            }
+        } else if rest.starts_with(b"//") {
+            line_comment = true;
+            blank(&mut out, i, 1);
+        } else if rest.starts_with(b"/*") {
+            comment = 1;
+            n = 2;
+            blank(&mut out, i, n);
+        } else {
+            let hashes = rest.iter().take_while(|c| **c == b'#').count();
+            if rest.get(hashes) == Some(&b'"') {
+                let multi = rest[hashes..].starts_with(b"\"\"\"");
+                strings.push((hashes, multi, -1));
+                in_string = true;
+                n = hashes + if multi { 3 } else { 1 };
+                blank(&mut out, i, n);
+            } else if b[i] == b'(' {
+                depth += 1;
+            } else if b[i] == b')' {
+                depth -= 1;
+                if strings.last().is_some_and(|s| s.2 == depth) {
+                    in_string = true;
+                }
+            }
+        }
+        i += n;
+    }
+    (strings.is_empty() && comment == 0).then_some(out)
+}
+
+/// The contents of every outermost function, initializer and `deinit` body. `None` when braces do not pair up.
+fn swift_bodies(mask: &[u8]) -> Option<Vec<std::ops::Range<usize>>> {
+    let mut bodies = Vec::new();
+    // For each open brace, where the body it starts begins; `body` is the depth of the one being skipped.
+    let (mut depth, mut body, mut header, mut parens) = (0usize, None::<(usize, usize)>, false, 0i32);
+    let mut word_start = None;
+    for (i, &c) in mask.iter().enumerate() {
+        if c.is_ascii_alphanumeric() || c == b'_' || c >= 0x80 {
+            word_start.get_or_insert(i);
+            continue;
+        }
+        if let Some(s) = word_start.take() {
+            // `String . init` is a member, however it is spaced (comments are blank in the mask).
+            let member = mask[..s].iter().rev().find(|c| !c.is_ascii_whitespace()) == Some(&b'.');
+            header |= matches!(&mask[s..i], b"func" | b"init" | b"deinit") && !member && (s == 0 || mask[s - 1] != b'`');
+        }
+        match c {
+            b'(' => parens += 1,
+            b')' => parens -= 1,
+            b'{' => {
+                depth += 1;
+                if header && parens == 0 {
+                    body.get_or_insert((depth, i + 1));
+                    header = false;
+                }
+            }
+            b'}' => {
+                if let Some((d, from)) = body {
+                    if d == depth {
+                        bodies.push(from..i);
+                        body = None;
+                    }
+                }
+                depth = depth.checked_sub(1)?;
+                header = false;
+            }
+            _ => {}
+        }
+    }
+    (depth == 0).then_some(bodies)
+}
+
+/// Words that cannot name a declaration, so they are never a use of one.
+const KEYWORDS: &[&str] = &[
+    "associatedtype",
+    "class",
+    "deinit",
+    "enum",
+    "extension",
+    "fileprivate",
+    "func",
+    "import",
+    "init",
+    "inout",
+    "internal",
+    "let",
+    "operator",
+    "private",
+    "protocol",
+    "public",
+    "static",
+    "struct",
+    "subscript",
+    "typealias",
+    "var",
+    "break",
+    "case",
+    "catch",
+    "continue",
+    "default",
+    "defer",
+    "do",
+    "else",
+    "fallthrough",
+    "for",
+    "guard",
+    "if",
+    "in",
+    "repeat",
+    "return",
+    "switch",
+    "throw",
+    "where",
+    "while",
+    "as",
+    "false",
+    "is",
+    "nil",
+    "rethrows",
+    "self",
+    "super",
+    "throws",
+    "true",
+    "try",
+];
+
+/// The grammar rejects some valid Swift, almost always inside a function body, where nothing is visible to other
+/// files. Parse again with the bodies emptied (and `(())`, which it also rejects, rewritten), so declarations follow
+/// the same rules as in any other file; every word of an emptied body counts as a use.
+fn swift_repaired(src: &str, out: &mut SwiftSymbols) -> bool {
+    let Some(mask) = swift_code_mask(src) else { return false };
+    let Some(bodies) = swift_bodies(&mask) else { return false };
+    let mut text = src.replace("(())", "(_0)").into_bytes();
+    // The rewrite keeps every offset, so the ranges still apply.
+    for r in &bodies {
+        text[r.clone()].iter_mut().filter(|c| **c != b'\n').for_each(|c| *c = b' ');
+    }
+    let Ok(text) = String::from_utf8(text) else { return false };
+    let Some(tree) = parse(Lang::Swift, &text).filter(|t| !t.root_node().has_error()) else { return false };
+    let bytes = text.as_bytes();
+    let mut c = tree.root_node().walk();
+    for node in tree.root_node().named_children(&mut c) {
+        swift_declare(node, bytes, out);
+    }
+    swift_refs(tree.root_node(), bytes, &mut out.references);
+    for r in bodies {
+        let code = String::from_utf8_lossy(&mask[r]).into_owned();
+        out.references.extend(code.split(|c: char| !(c.is_alphanumeric() || c == '_')).filter(|w| w.starts_with(|c: char| !c.is_ascii_digit()) && !KEYWORDS.contains(w)).map(String::from));
+        // Between backticks even a keyword is a name.
+        out.references.extend(code.split('`').skip(1).step_by(2).filter(|w| !w.is_empty() && w.chars().all(|c| c.is_alphanumeric() || c == '_')).map(String::from));
+        out.references.extend(code.split(|c: char| !"=-+!*%<>&|^~?.".contains(c)).filter(|w| !w.is_empty()).map(String::from));
+    }
+    true
+}
+
+/// Functions that find a class or selector by its name at run time.
+const LOOKUPS: &[&str] = &["NSClassFromString", "objc_getClass", "NSSelectorFromString"];
+
+/// The class a lookup call spells out: a lone plain string literal, `Module.Name` or `Name`.
+fn swift_literal_class(call: Node, src: &[u8]) -> Option<String> {
+    let args: String = text(call, src).split_once('(')?.1.strip_suffix(')')?.trim().to_string();
+    let name = args.strip_prefix('"')?.strip_suffix('"')?;
+    let plain = !name.is_empty() && name.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '.');
+    // A mangled name hides the type name inside it.
+    if !plain || name.starts_with("_Tt") {
+        return None;
+    }
+    name.rsplit('.').next().map(String::from)
+}
+
+fn swift_lookups(node: Node, src: &[u8], out: &mut SwiftSymbols) {
+    if node.kind() == "simple_identifier" && LOOKUPS.contains(&text(node, src)) {
+        let literal = node.parent().filter(|p| p.kind() == "call_expression" && p.named_child(0).map(|n| n.id()) == Some(node.id()));
+        match literal.filter(|_| text(node, src) != "NSSelectorFromString").and_then(|call| swift_literal_class(call, src)) {
+            Some(name) => {
+                out.looked_up.insert(name);
+            }
+            None => out.dynamic = true,
+        }
+    }
+    let mut c = node.walk();
+    for child in node.children(&mut c) {
+        swift_lookups(child, src, out);
+    }
+}
+
 pub fn swift_symbols(src: &str) -> SwiftSymbols {
-    let mut out = SwiftSymbols { dynamic: ["NSClassFromString", "NSSelectorFromString", "objc_getClass"].iter().any(|s| src.contains(s)), ..Default::default() };
+    let mut out = SwiftSymbols::default();
     match parse(Lang::Swift, src) {
         Some(tree) if !tree.root_node().has_error() => {
             let bytes = src.as_bytes();
@@ -215,8 +450,28 @@ pub fn swift_symbols(src: &str) -> SwiftSymbols {
                 swift_declare(node, bytes, &mut out);
             }
             swift_refs(tree.root_node(), bytes, &mut out.references);
+            swift_lookups(tree.root_node(), bytes, &mut out);
         }
-        _ => swift_scan_text(src, &mut out),
+        _ => {
+            out.dynamic = LOOKUPS.iter().any(|s| src.contains(s));
+            if !swift_repaired(src, &mut out) {
+                swift_scan_text(src, &mut out);
+            }
+        }
+    }
+    // The runtime knows such a class by this name, however private it is to Swift.
+    static OBJC_NAME: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let objc = OBJC_NAME.get_or_init(|| regex::Regex::new(r"@(?:objc|_objcRuntimeName)\s*\(\s*(\w+)\s*\)").unwrap());
+    // Not one written in a comment or a string. Without a readable mask, every match counts.
+    let mask = swift_code_mask(src);
+    let in_code = |at: usize| mask.as_ref().is_none_or(|m| m[at] == b'@');
+    let runtime: Vec<String> = objc.captures_iter(src).filter(|c| in_code(c.get(0).unwrap().start())).map(|c| c[1].to_string()).collect();
+    out.declares.extend(runtime.iter().map(|n| format!("n:{n}")));
+    // `@objc(Worker) class InternalWorker`: a lookup of `Worker` also means what extends `InternalWorker`. Any type of
+    // the file may be the renamed one, which is more than needed and so still sound.
+    let types: Vec<String> = out.declares.iter().filter_map(|d| d.strip_prefix("type:").map(String::from)).collect();
+    for n in &runtime {
+        out.declares.extend(types.iter().map(|t| format!("rtalias:{n}:{t}")));
     }
     out
 }

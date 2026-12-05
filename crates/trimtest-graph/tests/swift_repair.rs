@@ -1,0 +1,86 @@
+//! A file the grammar cannot read inside a function body keeps the same declarations as one it can.
+
+use trimtest_graph::swift_symbols;
+
+fn declares(src: &str) -> Vec<String> {
+    swift_symbols(src).declares.into_iter().collect()
+}
+
+#[test]
+fn members_are_not_exposed_because_a_body_does_not_parse() {
+    for body in ["if r > 0 { final[key] = r }", "do { try go() } catch Failure.a, Failure.b {\n retry()\n }", "box.withLock { $0 = $0 ?? .success(()) }"] {
+        let src = format!("final class Store {{\n    private let url: URL\n    let lock = Mutex(())\n    func f() {{\n        {body}\n        helper(Widget.self) // {{\n        log(\"a }} \\(Gadget.name)\")\n    }}\n}}\n");
+        assert_eq!(declares(&src), ["n:Store", "own:Store", "type:Store"], "{body}");
+        let refs = swift_symbols(&src).references;
+        for used in ["helper", "Widget", "Gadget", "Failure"].iter().filter(|u| src.contains(**u)) {
+            assert!(refs.contains(*used), "{body}: {used} not in {refs:?}");
+        }
+        for word in ["final", "class", "func", "let", "private", "if", "do"] {
+            assert!(!refs.contains(word) || word == "final" && body.contains("final["), "{body}: keyword {word}");
+        }
+    }
+}
+
+#[test]
+fn a_file_broken_outside_bodies_is_still_read_word_by_word() {
+    let s = swift_symbols("struct A {}\n@@@\nlet kept = Other()\n");
+    assert!(s.declares.contains("n:kept") && s.references.contains("Other"), "{s:?}");
+}
+
+#[test]
+fn an_interpolation_does_not_hide_later_bodies() {
+    let src = "struct A {\n    let s = \"a \\(1) b\"\n    func f() {\n        do {} catch E.a, E.b {}\n    }\n}\n";
+    assert_eq!(declares(src), ["n:A", "own:A", "type:A"]);
+}
+
+const UNREADABLE: &str = "func broken() {\n    do {} catch E.a, E.b {}\n}\n";
+
+#[test]
+fn a_renamed_class_publishes_its_swift_name_beside_its_runtime_name() {
+    let s = swift_symbols("@objc(Worker) public class InternalWorker: NSObject {}\n");
+    assert!(s.declares.contains("n:Worker"), "{:?}", s.declares);
+    assert!(s.declares.contains("rtalias:Worker:InternalWorker"), "{:?}", s.declares);
+}
+
+#[test]
+fn a_contextual_keyword_in_a_repaired_body_is_still_a_use() {
+    for name in ["open", "await"] {
+        let s = swift_symbols(&format!("func f() {{\n    {name}()\n    do {{}} catch E.a, E.b {{}}\n}}\n"));
+        assert!(s.references.contains(name), "{name}: {:?}", s.references);
+    }
+}
+
+#[test]
+fn an_escaped_func_is_not_a_function_header() {
+    let s = swift_symbols(&format!("let `func` = 0\nextension Host {{\n    struct Token {{}}\n}}\n{UNREADABLE}"));
+    assert!(s.declares.contains("n:Token"), "{:?}", s.declares);
+}
+
+#[test]
+fn a_spaced_member_init_is_not_a_function_header() {
+    for dot in [" . ", " .\n ", " . /* a */ "] {
+        let s = swift_symbols(&format!("let make: () -> String = String{dot}init;\nextension String {{\n    func marker() {{}}\n}}\n{UNREADABLE}"));
+        assert!(s.declares.contains("member:marker:String"), "{dot:?}: {:?}", s.declares);
+    }
+}
+
+#[test]
+fn an_escaped_keyword_in_a_repaired_body_is_still_a_use() {
+    let s = swift_symbols("func f() {\n    `repeat`()\n    do {} catch E.a, E.b {}\n}\n");
+    assert!(s.references.contains("repeat"), "{:?}", s.references);
+}
+
+#[test]
+fn an_objc_name_in_a_comment_or_string_declares_nothing() {
+    for src in ["// @objc(Worker)\nlet a = 1\n", "/* @objc(Worker) */\nlet a = 1\n", "let a = \"@objc(Worker)\"\n"] {
+        assert!(!declares(src).contains(&"n:Worker".to_string()), "{src}");
+    }
+}
+
+#[test]
+fn an_objc_name_after_an_extended_regex_literal_is_still_declared() {
+    for regex in ["#///#", "#/a\"b/#", "#//*/#", "##//##"] {
+        let src = format!("let slash = {regex}; @objc(RuntimeWorker) class Worker: NSObject {{}}\n");
+        assert!(declares(&src).contains(&"n:RuntimeWorker".to_string()), "{src}");
+    }
+}

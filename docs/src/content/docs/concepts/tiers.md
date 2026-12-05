@@ -16,17 +16,44 @@ Swift has no per-file imports inside a module, so a file depends on the files th
 top-level declarations, extension members, and, for extensions, the extended type or the project protocol conformed to.
 Only the file's own target and the targets it depends on in `Package.swift` count; dependencies that are computed
 rather than written out are not restricted, and if the manifest adds dependencies after declaring a target, or
-computes a target's name, no target is. `private` and `fileprivate` declarations are not reachable by name, and a
+computes a target's name or `path:`, uses `#if`, or sets a target's path or name afterwards, no target is. `private` and `fileprivate` declarations are not reachable by name, and a
 member added by an extension of a project class, struct, enum or actor is reached through that type.
 trimtest reads the syntax, not the compiler's types, so a common member name can link more files than the compiler
 would. It falls back to the whole module when names cannot carry the dependency: macro targets, C-family sources,
-`NSClassFromString` and similar, subscripts and operators added to types the project does not own, and a changed file
-that no test reaches by name. A file that does not parse is read word by word. `trimtest explain --hubs` shows which
+`NSClassFromString`, `objc_getClass` and `NSSelectorFromString` with a computed name (a literal class name `Name` or `Module.Name` given to `NSClassFromString` or `objc_getClass` called by its bare name (`Foundation.NSClassFromString` is not), not a mangled `_Tt` one, in a file that parses, links the Swift files that declare or extend that class and every Objective-C file that implements a class; `NSSelectorFromString` always links everything), subscripts and operators added to types the project does not own, and a changed file
+that no test reaches by name. A file the grammar cannot read inside a function body is read as usual with those bodies taken as plain words, when that repair works; repair can fail (an unterminated string, or `#/` or `\/` anywhere in the file), and the file is then read word by word like any
+other file that does not parse; any
+other file that does not parse is read word by word. `trimtest explain --hubs` shows which
 changed files select the most tests and through what.
 
 `record --coverage` on macOS builds once and runs each XCTest file with `xcrun xctest`. Files using Swift Testing or
 nested test classes, a `[runner] swift` with anything beyond `--build-system` and `--parallel`, and a launch that
 fails go through `swift test` instead.
+
+#### Large packages: record coverage
+
+In a large package, names link most library files to each other, so the static tier can select nearly every test for a
+small library change. Recorded coverage is what narrows it:
+
+```sh
+trimtest record --coverage --lenient
+```
+
+`--lenient` carries on when a test file fails when run on its own; without it, one such failure means no baseline is
+saved. Those files are not measured and keep using the static graph.
+
+In a large SwiftPM package, changing one line of behaviour in a library file can select most of the test files
+statically and far fewer with a recording. How many depends on how your code is connected.
+
+Know the costs before you rely on it:
+
+- **Time.** The first recording of that package took about an hour and a half. Later recordings re-measure only the
+  tests whose test file or executed files changed.
+- **Disk.** It needs a full build with coverage instrumentation (3.4 GB for that package).
+- **A floor of always-selected tests.** A test file that [starts other processes](#tests-that-start-other-processes)
+  is recorded as depending on every project file, so any source change selects it. That package had 14 such files.
+- **Small changes elsewhere can select more.** A change in an executable that selects only its own tests statically
+  also selects those 14 with a recording. `--tier static` ignores recordings.
 
 ## Recorded tier
 
@@ -118,6 +145,6 @@ which would make recordings *less* safe, so they are deliberately not recorded.
 ## Tests that start other processes
 
 Tests that spawn child processes (Rust `Command::new`/`CARGO_BIN_EXE_*`, Python `subprocess`/`os.system`, JVM
-`ProcessBuilder`) cannot be measured through their children. `record --coverage` records them as depending on
+`ProcessBuilder`, Swift `Process()`/`Pipe()`) cannot be measured through their children. `record --coverage` records them as depending on
 every file of the project, so they run on any change. Node children inherit the V8 coverage environment, so Jest
 and Vitest are measured normally.
