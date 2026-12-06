@@ -889,10 +889,13 @@ mod tests {
         std::fs::write(stale.join("m.pyc"), b"stale").unwrap();
         std::fs::set_permissions(&stale, std::fs::Permissions::from_mode(0o500)).unwrap();
         let r = empty_cache_prefix(d.path());
-        std::fs::set_permissions(&stale, std::fs::Permissions::from_mode(0o700)).unwrap();
-        // Running as root removes it anyway; otherwise the failure must surface.
-        if std::fs::metadata(d.path().join("verify-pycache")).is_ok() {
+        // With elevated rights (root, some CI runners) the removal succeeds anyway; otherwise the failure must
+        // surface and the directory is still there.
+        if stale.exists() {
             assert!(r.is_err(), "a prefix that is still there must stop the command");
+            let _ = std::fs::set_permissions(&stale, std::fs::Permissions::from_mode(0o700));
+        } else {
+            assert!(r.is_ok());
         }
     }
 
