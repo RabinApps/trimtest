@@ -285,3 +285,42 @@ fn verify_is_not_fooled_by_an_existing_cache_made_in_the_same_second() {
     let j: serde_json::Value = serde_json::from_slice(&v.stdout).unwrap_or_else(|_| panic!("{text}"));
     assert_eq!(j["mutations"][0]["verdict"], "CAUGHT", "the mutant must really run and fail:\n{text}");
 }
+
+#[test]
+fn verify_ignores_a_prefixed_cache_that_matches_the_wrong_version_of_the_source() {
+    // The prefixed cache was compiled from the equal-size mutant, with the same mtime the original now has.
+    // Python would accept it for the original, so the unmodified tree would fail its own selection and every
+    // mutation would be judged against bytecode of the wrong version. Verify must not read any cache.
+    let orig = "def add(a, b):\n    return (a + b)\n";
+    let mutant = "def add(a, b):\n    return (a - b)\n";
+    let d = repo(&[
+        ("pyproject.toml", "[project]\nname = \"calc\"\nversion = \"0\"\n"),
+        ("app/__init__.py", ""),
+        ("app/math.py", "def add(a, b):\n    return a + b\n"),
+        ("tests/test_math.py", "import unittest\nfrom app.math import add\n\n\nclass T(unittest.TestCase):\n    def test_add(self):\n        self.assertEqual(add(1, 2), 3)\n"),
+    ]);
+    let o = Command::new(env!("CARGO_BIN_EXE_trimtest")).arg("--root").arg(d.path()).arg("record").env("PYTHONDONTWRITEBYTECODE", "1").output().unwrap();
+    assert!(o.status.success());
+    let prefix = tempfile::tempdir().unwrap();
+    let math = d.path().join("app/math.py");
+    let at = std::time::SystemTime::now() + std::time::Duration::from_secs(3600);
+    let stamp = |text: &str| {
+        std::fs::write(&math, text).unwrap();
+        std::fs::File::options().write(true).open(&math).unwrap().set_modified(at).unwrap();
+    };
+    stamp(mutant);
+    let made = Command::new("python3").current_dir(d.path()).args(["-c", "import app.math"]).env("PYTHONPYCACHEPREFIX", prefix.path()).env_remove("PYTHONDONTWRITEBYTECODE").output().unwrap();
+    assert!(made.status.success());
+    stamp(orig);
+    let v = Command::new(env!("CARGO_BIN_EXE_trimtest"))
+        .arg("--root")
+        .arg(d.path())
+        .args(["verify", "--json", "--mutations", "1"])
+        .env_remove("PYTHONDONTWRITEBYTECODE")
+        .env("PYTHONPYCACHEPREFIX", prefix.path())
+        .output()
+        .unwrap();
+    let text = format!("{}{}", String::from_utf8_lossy(&v.stdout), String::from_utf8_lossy(&v.stderr));
+    let j: serde_json::Value = serde_json::from_slice(&v.stdout).unwrap_or_else(|_| panic!("verify did not run:\n{text}"));
+    assert_eq!(j["mutations"][0]["verdict"], "CAUGHT", "{text}");
+}
