@@ -8,7 +8,8 @@ description: Triage the open CodeRabbit review comments on a trimtest pull reque
 Argument: a PR number (default: the PR of the current branch, `gh pr view --json number`).
 
 ## 1. Collect what is open
-Only findings against the current head matter; older ones are usually already fixed.
+Findings against older commits are often already fixed, but an edit can make a comment outdated without fixing
+its defect. Check every unresolved finding against the current code before excluding it.
 
 ```bash
 PR=<number>; REPO=RabinApps/trimtest
@@ -18,8 +19,9 @@ gh api repos/$REPO/pulls/$PR/comments --paginate \
   -q '.[] | {id, in_reply_to_id, user: .user.login, path, line, commit: .commit_id[0:7], body}'
 ```
 
-A thread is **open** when its root comment is by `coderabbitai[bot]` and no later comment in that thread is by the
-user. Skip threads that are already answered. Also read the review bodies (`gh pr view $PR --json reviews`) for
+A thread is **open** when its root comment is by `coderabbitai[bot]` and the finding is not yet addressed: it is
+unresolved and no reply says it was fixed or is not changing. A user reply that only asks for clarification does not
+close it. Skip threads that are already answered. Also read the review bodies (`gh pr view $PR --json reviews`) for
 findings not attached to a line.
 
 ## 2. Judge each finding yourself, before touching code
@@ -36,7 +38,8 @@ If a finding needs a product decision, stop and ask the user instead of guessing
 1. Write the regression test first and watch it fail. A unit test of an extracted pure function is fine when an
    end-to-end test would be contrived.
 2. Make the smallest fix. Do not refactor around it.
-3. If a flag or help text changed: `cd docs && npm run gen:cli`. If docs or `CHANGELOG.md` changed:
+3. If a flag or help text changed: `cargo build -p trimtest-cli` first (`gen:cli` does not build the binary and may
+   use a stale one), then `cd docs && npm run gen:cli`. If docs or `CHANGELOG.md` changed:
    `cd docs && npm run build`, and commit what it rewrites.
 4. `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` must be
    clean.
@@ -49,6 +52,9 @@ After the push, so the reply can name the commit. Reply in the thread, not as a 
 ```bash
 gh api repos/$REPO/pulls/$PR/comments/<root_comment_id>/replies -f body="<reply>"
 ```
+
+A finding in a review body has no inline comment id and cannot be replied to there. Report it to the user, and
+answer it in one top-level PR comment (`gh pr comment $PR`) only if the user wants it posted.
 
 Reply shapes, one short paragraph each, no fluff:
 - Fixed: `Fixed in <sha>: <what changed>. Test: <test name>.`
