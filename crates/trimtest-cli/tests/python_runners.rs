@@ -210,3 +210,18 @@ fn behave_recording_follows_the_step_functions_each_feature_executed() {
     assert_eq!(tm.selected(), set(&["features/b.feature"]), "only the feature whose step called fb");
     assert_eq!(tm.run(&["run"]).status.code(), Some(1));
 }
+
+#[test]
+fn verify_keeps_python_from_caching_bytecode_across_the_swapped_trees() {
+    // A same-size edit inside one second would be served from the mutant's `.pyc` when the original is put
+    // back for the clean reference run, so verify must run the project with bytecode caching off. The test
+    // itself checks that, and the harness's own workaround is taken out.
+    let guard = "import sys, unittest\nfrom app.math import add\n\n\nclass T(unittest.TestCase):\n    def test_no_bytecode_cache(self):\n        self.assertTrue(sys.dont_write_bytecode)\n        self.assertEqual(add(1, 2), 3)\n";
+    let d = repo(&[("pyproject.toml", "[project]\nname = \"calc\"\nversion = \"0\"\n"), ("app/__init__.py", ""), ("app/math.py", "def add(a, b):\n    return a + b\n"), ("tests/test_math.py", guard)]);
+    let o = Command::new(env!("CARGO_BIN_EXE_trimtest")).arg("--root").arg(d.path()).arg("record").env_remove("PYTHONDONTWRITEBYTECODE").output().unwrap();
+    assert!(o.status.success());
+    write(d.path(), "app/math.py", "def add(a, b):\n    return a + b + 0\n");
+    let v = Command::new(env!("CARGO_BIN_EXE_trimtest")).arg("--root").arg(d.path()).args(["verify", "--mutations", "2"]).env_remove("PYTHONDONTWRITEBYTECODE").output().unwrap();
+    let text = format!("{}{}", String::from_utf8_lossy(&v.stdout), String::from_utf8_lossy(&v.stderr));
+    assert!(!text.contains("do not pass on the unmodified tree"), "the runner was not told to skip bytecode caching:\n{text}");
+}
