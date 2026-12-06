@@ -127,9 +127,22 @@ fn drop_bytecode(path: &Path) {
 }
 
 /// Write `bytes` to `path` and invalidate any bytecode compiled from the previous contents.
+///
+/// A `.pyc` (anywhere, `PYTHONPYCACHEPREFIX` included) is valid for a source with the same whole-second mtime and
+/// size, and equal-size mutants are common. The new contents therefore always get a different second from the
+/// old ones, so a cache made from one version is never taken for the other.
 fn write_source(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let secs = |t: std::time::SystemTime| t.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let before = std::fs::metadata(path).and_then(|m| m.modified()).ok();
     let r = std::fs::write(path, bytes);
     drop_bytecode(path);
+    if let (Some(before), true) = (before, r.is_ok()) {
+        if let Ok(now) = std::fs::metadata(path).and_then(|m| m.modified()) {
+            if secs(now) == secs(before) {
+                let _ = std::fs::File::options().write(true).open(path).and_then(|f| f.set_modified(before + std::time::Duration::from_secs(2)));
+            }
+        }
+    }
     r
 }
 
@@ -830,6 +843,23 @@ mod tests {
         assert!(!cache.join("m.cpython-311.pyc").exists() && !cache.join("m.cpython-312.opt-1.pyc").exists());
         assert!(cache.join("other.cpython-311.pyc").exists(), "another module's cache is left alone");
         drop_bytecode(&d.path().join("not_python.rb"));
+    }
+
+    #[test]
+    fn new_contents_never_share_a_second_with_the_old_ones() {
+        // A `.pyc` is valid for the same whole-second mtime and size, so an equal-size rewrite within one second
+        // must still look different.
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("m.py");
+        std::fs::write(&f, "a + b\n").unwrap();
+        let secs = |p: &Path| std::fs::metadata(p).unwrap().modified().unwrap().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        std::fs::File::options().write(true).open(&f).unwrap().set_modified(std::time::SystemTime::now()).unwrap();
+        let before = secs(&f);
+        write_source(&f, b"a - b\n").unwrap();
+        assert_ne!(secs(&f), before, "the mutant must not share the original's second");
+        let mutant = secs(&f);
+        write_source(&f, b"a + b\n").unwrap();
+        assert_ne!(secs(&f), mutant, "nor the original put back share the mutant's");
     }
 
     #[test]
