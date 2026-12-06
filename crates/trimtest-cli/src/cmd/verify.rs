@@ -371,6 +371,14 @@ struct Reference {
     /// Projects whose runner could not start. Also in `failed`, so they never turn a verdict into a MISS.
     unrunnable: std::collections::BTreeSet<String>,
     timed_out: bool,
+    /// The projects that timed out, so a hang in one cannot hide what a mutation did to another.
+    timed_out_in: std::collections::BTreeSet<String>,
+}
+
+/// Does a timeout make the new failures unjudgeable? Only when it is in one of the projects that newly fail: a
+/// project that hangs on both trees says nothing about another project that really broke.
+fn timeout_hides(mutated: &Reference, clean: &Reference, newly: &[&String]) -> bool {
+    newly.iter().any(|p| mutated.timed_out_in.contains(*p) || clean.timed_out_in.contains(*p))
 }
 
 /// Is every project that newly fails one whose runner could not start in this run but did on the unmodified tree?
@@ -382,11 +390,14 @@ fn newly_unrunnable(mutated: &Reference, clean: &Reference, newly: &[&String]) -
 /// Run the whole reference suite without stopping at the first failing project, so the failures can be
 /// attributed: a project that already fails on the unmodified tree must not be blamed on a mutation.
 fn run_reference(root: &Path, c: &Computed, timeout: Option<std::time::Duration>, level: Level) -> Result<Reference> {
-    let mut r = Reference { failed: Default::default(), unrunnable: Default::default(), timed_out: false };
+    let mut r = Reference { failed: Default::default(), unrunnable: Default::default(), timed_out: false, timed_out_in: Default::default() };
     for (a, s) in c.adapters.iter().zip(&c.sel.adapters) {
         let mut timed_out = false;
         let ran = run_adapter(root, a.as_ref(), s, true, timeout, level, &mut timed_out);
         r.timed_out |= timed_out;
+        if timed_out {
+            r.timed_out_in.insert(s.adapter.clone());
+        }
         match ran {
             Ok(Res::Fail) => {
                 r.failed.insert(s.adapter.clone());
@@ -532,7 +543,7 @@ fn verify(root: &Path, o: VerifyOpts, level: Level) -> Result<i32> {
             Ok(()) => {
                 // The reference suite's verdict on the unmutated tree needs the original back for a while.
                 let swap = |mutated: bool| std::fs::write(&path, if mutated { &mutant_bytes } else { &original }).with_context(|| format!("cannot write {}", cand.file));
-                judge(root, base.clone(), tier, &scope, timeout, level, &failed_path, &mut clean_reference, &swap, &cand.file)
+                judge(root, base.clone(), tier, &scope, timeout, level, &failed_path, &mut clean_reference, &swap)
             }
             Err(e) => Err(e),
         };
@@ -577,7 +588,7 @@ fn verify(root: &Path, o: VerifyOpts, level: Level) -> Result<i32> {
     if count(Verdict::Miss) > 0 {
         say("a MISS means the full suite fails on the mutated code but the selected tests pass: trimtest would have let it through (please report it)".to_string());
     } else if count(Verdict::Survived) > 0 {
-        say("SURVIVED means the full suite shows no new failure either: the mutation says nothing about selection, only about the suite (a note names any project that already fails on the unmodified tree and could not be judged; if the mutated file is in one, the verdict is INCONCLUSIVE)".to_string());
+        say("SURVIVED means the full suite shows no new failure either: the mutation says nothing about selection, only about the suite (a note names any project that already fails on the unmodified tree; while one does, a new failure there would be hidden, so the verdict is INCONCLUSIVE instead)".to_string());
     }
     emit_json(json, &clean.sel, &reports, code, &names)?;
     Ok(code)
@@ -616,7 +627,6 @@ fn judge(
     failed_path: &Path,
     clean_reference: &mut Option<Reference>,
     swap: &dyn Fn(bool) -> Result<()>,
-    mutated_file: &str,
 ) -> Result<Judged> {
     // Failed-first ordering must not mask a miss.
     let _ = std::fs::remove_file(failed_path);
@@ -650,7 +660,7 @@ fn judge(
     }
     let clean = clean_reference.as_ref().expect("measured above");
     let newly: Vec<&String> = mutated.failed.difference(&clean.failed).collect();
-    if !newly.is_empty() && (mutated.timed_out || clean.timed_out) {
+    if !newly.is_empty() && timeout_hides(&mutated, clean, &newly) {
         // A timeout is not a failure: with one in either run the difference proves nothing about the selection.
         return done(Verdict::Inconclusive, "a project timed out in the full suite, here or on the unmodified tree");
     }
@@ -667,9 +677,9 @@ fn judge(
             (true, true) => "the full suite timed out".to_string(),
             (true, false) => String::new(),
         };
-        // In the mutated file's own project that failure can hide one the mutation caused: nothing is shown.
-        let hidden = full.adapters.iter().zip(&full.sel.adapters).any(|(a, s)| a.owns(mutated_file) && clean.failed.contains(&s.adapter));
-        return done(if hidden || timed_out { Verdict::Inconclusive } else { Verdict::Survived }, &note);
+        // A project that already fails cannot show what the mutation did to it, and it may depend on the mutated
+        // file from another directory: a new failure there would be hidden. Nothing can be concluded.
+        return done(if !blind.is_empty() || timed_out { Verdict::Inconclusive } else { Verdict::Survived }, &note);
     }
     // The oracle newly fails and the selection passed. Run the selection once more: a result that flips
     // is an unstable run, not a selection miss.
@@ -715,7 +725,7 @@ mod tests {
     use super::*;
 
     fn reference(failed: &[&str], unrunnable: &[&str]) -> Reference {
-        Reference { failed: failed.iter().map(|s| s.to_string()).collect(), unrunnable: unrunnable.iter().map(|s| s.to_string()).collect(), timed_out: false }
+        Reference { failed: failed.iter().map(|s| s.to_string()).collect(), unrunnable: unrunnable.iter().map(|s| s.to_string()).collect(), timed_out: false, timed_out_in: Default::default() }
     }
 
     #[test]
@@ -729,6 +739,18 @@ mod tests {
         assert!(!newly_unrunnable(&reference(&["a"], &[]), &clean, &[&a]));
         // A genuine new failure beside the unavailable runner is still a miss to report.
         assert!(!newly_unrunnable(&mutated, &clean, &[&a, &b]), "a really failed here, so the verdict is not only about b");
+    }
+
+    #[test]
+    fn a_timeout_in_an_unrelated_project_does_not_hide_a_real_failure() {
+        let (a, b) = ("a".to_string(), "b".to_string());
+        let hang = |p: &str| Reference { timed_out: true, timed_out_in: [p.to_string()].into(), ..reference(&["a", "b"], &[]) };
+        let clean = reference(&["b"], &[]);
+        // `b` hangs on both trees; `a` really broke.
+        assert!(!timeout_hides(&hang("b"), &Reference { timed_out: true, timed_out_in: ["b".to_string()].into(), ..clean }, &[&a]));
+        // The project that newly fails is the one that hung, or hung on the unmodified tree: nothing is shown.
+        assert!(timeout_hides(&hang("a"), &reference(&["b"], &[]), &[&a]));
+        assert!(timeout_hides(&reference(&["a"], &[]), &Reference { timed_out: true, timed_out_in: ["a".to_string()].into(), ..reference(&["b"], &[]) }, &[&a, &b]));
     }
 
     #[test]

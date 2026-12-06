@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- `trimtest verify`: the full suite is now judged project by project against the same run on the unmodified tree. A project that already fails there (a missing fixture, a broken toolchain) no longer turns a mutation nothing can catch into a MISS; the note names the projects it could not judge, and the verdict is INCONCLUSIVE rather than SURVIVED when the mutated file is in one of them. Failures in other projects still count.
+- `trimtest verify`: the full suite is now judged project by project against the same run on the unmodified tree. A project that already fails there (a missing fixture, a broken toolchain) no longer turns a mutation nothing can catch into a MISS. While one fails, a new failure in it would be hidden, so a survivor is INCONCLUSIVE and the note names the project, rather than SURVIVED. Failures in other projects still count, and a timeout only blocks a MISS in the project that timed out.
 - SwiftPM: `NSClassFromString("Name")` and `objc_getClass("Name")` (called by its bare name: `Foundation.NSClassFromString` and `NSSelectorFromString` still link everything) with a literal `Name` or `Module.Name` (not a mangled `_Tt` one), in a file the Swift grammar reads, link only
   the Swift files that declare or extend that class, instead of every file in the package. A name given by `@objc(Name)` is found too, as are Objective-C classes. Every Objective-C
   file that implements a class is also linked, because a build setting can rename a class, or write one with a macro, where no source shows it.
