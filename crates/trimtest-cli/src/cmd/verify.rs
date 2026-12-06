@@ -58,7 +58,7 @@ fn restore_all() -> Vec<PathBuf> {
     let mut failed = Vec::new();
     for (p, bytes) in pending().drain(..) {
         let r = match bytes {
-            Some(b) => std::fs::write(&p, b),
+            Some(b) => write_source(&p, &b),
             None => match std::fs::remove_file(&p) {
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
                 r => r,
@@ -106,6 +106,31 @@ fn install_interrupt_handler() {
             std::process::exit(130);
         }
     });
+}
+
+/// Python validates a cached `.pyc` by the source's mtime (whole seconds) and size, and a mutation such as
+/// `+` -> `-` keeps the size. Writing the mutant and then the original back within one second would let the
+/// mutant's bytecode be reused for the original, so each write to a `.py` file drops that module's caches.
+fn drop_bytecode(path: &Path) {
+    if path.extension().and_then(|e| e.to_str()) != Some("py") {
+        return;
+    }
+    let (Some(dir), Some(stem)) = (path.parent(), path.file_stem().and_then(|s| s.to_str())) else { return };
+    let Ok(entries) = std::fs::read_dir(dir.join("__pycache__")) else { return };
+    for e in entries.flatten() {
+        let name = e.file_name();
+        let name = name.to_string_lossy();
+        if name.strip_prefix(stem).is_some_and(|rest| rest.starts_with('.') && name.ends_with(".pyc")) {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+}
+
+/// Write `bytes` to `path` and invalidate any bytecode compiled from the previous contents.
+fn write_source(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let r = std::fs::write(path, bytes);
+    drop_bytecode(path);
+    r
 }
 
 fn arm(path: &Path, original: Option<Vec<u8>>) {
@@ -538,11 +563,11 @@ fn verify(root: &Path, o: VerifyOpts, level: Level) -> Result<i32> {
         // Armed before the write: a signal between the two still finds the original to put back.
         arm(&path, Some(original.clone()));
         let mutant_bytes = mutant.clone().into_bytes();
-        let written = std::fs::write(&path, mutant).with_context(|| format!("cannot write {}", cand.file));
+        let written = write_source(&path, mutant.as_bytes()).with_context(|| format!("cannot write {}", cand.file));
         let judged = match written {
             Ok(()) => {
                 // The reference suite's verdict on the unmutated tree needs the original back for a while.
-                let swap = |mutated: bool| std::fs::write(&path, if mutated { &mutant_bytes } else { &original }).with_context(|| format!("cannot write {}", cand.file));
+                let swap = |mutated: bool| write_source(&path, if mutated { &mutant_bytes } else { &original }).with_context(|| format!("cannot write {}", cand.file));
                 judge(root, base.clone(), tier, &scope, timeout, level, &failed_path, &mut clean_reference, &swap)
             }
             Err(e) => Err(e),
@@ -600,9 +625,43 @@ fn restore_mutant(path: &Path) -> Result<()> {
     let Some(i) = p.iter().rposition(|(q, _)| q == path) else { return Ok(()) };
     let (_, bytes) = p.remove(i);
     if let Some(b) = bytes {
-        std::fs::write(path, b).with_context(|| format!("could not restore {}: restore it from git or your editor history", path.display()))?;
+        write_source(path, &b).with_context(|| format!("could not restore {}: restore it from git or your editor history", path.display()))?;
     }
     Ok(())
+}
+
+/// Why a survivor could not be judged, naming each project by what happened to it on the unmodified tree:
+/// it failed, its runner could not start, or it timed out. Empty when nothing stood in the way.
+fn survivor_note(mutated: &Reference, clean: &Reference) -> String {
+    let mut failing = vec![];
+    let mut unstarted = vec![];
+    let mut hung = vec![];
+    for p in &clean.failed {
+        if clean.unrunnable.contains(p) {
+            unstarted.push(p.as_str());
+        } else if clean.timed_out_in.contains(p) {
+            hung.push(p.as_str());
+        } else {
+            failing.push(p.as_str());
+        }
+    }
+    let mut parts = vec![];
+    if !failing.is_empty() {
+        parts.push(format!("{} already fail(s) on the unmodified tree", failing.join(", ")));
+    }
+    if !unstarted.is_empty() {
+        parts.push(format!("{} could not start on the unmodified tree", unstarted.join(", ")));
+    }
+    if !hung.is_empty() {
+        parts.push(format!("{} timed out on the unmodified tree", hung.join(", ")));
+    }
+    if !parts.is_empty() {
+        format!("not judged: {}", parts.join("; "))
+    } else if mutated.timed_out || clean.timed_out {
+        "the full suite timed out".to_string()
+    } else {
+        String::new()
+    }
 }
 
 type Judged = (Verdict, String, Vec<String>, usize, bool);
@@ -671,16 +730,12 @@ fn judge(
     }
     if newly.is_empty() {
         // Nothing fails that did not already: say which projects could not be judged.
-        let blind: Vec<&str> = clean.failed.iter().map(String::as_str).collect();
+        let blind = !clean.failed.is_empty();
         let timed_out = mutated.timed_out || clean.timed_out;
-        let note = match (blind.is_empty(), timed_out) {
-            (false, _) => format!("not judged: {} already fail(s) on the unmodified tree", blind.join(", ")),
-            (true, true) => "the full suite timed out".to_string(),
-            (true, false) => String::new(),
-        };
+        let note = survivor_note(&mutated, clean);
         // A project that already fails cannot show what the mutation did to it, and it may depend on the mutated
         // file from another directory: a new failure there would be hidden. Nothing can be concluded.
-        return done(if !blind.is_empty() || timed_out { Verdict::Inconclusive } else { Verdict::Survived }, &note);
+        return done(if blind || timed_out { Verdict::Inconclusive } else { Verdict::Survived }, &note);
     }
     // The oracle newly fails and the selection passed. Run the selection once more: a result that flips
     // is an unstable run, not a selection miss.
@@ -746,6 +801,32 @@ mod tests {
         // A hang on the unmodified tree only is unjudgeable too.
         let clean_hang = Reference { timed_out: true, timed_out_in: ["a".to_string()].into(), ..reference(&["b"], &[]) };
         assert!(genuine_failures(&reference(&["a"], &[]), &clean_hang, &[&a]).is_empty());
+    }
+
+    #[test]
+    fn the_survivor_note_says_what_happened_to_each_project() {
+        let clean = Reference { timed_out: true, timed_out_in: ["c".to_string()].into(), ..reference(&["a", "b", "c"], &["b"]) };
+        let note = survivor_note(&reference(&[], &[]), &clean);
+        assert_eq!(note, "not judged: a already fail(s) on the unmodified tree; b could not start on the unmodified tree; c timed out on the unmodified tree");
+        assert_eq!(survivor_note(&reference(&[], &[]), &reference(&[], &[])), "");
+        let hang = Reference { timed_out: true, ..reference(&[], &[]) };
+        assert_eq!(survivor_note(&hang, &reference(&[], &[])), "the full suite timed out");
+    }
+
+    #[test]
+    fn writing_a_python_source_drops_its_cached_bytecode() {
+        let d = tempfile::tempdir().unwrap();
+        let cache = d.path().join("__pycache__");
+        std::fs::create_dir(&cache).unwrap();
+        let src = d.path().join("m.py");
+        std::fs::write(&src, "x = 1 + 2\n").unwrap();
+        for f in ["m.cpython-311.pyc", "m.cpython-312.opt-1.pyc", "other.cpython-311.pyc"] {
+            std::fs::write(cache.join(f), b"stale").unwrap();
+        }
+        drop_bytecode(&src);
+        assert!(!cache.join("m.cpython-311.pyc").exists() && !cache.join("m.cpython-312.opt-1.pyc").exists());
+        assert!(cache.join("other.cpython-311.pyc").exists(), "another module's cache is left alone");
+        drop_bytecode(&d.path().join("not_python.rb"));
     }
 
     #[test]
