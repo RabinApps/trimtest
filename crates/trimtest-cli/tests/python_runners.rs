@@ -225,3 +225,30 @@ fn verify_keeps_python_from_caching_bytecode_across_the_swapped_trees() {
     let text = format!("{}{}", String::from_utf8_lossy(&v.stdout), String::from_utf8_lossy(&v.stderr));
     assert!(!text.contains("do not pass on the unmodified tree"), "the runner was not told to skip bytecode caching:\n{text}");
 }
+
+#[test]
+fn verify_writes_no_bytecode_even_under_a_pycache_prefix() {
+    // With PYTHONPYCACHEPREFIX the caches live outside the tree, where dropping `__pycache__` would miss them.
+    // Verify must not create any, for the mutant or the original, or a same-second swap could reuse one.
+    let d = repo(&[
+        ("pyproject.toml", "[project]\nname = \"calc\"\nversion = \"0\"\n"),
+        ("app/__init__.py", ""),
+        ("app/math.py", "def add(a, b):\n    return a + b\n"),
+        ("tests/test_math.py", "import unittest\nfrom app.math import add\n\n\nclass T(unittest.TestCase):\n    def test_add(self):\n        self.assertEqual(add(1, 2), 3)\n"),
+    ]);
+    let o = Command::new(env!("CARGO_BIN_EXE_trimtest")).arg("--root").arg(d.path()).arg("record").env("PYTHONDONTWRITEBYTECODE", "1").output().unwrap();
+    assert!(o.status.success());
+    write(d.path(), "app/math.py", "def add(a, b):\n    return a + b + 0\n");
+    let prefix = tempfile::tempdir().unwrap();
+    let v = Command::new(env!("CARGO_BIN_EXE_trimtest"))
+        .arg("--root")
+        .arg(d.path())
+        .args(["verify", "--mutations", "2"])
+        .env_remove("PYTHONDONTWRITEBYTECODE")
+        .env("PYTHONPYCACHEPREFIX", prefix.path())
+        .output()
+        .unwrap();
+    let text = format!("{}{}", String::from_utf8_lossy(&v.stdout), String::from_utf8_lossy(&v.stderr));
+    assert!(v.status.code().is_some_and(|c| c != 1), "{text}");
+    assert_eq!(std::fs::read_dir(prefix.path()).unwrap().count(), 0, "verify left bytecode under the prefix:\n{text}");
+}
