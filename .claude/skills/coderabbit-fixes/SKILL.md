@@ -19,6 +19,13 @@ gh api repos/$REPO/pulls/$PR/comments --paginate \
   -q '.[] | {id, in_reply_to_id, user: .user.login, path, line, commit: .commit_id[0:7], body}'
 ```
 
+Resolution state is not in the REST output. Get it with GraphQL, paginating `reviewThreads` and matching each
+thread to its root comment by `comments.nodes[0].databaseId`:
+
+```bash
+gh api graphql --paginate -f query='query($endCursor:String){repository(owner:"RabinApps",name:"trimtest"){pullRequest(number:'$PR'){reviewThreads(first:100,after:$endCursor){pageInfo{hasNextPage endCursor}nodes{id isResolved comments(first:1){nodes{databaseId}}}}}}}'
+```
+
 A thread is **open** when its root comment is by `coderabbitai[bot]` and the finding is not yet addressed: it is
 unresolved and no reply says it was fixed or is not changing. A user reply that only asks for clarification does not
 close it. Skip threads that are already answered. Also read the review bodies (`gh pr view $PR --json reviews`) for
