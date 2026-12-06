@@ -7,9 +7,10 @@ on: [push, pull_request]
 # Also set "Require approval for all outside collaborators" under Settings -> Actions.
 # A newer commit on a branch or pull request cancels the runs still going for the older one. main, develop and tags
 # are never cancelled, so a release or a deploy always finishes. A push and a pull_request run of the same commit
-# are separate groups, so neither cancels the other.
+# are separate groups, so neither cancels the other. github.ref is refs/pull/N/merge for a pull request, so each one
+# (fork or not) gets its own group; github.head_ref is only a branch name and would collide across forks.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.head_ref || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.ref != 'refs/heads/develop' && !startsWith(github.ref, 'refs/tags/') }}
 
 jobs:
