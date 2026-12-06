@@ -381,7 +381,11 @@ fn run_adapter(root: &Path, a: &dyn Adapter, s: &AdapterSelection, reference: bo
             // compiled from the other version (it checks only a whole-second mtime and the size). Write none, and
             // read none: the prefix names a directory nothing is ever written to, so neither a cache beside the
             // source nor one under the user's own prefix is consulted.
-            p.env("PYTHONDONTWRITEBYTECODE", "1").env("PYTHONPYCACHEPREFIX", Map::dir(root).join("verify-pycache"));
+            // The directory is removed before every command, so nothing a runner (or `py_compile`) wrote there
+            // for an earlier version of the source is ever read.
+            let prefix = Map::dir(root).join("verify-pycache");
+            let _ = std::fs::remove_dir_all(&prefix);
+            p.env("PYTHONDONTWRITEBYTECODE", "1").env("PYTHONPYCACHEPREFIX", prefix);
             if level != Level::Verbose {
                 p.stdout(Stdio::null()).stderr(Stdio::null());
             }
