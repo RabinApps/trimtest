@@ -375,16 +375,16 @@ struct Reference {
     timed_out_in: std::collections::BTreeSet<String>,
 }
 
-/// Does a timeout make the new failures unjudgeable? Only when it is in one of the projects that newly fail: a
-/// project that hangs on both trees says nothing about another project that really broke.
-fn timeout_hides(mutated: &Reference, clean: &Reference, newly: &[&String]) -> bool {
-    newly.iter().any(|p| mutated.timed_out_in.contains(*p) || clean.timed_out_in.contains(*p))
+/// Does this newly failing project say nothing about the selection? A project that timed out (here or on the
+/// unmodified tree) or whose runner could not start here only is not a test failure.
+fn unjudgeable(mutated: &Reference, clean: &Reference, p: &str) -> bool {
+    mutated.timed_out_in.contains(p) || clean.timed_out_in.contains(p) || (mutated.unrunnable.contains(p) && !clean.unrunnable.contains(p))
 }
 
-/// Is every project that newly fails one whose runner could not start in this run but did on the unmodified tree?
-/// Nothing failed there, so that says nothing about the selection. A genuine new failure beside one still counts.
-fn newly_unrunnable(mutated: &Reference, clean: &Reference, newly: &[&String]) -> bool {
-    !newly.is_empty() && newly.iter().all(|p| mutated.unrunnable.contains(*p) && !clean.unrunnable.contains(*p))
+/// The newly failing projects that really failed. One that hung or could not start beside them neither hides
+/// nor makes a miss: a genuine failure elsewhere is still judged.
+fn genuine_failures<'a>(mutated: &Reference, clean: &Reference, newly: &[&'a String]) -> Vec<&'a String> {
+    newly.iter().copied().filter(|p| !unjudgeable(mutated, clean, p)).collect()
 }
 
 /// Run the whole reference suite without stopping at the first failing project, so the failures can be
@@ -660,13 +660,14 @@ fn judge(
     }
     let clean = clean_reference.as_ref().expect("measured above");
     let newly: Vec<&String> = mutated.failed.difference(&clean.failed).collect();
-    if !newly.is_empty() && timeout_hides(&mutated, clean, &newly) {
-        // A timeout is not a failure: with one in either run the difference proves nothing about the selection.
-        return done(Verdict::Inconclusive, "a project timed out in the full suite, here or on the unmodified tree");
-    }
-    if newly_unrunnable(&mutated, clean, &newly) {
-        // A runner that could not start is not a test failure, and it started on the unmodified tree.
-        return done(Verdict::Inconclusive, "a project's runner could not start in the full suite, though it did on the unmodified tree");
+    if !newly.is_empty() && genuine_failures(&mutated, clean, &newly).is_empty() {
+        // Only timeouts and runners that could not start differ: that proves nothing about the selection.
+        let note = if newly.iter().any(|p| mutated.timed_out_in.contains(*p) || clean.timed_out_in.contains(*p)) {
+            "a project timed out in the full suite, here or on the unmodified tree"
+        } else {
+            "a project's runner could not start in the full suite, though it did on the unmodified tree"
+        };
+        return done(Verdict::Inconclusive, note);
     }
     if newly.is_empty() {
         // Nothing fails that did not already: say which projects could not be judged.
@@ -729,28 +730,22 @@ mod tests {
     }
 
     #[test]
-    fn a_runner_that_could_not_start_only_here_is_not_a_new_failure() {
-        let (b, a) = ("b".to_string(), "a".to_string());
-        let mutated = reference(&["a", "b"], &["b"]);
-        let clean = reference(&["a"], &[]);
-        assert!(newly_unrunnable(&mutated, &clean, &[&b]), "b did not start here and ran fine on the unmodified tree");
-        // A start error on both trees is the same on both, and a real failure is still a failure.
-        assert!(!newly_unrunnable(&reference(&["b"], &["b"]), &reference(&["b"], &["b"]), &[&b]));
-        assert!(!newly_unrunnable(&reference(&["a"], &[]), &clean, &[&a]));
-        // A genuine new failure beside the unavailable runner is still a miss to report.
-        assert!(!newly_unrunnable(&mutated, &clean, &[&a, &b]), "a really failed here, so the verdict is not only about b");
-    }
-
-    #[test]
-    fn a_timeout_in_an_unrelated_project_does_not_hide_a_real_failure() {
+    fn a_runner_or_timeout_beside_a_real_failure_does_not_hide_it() {
         let (a, b) = ("a".to_string(), "b".to_string());
-        let hang = |p: &str| Reference { timed_out: true, timed_out_in: [p.to_string()].into(), ..reference(&["a", "b"], &[]) };
-        let clean = reference(&["b"], &[]);
-        // `b` hangs on both trees; `a` really broke.
-        assert!(!timeout_hides(&hang("b"), &Reference { timed_out: true, timed_out_in: ["b".to_string()].into(), ..clean }, &[&a]));
-        // The project that newly fails is the one that hung, or hung on the unmodified tree: nothing is shown.
-        assert!(timeout_hides(&hang("a"), &reference(&["b"], &[]), &[&a]));
-        assert!(timeout_hides(&reference(&["a"], &[]), &Reference { timed_out: true, timed_out_in: ["a".to_string()].into(), ..reference(&["b"], &[]) }, &[&a, &b]));
+        let hang_b = Reference { timed_out: true, timed_out_in: ["b".to_string()].into(), ..reference(&["a", "b"], &[]) };
+        let clean = reference(&[], &[]);
+        // `a` really failed and `b` hung only here: `a` is still the evidence.
+        assert_eq!(genuine_failures(&hang_b, &clean, &[&a, &b]), vec![&a]);
+        // Only the hang differs: nothing genuine.
+        assert!(genuine_failures(&hang_b, &clean, &[&b]).is_empty());
+        // A runner that could not start only here is not a failure; one that could not start on both trees is
+        // the same on both and is not newly failing in the first place.
+        let nostart = reference(&["a", "b"], &["b"]);
+        assert_eq!(genuine_failures(&nostart, &clean, &[&a, &b]), vec![&a]);
+        assert!(genuine_failures(&nostart, &clean, &[&b]).is_empty());
+        // A hang on the unmodified tree only is unjudgeable too.
+        let clean_hang = Reference { timed_out: true, timed_out_in: ["a".to_string()].into(), ..reference(&["b"], &[]) };
+        assert!(genuine_failures(&reference(&["a"], &[]), &clean_hang, &[&a]).is_empty());
     }
 
     #[test]
