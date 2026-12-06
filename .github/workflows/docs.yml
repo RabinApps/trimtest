@@ -15,6 +15,13 @@ on:
 permissions:
   contents: read
 
+# A newer commit on a branch or pull request cancels the runs still going for the older one. main, develop and tags
+# are never cancelled, so a release or a deploy always finishes. A push and a pull_request run of the same commit
+# are separate groups, so neither cancels the other.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.head_ref || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.ref != 'refs/heads/develop' && !startsWith(github.ref, 'refs/tags/') }}
+
 jobs:
   build:
     runs-on: ubuntu-latest
