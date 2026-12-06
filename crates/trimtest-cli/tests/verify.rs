@@ -156,7 +156,7 @@ fn a_timeout_in_the_mutated_run_is_inconclusive_not_a_miss() {
     // `legacy/` is hidden from trimtest but not from `node --test`. Its test passes at once on the unmodified tree
     // and hangs when `rate` is mutated to subtract, so the full suite times out on the mutation only: that says
     // nothing about whether the selection missed it.
-    let legacy = "const test = require('node:test');\nconst assert = require('node:assert');\nconst { rate } = require('../src/rate');\ntest('rate adds', async () => { if (rate(1, 2) !== 3) await new Promise((r) => setTimeout(r, 20000)); assert.ok(true); });\n";
+    let legacy = "const test = require('node:test');\nconst assert = require('node:assert');\nconst { rate } = require('../src/rate');\ntest('rate adds', async () => { if (rate(1, 2) !== 3) await new Promise((r) => setTimeout(r, 10000)); assert.ok(true); });\n";
     let d = recorded(&[("a/package.json", PKG), ("trimtest.toml", "ignore = [\"a/legacy/**\"]\n"), ("a/src/rate.js", RATE), ("a/test/rate.test.js", RATE_TEST), ("a/legacy/rate.test.js", legacy)]);
     write(d.path(), "a/src/rate.js", "exports.rate = (a, b) => a + b + 0;\n");
     let o = tm(d.path(), &["verify", "--json", "--mutations", "3", "--timeout", "3"]);
@@ -318,7 +318,7 @@ fn a_timeout_on_the_unmodified_tree_only_is_inconclusive() {
     if !node_ok() {
         return;
     }
-    let hang = "const test = require('node:test');\ntest('hangs', async () => { if (require('node:fs').readFileSync('../a/src/m.js', 'utf8').includes('1 + 2')) await new Promise((r) => setTimeout(r, 20000)); });\n";
+    let hang = "const test = require('node:test');\ntest('hangs', async () => { if (require('node:fs').readFileSync('../a/src/m.js', 'utf8').includes('1 + 2')) await new Promise((r) => setTimeout(r, 10000)); });\n";
     let (got, text) = verdicts_for_unused_code(&[("b/package.json", PKG), ("b/test/b.test.js", "require('node:test')('ok', () => {});\n"), ("b/legacy/hang.test.js", hang)], &["--timeout", "3"]);
     assert_eq!(got, ["INCONCLUSIVE"], "{text}");
 }
@@ -352,7 +352,7 @@ fn a_hang_in_another_project_does_not_hide_a_real_miss() {
         let found = Command::new("sh").arg("-c").arg(format!("command -v {tool}")).output().unwrap();
         std::os::unix::fs::symlink(String::from_utf8_lossy(&found.stdout).trim(), bin.path().join(tool)).unwrap();
     }
-    write(bin.path(), "rspec", "#!/bin/sh\nexec sleep 20\n");
+    write(bin.path(), "rspec", "#!/bin/sh\nexec sleep 10\n");
     std::fs::set_permissions(bin.path().join("rspec"), std::fs::Permissions::from_mode(0o755)).unwrap();
     let run = |args: &[&str]| Command::new(env!("CARGO_BIN_EXE_trimtest")).env("PATH", bin.path()).arg("--root").arg(d.path()).args(args).output().unwrap();
     let o = run(&["record"]);
