@@ -146,6 +146,17 @@ fn write_source(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     r
 }
 
+/// The Python cache prefix verify gives its runners: a directory that does not exist, so nothing is read from it.
+/// One left behind by an earlier run is removed; if that fails the command must not start, or it could read it.
+fn empty_cache_prefix(dir: &Path) -> Result<PathBuf> {
+    let prefix = dir.join("verify-pycache");
+    match std::fs::remove_dir_all(&prefix) {
+        Ok(()) => Ok(prefix),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(prefix),
+        Err(e) => Err(e).with_context(|| format!("cannot empty {}, so Python could read a stale bytecode cache from it", prefix.display())),
+    }
+}
+
 fn arm(path: &Path, original: Option<Vec<u8>>) {
     pending().push((path.to_path_buf(), original));
 }
@@ -383,8 +394,7 @@ fn run_adapter(root: &Path, a: &dyn Adapter, s: &AdapterSelection, reference: bo
             // source nor one under the user's own prefix is consulted.
             // The directory is removed before every command, so nothing a runner (or `py_compile`) wrote there
             // for an earlier version of the source is ever read.
-            let prefix = Map::dir(root).join("verify-pycache");
-            let _ = std::fs::remove_dir_all(&prefix);
+            let prefix = empty_cache_prefix(&Map::dir(root))?;
             p.env("PYTHONDONTWRITEBYTECODE", "1").env("PYTHONPYCACHEPREFIX", prefix);
             if level != Level::Verbose {
                 p.stdout(Stdio::null()).stderr(Stdio::null());
@@ -866,6 +876,24 @@ mod tests {
         let mutant = secs(&f);
         write_source(&f, b"a + b\n").unwrap();
         assert_ne!(secs(&f), mutant, "nor the original put back share the mutant's");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_cache_prefix_that_cannot_be_emptied_is_an_error_not_a_stale_read() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        assert_eq!(empty_cache_prefix(d.path()).unwrap(), d.path().join("verify-pycache"), "nothing to remove is fine");
+        let stale = d.path().join("verify-pycache/sub");
+        std::fs::create_dir_all(&stale).unwrap();
+        std::fs::write(stale.join("m.pyc"), b"stale").unwrap();
+        std::fs::set_permissions(&stale, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let r = empty_cache_prefix(d.path());
+        std::fs::set_permissions(&stale, std::fs::Permissions::from_mode(0o700)).unwrap();
+        // Running as root removes it anyway; otherwise the failure must surface.
+        if std::fs::metadata(d.path().join("verify-pycache")).is_ok() {
+            assert!(r.is_err(), "a prefix that is still there must stop the command");
+        }
     }
 
     #[test]
