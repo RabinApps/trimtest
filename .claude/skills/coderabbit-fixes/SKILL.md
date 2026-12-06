@@ -38,8 +38,9 @@ If a finding needs a product decision, stop and ask the user instead of guessing
 1. Write the regression test first and watch it fail. A unit test of an extracted pure function is fine when an
    end-to-end test would be contrived.
 2. Make the smallest fix. Do not refactor around it.
-3. If a flag or help text changed: `cargo build -p trimtest-cli` first (`gen:cli` does not build the binary and may
-   use a stale one), then `cd docs && npm run gen:cli`. If docs or `CHANGELOG.md` changed:
+3. If a flag or help text changed: `cargo build --release --locked -p trimtest` first (`gen:cli` does not build the
+   binary and may pick a stale one), then
+   `cd docs && TRIMTEST_BIN="$PWD/../target/release/trimtest" npm run gen:cli`. If docs or `CHANGELOG.md` changed:
    `cd docs && npm run build`, and commit what it rewrites.
 4. `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` must be
    clean.
