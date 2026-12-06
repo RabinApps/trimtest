@@ -94,12 +94,13 @@ fn with_a_project_that_already_fails(a_src: &str, a_test: &str, edited: &str) ->
 }
 
 #[test]
-fn a_project_that_fails_on_the_unmodified_tree_does_not_turn_a_survivor_into_a_miss() {
+fn a_project_that_fails_on_the_unmodified_tree_makes_a_survivor_inconclusive_not_a_miss() {
     if !node_ok() {
         return;
     }
-    // `unused` is exercised by no test anywhere, so no suite can notice the mutation: it survives. Project `b`
-    // fails with or without it; that failure says nothing about the mutation or the selection.
+    // `unused` is exercised by no test anywhere, so no suite can notice the mutation. Project `b` fails with or
+    // without it: that is no MISS, but `b` might depend on `a`, so a new failure there would be hidden. Nothing can
+    // be concluded, which is INCONCLUSIVE, never SURVIVED.
     let src = "exports.add = (a, b) => a + b;\n";
     let test = "const test = require('node:test');\nconst assert = require('node:assert');\nconst { add } = require('../src/m');\ntest('add', () => assert.strictEqual(add(1, 2), 3));\n";
     let edited = "exports.add = (a, b) => a + b;\nexports.unused = () => 1 + 2;\n";
@@ -109,9 +110,9 @@ fn a_project_that_fails_on_the_unmodified_tree_does_not_turn_a_survivor_into_a_m
     let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap_or_else(|_| panic!("{text}"));
     let got = verdicts(&v);
     assert!(!got.contains(&"MISS".to_string()), "{got:?}: {text}");
-    assert!(got.contains(&"SURVIVED".to_string()), "{got:?}: {text}");
-    assert_eq!(o.status.code(), Some(0), "{text}");
-    let note = v["mutations"].as_array().unwrap().iter().find(|m| m["verdict"] == "SURVIVED").unwrap()["note"].as_str().unwrap().to_string();
+    assert!(!got.contains(&"SURVIVED".to_string()) && got.contains(&"INCONCLUSIVE".to_string()), "{got:?}: {text}");
+    assert_eq!(o.status.code(), Some(3), "{text}");
+    let note = v["mutations"].as_array().unwrap().iter().find(|m| m["verdict"] == "INCONCLUSIVE").unwrap()["note"].as_str().unwrap().to_string();
     assert!(note.contains("node-test@b"), "the note names the project it could not judge: {note}");
 }
 
@@ -324,13 +325,13 @@ fn a_timeout_on_the_unmodified_tree_only_is_inconclusive() {
 
 #[cfg(unix)]
 #[test]
-fn a_timeout_is_kept_when_a_later_command_cannot_start() {
+fn a_hang_in_another_project_does_not_hide_a_real_miss() {
     use std::os::unix::fs::PermissionsExt;
     if !node_ok() {
         return;
     }
-    // Ruby project `b` runs `rspec`, which hangs, and then `rake`, which is not installed. `a` really fails on the
-    // mutation, but with a timeout in the run that proves nothing.
+    // Ruby project `b` runs `rspec`, which hangs on both trees, and then `rake`, which is not installed. `a` really
+    // fails on the mutation while the selection passes: a timeout in `b` says nothing about `a`, so it is a MISS.
     let legacy = "const test = require('node:test');\nconst assert = require('node:assert');\nconst { rate } = require('../src/rate');\ntest('rate adds', () => assert.strictEqual(rate(1, 2), 3));\n";
     let d = tempfile::tempdir().unwrap();
     for (p, c) in [
@@ -360,5 +361,5 @@ fn a_timeout_is_kept_when_a_later_command_cannot_start() {
     let o = run(&["verify", "--json", "--mutations", "1", "--timeout", "3"]);
     let text = out(&o);
     let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap_or_else(|_| panic!("{text}"));
-    assert_eq!(verdicts(&v), ["INCONCLUSIVE"], "{text}");
+    assert!(verdicts(&v).contains(&"MISS".to_string()), "{text}");
 }
