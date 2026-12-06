@@ -364,6 +364,9 @@ fn run_adapter(root: &Path, a: &dyn Adapter, s: &AdapterSelection, reference: bo
             }
             let dir = root.join(join("", &cmd.cwd));
             let mut p = trimtest_core::proc::command(&cmd.argv, &dir);
+            // The tree is swapped between versions of one file within a second: Python would reuse a `.pyc`
+            // compiled from the other version (it checks only a whole-second mtime and the size).
+            p.env("PYTHONDONTWRITEBYTECODE", "1");
             if level != Level::Verbose {
                 p.stdout(Stdio::null()).stderr(Stdio::null());
             }
