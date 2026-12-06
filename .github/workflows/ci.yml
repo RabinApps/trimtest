@@ -5,6 +5,13 @@ on: [push, pull_request]
 # pools: it could execute arbitrary code on them. Fork pull requests (and any pull request whose head
 # repository is missing) use GitHub-hosted runners; pushes and same-repo branches use the pools.
 # Also set "Require approval for all outside collaborators" under Settings -> Actions.
+# A newer commit on a branch or pull request cancels the runs still going for the older one. main, develop and tags
+# are never cancelled, so a release or a deploy always finishes. A push and a pull_request run of the same commit
+# are separate groups, so neither cancels the other.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.head_ref || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.ref != 'refs/heads/develop' && !startsWith(github.ref, 'refs/tags/') }}
+
 jobs:
   # Formatting is enforced: run `cargo fmt --all` before committing (config in rustfmt.toml).
   fmt:
