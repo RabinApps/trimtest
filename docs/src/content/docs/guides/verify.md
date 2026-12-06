@@ -31,10 +31,10 @@ trimtest verify --json
 | Verdict | Meaning |
 |---|---|
 | `CAUGHT` | A selected test failed on the mutation. |
-| `SURVIVED` | The selected tests passed, and the full suite showed no new failure compared with the unmodified tree. The mutation says something about your suite, nothing about selection. A note names any project that already fails and could not be judged. |
+| `SURVIVED` | The selected tests passed, and the full suite showed no new failure compared with the unmodified tree. The mutation says something about your suite, nothing about selection. |
 | `MISS` | The selected tests passed but the full suite fails. trimtest would have let this fault through. |
 | `UNSTABLE` | The selected tests passed once and failed on a re-run (a flaky test or a cache), so it is not counted as a miss. |
-| `INCONCLUSIVE` | A runner timed out (`--timeout`, default 600 s, `0` for no limit) or the mutation could not be judged, for example because the mutated file is in a project that already fails on the unmodified tree. |
+| `INCONCLUSIVE` | A runner timed out (`--timeout`, default 600 s, `0` for no limit) or the mutation could not be judged because a project already fails on the unmodified tree: it cannot show what the mutation did to it, and it may depend on the mutated file. The note names the project. |
 
 The full suite is only run when the selected tests pass, and it is the oracle: a `MISS` is a fault the full suite
 catches and the selection does not.
