@@ -3,7 +3,7 @@ title: Changelog
 description: What changed in each trimtest release.
 ---
 
-## Unreleased
+## 0.1.5 - 2026-12-06
 
 - `trimtest verify`: the full suite is now judged project by project against the same run on the unmodified tree. A project that already fails there (a missing fixture, a broken toolchain) no longer turns a mutation nothing can catch into a MISS. While one fails, a new failure in it would be hidden, so a survivor is INCONCLUSIVE and the note names the project, rather than SURVIVED. Failures in other projects still count, and a timeout only blocks a MISS in the project that timed out.
 - SwiftPM: `NSClassFromString("Name")` and `objc_getClass("Name")` (called by its bare name: `Foundation.NSClassFromString` and `NSSelectorFromString` still link everything) with a literal `Name` or `Module.Name` (not a mangled `_Tt` one), in a file the Swift grammar reads, link only
@@ -16,7 +16,6 @@ description: What changed in each trimtest release.
   turns this off.
 - SwiftPM: a target `path:` that is computed rather than written out, an `#if` in `Package.swift`, or a path or
   name set after a target is declared, no longer restricts any links.
-- Builds from `develop` report `0.1.5-dev`.
 - SwiftPM selection follows `Package.swift`: a file only reaches by name its own target and the targets it depends on,
   so a change in an executable no longer selects the tests of the libraries it uses. A target whose dependencies are
   computed rather than written out is not restricted; if dependencies are added after declaration, or a target's name
