@@ -286,7 +286,7 @@ fn opaque_re() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     re(
         &R,
-        r"Assembly\.(?:Load|LoadFrom|LoadFile|GetExecutingAssembly|GetCallingAssembly|GetEntryAssembly)|\.GetTypes\s*\(|GetExportedTypes|Type\.GetType\s*\(|\.Assembly\b|\bAppDomain\b|AssemblyLoadContext|DependencyContext|\.AddAssembly|ModuleInitializer|CSharpScript|MetadataReference",
+        r"Assembly\.(?:Load|LoadFrom|LoadFile|GetExecutingAssembly|GetCallingAssembly|GetEntryAssembly)|\.GetTypes\s*\(|GetExportedTypes|\bType\.GetType\b|Activator\.Create\w*|\.Assembly\b|\bAppDomain\b|AssemblyLoadContext|DependencyContext|\.AddAssembly|ModuleInitializer|CSharpScript|MetadataReference",
     )
 }
 
@@ -772,6 +772,28 @@ mod tests {
         ];
         let e = edges(&a, &files, "tests/Lib.Tests/DiTests.cs");
         assert!(e.contains("src/Lib/Calc.cs"), "assembly scanning depends on every file: {e:?}");
+    }
+
+    /// Dynamic loading by name: each call below can reach any type of the project, so the test file must depend on all of it.
+    #[test]
+    fn dynamic_loading_by_name_is_opaque() {
+        let a = adapter();
+        let calls = [
+            ("activator", r#"var o = Activator.CreateInstance("Lib", "Lib.Calc");"#),
+            ("type_get_type", r#"var t = Type.GetType("Lib.Calc, Lib");"#),
+            ("assembly_load", r#"var asm = Assembly.Load("Lib");"#),
+        ];
+        for (name, call) in calls {
+            let body = format!("using System; using System.Reflection; class DiTests {{ [Fact] void T() {{ {call} }} }}");
+            let files = [
+                ("src/Lib/Calc.cs", "namespace Lib; class Calc {}"),
+                ("tests/Lib.Tests/DiTests.cs", body.as_str()),
+                ("src/Lib/Lib.csproj", LIB),
+                ("tests/Lib.Tests/Lib.Tests.csproj", &TESTS.replace("..\\Lib\\", "..\\..\\src\\Lib\\")),
+            ];
+            let e = edges(&a, &files, "tests/Lib.Tests/DiTests.cs");
+            assert!(e.contains("src/Lib/Calc.cs"), "{name} loads a type by name, so it depends on every file: {e:?}");
+        }
     }
 
     #[test]

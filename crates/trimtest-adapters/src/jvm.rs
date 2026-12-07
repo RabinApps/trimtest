@@ -244,6 +244,72 @@ pub(crate) struct TestRef {
     pub classes: Vec<String>,
 }
 
+/// Spring bean names in a source file, as `(declared, referenced)`.
+///
+/// Declared: a `@Service`/`@Component`/`@Repository`/`@Controller`/`@Named` class, named by its literal argument
+/// or, with none, by its decapitalised class name; a `@Bean` method, named by its literal argument or else by the
+/// method name. Referenced: a literal name in `@Qualifier`, and in `@Named` (which also injects). Declaring a name
+/// that a file does not own only adds candidates, so it is always safe; a missing declaration is what would hide a
+/// link, so every declaration form above is read.
+fn spring_bean_names(src: &str) -> (Vec<String>, Vec<String>) {
+    static NAMED: OnceLock<Regex> = OnceLock::new();
+    static BARE_TYPE: OnceLock<Regex> = OnceLock::new();
+    static BEAN: OnceLock<Regex> = OnceLock::new();
+    static LITERAL_ARG: OnceLock<Regex> = OnceLock::new();
+    static ANNOT: OnceLock<Regex> = OnceLock::new();
+    static CALL: OnceLock<Regex> = OnceLock::new();
+    let named = NAMED.get_or_init(|| Regex::new(r#"@(?:[\w.]+\.)?(Qualifier|Service|Component|Repository|Controller|Named|Bean)\s*\(\s*(?:(?:value|name)\s*=\s*)?"([^"\n\\]*)""#).unwrap());
+    // A stereotype with no literal name, then (past other annotations and modifiers) its class header.
+    let bare_type = BARE_TYPE.get_or_init(|| {
+        Regex::new(r"@(?:[\w.]+\.)?(?:Service|Component|Repository|Controller|Named)\b(?:\s*@[\w.]+(?:\s*\([^)]*\))?)*\s*(?:(?:public|internal|private|protected|open|abstract|final|static|data|sealed)\s+)*(?:class|object|record)\s+([A-Z]\w*)")
+            .unwrap()
+    });
+    let bean = BEAN.get_or_init(|| Regex::new(r"@(?:[\w.]+\.)?Bean\b").unwrap());
+    let literal_arg = LITERAL_ARG.get_or_init(|| Regex::new(r#"^\s*\(\s*(?:(?:value|name)\s*=\s*)?""#).unwrap());
+    let annot = ANNOT.get_or_init(|| Regex::new(r"^\s*@[\w.]+(?:\s*\([^)]*\))?").unwrap());
+    let call = CALL.get_or_init(|| Regex::new(r"\b([A-Za-z_]\w*)\s*\(").unwrap());
+    let mut declared = Vec::new();
+    let mut referenced = Vec::new();
+    for c in named.captures_iter(src) {
+        let name = c[2].to_string();
+        match &c[1] {
+            "Qualifier" => referenced.push(name),
+            "Named" => {
+                referenced.push(name.clone());
+                declared.push(name);
+            }
+            _ => declared.push(name),
+        }
+    }
+    for c in bare_type.captures_iter(src) {
+        declared.push(decapitalise(&c[1]));
+    }
+    for m in bean.find_iter(src) {
+        let rest = &src[m.end()..];
+        if literal_arg.is_match(rest) {
+            continue;
+        }
+        // Skip the method's own annotations (`@Scope("x")`), then the first call is the method name.
+        let mut text = rest;
+        while let Some(a) = annot.find(text) {
+            text = &text[a.end()..];
+        }
+        if let Some(c) = call.captures(text) {
+            declared.push(c[1].to_string());
+        }
+    }
+    (declared, referenced)
+}
+
+/// Spring's default bean name for a class: the first letter lower-cased, unless the first two letters are upper case.
+fn decapitalise(class: &str) -> String {
+    let mut chars = class.chars();
+    match chars.next() {
+        Some(first) if !(first.is_uppercase() && class.chars().nth(1).is_some_and(char::is_uppercase)) => first.to_lowercase().chain(chars).collect(),
+        _ => class.to_string(),
+    }
+}
+
 /// Does the source load a class through something other than a plain string literal? `Class.forName(name)`,
 /// `classLoader.loadClass(n)`, `Class.forName("a." + n)`, any `ServiceLoader` use (it reads `META-INF/services`).
 /// A literal name is already matched by its tokens, so it does not count.
@@ -317,11 +383,21 @@ impl Adapter for Jvm {
         if is_kt {
             imports.push(format!("kt-top:{package}"));
         }
+        // Spring beans: a qualifier's name links to the file that declares a bean of that name (see `resolve`).
+        let (declared, referenced) = spring_bean_names(src);
+        provides.extend(declared.into_iter().map(|b| format!("bean:{b}")));
+        imports.extend(referenced.into_iter().map(|b| format!("bean:{b}")));
         imports.sort();
         imports.dedup();
         let is_test = test_path_re().is_match(rel) && !is_android_test(rel) && test.is_match(src);
         // A test that loads a class by a name only known at run time may use any project file.
         if is_test && computed_class_load(src) {
+            imports.push(trimtest_core::adapter::ANY_SPEC.to_string());
+        }
+        // `@SpringBootTest` loads the whole application context, so it may use any project file.
+        static SPRING_BOOT_TEST: OnceLock<Regex> = OnceLock::new();
+        let spring_boot_test = SPRING_BOOT_TEST.get_or_init(|| Regex::new(r"@(?:[\w.]+\.)?SpringBootTest\b").unwrap());
+        if is_test && spring_boot_test.is_match(src) {
             imports.push(trimtest_core::adapter::ANY_SPEC.to_string());
         }
         Extracted { imports, provides, is_test, reads: vec![] }
@@ -361,6 +437,14 @@ impl Adapter for Jvm {
             }
         } else if spec.starts_with("kt-top:") {
             out.extend(idx.provided(spec));
+        } else if spec.starts_with("bean:") {
+            // A name no project file declares (an XML bean, say) cannot be traced: widen to every file.
+            let hit = idx.provided(spec);
+            if hit.is_empty() {
+                out.extend(idx.files.iter().cloned());
+            } else {
+                out.extend(hit);
+            }
         } else if let Some(rest) = spec.strip_prefix("refs:") {
             if let Some((pkg, names)) = rest.split_once(':') {
                 for n in names.split(',') {
@@ -776,6 +860,86 @@ mod tests {
         let src = "/** Lines starting with '/*' start a comment. */\nclass A { int f() { return 1; } }\n";
         let j = jvm();
         assert_ne!(j.fingerprint("A.java", src), j.fingerprint("A.java", &src.replace("return 1", "return 2")));
+    }
+
+    /// An index over the given files, built from what `extract` says each file provides.
+    fn spring_index(j: &Jvm, files: &[(&str, &str)]) -> Index {
+        let mut idx = Index::default();
+        for (rel, src) in files {
+            idx.files.insert(rel.to_string());
+            for p in j.extract(rel, src).provides {
+                idx.provides.entry(p).or_default().push(rel.to_string());
+            }
+        }
+        idx
+    }
+
+    /// `@Qualifier("mailer")` names a Spring bean. It must link to the class declared `@Service("mailer")`
+    /// and to no other bean's file.
+    #[test]
+    fn a_qualifier_string_links_to_the_bean_that_declares_that_name() {
+        let j = jvm();
+        let decl = "package p;\n@Service(\"mailer\")\npublic class Mailer {}\n";
+        let user = "package p;\nclass Caller {\n  @Autowired @Qualifier(\"mailer\") Mailer m;\n}\n";
+        let other = "package p;\n@Service(\"billing\")\npublic class Billing {}\n";
+        let (mailer, caller, billing) = ("src/main/java/p/Mailer.java", "src/main/java/p/Caller.java", "src/main/java/p/Billing.java");
+        assert!(j.extract(mailer, decl).provides.contains(&"bean:mailer".to_string()));
+        assert!(j.extract(caller, user).imports.contains(&"bean:mailer".to_string()));
+        let idx = spring_index(&j, &[(mailer, decl), (caller, user), (billing, other)]);
+        assert_eq!(j.resolve(caller, "bean:mailer", &idx), vec![mailer.to_string()]);
+    }
+
+    /// A qualifier naming a bean that no project file declares (an XML bean, say) cannot be traced, so it
+    /// widens to every file rather than to none.
+    #[test]
+    fn a_qualifier_with_no_declaration_widens_to_every_file() {
+        let j = jvm();
+        let user = "package p;\nclass Caller {\n  @Qualifier(\"ghost\") Mailer m;\n}\n";
+        let other = "package p;\nclass Other {}\n";
+        let (caller, other_path) = ("src/main/java/p/Caller.java", "src/main/java/p/Other.java");
+        assert!(j.extract(caller, user).imports.contains(&"bean:ghost".to_string()));
+        let idx = spring_index(&j, &[(caller, user), (other_path, other)]);
+        let mut got = j.resolve(caller, "bean:ghost", &idx);
+        got.sort();
+        assert_eq!(got, vec![caller.to_string(), other_path.to_string()]);
+    }
+
+    /// A `@Bean` method is the bean named after the method, unless the annotation gives a name.
+    #[test]
+    fn a_bean_method_declares_its_method_name_or_its_explicit_name() {
+        let j = jvm();
+        let java = "package p;\n@Configuration\nclass Cfg {\n  @Bean\n  public Mailer mailer() { return null; }\n  @Bean(\"ledger\")\n  Ledger books() { return null; }\n  @Bean @Scope(\"prototype\")\n  Audit audit() { return null; }\n}\n";
+        let provides = j.extract("src/main/java/p/Cfg.java", java).provides;
+        assert!(provides.contains(&"bean:mailer".to_string()), "{provides:?}");
+        assert!(provides.contains(&"bean:ledger".to_string()), "{provides:?}");
+        assert!(provides.contains(&"bean:audit".to_string()), "{provides:?}");
+        let kt = "package p\n\n@Configuration\nclass Cfg {\n    @Bean\n    fun mailer(): Mailer = Mailer()\n}\n";
+        assert!(j.extract("src/main/kotlin/p/Cfg.kt", kt).provides.contains(&"bean:mailer".to_string()));
+    }
+
+    /// A stereotype with no name takes the decapitalised class name as its bean name, so a qualifier can
+    /// reach it by that name.
+    #[test]
+    fn an_unnamed_stereotype_declares_its_decapitalised_class_name() {
+        let j = jvm();
+        let java = "package p;\n@Service\npublic class MailService {}\n";
+        assert!(j.extract("src/main/java/p/MailService.java", java).provides.contains(&"bean:mailService".to_string()));
+        let kt = "package p\n\n@Component\nclass URLCache\n";
+        assert!(j.extract("src/main/kotlin/p/URLCache.kt", kt).provides.contains(&"bean:URLCache".to_string()));
+    }
+
+    /// `@SpringBootTest` loads the whole application context, so a test carrying it depends on every file.
+    #[test]
+    fn a_spring_boot_test_depends_on_every_file() {
+        let j = jvm();
+        let any = trimtest_core::adapter::ANY_SPEC.to_string();
+        let java = "package p;\n@SpringBootTest\nclass AppTest {\n  @Test void boots() {}\n}\n";
+        assert!(j.extract("src/test/java/p/AppTest.java", java).imports.contains(&any));
+        let kt = "package p\n\n@SpringBootTest\nclass AppTest {\n    @Test fun boots() {}\n}\n";
+        assert!(j.extract("src/test/kotlin/p/AppTest.kt", kt).imports.contains(&any));
+        // A test without it keeps its ordinary, traced imports only.
+        let plain = "package p;\nclass PlainTest {\n  @Test void t() {}\n}\n";
+        assert!(!j.extract("src/test/java/p/PlainTest.java", plain).imports.contains(&any));
     }
 
     fn maven_at(abs: &Path) -> Jvm {

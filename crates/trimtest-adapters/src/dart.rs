@@ -19,6 +19,14 @@ const DART_STYLE: Style = Style {
     keep_comment: |c| c.starts_with("///"),
 };
 
+/// The directory an interpolated path certainly sits in: its text before the first `$`, cut at any glob metacharacter,
+/// then up to the last `/` (`test/fixtures/${name}.json` gives `test/fixtures`). Empty when no directory is literal.
+fn literal_dir(path: &str) -> &str {
+    let before = path.split('$').next().unwrap_or("");
+    let literal = before.split(['*', '?', '[', ']', '{', '}']).next().unwrap_or("");
+    literal.rfind('/').map_or("", |i| &literal[..i])
+}
+
 #[derive(Clone)]
 pub struct Dart {
     pub root: String,
@@ -73,6 +81,9 @@ impl Adapter for Dart {
         static GOLDEN: OnceLock<Regex> = OnceLock::new();
         let data = DATA.get_or_init(|| Regex::new(r#"['"]([^'"$\\\s:]+\.[A-Za-z0-9]{1,6})['"]"#).unwrap());
         let golden = GOLDEN.get_or_init(|| Regex::new(r#"matchesGoldenFile\(\s*([^)\s])"#).unwrap());
+        // A path with an interpolation (`'test/fixtures/$name.json'`): any file in its literal directory could be it.
+        static INTERP: OnceLock<Regex> = OnceLock::new();
+        let interp = INTERP.get_or_init(|| Regex::new(r#"['"]([^'"$\\\s:]*\$[^'"\\\s:]*\.[A-Za-z0-9]{1,6})['"]"#).unwrap());
         let mut reads: BTreeSet<String> = BTreeSet::new();
         for c in data.captures_iter(src) {
             if c[1].ends_with(".dart") {
@@ -83,6 +94,24 @@ impl Adapter for Dart {
                     reads.insert(p);
                 }
             }
+        }
+        for c in interp.captures_iter(src) {
+            if c[1].ends_with(".dart") {
+                continue;
+            }
+            let dir = literal_dir(&c[1]);
+            let mut globs: Vec<String> = Vec::new();
+            if !dir.is_empty() {
+                for base in [self.root.as_str(), parent(rel)] {
+                    if let Some(p) = normalize(&join(base, dir)).filter(|p| !p.is_empty()) {
+                        globs.push(format!("{p}/**"));
+                    }
+                }
+            }
+            if globs.is_empty() {
+                globs.push("**".into());
+            }
+            reads.extend(globs);
         }
         // A golden named by an expression: any file beside the test could be it.
         if golden.captures_iter(src).any(|c| !matches!(&c[1], "'" | "\"")) {
@@ -506,5 +535,23 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let s = tempfile::tempdir().unwrap();
         assert!(p.coverage("patrol_test/a_test.dart", d.path(), s.path()).is_none());
+    }
+
+    fn plain_dart() -> Dart {
+        Dart { root: String::new(), package: "p".into(), flutter: true, local_packages: vec![], assets: vec![], patrol: None }
+    }
+
+    #[test]
+    fn interpolated_fixture_path_reads_its_literal_directory() {
+        let src = "void main() {\n  final a = File('test/fixtures/$name.json');\n  final b = File('test/fixtures/${name}.json');\n}\n";
+        let ex = plain_dart().extract("test/a_test.dart", src);
+        assert!(ex.reads.contains(&"test/fixtures/**".to_string()), "{:?}", ex.reads);
+        assert!(ex.reads.iter().any(|g| trimtest_core::glob::matches(g, "test/fixtures/user.json")), "{:?}", ex.reads);
+    }
+
+    #[test]
+    fn interpolated_path_without_literal_directory_widens_to_every_file() {
+        let ex = plain_dart().extract("test/a_test.dart", "void main() {\n  final s = File('$dir/x.json');\n}\n");
+        assert!(ex.reads.contains(&"**".to_string()), "{:?}", ex.reads);
     }
 }

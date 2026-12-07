@@ -13,6 +13,12 @@ description: What changed in each trimtest release.
 - Zig: `@embedFile("path")` and `@cInclude("header.h")` link the file to the embedding source, and a computed path widens selection.
 - Kotlin: Kotest specs (`FunSpec`, `StringSpec`, `DescribeSpec`, `WordSpec`, `FreeSpec`, `BehaviorSpec` and others) are recognised as test files.
 - A static selection now selects a test that spawns a process running a changed file, or that imports a file which spawns one, as recorded selection already did.
+- Jest: a `testRegex` file is Jest's test even when a Mocha, Cypress, Wdio, NodeTest, Bun or Deno config also names it, so a change it covers runs it.
+- Dart and Maestro: a fixture or flow path with interpolation (`'test/fixtures/$name.json'`, `flows/${LANG}.yaml`) links the literal directory before the first `$`, and widens to every file when there is none.
+- PHP: phpunit `<directory suffix>` and `<file>` entries name the test files, an unreadable suite widens, and any runtime Composer dependency counts as a framework. `bootstrap` is read with either quote style.
+- Elixir: `apply/3`, `Kernel.apply` and `function_exported?` widen to every file, and `alias __MODULE__.Sub` resolves to the enclosing module's child.
+- .NET: `Activator.CreateInstance("Ns.Type")` and `Type.GetType` widen to every file.
+- Java and Kotlin (Spring): a `@Qualifier`, `@Named` or `@Bean` name links to the class that declares that bean, and widens when no declaration is found. A `@SpringBootTest` depends on every file. XML bean definitions and test slices such as `@WebMvcTest` are not traced.
 
 ## 0.1.5 - 2026-12-06
 

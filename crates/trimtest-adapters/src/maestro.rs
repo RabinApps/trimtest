@@ -19,6 +19,14 @@ impl Maestro {
     }
 }
 
+/// The directory an interpolated path certainly sits in: its text before the first `$`, cut at any glob metacharacter,
+/// then up to the last `/` (`flows/${LANG}.yaml` gives `flows`). Empty when no directory is literal.
+fn literal_dir(path: &str) -> &str {
+    let before = path.split('$').next().unwrap_or("");
+    let literal = before.split(['*', '?', '[', ']', '{', '}']).next().unwrap_or("");
+    literal.rfind('/').map_or("", |i| &literal[..i])
+}
+
 fn is_config(rel: &str) -> bool {
     matches!(file_name(rel), "config.yaml" | "config.yml")
 }
@@ -58,7 +66,15 @@ impl Adapter for Maestro {
         let mut reads: BTreeSet<String> = BTreeSet::new();
         for c in file.captures_iter(src) {
             let p = c.get(1).or_else(|| c.get(2)).map(|m| m.as_str()).unwrap_or("");
-            if p.is_empty() || p.contains("://") || p.contains("${") {
+            if p.is_empty() || p.contains("://") {
+                continue;
+            }
+            if p.contains('$') {
+                // An expression in the path (`flows/${LANG}.yaml`, `${SCRIPT}`): the flow's files under the literal
+                // directory could be it. With no literal directory, any file could be it.
+                let dir = literal_dir(p);
+                let glob = normalize(&join(parent(rel), dir)).filter(|d| !dir.is_empty() && !d.is_empty());
+                reads.insert(glob.map_or_else(|| "**".to_string(), |d| format!("{d}/**")));
                 continue;
             }
             match ext(p) {
@@ -73,11 +89,6 @@ impl Adapter for Maestro {
                     }
                 }
             }
-        }
-        // A script path built from an expression, or a flow named by an env variable, cannot be traced: depend on every
-        // flow file below this one's directory.
-        if src.contains("runFlow: ${") || src.contains("runFlow: \"${") || src.contains("file: ${") || src.contains("file: \"${") {
-            reads.insert(format!("{}/**", self.flow_dir()));
         }
         let is_test = ext(rel) != "js" && !is_config(rel) && has_header(src);
         Extracted { imports: imports.into_iter().collect(), provides: vec![], is_test, reads: reads.into_iter().collect() }
@@ -137,9 +148,18 @@ mod tests {
     }
 
     #[test]
-    fn dynamic_runflow_depends_on_every_flow_file() {
+    fn dynamic_runflow_without_literal_prefix_widens_to_every_file() {
         let ex = m("app").extract("app/.maestro/main.yaml", "appId: x\n---\n- runFlow: ${FLOW}\n");
-        assert_eq!(ex.reads, ["app/.maestro/**"]);
+        assert_eq!(ex.reads, ["**"]);
+    }
+
+    #[test]
+    fn interpolated_path_reads_its_literal_directory_beside_the_flow() {
+        let src = "appId: x\n---\n- runFlow: flows/${LANG}.yaml\n- runScript: \"${S}\"\n";
+        let ex = m("app").extract("app/.maestro/main.yaml", src);
+        assert!(ex.reads.contains(&"app/.maestro/flows/**".to_string()), "{:?}", ex.reads);
+        assert!(ex.reads.contains(&"**".to_string()), "{:?}", ex.reads);
+        assert!(ex.imports.is_empty(), "{:?}", ex.imports);
     }
 
     #[test]
