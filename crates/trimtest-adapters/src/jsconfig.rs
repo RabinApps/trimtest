@@ -5,6 +5,13 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use trimtest_core::adapter::{join, normalize, parent};
 
+/// Alias / test-glob prefix: the rest is a regular expression (JS syntax, matched with the Rust engine).
+pub const RE_PREFIX: &str = "re:";
+/// Marks an alias target that cannot be read: a bare specifier it might cover may resolve to anything.
+pub const UNREADABLE: &str = "trimtest:unreadable";
+/// A `test_globs` entry that stands for a `testMatch`/`testRegex` this reader cannot read.
+pub const UNREADABLE_TESTS: &str = "trimtest:unreadable-tests";
+
 #[derive(Default, Clone, Debug)]
 pub struct TsConfig {
     /// (prefix without the trailing `*`, replacement directories), repo-relative.
@@ -110,14 +117,193 @@ fn load_file(root: &Path, rel: &str, depth: u32) -> Option<Loaded> {
     Some(cur)
 }
 
-/// `tsconfig.json` (or `jsconfig.json`) of a project directory.
+/// `tsconfig.json` (or `jsconfig.json`) of a project directory, with the aliases of its Vite/Vitest and
+/// Jest configs added: they decide what a bare specifier resolves to just as `paths` does.
 pub fn load_tsconfig(root: &Path, dir: &str) -> TsConfig {
+    let mut cfg = TsConfig::default();
     for name in ["tsconfig.json", "jsconfig.json"] {
         if let Some(l) = load_file(root, &join(dir, name), 0) {
-            return TsConfig { aliases: l.paths.into_iter().collect(), base_url: l.base_url };
+            cfg = TsConfig { aliases: l.paths.into_iter().collect(), base_url: l.base_url };
+            break;
         }
     }
-    TsConfig::default()
+    cfg.aliases.extend(bundler_aliases(root, dir));
+    cfg
+}
+
+/// Aliases declared by the project's Vite/Vitest `resolve.alias` and Jest `moduleNameMapper`,
+/// `modulePaths` and `moduleDirectories`. Whatever cannot be read is marked [`UNREADABLE`] under the
+/// prefix it might cover, so the importing files depend on everything (never fewer tests).
+pub fn bundler_aliases(root: &Path, dir: &str) -> Vec<(String, Vec<String>)> {
+    let mut out = Vec::new();
+    let abs = root.join(dir);
+    let Ok(rd) = std::fs::read_dir(&abs) else { return out };
+    let mut names: Vec<String> = rd.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    names.sort();
+    for n in names {
+        let Ok(text) = std::fs::read_to_string(abs.join(&n)) else { continue };
+        if n.starts_with("vite.config.") || n.starts_with("vitest.config.") {
+            out.extend(config_delegates(&text).then(unreadable_everything));
+            out.extend(vite_aliases(&text, dir));
+        } else if n.starts_with("jest.config.") {
+            out.extend(config_delegates(&text).then(unreadable_everything));
+            out.extend(jest_aliases(&text, dir));
+        }
+    }
+    if let Ok(p) = std::fs::read_to_string(abs.join("package.json")) {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&p) {
+            if v["jest"].is_object() {
+                out.extend(jest_aliases(&v["jest"].to_string(), dir));
+            }
+        }
+    }
+    out
+}
+
+fn unreadable_everything() -> (String, Vec<String>) {
+    (String::new(), vec![UNREADABLE.to_string()])
+}
+
+/// Does a bundler/Jest config take part of its settings from elsewhere (`mergeConfig(...)`, a spread
+/// `...base`, or a relative import/require of another file)? Such a config's aliases may live in a file
+/// this reader does not follow, so its alias map is unreadable.
+fn config_delegates(text: &str) -> bool {
+    static DELEGATE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let re = DELEGATE.get_or_init(|| regex::Regex::new(r#"mergeConfig\s*\(|\.\.\.\s*[\w$(\[]|(?:\bfrom\s*|\brequire\s*\(\s*|\bimport\s*\(\s*)['"`]\.\.?/"#).unwrap());
+    re.is_match(text)
+}
+
+/// Vite `resolve.alias`: an object (`{ '@': dir }`) or a list of `{ find, replacement }`.
+fn vite_aliases(text: &str, dir: &str) -> Vec<(String, Vec<String>)> {
+    let mut out = Vec::new();
+    for v in key_values(text, "alias") {
+        match v {
+            Some(Lit::Map(entries)) => {
+                for (key, val) in entries {
+                    match key {
+                        Some(k) => match vite_target(&val, dir) {
+                            Some(d) => out.push((k, vec![d])),
+                            None => out.push((k, vec![UNREADABLE.to_string()])),
+                        },
+                        None => out.push(unreadable_everything()),
+                    }
+                }
+            }
+            Some(Lit::List(items)) => {
+                for item in items {
+                    let Lit::Map(entries) = item else {
+                        out.push(unreadable_everything());
+                        continue;
+                    };
+                    let field = |name: &str| entries.iter().find(|(k, _)| k.as_deref() == Some(name)).map(|(_, v)| v.clone());
+                    match (field("find"), field("replacement")) {
+                        (Some(Lit::Str(f)), Some(r)) => match vite_target(&r, dir) {
+                            Some(d) => out.push((f, vec![d])),
+                            None => out.push((f, vec![UNREADABLE.to_string()])),
+                        },
+                        // A pattern: only the specifiers it matches may be covered.
+                        (Some(Lit::Re(src)), Some(_)) => out.push(re_entry(&src, vec![UNREADABLE.to_string()])),
+                        _ => out.push(unreadable_everything()),
+                    }
+                }
+            }
+            _ => out.push(unreadable_everything()),
+        }
+    }
+    out
+}
+
+/// A Vite alias target: a string, or `path.resolve(__dirname, 'x')` / `fileURLToPath(new URL('x', import.meta.url))`.
+fn vite_target(v: &Lit, dir: &str) -> Option<String> {
+    static DIRNAME: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    static URL: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let lit = match v {
+        Lit::Str(s) => s.clone(),
+        Lit::Expr(raw) => {
+            let dirname = DIRNAME.get_or_init(|| regex::Regex::new(r#"^(?:path\.)?(?:resolve|join)\(\s*__dirname\s*,\s*['"`]([^'"`]*)['"`]\s*\)$"#).unwrap());
+            let url = URL.get_or_init(|| regex::Regex::new(r#"^fileURLToPath\(\s*new URL\(\s*['"`]([^'"`]*)['"`]\s*,\s*import\.meta\.url\s*\)\s*\)$"#).unwrap());
+            let caps = dirname.captures(raw).or_else(|| url.captures(raw))?;
+            caps[1].to_string()
+        }
+        _ => return None,
+    };
+    let rel = lit.trim_start_matches("./").trim_start_matches('/');
+    normalize(&join(dir, rel))
+}
+
+/// Jest `moduleNameMapper` (regex -> target, or a list of targets), `modulePaths` and `moduleDirectories`.
+fn jest_aliases(text: &str, dir: &str) -> Vec<(String, Vec<String>)> {
+    let mut out = Vec::new();
+    for v in key_values(text, "moduleNameMapper") {
+        let Some(Lit::Map(entries)) = v else {
+            out.push(unreadable_everything());
+            continue;
+        };
+        for (key, val) in entries {
+            let Some(k) = key else {
+                out.push(unreadable_everything());
+                continue;
+            };
+            let targets = match val {
+                Lit::Str(t) => Some(vec![jest_target(&t, dir)]),
+                Lit::List(items) => items
+                    .into_iter()
+                    .map(|x| if let Lit::Str(t) = x { Some(jest_target(&t, dir)) } else { None })
+                    .collect::<Option<Vec<String>>>(),
+                _ => None,
+            };
+            match targets {
+                Some(t) => out.push(re_entry(&k, t)),
+                None => out.push(re_entry(&k, vec![UNREADABLE.to_string()])),
+            }
+        }
+    }
+    for v in key_values(text, "modulePaths") {
+        match strings(v) {
+            Some(paths) => out.extend(paths.iter().map(|p| (String::new(), vec![jest_target(p, dir)]))),
+            None => out.push(unreadable_everything()),
+        }
+    }
+    for v in key_values(text, "moduleDirectories") {
+        // `node_modules` is the default; any other directory name is searched for at every level.
+        match strings(v) {
+            Some(dirs) if dirs.iter().all(|d| d == "node_modules") => {}
+            _ => out.push(unreadable_everything()),
+        }
+    }
+    out
+}
+
+fn jest_target(t: &str, dir: &str) -> String {
+    match t.strip_prefix("<rootDir>") {
+        Some(rest) => join(dir, rest.trim_start_matches('/')),
+        None => t.to_string(),
+    }
+}
+
+fn strings(v: Option<Lit>) -> Option<Vec<String>> {
+    match v? {
+        Lit::Str(s) => Some(vec![s]),
+        Lit::List(items) => items.into_iter().map(|x| if let Lit::Str(s) = x { Some(s) } else { None }).collect(),
+        _ => None,
+    }
+}
+
+/// A regex-keyed alias. An expression that does not compile covers every specifier.
+fn re_entry(src: &str, targets: Vec<String>) -> (String, Vec<String>) {
+    if compile_js_regex(src).is_some() {
+        (format!("{RE_PREFIX}{src}"), targets)
+    } else {
+        (format!("{RE_PREFIX}.*"), vec![UNREADABLE.to_string()])
+    }
+}
+
+/// Compile a JS regular expression with the Rust engine (cached). `None` when it does not compile.
+pub fn compile_js_regex(src: &str) -> Option<regex::Regex> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, Option<regex::Regex>>>> = std::sync::OnceLock::new();
+    let cache = CACHE.get_or_init(Default::default);
+    let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
+    cache.entry(src.to_string()).or_insert_with(|| regex::Regex::new(src).ok()).clone()
 }
 
 /// package.json `imports` (`"#utils/*": "./src/utils/*"`) as aliases.
@@ -258,6 +444,242 @@ fn quoted(s: &str) -> Vec<String> {
     re.captures_iter(s).map(|c| c[1].to_string()).collect()
 }
 
+/// A config value as far as it can be read without running the file.
+#[derive(Debug, Clone, PartialEq)]
+enum Lit {
+    Str(String),
+    /// A regex literal `/.../flags`; only the source is kept.
+    Re(String),
+    List(Vec<Lit>),
+    /// `(key, value)`; `None` for a computed key or a spread, whose keys this reader cannot see.
+    Map(Vec<(Option<String>, Lit)>),
+    /// Any other expression, as source text.
+    Expr(String),
+}
+
+/// Cursor over JS or JSON config text. Every method returns `None` where the text stops being a literal.
+struct Reader<'a> {
+    s: &'a str,
+    b: &'a [u8],
+    i: usize,
+}
+
+impl<'a> Reader<'a> {
+    fn at(s: &'a str, i: usize) -> Self {
+        Reader { s, b: s.as_bytes(), i }
+    }
+
+    fn peek(&self) -> Option<u8> {
+        self.b.get(self.i).copied()
+    }
+
+    fn ws(&mut self) {
+        loop {
+            while self.peek().is_some_and(|c| c.is_ascii_whitespace()) {
+                self.i += 1;
+            }
+            if self.b[self.i..].starts_with(b"//") {
+                while self.peek().is_some_and(|c| c != b'\n') {
+                    self.i += 1;
+                }
+            } else if self.b[self.i..].starts_with(b"/*") {
+                self.i = match self.s[self.i + 2..].find("*/") {
+                    Some(p) => self.i + 2 + p + 2,
+                    None => self.b.len(),
+                };
+            } else {
+                return;
+            }
+        }
+    }
+
+    fn string(&mut self) -> Option<String> {
+        let q = self.peek().filter(|c| matches!(c, b'\'' | b'"' | b'`'))?;
+        self.i += 1;
+        let mut out = String::new();
+        loop {
+            let c = self.peek()?;
+            if c == q {
+                self.i += 1;
+                return Some(out);
+            }
+            if c == b'\\' {
+                let ch = self.s.get(self.i + 1..)?.chars().next()?;
+                out.push(match ch {
+                    'n' => '\n',
+                    't' => '\t',
+                    'r' => '\r',
+                    other => other,
+                });
+                self.i += 1 + ch.len_utf8();
+                continue;
+            }
+            if q == b'`' && c == b'$' && self.b.get(self.i + 1) == Some(&b'{') {
+                return None;
+            }
+            let ch = self.s.get(self.i..)?.chars().next()?;
+            out.push(ch);
+            self.i += ch.len_utf8();
+        }
+    }
+
+    fn regex(&mut self) -> Option<String> {
+        self.i += 1;
+        let start = self.i;
+        let mut class = false;
+        loop {
+            match self.peek()? {
+                b'\\' => self.i += 2,
+                b'[' => {
+                    class = true;
+                    self.i += 1;
+                }
+                b']' => {
+                    class = false;
+                    self.i += 1;
+                }
+                b'/' if !class => break,
+                b'\n' => return None,
+                _ => self.i += 1,
+            }
+        }
+        let src = self.s.get(start..self.i)?.to_string();
+        self.i += 1;
+        while self.peek().is_some_and(|c| c.is_ascii_alphabetic()) {
+            self.i += 1;
+        }
+        Some(src)
+    }
+
+    /// Source text of an expression, up to a `,` or closing bracket at depth 0.
+    fn expr(&mut self) -> Option<String> {
+        let start = self.i;
+        let mut depth = 0i32;
+        while let Some(c) = self.peek() {
+            match c {
+                b'\'' | b'"' | b'`' => {
+                    self.string()?;
+                    continue;
+                }
+                b'/' if matches!(self.b.get(self.i + 1), Some(b'/') | Some(b'*')) => {
+                    self.ws();
+                    continue;
+                }
+                b'(' | b'[' | b'{' => depth += 1,
+                b')' | b']' | b'}' if depth == 0 => break,
+                b')' | b']' | b'}' => depth -= 1,
+                b',' if depth == 0 => break,
+                _ => {}
+            }
+            self.i += 1;
+        }
+        let t = self.s.get(start..self.i)?.trim();
+        (!t.is_empty()).then(|| t.to_string())
+    }
+
+    fn value(&mut self) -> Option<Lit> {
+        self.ws();
+        match self.peek()? {
+            b'\'' | b'"' | b'`' => self.string().map(Lit::Str),
+            // comments were skipped above, so a slash here starts a regex literal
+            b'/' => self.regex().map(Lit::Re),
+            b'[' => {
+                self.i += 1;
+                let mut items = Vec::new();
+                loop {
+                    self.ws();
+                    if self.peek()? == b']' {
+                        self.i += 1;
+                        return Some(Lit::List(items));
+                    }
+                    items.push(self.value()?);
+                    self.ws();
+                    match self.peek()? {
+                        b',' => self.i += 1,
+                        b']' => {
+                            self.i += 1;
+                            return Some(Lit::List(items));
+                        }
+                        _ => return None,
+                    }
+                }
+            }
+            b'{' => self.map(),
+            _ => self.expr().map(Lit::Expr),
+        }
+    }
+
+    fn map(&mut self) -> Option<Lit> {
+        self.i += 1;
+        let mut entries = Vec::new();
+        loop {
+            self.ws();
+            match self.peek()? {
+                b'}' => {
+                    self.i += 1;
+                    return Some(Lit::Map(entries));
+                }
+                b'.' if self.b[self.i..].starts_with(b"...") => {
+                    self.i += 3;
+                    self.expr()?;
+                    entries.push((None, Lit::Expr(String::new())));
+                }
+                _ => {
+                    let key = match self.peek()? {
+                        b'[' => {
+                            self.i += 1;
+                            self.expr()?;
+                            if self.peek()? != b']' {
+                                return None;
+                            }
+                            self.i += 1;
+                            None
+                        }
+                        b'\'' | b'"' | b'`' => Some(self.string()?),
+                        c if c == b'_' || c == b'$' || c.is_ascii_alphabetic() => {
+                            let start = self.i;
+                            while self.peek().is_some_and(|c| c == b'_' || c == b'$' || c.is_ascii_alphanumeric()) {
+                                self.i += 1;
+                            }
+                            Some(self.s[start..self.i].to_string())
+                        }
+                        _ => return None,
+                    };
+                    self.ws();
+                    if self.peek()? != b':' {
+                        return None;
+                    }
+                    self.i += 1;
+                    entries.push((key, self.value()?));
+                }
+            }
+            self.ws();
+            match self.peek()? {
+                b',' => self.i += 1,
+                b'}' => {}
+                _ => return None,
+            }
+        }
+    }
+}
+
+/// Each occurrence of `key` in `text` (as a bare or quoted name), read as the value after its colon.
+/// `None` where the occurrence is not followed by a readable value: such a config cannot be trusted.
+fn key_values(text: &str, key: &str) -> Vec<Option<Lit>> {
+    let re = regex::Regex::new(&format!(r#"["']?\b{}\b["']?"#, regex::escape(key))).unwrap();
+    re.find_iter(text)
+        .map(|m| {
+            let mut r = Reader::at(text, m.end());
+            r.ws();
+            if r.peek()? != b':' {
+                return None;
+            }
+            r.i += 1;
+            r.value()
+        })
+        .collect()
+}
+
 /// Read the literal parts of jest/vitest/vite config files and the `jest` key of package.json.
 pub fn runner_config(root: &Path, dir: &str, names: &[String]) -> RunnerConfig {
     let mut text = String::new();
@@ -280,10 +702,28 @@ pub fn runner_config(root: &Path, dir: &str, names: &[String]) -> RunnerConfig {
     };
     let clean = |p: &str| p.replace("<rootDir>/", "").trim_start_matches("./").to_string();
     let mut cfg = RunnerConfig::default();
-    for g in array_or_str("testMatch") {
-        let g = clean(&g);
-        if !g.starts_with('!') {
-            cfg.test_globs.push(if g.contains('/') && !dir.is_empty() { join(dir, &g) } else { g });
+    // Jest decides which files are tests from `testMatch` (globs) and `testRegex` (regexes).
+    for v in key_values(&text, "testMatch") {
+        match strings(v) {
+            Some(globs) => {
+                for g in globs {
+                    let g = clean(&g);
+                    if !g.starts_with('!') {
+                        cfg.test_globs.push(if g.contains('/') && !dir.is_empty() { join(dir, &g) } else { g });
+                    }
+                }
+            }
+            None => cfg.test_globs.push(UNREADABLE_TESTS.to_string()),
+        }
+    }
+    for v in key_values(&text, "testRegex") {
+        let srcs = match v {
+            Some(Lit::Re(src)) => Some(vec![src]),
+            other => strings(other),
+        };
+        match srcs {
+            Some(srcs) if srcs.iter().all(|src| compile_js_regex(src).is_some()) => cfg.test_globs.extend(srcs.into_iter().map(|src| format!("{RE_PREFIX}{src}"))),
+            _ => cfg.test_globs.push(UNREADABLE_TESTS.to_string()),
         }
     }
     for key in ["setupFiles", "setupFilesAfterEnv", "globalSetup"] {
@@ -320,5 +760,89 @@ mod tests {
         std::fs::remove_dir_all(&d).ok();
         assert_eq!(c.test_globs, vec!["src/**/*.e2e-spec.ts"]);
         assert_eq!(c.setup_files, vec!["test/global.ts", "test/setup.ts"]);
+    }
+
+    fn project(files: &[(&str, &str)]) -> tempfile::TempDir {
+        let d = tempfile::tempdir().unwrap();
+        for (name, text) in files {
+            std::fs::write(d.path().join(name), text).unwrap();
+        }
+        d
+    }
+
+    #[test]
+    fn jest_test_regex_is_read() {
+        let d = project(&[("jest.config.js", "module.exports = { testRegex: \"\\\\.unit\\\\.js$\" };")]);
+        let c = runner_config(d.path(), "", &["jest.config.js".to_string()]);
+        assert_eq!(c.test_globs, vec!["re:\\.unit\\.js$"]);
+    }
+
+    #[test]
+    fn computed_test_match_or_test_regex_makes_the_config_unreadable() {
+        for text in ["module.exports = { testMatch: [pick()] };", "module.exports = { testRegex: buildRe() };", "module.exports = { testMatch: ['**/*.js', `${dir}/*.js`] };"] {
+            let d = project(&[("jest.config.js", text)]);
+            let c = runner_config(d.path(), "", &["jest.config.js".to_string()]);
+            assert!(c.test_globs.contains(&UNREADABLE_TESTS.to_string()), "{text}");
+        }
+        let d = project(&[("jest.config.js", "module.exports = { testMatch: ['**/*.spec.js'] };")]);
+        let c = runner_config(d.path(), "", &["jest.config.js".to_string()]);
+        assert!(!c.test_globs.contains(&UNREADABLE_TESTS.to_string()));
+    }
+
+    #[test]
+    fn vite_alias_is_read_from_the_config() {
+        let d = project(&[(
+            "vite.config.ts",
+            "import path from 'node:path'\nexport default defineConfig({ resolve: { alias: { '@': path.resolve(__dirname, './src') } } })\n",
+        )]);
+        let t = load_tsconfig(d.path(), "");
+        assert!(t.aliases.contains(&("@".to_string(), vec!["src".to_string()])), "{:?}", t.aliases);
+    }
+
+    #[test]
+    fn jest_module_name_mapper_and_module_paths_are_read() {
+        let d = project(&[(
+            "jest.config.js",
+            "module.exports = { moduleNameMapper: { '^@/(.*)$': '<rootDir>/src/$1' }, modulePaths: ['<rootDir>/lib'] };",
+        )]);
+        let t = load_tsconfig(d.path(), "");
+        assert!(t.aliases.contains(&("re:^@/(.*)$".to_string(), vec!["src/$1".to_string()])), "{:?}", t.aliases);
+        assert!(t.aliases.contains(&(String::new(), vec!["lib".to_string()])), "{:?}", t.aliases);
+    }
+
+    #[test]
+    fn jest_module_directories_other_than_node_modules_are_unreadable() {
+        let d = project(&[("jest.config.js", "module.exports = { moduleDirectories: ['node_modules', 'src'] };")]);
+        let t = load_tsconfig(d.path(), "");
+        assert!(t.aliases.contains(&(String::new(), vec![UNREADABLE.to_string()])), "{:?}", t.aliases);
+        let d = project(&[("jest.config.js", "module.exports = { moduleDirectories: ['node_modules'] };")]);
+        assert!(load_tsconfig(d.path(), "").aliases.is_empty());
+    }
+
+    #[test]
+    fn config_that_merges_or_imports_another_config_widens_aliases() {
+        // resolve.alias lives in vite.base.ts, which this reader does not follow
+        let d = project(&[
+            ("vite.config.ts", "import { mergeConfig } from 'vite'\nimport base from './vite.base'\nexport default mergeConfig(base, { plugins: [] })\n"),
+            ("vite.base.ts", "export default { resolve: { alias: { '@': path.resolve(__dirname, './src') } } }\n"),
+        ]);
+        let t = load_tsconfig(d.path(), "");
+        assert!(t.aliases.contains(&(String::new(), vec![UNREADABLE.to_string()])), "{:?}", t.aliases);
+        // a spread of a base object is the same delegation
+        let d = project(&[("vite.config.ts", "export default { ...base, plugins: [] }\n")]);
+        let t = load_tsconfig(d.path(), "");
+        assert!(t.aliases.contains(&(String::new(), vec![UNREADABLE.to_string()])), "{:?}", t.aliases);
+    }
+
+    #[test]
+    fn alias_maps_that_cannot_be_read_are_marked_unreadable() {
+        // imported from elsewhere: any bare specifier may be covered
+        let d = project(&[("vite.config.ts", "import { aliasMap } from './aliases'\nexport default { resolve: { alias: aliasMap } }\n")]);
+        let t = load_tsconfig(d.path(), "");
+        assert!(t.aliases.contains(&(String::new(), vec![UNREADABLE.to_string()])), "{:?}", t.aliases);
+        // a computed target: only the specifiers under its prefix
+        let d = project(&[("vite.config.ts", "export default { resolve: { alias: { '@': makeDir() } } }\n")]);
+        let t = load_tsconfig(d.path(), "");
+        assert!(t.aliases.contains(&("@".to_string(), vec![UNREADABLE.to_string()])), "{:?}", t.aliases);
     }
 }

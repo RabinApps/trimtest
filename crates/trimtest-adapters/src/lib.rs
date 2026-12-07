@@ -187,7 +187,7 @@ fn dart_assets(dir: &str, spec: &str) -> Vec<String> {
 /// Local modules a Go module can import: `replace x => ../x` and `go.work` members.
 fn go_local_modules(root: &Path, dir: &str) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = Vec::new();
-    let module_of = |d: &str| read(root, d, "go.mod").lines().find_map(|l| l.trim().strip_prefix("module ").map(|m| m.trim().trim_matches('"').to_string()));
+    let module_of = |d: &str| go::go_mod_module(&read(root, d, "go.mod"));
     let replace = regex::Regex::new(r"(?m)^\s*(?:replace\s+)?(\S+)(?:\s+v\S+)?\s*=>\s*(\.{1,2}[/\\]\S*)").unwrap();
     for c in replace.captures_iter(&read(root, dir, "go.mod")) {
         if let Some(d) = normalize(&join(dir, &c[2])) {
@@ -195,13 +195,12 @@ fn go_local_modules(root: &Path, dir: &str) -> Vec<(String, String)> {
         }
     }
     // go.work in the project dir or an ancestor
-    let item = regex::Regex::new(r"(?m)^\s*(?:use\s+)?(\.{1,2}(?:[/\\]\S*)?)\s*$").unwrap();
     let mut d = dir.to_string();
     loop {
         let work = read(root, &d, "go.work");
         if !work.is_empty() {
-            for c in item.captures_iter(&work) {
-                if let Some(m) = normalize(&join(&d, &c[1])) {
+            for member in go::go_work_uses(&work) {
+                if let Some(m) = normalize(&join(&d, &member)) {
                     if m != dir {
                         if let Some(name) = module_of(&m) {
                             out.push((name, m));
@@ -329,6 +328,7 @@ pub fn detect(root: &Path, cfg: &trimtest_core::config::Config) -> Vec<Box<dyn A
                     prefix: runner_prefix(cfg, runner.kinds(), root, dir, &[("uv.lock", &["uv", "run"]), ("poetry.lock", &["poetry", "run"])]),
                     extra_roots: cfg.import_roots.iter().cloned().chain(pythonpath).collect(),
                     doctest,
+                    test_files: python::pytest_test_files(root, dir, &markers),
                 }
             }));
         }
@@ -490,7 +490,7 @@ pub fn detect(root: &Path, cfg: &trimtest_core::config::Config) -> Vec<Box<dyn A
         }
         // Go
         if names.iter().any(|n| n == "go.mod") && claim("go", dir) {
-            let module = read(root, dir, "go.mod").lines().find_map(|l| l.trim().strip_prefix("module ").map(|m| m.trim().trim_matches('"').to_string())).unwrap_or_default();
+            let module = go::go_mod_module(&read(root, dir, "go.mod")).unwrap_or_default();
             out.push(Box::new(go::Go { root: dir.clone(), module, local_modules: go_local_modules(root, dir) }));
         }
         // Dart / Flutter
@@ -609,6 +609,7 @@ pub fn detect(root: &Path, cfg: &trimtest_core::config::Config) -> Vec<Box<dyn A
                 root: dir,
                 extra_roots: cfg.import_roots.clone(),
                 doctest: false,
+                test_files: Default::default(),
             }));
         }
     }
@@ -701,7 +702,7 @@ mod arg_safety {
     }
 
     fn py(runner: python::PyRunner) -> python::Python {
-        python::Python { runner, root: String::new(), prefix: vec![], extra_roots: vec![], doctest: false }
+        python::Python { runner, root: String::new(), prefix: vec![], extra_roots: vec![], doctest: false, test_files: Default::default() }
     }
 
     #[test]

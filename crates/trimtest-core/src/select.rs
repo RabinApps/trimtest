@@ -256,19 +256,47 @@ pub fn scan(root: &Path, adapters: &[Box<dyn Adapter>], cfg: &Config, old: Optio
         let froms: Vec<String> = entries.keys().cloned().collect();
         // Files a computed load could reach: everything but tests (a test that is edited is selected anyway).
         let non_test: Vec<String> = entries.iter().filter(|(_, e)| !e.ex.is_test).map(|(p, _)| p.clone()).collect();
-        for from in froms {
+        let every: Vec<String> = froms.clone();
+        let mut base: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for from in &froms {
             let mut edges: BTreeSet<String> = BTreeSet::new();
-            for spec in &entries[&from].ex.imports {
-                for target in a.resolve(&from, spec, &idx) {
-                    if target != from && idx.has(&target) {
+            for spec in &entries[from].ex.imports {
+                for target in a.resolve(from, spec, &idx) {
+                    if target != *from && idx.has(&target) {
                         edges.insert(target);
                     }
                 }
                 if spec == crate::adapter::ANY_SPEC {
-                    edges.extend(non_test.iter().filter(|t| **t != from).cloned());
+                    edges.extend(non_test.iter().filter(|t| *t != from).cloned());
                 }
             }
-            entries.get_mut(&from).unwrap().edges = edges.into_iter().collect();
+            base.insert(from.clone(), edges);
+        }
+        // A process started by a file can run any project file, and no import says which. Every file that
+        // spawns processes, and every file that reaches one through its imports, is found by walking the
+        // import edges backwards from the spawning files. A test in that set depends on every file, as the
+        // recording tier does (see `Adapter::spawns_processes`); a test that only imports a spawner is covered.
+        let mut importers: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+        for (from, edges) in &base {
+            for to in edges {
+                importers.entry(to.as_str()).or_default().push(from.as_str());
+            }
+        }
+        let mut reaches: BTreeSet<String> = froms.iter().filter(|f| sources.get(*f).is_some_and(|src| a.spawns_processes(src))).cloned().collect();
+        let mut queue: Vec<String> = reaches.iter().cloned().collect();
+        while let Some(file) = queue.pop() {
+            for importer in importers.get(file.as_str()).into_iter().flatten() {
+                if reaches.insert(importer.to_string()) {
+                    queue.push(importer.to_string());
+                }
+            }
+        }
+        for from in &froms {
+            let mut edges = base.remove(from).unwrap_or_default();
+            if entries[from].ex.is_test && reaches.contains(from) {
+                edges.extend(every.iter().filter(|t| *t != from).cloned());
+            }
+            entries.get_mut(from).unwrap().edges = edges.into_iter().collect();
         }
         graphs.push(entries);
     }

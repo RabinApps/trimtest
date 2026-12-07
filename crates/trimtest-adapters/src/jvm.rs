@@ -116,10 +116,22 @@ pub(crate) fn is_android_test(rel: &str) -> bool {
     rel.starts_with("src/androidTest/") || rel.contains("/src/androidTest/")
 }
 
-/// A test method or class marker (JUnit 4/5, JUnit 3).
+/// A test method or class marker (JUnit 4/5, JUnit 3), or a Kotest spec: a Kotlin class or object whose
+/// supertype is one of Kotest's spec base classes (`class UserSpec : FunSpec({ ... })`). The header is matched
+/// up to the first `{` or `;`, so a multi-line constructor still counts. A spec class that is also a
+/// constructor parameter typed with a spec name would match too, which only runs an extra test.
 pub(crate) fn test_marker_re() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
-    R.get_or_init(|| Regex::new(r"@(?:\w+\.)*(?:Test|ParameterizedTest|RepeatedTest|TestFactory)\b|extends\s+TestCase").unwrap())
+    R.get_or_init(|| {
+        Regex::new(concat!(
+            r"@(?:\w+\.)*(?:Test|ParameterizedTest|RepeatedTest|TestFactory)\b",
+            r"|extends\s+TestCase",
+            r"|\b(?:class|object)\s+\w+[^{;]*?:\s*(?:[\w.]+\.)?(?:",
+            "FunSpec|StringSpec|DescribeSpec|WordSpec|FreeSpec|BehaviorSpec|ShouldSpec|ExpectSpec|FeatureSpec|FannySpec|",
+            r"AnnotationSpec|DataTestSpec)\b",
+        ))
+        .unwrap()
+    })
 }
 
 fn test_path_re() -> &'static Regex {
@@ -720,6 +732,43 @@ mod tests {
         // Edits that do not parse stay at file level.
         assert!(j.units("A.kt", "class A { fun f( {").is_none());
         assert!(j.units("A.scala", src).is_none());
+    }
+
+    /// Kotest specs declare their tests in the class header (`class UserSpec : FunSpec({ ... })`), with no
+    /// JUnit annotation, so the header itself must mark the file as a test.
+    #[test]
+    fn a_kotest_spec_class_is_a_test_marker() {
+        for header in [
+            "class UserSpec : FunSpec({ test(\"a\") { } })",
+            "class UserSpec : StringSpec({ \"a\" { } })",
+            "class UserSpec : DescribeSpec({ describe(\"a\") { } })",
+            "class UserSpec : WordSpec({ \"a\" should { } })",
+            "class UserSpec : FreeSpec({ \"a\" - { } })",
+            "class UserSpec : BehaviorSpec({ given(\"a\") { } })",
+            "class UserSpec : io.kotest.core.spec.style.FunSpec({ })",
+            "class UserSpec(val seed: Int) :\n    FunSpec({ })",
+            "object UserSpec : FunSpec({ })",
+        ] {
+            let src = format!("package p\n\nimport io.kotest.core.spec.style.*\n\n{header}\n");
+            assert!(test_marker_re().is_match(&src), "{header}");
+        }
+    }
+
+    /// A plain Kotlin class, even one in a test source set, is not a test: no spec base, no annotation.
+    #[test]
+    fn a_plain_kotlin_class_is_not_a_test_marker() {
+        for src in [
+            "package p\n\nclass User(val name: String) : Base() {\n    fun f() = name\n}\n",
+            "package p\n\nclass Helper {\n    fun spec() = 1\n}\n",
+            "package p\n\nclass Specs : Iterable<Int> {\n    override fun iterator() = listOf(1).iterator()\n}\n",
+        ] {
+            assert!(!test_marker_re().is_match(src), "{src}");
+        }
+        let j = jvm();
+        let src = "package p\n\nclass Helper : Base()\n";
+        assert!(!j.extract("src/test/kotlin/p/Helper.kt", src).is_test);
+        let spec = "package p\n\nimport io.kotest.core.spec.style.FunSpec\n\nclass UserSpec : FunSpec({ })\n";
+        assert!(j.extract("src/test/kotlin/p/UserSpec.kt", spec).is_test);
     }
 
     #[test]

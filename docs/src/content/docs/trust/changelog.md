@@ -7,6 +7,12 @@ description: What changed in each trimtest release.
 
 - Builds from `develop` report `0.1.6-dev`.
 - `select`: a SwiftPM selection that covers at least 90% of a package with 20 or more tests, with no recorded test in it, prints a hint on stderr that `trimtest record --coverage` narrows it. Stdout is unchanged. Single large targets (one library holding most of the code) select most tests statically; recording with coverage selected 14 of 482 for a one-line edit that statically selected 476 (issue #34).
+- Go: a `// comment` after `module` in `go.mod` no longer breaks import edges, and a `go.work` `use` line with a trailing comment, or a bare `use svc`, is read.
+- Python: `importlib.import_module("name")`, `__import__("name")` and similar literal loads link to that module, and widen to every Python file when the module cannot be found. pytest `python_files` is read from `pytest.ini`, `.pytest.ini`, `tox.ini`, `setup.cfg` and `pyproject.toml`, and a config that cannot be read runs the whole suite.
+- JavaScript: Jest `testRegex` is read, a computed `testMatch` or `testRegex` runs the full suite, and Vite `resolve.alias`, Jest `moduleNameMapper` and `modulePaths` are followed. An alias map that cannot be read widens selection for the specifiers it might cover.
+- Zig: `@embedFile("path")` and `@cInclude("header.h")` link the file to the embedding source, and a computed path widens selection.
+- Kotlin: Kotest specs (`FunSpec`, `StringSpec`, `DescribeSpec`, `WordSpec`, `FreeSpec`, `BehaviorSpec` and others) are recognised as test files.
+- A static selection now selects a test that spawns a process running a changed file, or that imports a file which spawns one, as recorded selection already did.
 
 ## 0.1.5 - 2026-12-06
 

@@ -230,3 +230,144 @@ impl Adapter for Go {
         })
     }
 }
+
+/// Drop a `//` comment and any `/* ... */` comment from a go.mod or go.work line.
+fn strip_go_comments(line: &str) -> String {
+    static BLOCK: OnceLock<Regex> = OnceLock::new();
+    let line = line.split("//").next().unwrap_or("");
+    BLOCK.get_or_init(|| Regex::new(r"/\*.*?\*/").unwrap()).replace_all(line, " ").trim().to_string()
+}
+
+/// A go.mod or go.work path token, with optional quotes removed.
+fn go_token(t: &str) -> String {
+    t.trim().trim_matches('"').trim_matches('`').to_string()
+}
+
+/// The module path on the `module` line of a go.mod. A trailing comment is not part of it.
+pub fn go_mod_module(text: &str) -> Option<String> {
+    text.lines().find_map(|l| {
+        let l = strip_go_comments(l);
+        let rest = l.strip_prefix("module")?;
+        if !rest.starts_with(char::is_whitespace) {
+            return None;
+        }
+        let m = go_token(rest);
+        (!m.is_empty()).then_some(m)
+    })
+}
+
+/// The directories named by the `use` directives of a go.work file: `use ./svc`, `use svc`, and `use ( ... )` blocks.
+/// Comments are dropped; a line that is not a `use` directive is ignored.
+pub fn go_work_uses(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut in_block = false;
+    for raw in text.lines() {
+        let t = strip_go_comments(raw);
+        if t.is_empty() {
+            continue;
+        }
+        if in_block {
+            if t == ")" {
+                in_block = false;
+            } else {
+                out.push(go_token(&t));
+            }
+        } else if let Some(rest) = t.strip_prefix("use").filter(|r| r.starts_with(char::is_whitespace)) {
+            let rest = rest.trim();
+            if rest == "(" {
+                in_block = true;
+            } else if !rest.is_empty() {
+                out.push(go_token(rest));
+            }
+        }
+    }
+    out.retain(|d| !d.is_empty());
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn write(root: &std::path::Path, rel: &str, text: &str) {
+        let p = root.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    }
+
+    /// Resolve the imports of `test` against the Go adapter `detect` builds for `root`, indexing `files`.
+    fn resolved_from(root: &std::path::Path, test: &str, files: &[&str]) -> Vec<String> {
+        let adapters = crate::detect(root, &trimtest_core::config::Config::default());
+        let go = adapters.iter().find(|a| a.name() == "go").expect("a root go adapter");
+        let idx = Index { files: files.iter().map(|f| f.to_string()).collect(), ..Default::default() };
+        let src = std::fs::read_to_string(root.join(test)).unwrap();
+        let mut out = Vec::new();
+        for imp in go.extract(test, &src).imports {
+            out.extend(go.resolve(test, &imp, &idx));
+        }
+        out
+    }
+
+    #[test]
+    fn go_mod_module_line_with_trailing_comment_keeps_import_edges() {
+        let d = tempfile::tempdir().unwrap();
+        write(d.path(), "go.mod", "module example.com/app // main\n\ngo 1.22\n");
+        write(d.path(), "util/util.go", "package util\n");
+        write(d.path(), "app/app_test.go", "package app\n\nimport \"example.com/app/util\"\n");
+        let got = resolved_from(d.path(), "app/app_test.go", &["util/util.go", "app/app_test.go"]);
+        assert!(got.contains(&"util/util.go".to_string()), "importing test lost its edge: {got:?}");
+    }
+
+    #[test]
+    fn go_work_use_line_with_trailing_comment_is_read() {
+        let d = tempfile::tempdir().unwrap();
+        write(d.path(), "go.mod", "module example.com/app\n\ngo 1.22\n");
+        write(d.path(), "go.work", "go 1.22\n\nuse ./svc // x\n");
+        write(d.path(), "svc/go.mod", "module example.com/svc\n\ngo 1.22\n");
+        write(d.path(), "svc/lib/lib.go", "package lib\n");
+        write(d.path(), "app/app_test.go", "package app\n\nimport \"example.com/svc/lib\"\n");
+        let got = resolved_from(d.path(), "app/app_test.go", &["svc/lib/lib.go", "app/app_test.go"]);
+        assert!(got.contains(&"svc/lib/lib.go".to_string()), "go.work member with a comment was dropped: {got:?}");
+    }
+
+    #[test]
+    fn go_work_bare_use_line_is_read() {
+        let d = tempfile::tempdir().unwrap();
+        write(d.path(), "go.mod", "module example.com/app\n\ngo 1.22\n");
+        write(d.path(), "go.work", "go 1.22\n\nuse svc\n");
+        write(d.path(), "svc/go.mod", "module example.com/svc\n\ngo 1.22\n");
+        write(d.path(), "svc/lib/lib.go", "package lib\n");
+        write(d.path(), "app/app_test.go", "package app\n\nimport \"example.com/svc/lib\"\n");
+        let got = resolved_from(d.path(), "app/app_test.go", &["svc/lib/lib.go", "app/app_test.go"]);
+        assert!(got.contains(&"svc/lib/lib.go".to_string()), "bare go.work use line was dropped: {got:?}");
+    }
+
+    #[test]
+    fn go_mod_module_reads_the_bare_path() {
+        assert_eq!(go_mod_module("module example.com/app\n").as_deref(), Some("example.com/app"));
+        assert_eq!(go_mod_module("module example.com/app // main\n").as_deref(), Some("example.com/app"));
+        assert_eq!(go_mod_module("module   \"example.com/app\"  // x\n").as_deref(), Some("example.com/app"));
+        assert_eq!(go_mod_module("module example.com/app /* block */\n").as_deref(), Some("example.com/app"));
+        assert_eq!(go_mod_module("  module example.com/app\n").as_deref(), Some("example.com/app"));
+        assert_eq!(go_mod_module("// module fake/x\nmodule real/y\n").as_deref(), Some("real/y"));
+    }
+
+    #[test]
+    fn go_mod_module_ignores_other_directives() {
+        assert_eq!(go_mod_module("modules example.com/app\n"), None);
+        assert_eq!(go_mod_module("go 1.22\nrequire x v1\n"), None);
+        assert_eq!(go_mod_module("module // nothing here\n"), None);
+    }
+
+    #[test]
+    fn go_work_reads_single_line_and_block_uses() {
+        let w = "go 1.22\n\nuse ./svc // x\nuse svc\nuse ../other\nuse (\n\t./a // a\n\tb\n\t\"c d\"\n)\nreplace x => ./y\n";
+        assert_eq!(go_work_uses(w), vec!["./svc", "svc", "../other", "./a", "b", "c d"]);
+    }
+
+    #[test]
+    fn go_work_ignores_non_use_lines() {
+        assert!(go_work_uses("go 1.22\ntoolchain go1.22.1\n// use ./nope\nreplace a => ./b\n").is_empty());
+        assert!(go_work_uses("useful ./x\n").is_empty());
+    }
+}
