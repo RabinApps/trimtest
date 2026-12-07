@@ -118,7 +118,7 @@ pub(crate) fn is_android_test(rel: &str) -> bool {
 
 /// A test method or class marker (JUnit 4/5, JUnit 3), or a Kotest spec: a Kotlin class or object whose
 /// supertype is one of Kotest's spec base classes (`class UserSpec : FunSpec({ ... })`). The header is matched
-/// the primary constructor (parameters may span lines and hold one level of parentheses) is skipped, so a
+/// the primary constructor (`constructor` keyword optional; parameters may span lines and hold two levels of parentheses) is skipped, so a
 /// parameter typed with a spec name (`class Fixture(val t: FunSpec)`) is not taken for the superclass colon.
 pub(crate) fn test_marker_re() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
@@ -126,7 +126,7 @@ pub(crate) fn test_marker_re() -> &'static Regex {
         Regex::new(concat!(
             r"@(?:\w+\.)*(?:Test|ParameterizedTest|RepeatedTest|TestFactory)\b",
             r"|extends\s+TestCase",
-            r"|\b(?:class|object)\s+\w+\s*(?:<[^{;()]*>)?\s*(?:\((?:[^()]|\([^()]*\))*\))?\s*:\s*(?:[\w.]+\.)?(?:",
+            r"|\b(?:class|object)\s+\w+\s*(?:<[^{;()]*>)?\s*(?:constructor\s*)?(?:\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\))?\s*:\s*(?:[\w.]+\.)?(?:",
             "FunSpec|StringSpec|DescribeSpec|WordSpec|FreeSpec|BehaviorSpec|ShouldSpec|ExpectSpec|FeatureSpec|FannySpec|",
             r"AnnotationSpec|DataTestSpec)\b",
         ))
@@ -259,6 +259,11 @@ fn spring_bean_names(src: &str) -> (Vec<String>, Vec<String>) {
     static LITERAL_ARG: OnceLock<Regex> = OnceLock::new();
     static ANNOT: OnceLock<Regex> = OnceLock::new();
     static CALL: OnceLock<Regex> = OnceLock::new();
+    static CLASS_HEADER: OnceLock<Regex> = OnceLock::new();
+    // What follows an annotation when it sits on a class header: the rest of its argument list (the `named` match
+    // stops at the closing quote), more annotations, modifiers, then `class`.
+    let class_header = CLASS_HEADER
+        .get_or_init(|| Regex::new(r"^\)?\s*(?:@[\w.]+(?:\s*\([^)]*\))?\s*)*(?:(?:public|internal|private|protected|open|abstract|final|static|data|sealed)\s+)*(?:class|object|record)\s").unwrap());
     let named = NAMED.get_or_init(|| Regex::new(r#"@(?:[\w.]+\.)?(Qualifier|Resource|Service|Component|Repository|Controller|Named|Bean)\s*\(\s*(?:(?:value|name)\s*=\s*)?"([^"\n\\]*)""#).unwrap());
     // A stereotype with no literal name, then (past other annotations and modifiers) its class header.
     let bare_type = BARE_TYPE.get_or_init(|| {
@@ -275,9 +280,13 @@ fn spring_bean_names(src: &str) -> (Vec<String>, Vec<String>) {
         let name = c[2].to_string();
         match &c[1] {
             "Qualifier" | "Resource" => referenced.push(name),
+            // `@Named` injects by name wherever it sits. It declares a bean only on a class header.
             "Named" => {
-                referenced.push(name.clone());
-                declared.push(name);
+                let whole = c.get(0).map_or("", |m| &src[m.end()..]);
+                if class_header.is_match(whole) {
+                    declared.push(name.clone());
+                }
+                referenced.push(name);
             }
             _ => declared.push(name),
         }
@@ -843,6 +852,8 @@ mod tests {
             "class UserSpec(val seed: Int = size()) : FunSpec({ })",
             "class UserSpec<T>(val seed: T) : FunSpec({ })",
             "object UserSpec : FunSpec({ })",
+            "class UserSpec constructor() : FunSpec({ })",
+            "class UserSpec constructor(val seed: Int = maxOf(1, size())) : FunSpec({ })",
         ] {
             let src = format!("package p\n\nimport io.kotest.core.spec.style.*\n\n{header}\n");
             assert!(test_marker_re().is_match(&src), "{header}");
@@ -1002,6 +1013,28 @@ mod tests {
         let mut got = j.resolve(caller, "bean:mailer", &idx);
         got.sort();
         assert_eq!(got, vec![caller.to_string(), other_path.to_string()]);
+    }
+
+    /// `@Named` on a field or parameter is an injection point, not a bean declaration. Only a `@Named` on a class
+    /// header declares a bean. Otherwise the file would be taken as the provider of `mailer`, and the resolver
+    /// would skip the widening fallback for a bean that only XML declares.
+    #[test]
+    fn a_named_injection_point_does_not_declare_a_bean() {
+        let j = jvm();
+        let user = "package p;\nclass Caller {\n  @Inject @Named(\"mailer\") Object mailer;\n  void f(@Named(\"ledger\") Object l) {}\n}\n";
+        let caller = "src/main/java/p/Caller.java";
+        let provides = j.extract(caller, user).provides;
+        assert!(!provides.contains(&"bean:mailer".to_string()), "{provides:?}");
+        assert!(!provides.contains(&"bean:ledger".to_string()), "{provides:?}");
+        let other = "package p;\nclass Other {}\n";
+        let other_path = "src/main/java/p/Other.java";
+        let idx = spring_index(&j, &[(caller, user), (other_path, other)]);
+        let mut got = j.resolve(caller, "bean:mailer", &idx);
+        got.sort();
+        assert_eq!(got, vec![caller.to_string(), other_path.to_string()]);
+        // A `@Named` class header still declares its bean.
+        let decl = "package p;\n@Named(\"mailer\")\npublic class Mailer {}\n";
+        assert!(j.extract("src/main/java/p/Mailer.java", decl).provides.contains(&"bean:mailer".to_string()));
     }
 
     fn maven_at(abs: &Path) -> Jvm {
