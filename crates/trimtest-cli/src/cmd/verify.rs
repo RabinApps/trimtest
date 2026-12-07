@@ -157,6 +157,21 @@ fn empty_cache_prefix(dir: &Path) -> Result<PathBuf> {
     }
 }
 
+/// The Ruby bootsnap compile cache verify gives its runners: a directory verify owns, emptied before every command.
+/// Bootsnap keys an entry on a file's whole-second mtime, which a mutant and the version written just before it can
+/// share, so no command may load what an earlier version of a source left there. Rails reads `BOOTSNAP_CACHE_DIR`,
+/// so the user's own `tmp/cache/bootsnap` is neither read nor changed.
+fn empty_bootsnap_cache(dir: &Path) -> Result<PathBuf> {
+    let cache = dir.join("verify-bootsnap");
+    match std::fs::remove_dir_all(&cache) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e).with_context(|| format!("cannot empty {}, so Ruby could load a stale bootsnap cache from it", cache.display())),
+    }
+    std::fs::create_dir_all(&cache).with_context(|| format!("cannot create {}", cache.display()))?;
+    Ok(cache)
+}
+
 fn arm(path: &Path, original: Option<Vec<u8>>) {
     pending().push((path.to_path_buf(), original));
 }
@@ -396,6 +411,9 @@ fn run_adapter(root: &Path, a: &dyn Adapter, s: &AdapterSelection, reference: bo
             // for an earlier version of the source is ever read.
             let prefix = empty_cache_prefix(&Map::dir(root))?;
             p.env("PYTHONDONTWRITEBYTECODE", "1").env("PYTHONPYCACHEPREFIX", prefix);
+            // Ruby's bootsnap cache gets the same treatment: emptied here, before every command, and pointed at.
+            let bootsnap = empty_bootsnap_cache(&Map::dir(root))?;
+            p.env("BOOTSNAP_CACHE_DIR", bootsnap);
             if level != Level::Verbose {
                 p.stdout(Stdio::null()).stderr(Stdio::null());
             }
