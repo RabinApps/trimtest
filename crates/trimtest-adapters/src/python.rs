@@ -618,9 +618,13 @@ impl Adapter for Python {
         if matches!(self.runner, PyRunner::Unittest | PyRunner::Nose2) && self.loads_dynamically(src) {
             imports.push("all:".to_string());
         }
-        // A test that imports by a name only known at run time may use any project file.
-        if is_test && computed_load(src) {
-            imports.push(trimtest_core::adapter::ANY_SPEC.to_string());
+        // A test that imports by a name only known at run time may use any project file. The extractor also emits
+        // ANY_SPEC once it passes its literal-string cap, which is just as unresolvable, so that counts too.
+        let wildcard = imports.iter().any(|s| s == trimtest_core::adapter::ANY_SPEC);
+        if is_test && (computed_load(src) || wildcard) {
+            if !wildcard {
+                imports.push(trimtest_core::adapter::ANY_SPEC.to_string());
+            }
             // `ANY_SPEC` skips test-classified files; `all:` keeps Python files that configuration marks as tests.
             if !imports.iter().any(|s| s == "all:") {
                 imports.push("all:".to_string());
@@ -1418,6 +1422,25 @@ mod tests {
         let src = "def test_driver(name):\n    __import__(name)\n";
         assert!(py.extract("test_driver.py", src).is_test);
         let got = edges_of(&py, "test_driver.py", src, &["helpers.py", "test_driver.py"]);
+        assert!(got.contains(&"helpers.py".to_string()), "{got:?}");
+    }
+
+    /// Past its literal-string cap the extractor emits ANY_SPEC for later references, and ANY_SPEC skips test-classified
+    /// files. A test with that marker must also depend on `all:`, or `helpers.py` (a test under `python_files = *.py`)
+    /// is dropped and an edit to it selects nothing.
+    #[test]
+    fn a_capped_string_list_reaches_a_helper_that_python_files_makes_a_test() {
+        let d = tempfile::tempdir().unwrap();
+        write(d.path(), "pytest.ini", "[pytest]\npython_files = *.py\n");
+        let py = Python { test_files: pytest_test_files(d.path(), "", &markers_of(d.path())), ..with_runner(PyRunner::Pytest) };
+        let mut src = String::from("def test_driver():\n    names = [");
+        for i in 0..410 {
+            src.push_str(&format!("\"m{i}.x\", "));
+        }
+        src.push_str("]\n    mock.patch(\"helpers.target\")\n");
+        let imports = py.extract("test_driver.py", &src).imports;
+        assert!(imports.contains(&trimtest_core::adapter::ANY_SPEC.to_string()), "the cap must have been reached: {imports:?}");
+        let got = edges_of(&py, "test_driver.py", &src, &["helpers.py", "test_driver.py"]);
         assert!(got.contains(&"helpers.py".to_string()), "{got:?}");
     }
 
