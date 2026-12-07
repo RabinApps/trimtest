@@ -643,7 +643,6 @@ impl<'a> Pass<'a> {
             for (f, e) in graph.iter() {
                 if e.ex.reads.iter().any(|g| glob::matches(g, c)) {
                     seeds.push((f.clone(), Some(c.clone())));
-                    handled.insert(c.clone());
                 }
             }
         }
@@ -728,6 +727,12 @@ impl<'a> Pass<'a> {
                     observed.insert(seed.clone());
                 } else if !deleted.contains(seed) {
                     unobserved.insert(seed.clone());
+                }
+            } else if let Some(v) = via {
+                // A reader glob matching the change only handles it when the reader reaches a test. Otherwise the
+                // change stays untraced and is reported as unobserved, so strict runs the full suite.
+                if reached_test {
+                    handled.insert(v.clone());
                 }
             }
             // A deleted file nothing is known to depend on can still break the build (a bench or
@@ -1439,5 +1444,23 @@ mod tests {
         let sel = select(&sc, &adapters, &cfg_default(), &b, &[], None, Tier::Static).unwrap();
         let picked: Vec<&str> = sel.adapters[0].selected.iter().map(|t| t.test.as_str()).collect();
         assert_eq!(picked, vec!["test_a.py"], "{:?}", sel.adapters[0].selected);
+    }
+
+    /// A changed fixture that only an unimported helper reads, and that no test reaches, must stay unobserved (strict
+    /// then runs everything). It must not count as handled just because a reader glob matched it (CodeRabbit 4828918202).
+    #[test]
+    fn a_read_that_reaches_no_test_leaves_the_fixture_unobserved() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path();
+        std::fs::create_dir_all(p.join("fixtures")).unwrap();
+        std::fs::write(p.join("fixtures/user.json"), "{}\n").unwrap();
+        std::fs::write(p.join("helper.py"), "read fixtures/*.json\nX = 1\n").unwrap();
+        std::fs::write(p.join("test_a.py"), "X = 2\n").unwrap();
+        let adapters: Vec<Box<dyn Adapter>> = vec![Box::new(Reader)];
+        let sc = scan(p, &adapters, &cfg_default(), None).unwrap();
+        let b = Baseline::Git { changed: vec!["fixtures/user.json".into()], deleted: vec![], label: "t".into(), merge_base: "HEAD".into() };
+        let sel = select(&sc, &adapters, &cfg_default(), &b, &[], None, Tier::Static).unwrap();
+        assert!(sel.adapters[0].selected.is_empty(), "{:?}", sel.adapters[0].selected);
+        assert_eq!(sel.unobserved, vec!["fixtures/user.json".to_string()]);
     }
 }
