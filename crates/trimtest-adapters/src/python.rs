@@ -931,7 +931,14 @@ mod tests {
         let stale = venv_at(&repo.path().join(".venv"));
         let configured = venv_at(&repo.path().join("envs").join("ci"));
         let var = |k: &str| (k == UV_PROJECT_ENVIRONMENT).then(|| "envs/ci".to_string());
-        let py = |prefix: &[&str]| Python { runner: PyRunner::Pytest, root: String::new(), prefix: prefix.iter().map(|s| s.to_string()).collect(), extra_roots: vec![], doctest: false, test_files: Default::default() };
+        let py = |prefix: &[&str]| Python {
+            runner: PyRunner::Pytest,
+            root: String::new(),
+            prefix: prefix.iter().map(|s| s.to_string()).collect(),
+            extra_roots: vec![],
+            doctest: false,
+            test_files: Default::default(),
+        };
 
         // uv answers to the variable ...
         assert_eq!(py(&["uv", "run"]).venv_python_with(repo.path(), &var), Some(configured.display().to_string()));
@@ -948,7 +955,14 @@ mod tests {
 
     #[test]
     fn the_runner_program_is_recognised_by_its_name() {
-        let py = |prefix: &[&str]| Python { runner: PyRunner::Pytest, root: String::new(), prefix: prefix.iter().map(|s| s.to_string()).collect(), extra_roots: vec![], doctest: false, test_files: Default::default() };
+        let py = |prefix: &[&str]| Python {
+            runner: PyRunner::Pytest,
+            root: String::new(),
+            prefix: prefix.iter().map(|s| s.to_string()).collect(),
+            extra_roots: vec![],
+            doctest: false,
+            test_files: Default::default(),
+        };
         assert_eq!(py(&["uv", "run"]).runner_stem(), Some("uv"));
         assert_eq!(py(&["poetry", "run"]).runner_stem(), Some("poetry"));
         assert_eq!(py(&["sandbox", "run"]).runner_stem(), Some("sandbox"));

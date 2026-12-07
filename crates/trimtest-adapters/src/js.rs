@@ -404,8 +404,7 @@ impl Adapter for Js {
             // owns the file too: Jest's command must still run it (over-counting only adds selection).
             under_root(&self.root, rel) && {
                 let owner = crate::jsrunners::owner(&self.peers, &self.root, rel, src, self.in_e2e(rel), &self.test_globs);
-                owner == Some(self.flavor)
-                    || (self.flavor == Flavor::Jest && !self.in_e2e(rel) && self.test_globs.iter().any(|g| test_glob_matches(g, rel)))
+                owner == Some(self.flavor) || (self.flavor == Flavor::Jest && !self.in_e2e(rel) && self.test_globs.iter().any(|g| test_glob_matches(g, rel)))
             }
         } else {
             match self.flavor {
@@ -1061,12 +1060,8 @@ mod tests {
     fn jest_test_regex_counts_a_file_another_runners_config_owns() {
         // Mocha's config names `tests/**/*.js` (so Mocha owns the file), and Jest's testRegex matches it too:
         // Jest's command must still run it, or a change to it selects no Jest test.
-        let peers = crate::jsrunners::Peers {
-            flavors: vec![Flavor::Jest, Flavor::Mocha],
-            globs: vec![(Flavor::Mocha, vec!["tests/**/*.js".into()])],
-            wdio_conf: "wdio.conf.ts".into(),
-            ..Default::default()
-        };
+        let peers =
+            crate::jsrunners::Peers { flavors: vec![Flavor::Jest, Flavor::Mocha], globs: vec![(Flavor::Mocha, vec!["tests/**/*.js".into()])], wdio_conf: "wdio.conf.ts".into(), ..Default::default() };
         let mut j = runner(Flavor::Jest, "", peers.clone());
         j.test_globs = vec![format!("{RE_PREFIX}/tests/.*\\.unit\\.js$")];
         let src = "test('x', () => {});\n";

@@ -246,10 +246,7 @@ fn jest_aliases(text: &str, dir: &str) -> Vec<(String, Vec<String>)> {
             };
             let targets = match val {
                 Lit::Str(t) => Some(vec![jest_target(&t, dir)]),
-                Lit::List(items) => items
-                    .into_iter()
-                    .map(|x| if let Lit::Str(t) = x { Some(jest_target(&t, dir)) } else { None })
-                    .collect::<Option<Vec<String>>>(),
+                Lit::List(items) => items.into_iter().map(|x| if let Lit::Str(t) = x { Some(jest_target(&t, dir)) } else { None }).collect::<Option<Vec<String>>>(),
                 _ => None,
             };
             match targets {
@@ -791,20 +788,14 @@ mod tests {
 
     #[test]
     fn vite_alias_is_read_from_the_config() {
-        let d = project(&[(
-            "vite.config.ts",
-            "import path from 'node:path'\nexport default defineConfig({ resolve: { alias: { '@': path.resolve(__dirname, './src') } } })\n",
-        )]);
+        let d = project(&[("vite.config.ts", "import path from 'node:path'\nexport default defineConfig({ resolve: { alias: { '@': path.resolve(__dirname, './src') } } })\n")]);
         let t = load_tsconfig(d.path(), "");
         assert!(t.aliases.contains(&("@".to_string(), vec!["src".to_string()])), "{:?}", t.aliases);
     }
 
     #[test]
     fn jest_module_name_mapper_and_module_paths_are_read() {
-        let d = project(&[(
-            "jest.config.js",
-            "module.exports = { moduleNameMapper: { '^@/(.*)$': '<rootDir>/src/$1' }, modulePaths: ['<rootDir>/lib'] };",
-        )]);
+        let d = project(&[("jest.config.js", "module.exports = { moduleNameMapper: { '^@/(.*)$': '<rootDir>/src/$1' }, modulePaths: ['<rootDir>/lib'] };")]);
         let t = load_tsconfig(d.path(), "");
         assert!(t.aliases.contains(&("re:^@/(.*)$".to_string(), vec!["src/$1".to_string()])), "{:?}", t.aliases);
         assert!(t.aliases.contains(&(String::new(), vec!["lib".to_string()])), "{:?}", t.aliases);
