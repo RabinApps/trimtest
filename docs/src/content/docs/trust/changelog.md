@@ -3,6 +3,10 @@ title: Changelog
 description: What changed in each trimtest release.
 ---
 
+## 0.1.6 - 2026-12-06
+
+- `select`: a SwiftPM selection that covers at least 90% of a package with 20 or more tests, with no recorded test in it, prints a hint on stderr that `trimtest record --coverage` narrows it. Stdout is unchanged. Single large targets (one library holding most of the code) select most tests statically; recording with coverage selected 14 of 482 for a one-line edit that statically selected 476 (issue #34).
+
 ## 0.1.5 - 2026-12-06
 
 - `trimtest verify`: the full suite is now judged project by project against the same run on the unmodified tree. A project that already fails there (a missing fixture, a broken toolchain) no longer turns a mutation nothing can catch into a MISS. While one fails, a new failure in it would be hidden, so a survivor is INCONCLUSIVE and the note names the project, rather than SURVIVED. Failures in other projects still count, and a timeout only blocks a MISS in the project that timed out.

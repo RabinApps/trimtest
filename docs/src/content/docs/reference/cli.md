@@ -3,7 +3,7 @@ title: CLI reference
 description: Every trimtest command and flag, generated from the binary's own --help output.
 ---
 
-This page is generated from `trimtest --help` (version 0.1.5).
+This page is generated from `trimtest --help` (version 0.1.6).
 See also [exit codes](/reference/exit-codes/) and [`trimtest.toml`](/reference/config/).
 
 ## trimtest

@@ -36,6 +36,11 @@ pub(crate) fn select_cmd(root: &Path, o: SelectOpts, level: Level) -> Result<()>
         }
     } else {
         print_selection(&sel, level);
+        if level != Level::Quiet {
+            if let Some(hint) = coverage_hint(&sel, (base_ref.is_some() && !full).then_some(base_id.as_str()), matches!(tier, TierArg::Static)) {
+                eprintln!("{hint}");
+            }
+        }
     }
     if format == Format::Github {
         github_output(&adapters, &sel)?;
@@ -84,6 +89,41 @@ pub(crate) fn github_output(adapters: &[Box<dyn Adapter>], sel: &Selection) -> R
     Ok(())
 }
 
+/// Fewest tests in a SwiftPM package for the hint below to apply; smaller packages select little either way.
+const HINT_MIN_TESTS: usize = 20;
+
+/// A SwiftPM selection that covers most of the package through name links is what a single large target
+/// produces from the static graph. Recording with coverage can narrow those graph picks.
+/// Returns the hint for stderr, if this selection is one.
+///
+/// `static_tier` (`--tier static`) ignores recordings, so no hint. `base_commit` is the merge-base of `--base`
+/// and HEAD, when `--base` is used: a recording is used only when it was made at that commit, so the advice
+/// names it instead of suggesting a recording that this command would not use.
+pub(crate) fn coverage_hint(sel: &Selection, base_commit: Option<&str>, static_tier: bool) -> Option<String> {
+    if static_tier {
+        return None;
+    }
+    sel.adapters.iter().find_map(|a| {
+        let wide = a.full.is_none() && a.total_tests >= HINT_MIN_TESTS;
+        // Only graph picks are name links; failed-last-run and new-test picks are required reruns.
+        let graph = a.selected.iter().filter(|t| t.tier == "static").count();
+        let recorded = a.selected.iter().any(|t| t.tier == "recorded");
+        (a.adapter.starts_with("swiftpm") && wide && !recorded && graph * 100 >= a.total_tests * 90).then(|| {
+            let advice = match base_commit {
+                None => "`trimtest record --coverage` (then `select` again) narrows those graph picks to the tests that run the changed code; required reruns still run.".to_string(),
+                Some(c) => {
+                    let short: String = c.chars().take(10).collect();
+                    format!(
+                        "A recording applies only at the merge-base of this `--base` and HEAD, {short}. Check that commit out, \
+                         run `trimtest record --coverage`, return to this checkout, and select again with the same `--base`."
+                    )
+                }
+            };
+            format!("trimtest: {} selects {} of {} tests, {graph} of them from the static graph (name links in one large target). {advice}", a.adapter, a.selected.len(), a.total_tests)
+        })
+    })
+}
+
 /// Why a selection may be missing tests (empty = nothing is in doubt): selected tests no runner can run
 /// here, and changed files no test is known to reach (unless everything is selected anyway).
 pub(crate) fn uncertainty(adapters: &[Box<dyn Adapter>], sel: &Selection) -> Vec<String> {
@@ -127,5 +167,70 @@ pub(crate) fn select_exit_code(sel: &Selection, uncertain: bool) -> i32 {
         3
     } else {
         0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use trimtest_core::select::{AdapterSelection, SelectedTest};
+
+    fn pick(test: &str, tier: &str) -> SelectedTest {
+        SelectedTest { test: test.into(), reason: "x".into(), rank: 2, reasons: vec![], tier: tier.into(), files: vec![], units: vec![] }
+    }
+
+    fn sel(adapter: &str, total: usize, picks: Vec<SelectedTest>, full: Option<&str>) -> Selection {
+        Selection {
+            baseline: "HEAD~1".into(),
+            changed: vec!["a.swift".into()],
+            unobserved: vec![],
+            adapters: vec![AdapterSelection { adapter: adapter.into(), full: full.map(Into::into), total_tests: total, selected: picks }],
+        }
+    }
+
+    fn many(n: usize, tier: &str) -> Vec<SelectedTest> {
+        (0..n).map(|i| pick(&format!("T{i}"), tier)).collect()
+    }
+
+    #[test]
+    fn hints_when_a_swiftpm_selection_covers_most_tests_statically() {
+        assert!(coverage_hint(&sel("swiftpm", 482, many(476, "static"), None), None, false).is_some());
+        assert!(coverage_hint(&sel("swiftpm@pkg", 100, many(90, "static"), None), None, false).is_some());
+    }
+
+    #[test]
+    fn no_hint_for_a_narrow_selection_a_recording_or_a_small_package() {
+        assert!(coverage_hint(&sel("swiftpm", 482, many(14, "static"), None), None, false).is_none());
+        assert!(coverage_hint(&sel("swiftpm", 482, many(476, "recorded"), None), None, false).is_none());
+        assert!(coverage_hint(&sel("swiftpm", 10, many(10, "static"), None), None, false).is_none());
+        assert!(coverage_hint(&sel("swiftpm", 482, many(0, "static"), Some("full")), None, false).is_none());
+    }
+
+    #[test]
+    fn required_reruns_do_not_count_as_name_links() {
+        // 20 tests, all failed last run (tier "rule"): nothing here is name-linked, so no hint.
+        assert!(coverage_hint(&sel("swiftpm", 20, many(20, "rule"), None), None, false).is_none());
+        // 18 of 20 graph picks plus 2 required reruns still reads as broad graph selection.
+        let mut picks = many(18, "static");
+        picks.extend(many(2, "rule"));
+        let hint = coverage_hint(&sel("swiftpm", 20, picks, None), None, false).unwrap();
+        assert!(hint.contains("18 of them from the static graph"), "{hint}");
+    }
+
+    #[test]
+    fn no_hint_under_static_tier() {
+        assert!(coverage_hint(&sel("swiftpm", 482, many(476, "static"), None), None, true).is_none());
+    }
+
+    #[test]
+    fn base_advice_says_a_recording_must_match_the_base() {
+        let hint = coverage_hint(&sel("swiftpm", 482, many(476, "static"), None), Some("0123456789abcdef"), false).unwrap();
+        assert!(hint.contains("merge-base"), "{hint}");
+        assert!(!hint.contains("(then `select` again) narrows"), "{hint}");
+    }
+
+    #[test]
+    fn no_hint_for_other_adapters() {
+        assert!(coverage_hint(&sel("cargo", 482, many(476, "static"), None), None, false).is_none());
     }
 }

@@ -6,7 +6,7 @@ members = ["crates/trimtest-core", "crates/trimtest-graph", "crates/trimtest-ada
 exclude = ["bench/work", "bench/work/*"]
 
 [workspace.package]
-version = "0.1.5"
+version = "0.1.6"
 edition = "2021"
 # Newest dependency requirement is 1.90 (tree-sitter-language); CI builds on exactly this version. Member
 # crates must opt in with `rust-version.workspace = true` for cargo to enforce it.
