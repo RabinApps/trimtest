@@ -792,7 +792,7 @@ impl Adapter for Php {
     fn discovery_key(&self) -> String {
         // The phpunit XML rules decide which files are tests, so they decide every extraction.
         let r = self.rules();
-        format!("{:?}", (&r.suffixes, &r.files, r.unreadable))
+        format!("{:?}", (&r.suffixes, &r.files, r.unreadable, self.framework))
     }
     fn extract(&self, rel: &str, src: &str) -> Extracted {
         extract_php(rel, src, &self.rules(), self.framework)
@@ -1193,6 +1193,18 @@ mod tests {
             ("phpunit.xml", "<phpunit><testsuites><testsuite name=\"a\"><file>tests/Special.php</file></testsuite></testsuites></phpunit>"),
         ]);
         assert!(p.extract("tests/Special.php", "<?php\nclass Special extends TestCase {}\n").is_test, "a <file> entry runs");
+    }
+
+    /// Whether the project is a framework app decides which files a framework test depends on, so a composer change
+    /// that adds or removes the framework must rebuild the cached extractions.
+    #[test]
+    fn discovery_key_follows_the_framework_flag() {
+        let check = r#"<phpunit><testsuites><testsuite name="a"><directory suffix="Check.php">tests</directory></testsuite></testsuites></phpunit>"#;
+        let with = r#"{"require":{"laravel/framework":"^11"}}"#;
+        let without = r#"{"require-dev":{"phpunit/phpunit":"^11"}}"#;
+        let (_a, framework) = detect_in(&[("composer.json", with), ("phpunit.xml", check)]);
+        let (_b, plain) = detect_in(&[("composer.json", without), ("phpunit.xml", check)]);
+        assert_ne!(framework.discovery_key(), plain.discovery_key(), "a framework flip must invalidate cached PHP extractions");
     }
 
     #[test]
