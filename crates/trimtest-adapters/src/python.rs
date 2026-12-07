@@ -330,9 +330,9 @@ fn from_pyproject(text: &str) -> Option<PyTestFiles> {
 
 /// Plain patterns only: an empty list, or one with interpolation or quoting, is not read.
 fn globs(items: Vec<String>, config: &str) -> PyTestFiles {
-    let plain = |g: &String| !g.is_empty() && !g.chars().any(|c| c.is_whitespace() || "%${}\"'".contains(c));
+    let plain = |g: &String| !g.is_empty() && !g.chars().any(|c| c.is_whitespace() || "%${}\"'".contains(c)) && trimtest_core::glob::validate(g).is_ok();
     if items.is_empty() || !items.iter().all(plain) {
-        return unreadable(config, "it is empty, or uses interpolation or quoting");
+        return unreadable(config, "it is empty, is not a valid glob, or uses interpolation or quoting");
     }
     PyTestFiles { globs: items, unreadable: None }
 }
@@ -621,6 +621,10 @@ impl Adapter for Python {
         // A test that imports by a name only known at run time may use any project file.
         if is_test && computed_load(src) {
             imports.push(trimtest_core::adapter::ANY_SPEC.to_string());
+            // `ANY_SPEC` skips test-classified files; `all:` keeps Python files that configuration marks as tests.
+            if !imports.iter().any(|s| s == "all:") {
+                imports.push("all:".to_string());
+            }
         }
         Extracted { imports, provides: vec![], is_test, reads: vec![] }
     }
@@ -685,11 +689,28 @@ impl Adapter for Python {
             PyRunner::Nose2 => &["unittest.cfg", "nose2.cfg"],
             _ => &[],
         };
-        ["pyproject.toml", "setup.py", "setup.cfg", "tox.ini", "pytest.ini", "noxfile.py", "requirements*.txt", "*.lock", "Pipfile", ".python-version", "constraints*.txt", "poetry.lock", "uv.lock"]
-            .iter()
-            .chain(extra)
-            .map(|s| s.to_string())
-            .collect()
+        [
+            "pyproject.toml",
+            "setup.py",
+            "setup.cfg",
+            "tox.ini",
+            "pytest.ini",
+            ".pytest.ini",
+            "pytest.toml",
+            ".pytest.toml",
+            "noxfile.py",
+            "requirements*.txt",
+            "*.lock",
+            "Pipfile",
+            ".python-version",
+            "constraints*.txt",
+            "poetry.lock",
+            "uv.lock",
+        ]
+        .iter()
+        .chain(extra)
+        .map(|s| s.to_string())
+        .collect()
     }
     fn scope_dir(&self, rel: &str) -> Option<String> {
         // unittest/nose2 import a test through its packages, so a package `__init__.py` runs for every
@@ -1385,5 +1406,38 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         write(d.path(), "pytest.ini", "[pytest]\naddopts = -q\n");
         assert!(pytest_test_files(d.path(), "", &markers_of(d.path())).unreadable.is_none());
+    }
+
+    #[test]
+    fn computed_load_reaches_a_helper_that_python_files_makes_a_test() {
+        // `python_files = *.py` makes helpers.py a test. A computed load emits ANY_SPEC, which skips test
+        // files, so the driver must also depend on helpers.py directly (more tests, never fewer).
+        let d = tempfile::tempdir().unwrap();
+        write(d.path(), "pytest.ini", "[pytest]\npython_files = *.py\n");
+        let py = Python { test_files: pytest_test_files(d.path(), "", &markers_of(d.path())), ..with_runner(PyRunner::Pytest) };
+        let src = "def test_driver(name):\n    __import__(name)\n";
+        assert!(py.extract("test_driver.py", src).is_test);
+        let got = edges_of(&py, "test_driver.py", src, &["helpers.py", "test_driver.py"]);
+        assert!(got.contains(&"helpers.py".to_string()), "{got:?}");
+    }
+
+    #[test]
+    fn every_pytest_config_file_is_a_full_run_trigger() {
+        // pytest reads each of PYTEST_CONFIG_NAMES, so an edit to any of them can change collection.
+        let triggers = with_runner(PyRunner::Pytest).full_run_triggers();
+        for name in PYTEST_CONFIG_NAMES {
+            assert!(triggers.iter().any(|g| trimtest_core::glob::matches_trigger(g, name)), "{name} must run the whole suite when edited");
+        }
+    }
+
+    #[test]
+    fn python_files_glob_that_is_not_a_valid_glob_widens_the_suite() {
+        // `check[.py` is a literal name to pytest but matches nothing in trimtest: the suite must run whole.
+        let d = tempfile::tempdir().unwrap();
+        write(d.path(), "pytest.ini", "[pytest]\npython_files = check[.py\n");
+        let files = pytest_test_files(d.path(), "", &markers_of(d.path()));
+        assert!(files.unreadable.is_some(), "an invalid glob must not be read as a plain pattern");
+        let py = Python { test_files: files, ..with_runner(PyRunner::Pytest) };
+        assert!(py.run_all_reason(0).is_some());
     }
 }
