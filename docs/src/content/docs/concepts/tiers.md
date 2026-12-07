@@ -35,7 +35,7 @@ fails go through `swift test` instead.
 In a large package, names link most library files to each other, so the static tier can select nearly every test for a
 small library change. This is common when the library is a single large target: `select` then reports something like
 `swiftpm: 476 of 482 tests selected` for a one-line edit, and the run saves little time. `select` prints a hint on
-stderr when that happens and no recording exists. Recorded coverage is what narrows it:
+stderr when most selected tests come from the static graph and none of them has a recording. Recorded coverage is what narrows it:
 
 ```sh
 trimtest record --coverage --lenient
