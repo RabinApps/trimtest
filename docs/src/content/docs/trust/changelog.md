@@ -6,6 +6,7 @@ description: What changed in each trimtest release.
 ## Unreleased
 
 - Builds from `develop` report `0.1.6-dev`.
+- `select`: a SwiftPM selection that covers at least 90% of a package with 20 or more tests, with no recorded test in it, prints a hint on stderr that `trimtest record --coverage` narrows it. Stdout is unchanged. Single large targets (one library holding most of the code) select most tests statically; recording with coverage selected 14 of 482 for a one-line edit that statically selected 476 (issue #34).
 
 ## 0.1.5 - 2026-12-06
 
