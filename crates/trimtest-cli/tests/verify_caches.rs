@@ -25,6 +25,7 @@ fn fake_bundle(dir: &Path) -> std::path::PathBuf {
     let script = "#!/bin/sh\n\
 dir=\"${BOOTSNAP_CACHE_DIR:-$PWD/tmp/cache/bootsnap}\"\n\
 if [ -n \"$(find \"$dir\" -type f 2>/dev/null)\" ]; then echo \"STALE $dir\" >> \"$TM_LOG\"; else echo \"CLEAN ${BOOTSNAP_CACHE_DIR:-unset}\" >> \"$TM_LOG\"; fi\n\
+mkdir -p \"$dir\" && echo marker > \"$dir/shim-marker\"\n\
 exit 0\n";
     let path = bin.join("bundle");
     std::fs::write(&path, script).unwrap();
@@ -47,8 +48,9 @@ fn ruby_verify_runs_every_command_with_an_empty_bootsnap_cache() {
     write(d.path(), "spec/a_spec.rb", "require 'a'\nRSpec.describe A do\n  it('v') { expect(A.v).to eq 1 }\nend\n");
     let rec = Command::new(env!("CARGO_BIN_EXE_trimtest")).arg("--root").arg(d.path()).arg("record").output().unwrap();
     assert!(rec.status.success(), "{}", String::from_utf8_lossy(&rec.stderr));
-    // A stale cache at the default Rails location, left by an earlier run.
-    write(d.path(), "tmp/cache/bootsnap/compile-cache-iseq/stale.bin", "stale");
+    // A stale cache in the directory verify points BOOTSNAP_CACHE_DIR at, left by an earlier run. Verify must empty it
+    // before the first command and between commands; the shim's marker file makes a missed cleanup visible as STALE.
+    write(d.path(), ".trimtest/verify-bootsnap/compile-cache-iseq/stale.bin", "stale");
     // The edit that verify mutates (uncommitted, so it is part of the change).
     write(d.path(), "lib/a.rb", "module A\n  def self.v\n    1 == 1\n  end\nend\n");
 
