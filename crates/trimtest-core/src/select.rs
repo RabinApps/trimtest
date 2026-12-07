@@ -256,7 +256,6 @@ pub fn scan(root: &Path, adapters: &[Box<dyn Adapter>], cfg: &Config, old: Optio
         let froms: Vec<String> = entries.keys().cloned().collect();
         // Files a computed load could reach: everything but tests (a test that is edited is selected anyway).
         let non_test: Vec<String> = entries.iter().filter(|(_, e)| !e.ex.is_test).map(|(p, _)| p.clone()).collect();
-        let every: Vec<String> = froms.clone();
         let mut base: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         for from in &froms {
             let mut edges: BTreeSet<String> = BTreeSet::new();
@@ -293,8 +292,9 @@ pub fn scan(root: &Path, adapters: &[Box<dyn Adapter>], cfg: &Config, old: Optio
         }
         for from in &froms {
             let mut edges = base.remove(from).unwrap_or_default();
+            // One marker stands for "every other file". Naming each file would store N edges per spawning test.
             if entries[from].ex.is_test && reaches.contains(from) {
-                edges.extend(every.iter().filter(|t| *t != from).cloned());
+                edges.insert(crate::adapter::ANY_SPEC.to_string());
             }
             entries.get_mut(from).unwrap().edges = edges.into_iter().collect();
         }
@@ -445,6 +445,8 @@ struct Pass<'a> {
     tests: &'a [&'a String],
     /// Reverse dependency graph: importee -> importers.
     rev: HashMap<&'a str, Vec<&'a str>>,
+    /// Tests that depend on every file (the broad marker). They are importers of every file, kept out of `rev`.
+    broad: Vec<&'a str>,
     /// Recordings usable for this adapter (`None` on the static tier).
     rec: Option<&'a BTreeMap<String, RecEntry>>,
     cur_tool: String,
@@ -491,7 +493,7 @@ fn full_run_reason(ch: &Change, a: &dyn Adapter, force_full: &Option<String>, ha
 fn reverse_graph<'a>(graph: &'a BTreeMap<String, CacheEntry>, old_cache: Option<&'a BTreeMap<String, CacheEntry>>) -> HashMap<&'a str, Vec<&'a str>> {
     let mut rev: HashMap<&str, Vec<&str>> = HashMap::new();
     for (p, e) in graph {
-        for t in &e.edges {
+        for t in e.edges.iter().filter(|t| t.as_str() != crate::adapter::ANY_SPEC) {
             rev.entry(t.as_str()).or_default().push(p.as_str());
         }
     }
@@ -500,12 +502,23 @@ fn reverse_graph<'a>(graph: &'a BTreeMap<String, CacheEntry>, old_cache: Option<
             if !graph.contains_key(p) {
                 continue;
             }
-            for t in &e.edges {
+            for t in e.edges.iter().filter(|t| t.as_str() != crate::adapter::ANY_SPEC) {
                 rev.entry(t.as_str()).or_default().push(p.as_str());
             }
         }
     }
     rev
+}
+
+/// Tests that depend on every file through the broad marker (see the spawning pass in `scan`). Current edges and
+/// recorded ones count, as in `reverse_graph`, so a stale recording can only widen the set.
+fn broad_tests<'a>(graph: &'a BTreeMap<String, CacheEntry>, old_cache: Option<&'a BTreeMap<String, CacheEntry>>) -> Vec<&'a str> {
+    let marked = |e: &CacheEntry| e.edges.iter().any(|t| t.as_str() == crate::adapter::ANY_SPEC);
+    let mut out: BTreeSet<&str> = graph.iter().filter(|(_, e)| marked(e)).map(|(p, _)| p.as_str()).collect();
+    if let Some(old_cache) = old_cache {
+        out.extend(old_cache.iter().filter(|(p, e)| graph.contains_key(*p) && marked(e)).map(|(p, _)| p.as_str()));
+    }
+    out.into_iter().collect()
 }
 
 impl<'a> Pass<'a> {
@@ -515,7 +528,8 @@ impl<'a> Pass<'a> {
         let rec: Option<&BTreeMap<String, RecEntry>> = if ch.tier == Tier::Auto { ch.recorded.and_then(|m| m.rec.get(&a.name())) } else { None };
         // A recording is also stale when the coverage tool changed since it was made.
         let cur_tool = if rec.is_some() { a.tool_version(&ch.scan.root) } else { String::new() };
-        let mut pass = Pass { ch, a, graph, tests, rev, rec, cur_tool, rec_hit: BTreeSet::new(), coarse: Default::default() };
+        let broad = broad_tests(graph, ch.old_map.and_then(|m| m.cache.get(&a.name())));
+        let mut pass = Pass { ch, a, graph, tests, rev, broad, rec, cur_tool, rec_hit: BTreeSet::new(), coarse: Default::default() };
         if let Some(r) = rec {
             for (t, e) in r {
                 if pass.valid_rec(t).is_some() {
@@ -643,6 +657,13 @@ impl<'a> Pass<'a> {
             let mut queue: VecDeque<&str> = VecDeque::new();
             seen.insert(seed.as_str());
             queue.push_back(seed.as_str());
+            // Every broad test imports every file, so each seed reaches all of them in one step.
+            for &b in &self.broad {
+                if b != seed.as_str() && seen.insert(b) {
+                    parent.insert(b, seed.as_str());
+                    queue.push_back(b);
+                }
+            }
             let mut reached_test = false;
             // Reached by name, whether or not a recording then rules that test out.
             let mut named = false;
@@ -749,7 +770,8 @@ impl<'a> Pass<'a> {
                 let mut unit_key = String::new();
                 let reason = match (new_units, old_units, e.exec.get(f)) {
                     (Some(n), Some(o), Some(exec)) => {
-                        let importers: Vec<&str> = rev.get(f.as_str()).map(|v| v.iter().copied().filter(|g| e.files.iter().any(|x| x == g)).collect()).unwrap_or_default();
+                        let mut importers: Vec<&str> = rev.get(f.as_str()).map(|v| v.iter().copied().filter(|g| e.files.iter().any(|x| x == g)).collect()).unwrap_or_default();
+                        importers.extend(self.broad.iter().copied().filter(|g| *g != f.as_str() && e.files.iter().any(|x| x == g)));
                         unit_decision(f, o, n, exec, e, &importers, old_cache).map(|(r, k)| {
                             unit_key = k;
                             r

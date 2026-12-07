@@ -141,3 +141,29 @@ fn python_test_using_a_spawning_helper_is_selected_when_the_script_changes() {
     let v = select_json(&d);
     assert!(selected(&v).contains("tests/test_uses_helper.py"), "a test that reaches a spawning helper must run when the script it starts changes: {v}");
 }
+
+/// A spawning test depends on every file, which the map records as one broad marker. Naming each file instead would
+/// store one edge per (test, file) in every map and every scan, which grows with the project.
+#[test]
+fn a_spawning_test_records_one_broad_marker_not_an_edge_per_file() {
+    let mut files: Vec<(String, String)> = vec![
+        ("pyproject.toml".into(), "[project]\nname='x'\n".into()),
+        ("tests/test_cli.py".into(), "import subprocess, sys\n\ndef test_cli():\n    subprocess.run([sys.executable, 'scripts/tool.py'], check=True)\n".into()),
+        ("scripts/tool.py".into(), "print('v1')\n".into()),
+    ];
+    for i in 0..40 {
+        files.push((format!("pkg/m{i}.py"), format!("def f{i}():\n    return {i}\n")));
+    }
+    let refs: Vec<(&str, &str)> = files.iter().map(|(p, c)| (p.as_str(), c.as_str())).collect();
+    let d = repo(&refs);
+    let map: serde_json::Value = serde_json::from_slice(&std::fs::read(d.path().join(".trimtest").join("map.json")).unwrap()).unwrap();
+    let mut edges: Option<Vec<String>> = None;
+    for files in map["cache"].as_object().into_iter().flat_map(|a| a.values()) {
+        if let Some(e) = files.get("tests/test_cli.py") {
+            edges = e["edges"].as_array().map(|v| v.iter().filter_map(|x| x.as_str().map(String::from)).collect());
+        }
+    }
+    let edges = edges.expect("the spawning test has a cache entry");
+    assert!(edges.contains(&trimtest_core::adapter::ANY_SPEC.to_string()), "the broad marker is recorded: {edges:?}");
+    assert!(edges.len() <= 2, "one marker, not an edge per project file: {} edges", edges.len());
+}
