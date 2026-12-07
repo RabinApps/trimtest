@@ -27,6 +27,17 @@ fn literal_dir(path: &str) -> &str {
     literal.rfind('/').map_or("", |i| &literal[..i])
 }
 
+/// Import spec for every file under a literal directory, relative to the importing flow. A computed `runFlow` may load
+/// any of them, and each may load more (a subflow's scripts), so the parent imports the whole directory and the
+/// import walk reaches its dependencies. This needs no app header on the subflow.
+const DIR_SPEC: &str = "dir:";
+
+/// A command that takes a path: its line starts with one of the path keys, or is a bare list item.
+fn path_command_line() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r#"^\s*(?:-\s*)?(?:runFlow|runScript|file|path|file_path|addMedia)\s*:|^\s*-\s*['"]?\$"#).unwrap())
+}
+
 fn is_config(rel: &str) -> bool {
     matches!(file_name(rel), "config.yaml" | "config.yml")
 }
@@ -73,8 +84,15 @@ impl Adapter for Maestro {
                 // An expression in the path (`flows/${LANG}.yaml`, `${SCRIPT}`): the flow's files under the literal
                 // directory could be it. With no literal directory, any file could be it.
                 let dir = literal_dir(p);
-                let glob = normalize(&join(parent(rel), dir)).filter(|d| !dir.is_empty() && !d.is_empty());
-                reads.insert(glob.map_or_else(|| "**".to_string(), |d| format!("{d}/**")));
+                match normalize(&join(parent(rel), dir)).filter(|d| !dir.is_empty() && !d.is_empty()) {
+                    Some(d) => {
+                        reads.insert(format!("{d}/**"));
+                        imports.insert(format!("{DIR_SPEC}{dir}"));
+                    }
+                    None => {
+                        reads.insert("**".to_string());
+                    }
+                }
                 continue;
             }
             match ext(p) {
@@ -90,10 +108,18 @@ impl Adapter for Maestro {
                 }
             }
         }
+        // A command whose path has an expression the FILE regex cannot capture (`runFlow: ${'flows/' + LANG + '.yaml'}`
+        // has quotes and spaces). Nothing links it, so any file could be the path it loads.
+        if src.lines().any(|l| path_command_line().is_match(l) && l.contains('$') && file.captures(l).is_none()) {
+            reads.insert("**".to_string());
+        }
         let is_test = ext(rel) != "js" && !is_config(rel) && has_header(src);
         Extracted { imports: imports.into_iter().collect(), provides: vec![], is_test, reads: reads.into_iter().collect() }
     }
     fn resolve(&self, from: &str, spec: &str, idx: &Index) -> Vec<String> {
+        if let Some(dir) = spec.strip_prefix(DIR_SPEC) {
+            return normalize(&join(parent(from), dir)).map(|d| idx.under(&d)).unwrap_or_default();
+        }
         match normalize(&join(parent(from), spec)) {
             Some(p) if idx.has(&p) => vec![p],
             _ => vec![],
@@ -159,7 +185,52 @@ mod tests {
         let ex = m("app").extract("app/.maestro/main.yaml", src);
         assert!(ex.reads.contains(&"app/.maestro/flows/**".to_string()), "{:?}", ex.reads);
         assert!(ex.reads.contains(&"**".to_string()), "{:?}", ex.reads);
-        assert!(ex.imports.is_empty(), "{:?}", ex.imports);
+        // The literal directory is imported whole, so a subflow's own dependencies are reached through it.
+        assert_eq!(ex.imports, ["dir:flows"], "{:?}", ex.imports);
+    }
+
+    /// Every file that reaches `changed` through import edges, as core's reverse walk computes them.
+    fn reverse_reach(files: &[(&str, &str)], changed: &str) -> BTreeSet<String> {
+        let a = m("");
+        let mut idx = Index::default();
+        let mut exs: Vec<(String, Extracted)> = Vec::new();
+        for (p, s) in files {
+            idx.files.insert(p.to_string());
+            exs.push((p.to_string(), a.extract(p, s)));
+        }
+        let mut seen: BTreeSet<String> = BTreeSet::from([changed.to_string()]);
+        let mut queue = vec![changed.to_string()];
+        while let Some(n) = queue.pop() {
+            for (from, ex) in &exs {
+                if ex.imports.iter().any(|spec| a.resolve(from, spec, &idx).contains(&n)) && seen.insert(from.clone()) {
+                    queue.push(from.clone());
+                }
+            }
+        }
+        seen
+    }
+
+    #[test]
+    fn subflow_script_change_reaches_the_parent_through_an_interpolated_runflow() {
+        // The subflow has no app header, so it is not a test of its own; the parent must still hear about its script.
+        let files = [
+            (".maestro/main.yaml", "appId: x\n---\n- runFlow: flows/${LANG}.yaml\n"),
+            (".maestro/flows/en.yaml", "- runScript: ../scripts/helper.js\n"),
+            (".maestro/scripts/helper.js", "output.x = 1\n"),
+        ];
+        assert!(reverse_reach(&files, ".maestro/scripts/helper.js").contains(".maestro/main.yaml"));
+    }
+
+    #[test]
+    fn expression_commands_the_regex_cannot_parse_widen_to_every_file() {
+        let src = "appId: x\n---\n- runFlow: ${'flows/' + LANG + '.yaml'}\n";
+        let ex = m("").extract(".maestro/main.yaml", src);
+        assert!(ex.reads.contains(&"**".to_string()), "{:?}", ex.reads);
+        let list = "appId: x\n---\n- runScript:\n    file: ${'s/' + NAME + '.js'}\n";
+        assert!(m("").extract(".maestro/main.yaml", list).reads.contains(&"**".to_string()));
+        // Plain commands with an expression are not paths and must not widen anything.
+        let plain = "appId: x\n---\n- inputText: ${USER}\n";
+        assert!(m("").extract(".maestro/main.yaml", plain).reads.is_empty());
     }
 
     #[test]
