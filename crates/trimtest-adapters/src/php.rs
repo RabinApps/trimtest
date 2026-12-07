@@ -5,7 +5,7 @@
 //! statements (unqualified names in a namespace mean `namespace\Name`, so same-namespace classes need no `use`).
 //! Names in strings and docblocks (`'App\\Foo'`, `@covers \App\Foo`) count too. Functions and constants are
 //! matched the same way. Dynamic class names (`new $x`, `$x::m()`, `call_user_func`, reflection, computed
-//! `include`) become the `@all` edge: the file depends on every non-test file. Framework apps (Laravel, Symfony,
+//! `include`) become the `trimtest:any` edge (`ANY_SPEC`): the core makes the file depend on every non-test file. Framework apps (Laravel, Symfony,
 //! ...) resolve classes through containers, config and routes, so their tests depend on every non-test file
 //! (`@framework`). A project is taken as a framework app when it requires any runtime package, since a package
 //! that is not recognised may call back into the project. `vendor/` is never owned, so a vendored class resolves
@@ -16,7 +16,7 @@ use regex::Regex;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
-use trimtest_core::adapter::{join, normalize, parent, under_root};
+use trimtest_core::adapter::{join, normalize, parent, under_root, ANY_SPEC};
 use trimtest_core::{hash_str, Adapter, Command, CoverageRun, Covered, Extracted, Index};
 
 pub struct Php {
@@ -70,7 +70,21 @@ pub fn detect(root: &Path, dir: &str, names: &[String], cfg: &trimtest_core::con
     // Any runtime package may be a framework this list does not name: widen rather than miss its callbacks.
     let platform = |k: &str| k == "php" || k == "hhvm" || k.starts_with("ext-") || k.starts_with("lib-") || k.starts_with("composer-");
     let runtime = composer["require"].as_object().is_some_and(|o| o.keys().any(|k| !platform(k)));
-    let framework = runtime || has("artisan");
+    // The known frameworks count in `require` and `require-dev` alike: integration tests may use one from dev only.
+    let framework = runtime
+        || has("artisan")
+        || dep(&[
+            "laravel/framework",
+            "symfony/framework-bundle",
+            "symfony/symfony",
+            "codeigniter4/framework",
+            "cakephp/cakephp",
+            "yiisoft/yii2",
+            "slim/slim",
+            "laminas/laminas-mvc",
+            "drupal/core",
+            "roots/wordpress",
+        ]);
     let mut extra: Vec<String> = Vec::new();
     // phpunit.xml `bootstrap="..."` (either quote style) runs before every test.
     let bs = Regex::new(r#"bootstrap\s*=\s*(?:"([^"]+)"|'([^']+)')"#).unwrap();
@@ -695,7 +709,9 @@ fn extract_php(rel: &str, src: &str, rules: &TestRules) -> Extracted {
         }
     }
     if dyn_found {
-        imports.insert("@all".into());
+        // The core widens this to every non-test file, judged by `is_test`, so a support file (a fixture under a
+        // configured `.php` suffix) stays in the dependencies. Matching by file name alone would drop it.
+        imports.insert(ANY_SPEC.into());
     }
     let is_abstract_only = !declared.is_empty() && declared.iter().all(|a| *a);
     let is_test = rules.named(rel) && !is_abstract_only && testy.is_match(&code);
@@ -778,7 +794,6 @@ impl Adapter for Php {
     }
     fn resolve(&self, _from: &str, spec: &str, idx: &Index) -> Vec<String> {
         match spec {
-            "@all" => self.non_test(idx),
             "@framework" if self.framework => self.non_test(idx),
             "@framework" => vec![],
             _ => {
@@ -993,13 +1008,14 @@ mod tests {
             "<?php\nrequire __DIR__ . \"/$name.php\";\n",
             "<?php\nclass_exists($c);\n",
         ] {
-            assert!(p.extract("src/D.php", src).imports.contains(&"@all".to_string()), "{src}");
+            assert!(p.extract("src/D.php", src).imports.contains(&ANY_SPEC.to_string()), "{src}");
         }
         for src in ["<?php\nnew Foo();\n", "<?php\nrequire_once __DIR__ . '/../vendor/autoload.php';\n", "<?php\n// new $x();\n$s = '$class::x';\n"] {
-            assert!(!p.extract("src/D.php", src).imports.contains(&"@all".to_string()), "{src}");
+            assert!(!p.extract("src/D.php", src).imports.contains(&ANY_SPEC.to_string()), "{src}");
         }
+        // The adapter names no files for the spec: the core adds every non-test file (see `select::scan`).
         let i = idx(&[("src/a.php", "<?php\n"), ("tests/ATest.php", "<?php\n")]);
-        assert_eq!(p.resolve("src/D.php", "@all", &i), vec!["src/a.php"]);
+        assert!(p.resolve("src/D.php", ANY_SPEC, &i).is_empty());
     }
 
     #[test]
@@ -1191,6 +1207,36 @@ mod tests {
         assert!(p.framework, "mezzio is not on the list, so it cannot be ruled out as a framework");
         let (_d, p) = detect_in(&[("composer.json", r#"{"require":{"php":"^8.2","ext-json":"*"},"require-dev":{"phpunit/phpunit":"^11"}}"#), ("phpunit.xml", "<phpunit/>")]);
         assert!(!p.framework, "platform requirements and dev tools alone are not a framework");
+    }
+
+    #[test]
+    fn a_known_framework_in_require_dev_still_makes_a_framework() {
+        let (_d, p) = detect_in(&[("composer.json", r#"{"require":{"php":"^8.2"},"require-dev":{"phpunit/phpunit":"^11","symfony/framework-bundle":"^7"}}"#), ("phpunit.xml", "<phpunit/>")]);
+        assert!(p.framework, "a framework listed only in require-dev (integration tests) must still count");
+    }
+
+    #[test]
+    fn a_fixture_loaded_by_a_computed_path_stays_in_the_widened_dependencies() {
+        let d = tempfile::tempdir().unwrap();
+        let files = [
+            ("composer.json", r#"{"require-dev":{"phpunit/phpunit":"^11"}}"#),
+            ("phpunit.xml", r#"<phpunit><testsuites><testsuite name="a"><directory suffix=".php">tests</directory></testsuite></testsuites></phpunit>"#),
+            ("tests/ATest.php", "<?php\nclass ATest extends TestCase {\n    function t($name) { return require __DIR__ . '/fixtures/' . $name . '.php'; }\n}\n"),
+            ("tests/fixtures/data.php", "<?php\nreturn [];\n"),
+        ];
+        for (f, body) in files {
+            let path = d.path().join(f);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, body).unwrap();
+        }
+        let p = detect(d.path(), "", &["composer.json".to_string(), "phpunit.xml".to_string()], &trimtest_core::config::Config::default()).expect("php project");
+        let adapters: Vec<Box<dyn Adapter>> = vec![Box::new(p)];
+        let cfg = trimtest_core::config::Config::default();
+        let sc = trimtest_core::select::scan(d.path(), &adapters, &cfg, None).unwrap();
+        // `.php` is a configured suffix, so the fixture is "named" but is not a test: the widened dependency must keep it.
+        let base = trimtest_core::select::Baseline::Git { changed: vec!["tests/fixtures/data.php".into()], deleted: vec![], label: "fixture".into(), merge_base: String::new() };
+        let sel = trimtest_core::select::select(&sc, &adapters, &cfg, &base, &[], None, trimtest_core::select::Tier::Static).unwrap();
+        assert!(sel.adapters[0].selected.iter().any(|t| t.test == "tests/ATest.php"), "a fixture loaded by a computed path must select the test that loads it: {:?}", sel.adapters[0].selected);
     }
 
     #[test]
