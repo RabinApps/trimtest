@@ -96,7 +96,10 @@ fn kotest_recording_with_real_gradle_selects_the_spec_and_the_run_fails() {
     }
     let run = |args: &[&str]| {
         let mut cmd = bin();
-        cmd.env("PATH", path_env()).arg("--root").arg(d.path()).args(args);
+        // No Gradle daemon. On the Windows runner this test hung until CI's timeout, and the suspected cause is a daemon
+        // that keeps the captured output pipe open. Not confirmed: CI's diagnostic step checks it. The test needs only the
+        // build's result, not a warm daemon.
+        cmd.env("PATH", path_env()).env("GRADLE_OPTS", "-Dorg.gradle.daemon=false").arg("--root").arg(d.path()).args(args);
         if let Some(jh) = java_home() {
             cmd.env("JAVA_HOME", jh);
         }

@@ -233,6 +233,15 @@ jobs:
           mvn -v
           gradle -v
           echo "TRIMTEST_GRADLE_BIN=$(dirname "$(which gradle)")" >> "$GITHUB_ENV"
+      # Diagnostic for the Windows Kotest hang: how long a cold Gradle build takes, and whether a daemon is left running.
+      - name: Gradle diagnostic (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          d=$(mktemp -d) && cd "$d" && echo 'rootProject.name = "demo"' > settings.gradle.kts
+          start=$(date +%s)
+          timeout 300 gradle help -q >/dev/null 2>&1; echo "cold gradle help exit=$? after $(( $(date +%s) - start ))s"
+          gradle --status || true
       - name: Integration tests with the real tools, one binary at a time
         shell: bash
         # Only what this job installs: Python+pytest+coverage, cargo-llvm-cov, Node (Node 20, so not the 22+
