@@ -424,7 +424,7 @@ struct Names {
     consts: BTreeMap<String, String>,
 }
 
-fn extract_php(rel: &str, src: &str, rules: &TestRules) -> Extracted {
+fn extract_php(rel: &str, src: &str, rules: &TestRules, framework: bool) -> Extracted {
     static EVT: OnceLock<Regex> = OnceLock::new();
     static DYN: OnceLock<Regex> = OnceLock::new();
     static INC: OnceLock<Regex> = OnceLock::new();
@@ -717,6 +717,11 @@ fn extract_php(rel: &str, src: &str, rules: &TestRules) -> Extracted {
     let is_test = rules.named(rel) && !is_abstract_only && testy.is_match(&code);
     if is_test {
         imports.insert("@framework".into());
+        if framework {
+            // `@framework` filters by file name, which drops a support file under a configured suffix. The core's
+            // `ANY_SPEC` keeps every non-test file, so a framework test depends on the fixtures it might load.
+            imports.insert(ANY_SPEC.into());
+        }
     }
     // Path suffixes for `include 'x.php'` that PHP resolves through include_path.
     let stem: Vec<&str> = rel.split('/').collect();
@@ -790,7 +795,7 @@ impl Adapter for Php {
         format!("{:?}", (&r.suffixes, &r.files, r.unreadable))
     }
     fn extract(&self, rel: &str, src: &str) -> Extracted {
-        extract_php(rel, src, &self.rules())
+        extract_php(rel, src, &self.rules(), self.framework)
     }
     fn resolve(&self, _from: &str, spec: &str, idx: &Index) -> Vec<String> {
         match spec {
@@ -1026,6 +1031,17 @@ mod tests {
         assert_eq!(r("<?php\n$d = require __DIR__ . '/fixtures/data.php';\n"), vec!["tests/fixtures/data.php"]);
         assert_eq!(r("<?php\nrequire_once 'lib/util.php';\n"), vec!["lib/util.php"]);
         assert_eq!(r("<?php\nrequire_once dirname(__FILE__) . '/../lib/util.php';\n"), vec!["lib/util.php"]);
+    }
+
+    /// A framework test's `@framework` dependency is the path-only `non_test` filter, which drops a fixture under a
+    /// configured suffix. The framework test must also depend on every non-test file, as the core judges by `is_test`.
+    #[test]
+    fn a_framework_test_also_depends_on_support_files_under_a_configured_suffix() {
+        let src = "<?php\nclass UserTest extends TestCase { function t() { $this->get('/'); } }\n";
+        let framework = php(true).extract("tests/UserTest.php", src).imports;
+        assert!(framework.contains(&ANY_SPEC.to_string()), "a framework test must depend on non-test files too: {framework:?}");
+        // Without a framework, a test does not depend on the whole project, so the widening stays off.
+        assert!(!php(false).extract("tests/UserTest.php", src).imports.contains(&ANY_SPEC.to_string()));
     }
 
     #[test]
