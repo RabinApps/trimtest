@@ -3,9 +3,12 @@
 //! share, so verify points the runners' `BOOTSNAP_CACHE_DIR` at a directory it empties before every command. The
 //! runner is a stand-in `bundle` on PATH that records what cache it would load from (unix only).
 mod common;
+#[cfg(unix)]
 use std::path::Path;
+#[cfg(unix)]
 use std::process::Command;
 
+#[cfg(unix)]
 fn write(dir: &Path, rel: &str, content: &str) {
     let p = dir.join(rel);
     std::fs::create_dir_all(p.parent().unwrap()).unwrap();

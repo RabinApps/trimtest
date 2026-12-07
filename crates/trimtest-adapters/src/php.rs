@@ -768,6 +768,11 @@ impl Adapter for Php {
     fn fingerprint(&self, _rel: &str, src: &str) -> String {
         fp_php(src)
     }
+    fn discovery_key(&self) -> String {
+        // The phpunit XML rules decide which files are tests, so they decide every extraction.
+        let r = self.rules();
+        format!("{:?}", (&r.suffixes, &r.files, r.unreadable))
+    }
     fn extract(&self, rel: &str, src: &str) -> Extracted {
         extract_php(rel, src, &self.rules())
     }
@@ -1156,6 +1161,19 @@ mod tests {
             ("phpunit.xml", "<phpunit><testsuites><testsuite name=\"a\"><file>tests/Special.php</file></testsuite></testsuites></phpunit>"),
         ]);
         assert!(p.extract("tests/Special.php", "<?php\nclass Special extends TestCase {}\n").is_test, "a <file> entry runs");
+    }
+
+    #[test]
+    fn discovery_key_follows_the_phpunit_rules() {
+        let check = r#"<phpunit><testsuites><testsuite name="a"><directory suffix="Check.php">tests</directory></testsuite></testsuites></phpunit>"#;
+        let spec = r#"<phpunit><testsuites><testsuite name="a"><directory suffix="Spec.php">tests</directory></testsuite></testsuites></phpunit>"#;
+        let composer = r#"{"require-dev":{"phpunit/phpunit":"^11"}}"#;
+        let (_a, pa) = detect_in(&[("composer.json", composer), ("phpunit.xml", check)]);
+        let (_b, pb) = detect_in(&[("composer.json", composer), ("phpunit.xml", spec)]);
+        let (_c, pc) = detect_in(&[("composer.json", composer), ("phpunit.xml", check)]);
+        assert_ne!(pa.discovery_key(), pb.discovery_key(), "a changed suffix changes what is a test, so cached extractions must be discarded");
+        assert_eq!(pa.discovery_key(), pc.discovery_key(), "the same rules give the same key");
+        assert!(!pa.discovery_key().is_empty(), "a suffix rule decides extraction, so the key is not empty");
     }
 
     #[test]

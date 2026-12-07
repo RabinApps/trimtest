@@ -83,7 +83,11 @@ impl Adapter for Dart {
         let golden = GOLDEN.get_or_init(|| Regex::new(r#"matchesGoldenFile\(\s*([^)\s])"#).unwrap());
         // A path with an interpolation (`'test/fixtures/$name.json'`): any file in its literal directory could be it.
         static INTERP: OnceLock<Regex> = OnceLock::new();
+        static INTERP_BARE: OnceLock<Regex> = OnceLock::new();
         let interp = INTERP.get_or_init(|| Regex::new(r#"['"]([^'"$\\\s:]*\$[^'"\\\s:]*\.[A-Za-z0-9]{1,6})['"]"#).unwrap());
+        // An interpolated path with no extension (`'test/fixtures/$name'`). Only strings containing a `/` are paths;
+        // `'$count items'` and similar prose never reach the glob.
+        let interp_bare = INTERP_BARE.get_or_init(|| Regex::new(r#"['"]([^'"\\\s:]*\$[^'"\\\s:]*)['"]"#).unwrap());
         let mut reads: BTreeSet<String> = BTreeSet::new();
         for c in data.captures_iter(src) {
             if c[1].ends_with(".dart") {
@@ -95,7 +99,8 @@ impl Adapter for Dart {
                 }
             }
         }
-        for c in interp.captures_iter(src) {
+        let interpolated = interp.captures_iter(src).chain(interp_bare.captures_iter(src).filter(|c| c[1].contains('/')));
+        for c in interpolated {
             if c[1].ends_with(".dart") {
                 continue;
             }
@@ -553,5 +558,20 @@ mod tests {
     fn interpolated_path_without_literal_directory_widens_to_every_file() {
         let ex = plain_dart().extract("test/a_test.dart", "void main() {\n  final s = File('$dir/x.json');\n}\n");
         assert!(ex.reads.contains(&"**".to_string()), "{:?}", ex.reads);
+    }
+
+    #[test]
+    fn interpolated_path_without_extension_reads_its_literal_directory() {
+        let src = "void main() {\n  final a = File('test/fixtures/$name');\n  final b = File('fixtures/${kind}');\n}\n";
+        let ex = plain_dart().extract("test/a_test.dart", src);
+        assert!(ex.reads.contains(&"test/fixtures/**".to_string()), "{:?}", ex.reads);
+        assert!(ex.reads.iter().any(|g| trimtest_core::glob::matches(g, "test/fixtures/user")), "{:?}", ex.reads);
+        assert!(ex.reads.contains(&"fixtures/**".to_string()), "{:?}", ex.reads);
+    }
+
+    #[test]
+    fn interpolated_text_without_a_path_adds_no_reads() {
+        let ex = plain_dart().extract("test/a_test.dart", "void main() {\n  print('$count items');\n}\n");
+        assert!(ex.reads.is_empty(), "{:?}", ex.reads);
     }
 }
