@@ -100,7 +100,7 @@ fn is_test_candidate(rel: &str, flavor: Flavor) -> bool {
 /// Does a `test_globs` entry (a glob, or a `re:` regex from Jest `testRegex`) name this repo-relative path?
 /// Jest matches `testRegex` against the absolute path, which this reader does not know; matching the
 /// regex against `/` + the repo-relative path as well lets `/`-anchored patterns match (never fewer runs).
-fn test_glob_matches(g: &str, rel: &str) -> bool {
+pub(crate) fn test_glob_matches(g: &str, rel: &str) -> bool {
     match g.strip_prefix(RE_PREFIX) {
         Some(src) => compile_js_regex(src).is_some_and(|re| re.is_match(rel) || re.is_match(&format!("/{rel}"))),
         None => trimtest_core::glob::matches(g, rel),
