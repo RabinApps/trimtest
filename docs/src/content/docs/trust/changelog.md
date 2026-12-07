@@ -3,6 +3,10 @@ title: Changelog
 description: What changed in each trimtest release.
 ---
 
+## Unreleased
+
+- Builds from `develop` report `0.1.6-dev`.
+
 ## 0.1.5 - 2026-12-06
 
 - `trimtest verify`: the full suite is now judged project by project against the same run on the unmodified tree. A project that already fails there (a missing fixture, a broken toolchain) no longer turns a mutation nothing can catch into a MISS. While one fails, a new failure in it would be hidden, so a survivor is INCONCLUSIVE and the note names the project, rather than SURVIVED. Failures in other projects still count, and a timeout only blocks a MISS in the project that timed out.
