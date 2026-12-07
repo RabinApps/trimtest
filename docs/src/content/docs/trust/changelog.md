@@ -22,6 +22,10 @@ description: What changed in each trimtest release.
 - Zig: an `@import` of a non-`.zig` file such as `config.zon` is read as a data file, as `@embedFile` is.
 - Go: an absolute `use` path in `go.work` inside the repository is read as repository-relative. One outside it widens every unmatched import to every file.
 - `verify`: Ruby runs get an empty bootsnap cache before every command, so a stale compiled file cannot make a mutation look caught or survived.
+- Go: a `go.work` member is a nested module, so the full run also names its packages (`./components/service/...`), and the longest matching module path owns an import.
+- Java and Kotlin (Spring): a `@Named` on a field or parameter is an injection point and no longer declares a bean. Only a class-header `@Named` does.
+- Kotlin: a Kotest spec with the `constructor` keyword or a nested default in its primary constructor is still recognised.
+- Selection: a process-spawning test is recorded with one broad marker instead of an edge to every file, so maps stay small on large projects.
 
 ## 0.1.5 - 2026-12-06
 
