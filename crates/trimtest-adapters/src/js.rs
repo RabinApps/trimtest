@@ -400,10 +400,12 @@ impl Adapter for Js {
             under_root(&self.root, rel) && pw.matches(rel)
         } else if self.peers.any_new() {
             // Another runner than Jest/Vitest/Playwright is configured here: one owner per source. The owner
-            // matches globs only, so a Jest `testRegex` match still makes a file Jest's when nobody else owns it.
+            // matches globs only, so a Jest `testRegex` match counts for Jest even when another runner's config
+            // owns the file too: Jest's command must still run it (over-counting only adds selection).
             under_root(&self.root, rel) && {
                 let owner = crate::jsrunners::owner(&self.peers, &self.root, rel, src, self.in_e2e(rel), &self.test_globs);
-                owner == Some(self.flavor) || (owner.is_none() && self.flavor == Flavor::Jest && self.test_globs.iter().any(|g| test_glob_matches(g, rel)) && !self.in_e2e(rel))
+                owner == Some(self.flavor)
+                    || (self.flavor == Flavor::Jest && !self.in_e2e(rel) && self.test_globs.iter().any(|g| test_glob_matches(g, rel)))
             }
         } else {
             match self.flavor {
@@ -1053,6 +1055,23 @@ mod tests {
         let mut j = runner(Flavor::Jest, "", all_peers(&[Flavor::Jest]));
         j.test_globs = rc.test_globs;
         assert!(j.extract("tests/a.unit.js", "test('x', () => {});\n").is_test);
+    }
+
+    #[test]
+    fn jest_test_regex_counts_a_file_another_runners_config_owns() {
+        // Mocha's config names `tests/**/*.js` (so Mocha owns the file), and Jest's testRegex matches it too:
+        // Jest's command must still run it, or a change to it selects no Jest test.
+        let peers = crate::jsrunners::Peers {
+            flavors: vec![Flavor::Jest, Flavor::Mocha],
+            globs: vec![(Flavor::Mocha, vec!["tests/**/*.js".into()])],
+            wdio_conf: "wdio.conf.ts".into(),
+            ..Default::default()
+        };
+        let mut j = runner(Flavor::Jest, "", peers.clone());
+        j.test_globs = vec![format!("{RE_PREFIX}/tests/.*\\.unit\\.js$")];
+        let src = "test('x', () => {});\n";
+        assert_eq!(crate::jsrunners::owner(&j.peers, "", "tests/a.unit.js", src, false, &j.test_globs), Some(Flavor::Mocha));
+        assert!(j.extract("tests/a.unit.js", src).is_test, "Jest's testRegex names the file");
     }
 
     #[test]
