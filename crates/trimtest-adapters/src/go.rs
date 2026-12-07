@@ -154,9 +154,7 @@ impl Adapter for Go {
         if all {
             argv.push("./...".into());
             // A go.work member is a nested module, which `./...` skips: name its packages as well.
-            for d in &self.work_dirs {
-                argv.push(format!("{}/...", pattern_from(&self.root, d)));
-            }
+            argv.extend(member_patterns(&self.root, &self.work_dirs, go_work_active()));
         } else {
             let dirs: BTreeSet<String> = rel_args(&self.root, tests)
                 .iter()
@@ -245,6 +243,19 @@ impl Adapter for Go {
 
 /// Drop a `//` comment and any `/* ... */` comment from a go.mod or go.work line.
 /// `dir` written relative to `base`, as a go command pattern: `./sub` below it, `../sibling` beside it.
+/// Whether `go` reads go.work: `GOWORK=off` disables it, and then a nested member is outside the main module.
+fn go_work_active() -> bool {
+    std::env::var("GOWORK").map_or(true, |v| v != "off")
+}
+
+/// `<member>/...` patterns for a full run, none when the workspace is not in effect.
+fn member_patterns(root: &str, dirs: &[String], workspace_active: bool) -> Vec<String> {
+    if !workspace_active {
+        return Vec::new();
+    }
+    dirs.iter().map(|d| format!("{}/...", pattern_from(root, d))).collect()
+}
+
 fn pattern_from(base: &str, dir: &str) -> String {
     let b: Vec<&str> = base.split('/').filter(|c| !c.is_empty()).collect();
     let t: Vec<&str> = dir.split('/').filter(|c| !c.is_empty()).collect();
@@ -411,6 +422,17 @@ mod tests {
         let argv = go.run_commands(&[], true).remove(0).argv;
         assert!(argv.contains(&"./...".to_string()), "{argv:?}");
         assert!(argv.contains(&"./components/service/...".to_string()), "a go.work member was left out of the full run: {argv:?}");
+    }
+
+    /// `GOWORK=off` ignores go.work, and a nested member is then outside the main module. Naming its packages in the
+    /// full run would fail a run that succeeds without them (CodeRabbit 4831818535).
+    #[test]
+    fn go_work_member_patterns_follow_the_effective_workspace() {
+        let dirs = vec!["components/service".to_string()];
+        assert!(member_patterns("/repo", &dirs, false).is_empty(), "workspace mode off must add no member patterns");
+        let on = member_patterns("/repo", &dirs, true);
+        assert_eq!(on.len(), 1, "{on:?}");
+        assert!(on[0].ends_with("components/service/..."), "{on:?}");
     }
 
     /// Where a module path is a prefix of another (`example.com/app` and `example.com/app/svc`), the longer one owns

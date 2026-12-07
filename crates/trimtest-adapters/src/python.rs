@@ -621,7 +621,8 @@ impl Adapter for Python {
         // A test that imports by a name only known at run time may use any project file. The extractor also emits
         // ANY_SPEC once it passes its literal-string cap, which is just as unresolvable, so that counts too.
         let wildcard = imports.iter().any(|s| s == trimtest_core::adapter::ANY_SPEC);
-        if is_test && (computed_load(src) || wildcard) {
+        // A wildcard from any file adds `all:`; a computed load only marks a test file (the test-only rule).
+        if wildcard || (is_test && computed_load(src)) {
             if !wildcard {
                 imports.push(trimtest_core::adapter::ANY_SPEC.to_string());
             }
@@ -1442,6 +1443,23 @@ mod tests {
         assert!(imports.contains(&trimtest_core::adapter::ANY_SPEC.to_string()), "the cap must have been reached: {imports:?}");
         let got = edges_of(&py, "test_driver.py", &src, &["helpers.py", "test_driver.py"]);
         assert!(got.contains(&"helpers.py".to_string()), "{got:?}");
+    }
+
+    /// A non-test helper that carries ANY_SPEC (past the string cap) must add `all:` too. Otherwise the test that
+    /// imports it loses the helper's wildcard, since core drops test-classified files from ANY_SPEC (CodeRabbit 4831818578).
+    #[test]
+    fn a_non_test_helper_past_the_string_cap_keeps_the_wildcard() {
+        let d = tempfile::tempdir().unwrap();
+        write(d.path(), "pytest.ini", "[pytest]\npython_files = check_*.py\n");
+        let py = Python { test_files: pytest_test_files(d.path(), "", &markers_of(d.path())), ..with_runner(PyRunner::Pytest) };
+        let mut util = String::from("NAMES = [");
+        for i in 0..410 {
+            util.push_str(&format!("\"m{i}.x\", "));
+        }
+        util.push_str("]\n");
+        let imports = py.extract("util.py", &util).imports;
+        assert!(imports.contains(&trimtest_core::adapter::ANY_SPEC.to_string()), "the cap must have been reached: {imports:?}");
+        assert!(imports.contains(&"all:".to_string()), "a non-test helper lost the wildcard: {imports:?}");
     }
 
     #[test]

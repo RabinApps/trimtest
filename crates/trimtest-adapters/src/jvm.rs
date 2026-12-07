@@ -126,7 +126,7 @@ pub(crate) fn test_marker_re() -> &'static Regex {
         Regex::new(concat!(
             r"@(?:\w+\.)*(?:Test|ParameterizedTest|RepeatedTest|TestFactory)\b",
             r"|extends\s+TestCase",
-            r"|\b(?:class|object)\s+\w+\s*(?:<[^{;()]*>)?\s*(?:constructor\s*)?(?:\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\))?\s*:\s*(?:[\w.]+\.)?(?:",
+            r"|\b(?:class|object)\s+\w+\s*(?:<[^{;()]*>)?\s*(?:constructor\s*)?(?:\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\))?\s*:\s*(?:io\.kotest\.[\w.]+\.)?(?:",
             "FunSpec|StringSpec|DescribeSpec|WordSpec|FreeSpec|BehaviorSpec|ShouldSpec|ExpectSpec|FeatureSpec|FannySpec|",
             r"AnnotationSpec|DataTestSpec)\b",
         ))
@@ -262,8 +262,9 @@ fn spring_bean_names(src: &str) -> (Vec<String>, Vec<String>) {
     static CLASS_HEADER: OnceLock<Regex> = OnceLock::new();
     // What follows an annotation when it sits on a class header: the rest of its argument list (the `named` match
     // stops at the closing quote), more annotations, modifiers, then `class`.
-    let class_header = CLASS_HEADER
-        .get_or_init(|| Regex::new(r"^\)?\s*(?:@[\w.]+(?:\s*\([^)]*\))?\s*)*(?:(?:public|internal|private|protected|open|abstract|final|static|data|sealed)\s+)*(?:class|object|record)\s").unwrap());
+    let class_header = CLASS_HEADER.get_or_init(|| {
+        Regex::new(r"^\s*\)?\s*(?:@[\w.]+(?:\s*\([^)]*\))?\s*)*(?:(?:public|internal|private|protected|open|abstract|final|static|data|sealed)\s+)*(?:class|object|record)\s").unwrap()
+    });
     let named = NAMED.get_or_init(|| Regex::new(r#"@(?:[\w.]+\.)?(Qualifier|Resource|Service|Component|Repository|Controller|Named|Bean)\s*\(\s*(?:(?:value|name)\s*=\s*)?"([^"\n\\]*)""#).unwrap());
     // A stereotype with no literal name, then (past other annotations and modifiers) its class header.
     let bare_type = BARE_TYPE.get_or_init(|| {
@@ -858,6 +859,20 @@ mod tests {
             let src = format!("package p\n\nimport io.kotest.core.spec.style.*\n\n{header}\n");
             assert!(test_marker_re().is_match(&src), "{header}");
         }
+    }
+
+    /// A superclass qualified with another package is not Kotest's, even when it shares the name (CodeRabbit 4831818550).
+    #[test]
+    fn a_qualified_spec_name_from_another_package_is_not_a_test() {
+        let src = "package p\n\nopen class FunSpec\nclass Fixture : p.FunSpec()\n";
+        assert!(!test_marker_re().is_match(src), "{src}");
+    }
+
+    /// A `@Named` class header with a space before its closing parenthesis still declares its bean (CodeRabbit 4831818564).
+    #[test]
+    fn a_spaced_named_class_header_declares_its_bean() {
+        let decl = "package p;\n@Named(\"mailer\" )\npublic class Mailer {}\n";
+        assert!(jvm().extract("src/main/java/p/Mailer.java", decl).provides.contains(&"bean:mailer".to_string()));
     }
 
     /// A plain Kotlin class, even one in a test source set, is not a test: no spec base, no annotation.
