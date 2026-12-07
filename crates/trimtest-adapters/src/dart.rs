@@ -574,4 +574,27 @@ mod tests {
         let ex = plain_dart().extract("test/a_test.dart", "void main() {\n  print('$count items');\n}\n");
         assert!(ex.reads.is_empty(), "{:?}", ex.reads);
     }
+
+    /// CodeRabbit 4827873919: an unimported helper's `fixtures/$name.json` read must not hide the filename fallback
+    /// that selects `test/a_test.dart` (which mentions `user.json`) when `app/fixtures/user.json` changes.
+    #[test]
+    fn an_unimported_pattern_read_does_not_hide_a_test_that_names_the_fixture() {
+        let d = tempfile::tempdir().unwrap();
+        for (rel, body) in [
+            ("app/fixtures/user.json", "{}\n"),
+            ("app/test/helper.dart", "String load(String name) => File('fixtures/$name.json').readAsStringSync();\n"),
+            ("app/test/a_test.dart", "void main() { File('fixtures/' + 'user.json'); }\n"),
+        ] {
+            let p = d.path().join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, body).unwrap();
+        }
+        let adapters: Vec<Box<dyn Adapter>> = vec![Box::new(Dart { root: "app".into(), package: "app".into(), flutter: false, local_packages: vec![], assets: vec![], patrol: None })];
+        let cfg = trimtest_core::config::Config::default();
+        let sc = trimtest_core::select::scan(d.path(), &adapters, &cfg, None).unwrap();
+        let base = trimtest_core::select::Baseline::Git { changed: vec!["app/fixtures/user.json".into()], deleted: vec![], label: "t".into(), merge_base: "HEAD".into() };
+        let sel = trimtest_core::select::select(&sc, &adapters, &cfg, &base, &[], None, trimtest_core::select::Tier::Static).unwrap();
+        let picked: Vec<&str> = sel.adapters[0].selected.iter().map(|t| t.test.as_str()).collect();
+        assert_eq!(picked, vec!["app/test/a_test.dart"], "{:?}", sel.adapters[0].selected);
+    }
 }

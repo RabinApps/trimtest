@@ -800,9 +800,8 @@ impl<'a> Pass<'a> {
     fn non_code_files(&self, chosen: &mut Chosen, handled: &mut BTreeSet<String>) {
         let (a, adapters) = (self.a, self.ch.adapters);
         for c in self.ch.all_changed.iter().filter(|c| !a.owns(c) && adapters.iter().all(|x| !x.owns(c) || x.shares_data(c))) {
-            if handled.contains(c) {
-                continue;
-            }
+            // Runs even when a read or mapping already handled `c`: a read link selects the readers it reaches, and
+            // the name fallback is a separate, additive way to find tests (never fewer tests).
             let base = c.rsplit('/').next().unwrap_or(c);
             let mut hit = false;
             if let Some(owner) = snapshot_owner(c) {
@@ -1127,6 +1126,7 @@ fn unit_decision(file: &str, old: &[Unit], new: &[Unit], exec: &[String], rec: &
 mod tests {
     use super::*;
     use crate::adapter::UnitKind;
+    use crate::{Command, Extracted};
 
     fn func(key: &str, hash: &str) -> Unit {
         Unit { key: key.into(), kind: UnitKind::Func, hash: hash.into(), names: vec![], refs: vec![], lines: (1, 2) }
@@ -1362,5 +1362,60 @@ mod tests {
         assert!(is_skipped_dir(&p.join("ex/_build")) && is_skipped_dir(&p.join("ex/deps")));
         // a real source package may be called `bin` or `deps`: only a marker makes it build output
         assert!(!is_skipped_dir(&p.join("plain/bin")) && !is_skipped_dir(&p.join("plain/obj")) && !is_skipped_dir(&p.join("plain/deps")));
+    }
+
+    /// A reader adapter: `read <glob>` lines are file reads, `import <m>` lines are imports, `test_*` files are tests.
+    struct Reader;
+
+    impl Adapter for Reader {
+        fn name(&self) -> String {
+            "reader".into()
+        }
+        fn root(&self) -> &str {
+            ""
+        }
+        fn owns(&self, rel: &str) -> bool {
+            rel.ends_with(".py")
+        }
+        fn fingerprint(&self, _rel: &str, src: &str) -> String {
+            hash_bytes(src.as_bytes()).to_string()
+        }
+        fn extract(&self, rel: &str, src: &str) -> Extracted {
+            let imports = src.lines().filter_map(|l| l.strip_prefix("import ")).map(|s| s.trim().to_string()).collect();
+            let reads = src.lines().filter_map(|l| l.strip_prefix("read ")).map(|s| s.trim().to_string()).collect();
+            Extracted { imports, provides: vec![], is_test: rel.starts_with("test_"), reads }
+        }
+        fn resolve(&self, _from: &str, spec: &str, idx: &Index) -> Vec<String> {
+            let f = format!("{spec}.py");
+            if idx.has(&f) {
+                vec![f]
+            } else {
+                vec![]
+            }
+        }
+        fn full_run_triggers(&self) -> Vec<String> {
+            vec![]
+        }
+        fn run_commands(&self, _tests: &[String], _all: bool) -> Vec<Command> {
+            vec![]
+        }
+    }
+
+    /// A fixture that an unimported helper reads by pattern must not hide the filename fallback: the test that
+    /// mentions `user.json` is still selected (CodeRabbit 4827873919).
+    #[test]
+    fn an_unimported_reader_does_not_hide_the_filename_fallback() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path();
+        std::fs::create_dir_all(p.join("fixtures")).unwrap();
+        std::fs::write(p.join("fixtures/user.json"), "{}\n").unwrap();
+        std::fs::write(p.join("helper.py"), "read fixtures/*.json\nX = 1\n").unwrap();
+        std::fs::write(p.join("test_a.py"), "open('fixtures/' + 'user.json')\n").unwrap();
+        let adapters: Vec<Box<dyn Adapter>> = vec![Box::new(Reader)];
+        let sc = scan(p, &adapters, &cfg_default(), None).unwrap();
+        let b = Baseline::Git { changed: vec!["fixtures/user.json".into()], deleted: vec![], label: "t".into(), merge_base: "HEAD".into() };
+        let sel = select(&sc, &adapters, &cfg_default(), &b, &[], None, Tier::Static).unwrap();
+        let picked: Vec<&str> = sel.adapters[0].selected.iter().map(|t| t.test.as_str()).collect();
+        assert_eq!(picked, vec!["test_a.py"], "{:?}", sel.adapters[0].selected);
     }
 }
