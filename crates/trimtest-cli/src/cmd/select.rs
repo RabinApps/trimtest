@@ -37,7 +37,7 @@ pub(crate) fn select_cmd(root: &Path, o: SelectOpts, level: Level) -> Result<()>
     } else {
         print_selection(&sel, level);
         if level != Level::Quiet {
-            if let Some(hint) = coverage_hint(&sel, base_ref.as_deref().filter(|_| !full), matches!(tier, TierArg::Static)) {
+            if let Some(hint) = coverage_hint(&sel, (base_ref.is_some() && !full).then_some(base_id.as_str()), matches!(tier, TierArg::Static)) {
                 eprintln!("{hint}");
             }
         }
@@ -92,14 +92,14 @@ pub(crate) fn github_output(adapters: &[Box<dyn Adapter>], sel: &Selection) -> R
 /// Fewest tests in a SwiftPM package for the hint below to apply; smaller packages select little either way.
 const HINT_MIN_TESTS: usize = 20;
 
-/// A SwiftPM selection that covers most of the package, with no recorded test in it, is what a single large
-/// target produces from the static graph: name links reach most files. Recording with coverage narrows it.
+/// A SwiftPM selection that covers most of the package through name links is what a single large target
+/// produces from the static graph. Recording with coverage can narrow those graph picks.
 /// Returns the hint for stderr, if this selection is one.
 ///
-/// `static_tier` (`--tier static`) ignores recordings, so no hint. `base` is the `--base` ref, if any: a recording
-/// is used only when it was made at that base's merge-base, so the advice says so instead of suggesting a
-/// recording that this command would not use.
-pub(crate) fn coverage_hint(sel: &Selection, base: Option<&str>, static_tier: bool) -> Option<String> {
+/// `static_tier` (`--tier static`) ignores recordings, so no hint. `base_commit` is the merge-base of `--base`
+/// and HEAD, when `--base` is used: a recording is used only when it was made at that commit, so the advice
+/// names it instead of suggesting a recording that this command would not use.
+pub(crate) fn coverage_hint(sel: &Selection, base_commit: Option<&str>, static_tier: bool) -> Option<String> {
     if static_tier {
         return None;
     }
@@ -109,14 +109,17 @@ pub(crate) fn coverage_hint(sel: &Selection, base: Option<&str>, static_tier: bo
         let graph = a.selected.iter().filter(|t| t.tier == "static").count();
         let recorded = a.selected.iter().any(|t| t.tier == "recorded");
         (a.adapter.starts_with("swiftpm") && wide && !recorded && graph * 100 >= a.total_tests * 90).then(|| {
-            let advice = match base {
-                None => "`trimtest record --coverage` (then `select` again) narrows this to the tests that run the changed code.".to_string(),
-                Some(b) => format!(
-                    "A recording applies only at the commit it was made. For this `--base {b}`, check out {b}, run \
-                     `trimtest record --coverage` there, then select again with the same `--base`."
-                ),
+            let advice = match base_commit {
+                None => "`trimtest record --coverage` (then `select` again) narrows those graph picks to the tests that run the changed code; required reruns still run.".to_string(),
+                Some(c) => {
+                    let short: String = c.chars().take(10).collect();
+                    format!(
+                        "A recording applies only at the merge-base of this `--base` and HEAD, {short}. Check that commit out, \
+                         run `trimtest record --coverage`, return to this checkout, and select again with the same `--base`."
+                    )
+                }
             };
-            format!("trimtest: {} selects {} of {} tests from the static graph. Name links in one large target reach most tests; {advice}", a.adapter, a.selected.len(), a.total_tests)
+            format!("trimtest: {} selects {} of {} tests, {graph} of them from the static graph (name links in one large target). {advice}", a.adapter, a.selected.len(), a.total_tests)
         })
     })
 }
@@ -210,7 +213,8 @@ mod tests {
         // 18 of 20 graph picks plus 2 required reruns still reads as broad graph selection.
         let mut picks = many(18, "static");
         picks.extend(many(2, "rule"));
-        assert!(coverage_hint(&sel("swiftpm", 20, picks, None), None, false).is_some());
+        let hint = coverage_hint(&sel("swiftpm", 20, picks, None), None, false).unwrap();
+        assert!(hint.contains("18 of them from the static graph"), "{hint}");
     }
 
     #[test]
@@ -220,8 +224,8 @@ mod tests {
 
     #[test]
     fn base_advice_says_a_recording_must_match_the_base() {
-        let hint = coverage_hint(&sel("swiftpm", 482, many(476, "static"), None), Some("HEAD~1"), false).unwrap();
-        assert!(hint.contains("--base HEAD~1"), "{hint}");
+        let hint = coverage_hint(&sel("swiftpm", 482, many(476, "static"), None), Some("0123456789abcdef"), false).unwrap();
+        assert!(hint.contains("merge-base"), "{hint}");
         assert!(!hint.contains("(then `select` again) narrows"), "{hint}");
     }
 
