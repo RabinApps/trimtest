@@ -20,6 +20,10 @@ Runner: `swift test` (SwiftPM). Static selection is module-level, from the Swift
 `record --coverage`, each test file runs with `swift test --enable-code-coverage` and is selected by the functions
 it executed. Xcode projects (`*.xcodeproj`) are a separate adapter, described below.
 
+A package with a single large target (one library holding most of the code) gets little from the static
+graph: a change to any file can select nearly every test. Measured on a 1,191-file target with 477 tests, the same
+one-line edit selected 476 tests statically and 14 with `record --coverage`. Record coverage for that case.
+
 **Objective-C** sits beside Swift in the same adapter: the `.m`, `.mm`, `.h`, `.c`, `.cpp`, `.hpp` and `.modulemap`
 files of a SwiftPM target are tracked, and an XCTest class written in Objective-C is a test when it is in a test target
 and has a `- (void)testX` method (or is a `*Tests : XCTestCase` class). Edges come from `@import Module;`,

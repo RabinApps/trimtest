@@ -36,6 +36,11 @@ pub(crate) fn select_cmd(root: &Path, o: SelectOpts, level: Level) -> Result<()>
         }
     } else {
         print_selection(&sel, level);
+        if level != Level::Quiet {
+            if let Some(hint) = coverage_hint(&sel) {
+                eprintln!("{hint}");
+            }
+        }
     }
     if format == Format::Github {
         github_output(&adapters, &sel)?;
@@ -84,6 +89,28 @@ pub(crate) fn github_output(adapters: &[Box<dyn Adapter>], sel: &Selection) -> R
     Ok(())
 }
 
+/// Fewest tests in a SwiftPM package for the hint below to apply; smaller packages select little either way.
+const HINT_MIN_TESTS: usize = 20;
+
+/// A SwiftPM selection that covers most of the package, with no recorded test in it, is what a single large
+/// target produces from the static graph: name links reach most files. Recording with coverage narrows it.
+/// Returns the hint for stderr, if this selection is one.
+pub(crate) fn coverage_hint(sel: &Selection) -> Option<String> {
+    sel.adapters.iter().find_map(|a| {
+        let wide = a.full.is_none() && a.total_tests >= HINT_MIN_TESTS && a.selected.len() * 100 >= a.total_tests * 90;
+        let recorded = a.selected.iter().any(|t| t.tier == "recorded");
+        (a.adapter.starts_with("swiftpm") && wide && !recorded).then(|| {
+            format!(
+                "trimtest: {} selects {} of {} tests from the static graph. Name links in one large target reach most tests; \
+                 `trimtest record --coverage` (then `select` again) narrows this to the tests that run the changed code.",
+                a.adapter,
+                a.selected.len(),
+                a.total_tests
+            )
+        })
+    })
+}
+
 /// Why a selection may be missing tests (empty = nothing is in doubt): selected tests no runner can run
 /// here, and changed files no test is known to reach (unless everything is selected anyway).
 pub(crate) fn uncertainty(adapters: &[Box<dyn Adapter>], sel: &Selection) -> Vec<String> {
@@ -127,5 +154,47 @@ pub(crate) fn select_exit_code(sel: &Selection, uncertain: bool) -> i32 {
         3
     } else {
         0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use trimtest_core::select::{AdapterSelection, SelectedTest};
+
+    fn pick(test: &str, tier: &str) -> SelectedTest {
+        SelectedTest { test: test.into(), reason: "x".into(), rank: 2, reasons: vec![], tier: tier.into(), files: vec![], units: vec![] }
+    }
+
+    fn sel(adapter: &str, total: usize, picks: Vec<SelectedTest>, full: Option<&str>) -> Selection {
+        Selection {
+            baseline: "HEAD~1".into(),
+            changed: vec!["a.swift".into()],
+            unobserved: vec![],
+            adapters: vec![AdapterSelection { adapter: adapter.into(), full: full.map(Into::into), total_tests: total, selected: picks }],
+        }
+    }
+
+    fn many(n: usize, tier: &str) -> Vec<SelectedTest> {
+        (0..n).map(|i| pick(&format!("T{i}"), tier)).collect()
+    }
+
+    #[test]
+    fn hints_when_a_swiftpm_selection_covers_most_tests_statically() {
+        assert!(coverage_hint(&sel("swiftpm", 482, many(476, "static"), None)).is_some());
+        assert!(coverage_hint(&sel("swiftpm@pkg", 100, many(90, "static"), None)).is_some());
+    }
+
+    #[test]
+    fn no_hint_for_a_narrow_selection_a_recording_or_a_small_package() {
+        assert!(coverage_hint(&sel("swiftpm", 482, many(14, "static"), None)).is_none());
+        assert!(coverage_hint(&sel("swiftpm", 482, many(476, "recorded"), None)).is_none());
+        assert!(coverage_hint(&sel("swiftpm", 10, many(10, "static"), None)).is_none());
+        assert!(coverage_hint(&sel("swiftpm", 482, many(0, "static"), Some("full"))).is_none());
+    }
+
+    #[test]
+    fn no_hint_for_other_adapters() {
+        assert!(coverage_hint(&sel("cargo", 482, many(476, "static"), None)).is_none());
     }
 }
