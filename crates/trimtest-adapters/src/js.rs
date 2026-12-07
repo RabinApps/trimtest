@@ -1,7 +1,7 @@
 use crate::jsconfig::{compile_js_regex, WsPkg, RE_PREFIX, UNREADABLE, UNREADABLE_TESTS};
 use crate::util::*;
 use std::path::{Path, PathBuf};
-use trimtest_core::adapter::{join, normalize, parent, under_root};
+use trimtest_core::adapter::{join, normalize, parent, strip_root, under_root};
 use trimtest_core::{hash_str, Adapter, Command, CoverageRun, Covered, EnvVars, Extracted, FuncNames, Index, Unit};
 use trimtest_graph::{js_imports, js_units, token_stream, Lang};
 
@@ -98,11 +98,11 @@ fn is_test_candidate(rel: &str, flavor: Flavor) -> bool {
 }
 
 /// Does a `test_globs` entry (a glob, or a `re:` regex from Jest `testRegex`) name this repo-relative path?
-/// Jest matches `testRegex` against the absolute path, which this reader does not know; matching the
-/// regex against `/` + the repo-relative path as well lets `/`-anchored patterns match (never fewer runs).
-pub(crate) fn test_glob_matches(g: &str, rel: &str) -> bool {
+/// Jest matches `testRegex` against the absolute path `abs` when it is known; the repo-relative path and `/` +
+/// it are tried too, so that a pattern which is only anchored one way still matches (never fewer runs).
+pub(crate) fn test_glob_matches(g: &str, rel: &str, abs: Option<&str>) -> bool {
     match g.strip_prefix(RE_PREFIX) {
-        Some(src) => compile_js_regex(src).is_some_and(|re| re.is_match(rel) || re.is_match(&format!("/{rel}"))),
+        Some(src) => compile_js_regex(src).is_some_and(|re| re.is_match(rel) || re.is_match(&format!("/{rel}")) || abs.is_some_and(|a| re.is_match(a))),
         None => trimtest_core::glob::matches(g, rel),
     }
 }
@@ -388,7 +388,10 @@ impl Adapter for Js {
             imports.push(ANY.to_string());
         }
         // Tests belong to this project only; workspace siblings are sources here.
-        let by_name = || is_test_candidate(rel, self.flavor) || self.test_globs.iter().any(|g| test_glob_matches(g, rel));
+        // The absolute path of the file (forward slashes); lossy for a non-UTF-8 directory name.
+        let abs = self.abs.join(strip_root(&self.root, rel)).to_string_lossy().replace('\\', "/");
+        let regex_names = || self.test_globs.iter().any(|g| test_glob_matches(g, rel, Some(&abs)));
+        let by_name = || is_test_candidate(rel, self.flavor) || regex_names();
         let candidate = under_root(&self.root, rel)
             && match (self.flavor, &self.peers.vitest) {
                 (Flavor::Vitest, Some(v)) => v.matches(rel),
@@ -404,7 +407,7 @@ impl Adapter for Js {
             // owns the file too: Jest's command must still run it (over-counting only adds selection).
             under_root(&self.root, rel) && {
                 let owner = crate::jsrunners::owner(&self.peers, &self.root, rel, src, self.in_e2e(rel), &self.test_globs);
-                owner == Some(self.flavor) || (self.flavor == Flavor::Jest && !self.in_e2e(rel) && self.test_globs.iter().any(|g| test_glob_matches(g, rel)))
+                owner == Some(self.flavor) || (self.flavor == Flavor::Jest && !self.in_e2e(rel) && regex_names())
             }
         } else {
             match self.flavor {
@@ -432,7 +435,7 @@ impl Adapter for Js {
     }
     fn discovery_key(&self) -> String {
         // Everything outside a source file that decides how it is extracted.
-        format!("{:?}", (&self.peers, &self.test_globs, &self.e2e_dirs, &self.e2e_rules, &self.setup_files, self.peer_unit_runner))
+        format!("{:?}", (&self.peers, &self.test_globs, &self.e2e_dirs, &self.e2e_rules, &self.setup_files, self.peer_unit_runner, &self.aliases))
     }
     fn run_all_reason(&self, total_tests: usize) -> Option<String> {
         if self.test_globs.iter().any(|g| g == UNREADABLE_TESTS) {
@@ -1067,6 +1070,53 @@ mod tests {
         let src = "test('x', () => {});\n";
         assert_eq!(crate::jsrunners::owner(&j.peers, "", "tests/a.unit.js", src, false, &j.test_globs), Some(Flavor::Mocha));
         assert!(j.extract("tests/a.unit.js", src).is_test, "Jest's testRegex names the file");
+    }
+
+    #[test]
+    fn test_regex_anchored_to_the_absolute_path_selects_the_file() {
+        // Jest matches `testRegex` against the absolute path: `^/.+/checks/` matches `/repo/checks/a.js` only.
+        let mut j = runner(Flavor::Jest, "", all_peers(&[Flavor::Jest]));
+        j.test_globs = vec![format!("{RE_PREFIX}^/.+/checks/.*\\.js$")];
+        assert!(j.extract("checks/a.js", "test('x', () => {});\n").is_test);
+    }
+
+    #[test]
+    fn discovery_key_includes_the_aliases() {
+        // `extract` adds `ANY` for an import an unreadable alias may cover, so an alias change must drop cached extractions.
+        let mut j = runner(Flavor::Jest, "", all_peers(&[Flavor::Jest]));
+        let before = j.discovery_key();
+        j.aliases = vec![(String::new(), vec![UNREADABLE.to_string()])];
+        assert_ne!(before, j.discovery_key());
+    }
+
+    #[test]
+    fn unreadable_jest_mapper_keys_cover_relative_imports() {
+        // A computed `moduleNameMapper` key may map `./stub` to anything, so relative imports are covered too.
+        let (_d, aliases) = with_config(&[("jest.config.js", "module.exports = { moduleNameMapper: { [key]: '<rootDir>/src/actual.js' } };")]);
+        let mut j = runner(Flavor::Jest, "", all_peers(&[Flavor::Jest]));
+        j.aliases = aliases;
+        assert!(j.extract("a.test.js", "import './stub';\n").imports.contains(&ANY.to_string()));
+    }
+
+    #[test]
+    fn a_delegated_jest_config_covers_relative_imports() {
+        let (_d, aliases) = with_config(&[("jest.config.js", "module.exports = { ...require('./base.js'), testMatch: ['**/*.js'] };")]);
+        let mut j = runner(Flavor::Jest, "", all_peers(&[Flavor::Jest]));
+        j.aliases = aliases;
+        assert!(j.extract("a.test.js", "import './stub';\n").imports.contains(&ANY.to_string()));
+    }
+
+    #[test]
+    fn jest_regex_does_not_drop_a_file_mocha_selects_by_its_default_folder() {
+        // `test/a.unit.js` matches Jest's testRegex and sits in Mocha's default folder: both runs must select it.
+        let peers = all_peers(&[Flavor::Jest, Flavor::Mocha]);
+        let src = "test('x', () => {});\n";
+        let mut mocha = runner(Flavor::Mocha, "", peers.clone());
+        mocha.test_globs = vec![format!("{RE_PREFIX}\\.unit\\.js$")];
+        let mut jest = runner(Flavor::Jest, "", peers);
+        jest.test_globs = mocha.test_globs.clone();
+        assert!(mocha.extract("test/a.unit.js", src).is_test, "Mocha's default folder names the file");
+        assert!(jest.extract("test/a.unit.js", src).is_test, "Jest's testRegex names the file");
     }
 
     #[test]

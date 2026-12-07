@@ -141,12 +141,18 @@ pub fn bundler_aliases(root: &Path, dir: &str) -> Vec<(String, Vec<String>)> {
     let mut names: Vec<String> = rd.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
     names.sort();
     for n in names {
+        // Only config files are opened: a named pipe or a large archive in the project must never be read.
+        let vite = n.starts_with("vite.config.") || n.starts_with("vitest.config.");
+        if !vite && !n.starts_with("jest.config.") {
+            continue;
+        }
         let Ok(text) = std::fs::read_to_string(abs.join(&n)) else { continue };
-        if n.starts_with("vite.config.") || n.starts_with("vitest.config.") {
+        if vite {
             out.extend(config_delegates(&text).then(unreadable_everything));
             out.extend(vite_aliases(&text, dir));
-        } else if n.starts_with("jest.config.") {
-            out.extend(config_delegates(&text).then(unreadable_everything));
+        } else {
+            // A delegated Jest config may supply `moduleNameMapper` entries this reader cannot see.
+            out.extend(config_delegates(&text).then(unreadable_mapper));
             out.extend(jest_aliases(&text, dir));
         }
     }
@@ -162,6 +168,12 @@ pub fn bundler_aliases(root: &Path, dir: &str) -> Vec<(String, Vec<String>)> {
 
 fn unreadable_everything() -> (String, Vec<String>) {
     (String::new(), vec![UNREADABLE.to_string()])
+}
+
+/// An unreadable Jest `moduleNameMapper`: it may map any module name, relative ones included (a plain
+/// empty prefix would cover bare specifiers only).
+fn unreadable_mapper() -> (String, Vec<String>) {
+    (format!("{RE_PREFIX}.*"), vec![UNREADABLE.to_string()])
 }
 
 /// Does a bundler/Jest config take part of its settings from elsewhere (`mergeConfig(...)`, a spread
@@ -236,12 +248,12 @@ fn jest_aliases(text: &str, dir: &str) -> Vec<(String, Vec<String>)> {
     let mut out = Vec::new();
     for v in key_values(text, "moduleNameMapper") {
         let Some(Lit::Map(entries)) = v else {
-            out.push(unreadable_everything());
+            out.push(unreadable_mapper());
             continue;
         };
         for (key, val) in entries {
             let Some(k) = key else {
-                out.push(unreadable_everything());
+                out.push(unreadable_mapper());
                 continue;
             };
             let targets = match val {
@@ -672,7 +684,13 @@ fn key_values(text: &str, key: &str) -> Vec<Option<Lit>> {
                 return None;
             }
             r.i += 1;
-            r.value()
+            let v = r.value()?;
+            // The literal must end the value: `"a" + "b"` or `[..].concat(x)` is an expression, not a literal.
+            r.ws();
+            match r.peek() {
+                None | Some(b',' | b'}' | b']') => Some(v),
+                _ => None,
+            }
         })
         .collect()
 }
@@ -784,6 +802,30 @@ mod tests {
         let d = project(&[("jest.config.js", "module.exports = { testMatch: ['**/*.spec.js'] };")]);
         let c = runner_config(d.path(), "", &["jest.config.js".to_string()]);
         assert!(!c.test_globs.contains(&UNREADABLE_TESTS.to_string()));
+    }
+
+    #[test]
+    fn test_regex_or_test_match_built_by_concatenation_is_unreadable() {
+        // `"a" + "b"` is an expression: the first string alone is not the whole value.
+        let d = project(&[("jest.config.js", "module.exports = { testRegex: \"\\\\.unit\\\\.js$\" + \"|\\\\.integration\\\\.js$\" };")]);
+        assert!(runner_config(d.path(), "", &["jest.config.js".to_string()]).test_globs.contains(&UNREADABLE_TESTS.to_string()));
+        let d = project(&[("jest.config.js", "module.exports = { testMatch: ['**/*.js'].concat(extra) };")]);
+        assert!(runner_config(d.path(), "", &["jest.config.js".to_string()]).test_globs.contains(&UNREADABLE_TESTS.to_string()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bundler_aliases_never_opens_a_file_that_is_not_a_config() {
+        // A named pipe in the project would block a read forever; only config files are opened.
+        let d = project(&[]);
+        let fifo = d.path().join("pipe.txt");
+        assert!(std::process::Command::new("mkfifo").arg(&fifo).status().expect("mkfifo").success());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let root = d.path().to_path_buf();
+        std::thread::spawn(move || {
+            let _ = tx.send(bundler_aliases(&root, ""));
+        });
+        assert!(rx.recv_timeout(std::time::Duration::from_secs(10)).is_ok(), "bundler_aliases blocked on a file that is not a config");
     }
 
     #[test]
