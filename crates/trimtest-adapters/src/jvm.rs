@@ -126,11 +126,26 @@ pub(crate) fn test_marker_re() -> &'static Regex {
         Regex::new(concat!(
             r"@(?:\w+\.)*(?:Test|ParameterizedTest|RepeatedTest|TestFactory)\b",
             r"|extends\s+TestCase",
-            r"|\b(?:class|object)\s+\w+\s*(?:<[^{;()]*>)?\s*(?:constructor\s*)?(?:\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\))?\s*:\s*(?:io\.kotest\.[\w.]+\.)?(?:",
+            r"|(?P<spec>\b(?:class|object)\s+\w+\s*(?:<[^{;()]*>)?\s*(?:constructor\s*)?(?:\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\))?\s*:\s*(?:(?P<q>[\w.]+)\.)?(?:",
             "FunSpec|StringSpec|DescribeSpec|WordSpec|FreeSpec|BehaviorSpec|ShouldSpec|ExpectSpec|FeatureSpec|FannySpec|",
-            r"AnnotationSpec|DataTestSpec)\b",
+            r"AnnotationSpec|DataTestSpec)\b)",
         ))
         .unwrap()
+    })
+}
+
+/// Does the source hold a test marker? A JUnit annotation or `extends TestCase` always counts. A Kotest spec header
+/// counts when its superclass is qualified with `io.kotest`, or is unqualified in a file that imports from it. A bare
+/// `FunSpec` with no Kotest import is a same-named class of the file's own, not a Kotest spec.
+pub(crate) fn is_test_marker(src: &str) -> bool {
+    static KOTEST_IMPORT: OnceLock<Regex> = OnceLock::new();
+    let imports_kotest = KOTEST_IMPORT.get_or_init(|| Regex::new(r"(?m)^\s*import\s+io\.kotest\.").unwrap()).is_match(src);
+    test_marker_re().captures_iter(src).any(|c| match c.name("spec") {
+        None => true,
+        Some(_) => match c.name("q") {
+            Some(q) => q.as_str().starts_with("io.kotest."),
+            None => imports_kotest,
+        },
     })
 }
 
@@ -359,7 +374,6 @@ impl Adapter for Jvm {
         let imp = IMP.get_or_init(|| Regex::new(r"(?m)^\s*import\s+(?:static\s+)?([\w.]+(?:\.\*)?)").unwrap());
         let ty = TYPE.get_or_init(|| Regex::new(r"\b(?:class|interface|enum|object|record)\s+([A-Z]\w*)").unwrap());
         let tok = TOK.get_or_init(|| Regex::new(r"\b[A-Z][A-Za-z0-9_]*\b").unwrap());
-        let test = test_marker_re();
         let package = pkg.captures(src).map(|c| c[1].to_string()).unwrap_or_default();
         let mut provides = vec![format!("pkg:{package}")];
         // Kotlin top-level functions/properties are visible to the whole package without an import
@@ -400,7 +414,7 @@ impl Adapter for Jvm {
         imports.extend(referenced.into_iter().map(|b| format!("bean:{b}")));
         imports.sort();
         imports.dedup();
-        let is_test = test_path_re().is_match(rel) && !is_android_test(rel) && test.is_match(src);
+        let is_test = test_path_re().is_match(rel) && !is_android_test(rel) && is_test_marker(src);
         // A test that loads a class by a name only known at run time may use any project file.
         if is_test && computed_class_load(src) {
             imports.push(trimtest_core::adapter::ANY_SPEC.to_string());
@@ -857,7 +871,7 @@ mod tests {
             "class UserSpec constructor(val seed: Int = maxOf(1, size())) : FunSpec({ })",
         ] {
             let src = format!("package p\n\nimport io.kotest.core.spec.style.*\n\n{header}\n");
-            assert!(test_marker_re().is_match(&src), "{header}");
+            assert!(is_test_marker(&src), "{header}");
         }
     }
 
@@ -865,7 +879,19 @@ mod tests {
     #[test]
     fn a_qualified_spec_name_from_another_package_is_not_a_test() {
         let src = "package p\n\nopen class FunSpec\nclass Fixture : p.FunSpec()\n";
-        assert!(!test_marker_re().is_match(src), "{src}");
+        assert!(!is_test_marker(src), "{src}");
+    }
+
+    /// A bare `FunSpec` is Kotest only where the file imports Kotest. With no import it names the file's own class
+    /// (CodeRabbit 4831818550): selecting it could give Gradle a `--tests` filter that matches nothing.
+    #[test]
+    fn an_unqualified_spec_name_needs_a_kotest_import() {
+        let own = "package p\n\nopen class FunSpec\nclass Fixture : FunSpec()\n";
+        assert!(!is_test_marker(own), "{own}");
+        let imported = "package p\n\nimport io.kotest.core.spec.style.FunSpec\n\nclass UserSpec : FunSpec({ })\n";
+        assert!(is_test_marker(imported), "{imported}");
+        let wildcard = "package p\n\nimport io.kotest.core.spec.style.*\n\nclass UserSpec : FunSpec({ })\n";
+        assert!(is_test_marker(wildcard), "{wildcard}");
     }
 
     /// A `@Named` class header with a space before its closing parenthesis still declares its bean (CodeRabbit 4831818564).
@@ -886,7 +912,7 @@ mod tests {
             "package p\n\nimport io.kotest.core.spec.style.FunSpec\n\nclass Fixture(val template: FunSpec) {\n    fun value() = 1\n}\n",
             "package p\n\nimport io.kotest.core.spec.style.FunSpec\n\nclass Fixture(\n    val template: FunSpec,\n    val other: Int,\n) {\n    fun value() = 1\n}\n",
         ] {
-            assert!(!test_marker_re().is_match(src), "{src}");
+            assert!(!is_test_marker(src), "{src}");
         }
         let j = jvm();
         let src = "package p\n\nclass Helper : Base()\n";
