@@ -248,9 +248,10 @@ pub(crate) struct TestRef {
 ///
 /// Declared: a `@Service`/`@Component`/`@Repository`/`@Controller`/`@Named` class, named by its literal argument
 /// or, with none, by its decapitalised class name; a `@Bean` method, named by its literal argument or else by the
-/// method name. Referenced: a literal name in `@Qualifier`, and in `@Named` (which also injects). Declaring a name
-/// that a file does not own only adds candidates, so it is always safe; a missing declaration is what would hide a
-/// link, so every declaration form above is read.
+/// method name. Referenced: a literal name in `@Qualifier` or `@Resource` (both inject by bean name), and in `@Named`
+/// (which also injects). Declaring a name that a file does not own only adds candidates, so it is always safe; a
+/// missing declaration is what would hide a link, so every declaration form above is read. A bean declared only in
+/// XML is in no Java file, so its name has no declaration and a reference to it widens (see `resolve`).
 fn spring_bean_names(src: &str) -> (Vec<String>, Vec<String>) {
     static NAMED: OnceLock<Regex> = OnceLock::new();
     static BARE_TYPE: OnceLock<Regex> = OnceLock::new();
@@ -258,7 +259,7 @@ fn spring_bean_names(src: &str) -> (Vec<String>, Vec<String>) {
     static LITERAL_ARG: OnceLock<Regex> = OnceLock::new();
     static ANNOT: OnceLock<Regex> = OnceLock::new();
     static CALL: OnceLock<Regex> = OnceLock::new();
-    let named = NAMED.get_or_init(|| Regex::new(r#"@(?:[\w.]+\.)?(Qualifier|Service|Component|Repository|Controller|Named|Bean)\s*\(\s*(?:(?:value|name)\s*=\s*)?"([^"\n\\]*)""#).unwrap());
+    let named = NAMED.get_or_init(|| Regex::new(r#"@(?:[\w.]+\.)?(Qualifier|Resource|Service|Component|Repository|Controller|Named|Bean)\s*\(\s*(?:(?:value|name)\s*=\s*)?"([^"\n\\]*)""#).unwrap());
     // A stereotype with no literal name, then (past other annotations and modifiers) its class header.
     let bare_type = BARE_TYPE.get_or_init(|| {
         Regex::new(r"@(?:[\w.]+\.)?(?:Service|Component|Repository|Controller|Named)\b(?:\s*@[\w.]+(?:\s*\([^)]*\))?)*\s*(?:(?:public|internal|private|protected|open|abstract|final|static|data|sealed)\s+)*(?:class|object|record)\s+([A-Z]\w*)")
@@ -273,7 +274,7 @@ fn spring_bean_names(src: &str) -> (Vec<String>, Vec<String>) {
     for c in named.captures_iter(src) {
         let name = c[2].to_string();
         match &c[1] {
-            "Qualifier" => referenced.push(name),
+            "Qualifier" | "Resource" => referenced.push(name),
             "Named" => {
                 referenced.push(name.clone());
                 declared.push(name);
@@ -394,10 +395,18 @@ impl Adapter for Jvm {
         if is_test && computed_class_load(src) {
             imports.push(trimtest_core::adapter::ANY_SPEC.to_string());
         }
-        // `@SpringBootTest` loads the whole application context, so it may use any project file.
-        static SPRING_BOOT_TEST: OnceLock<Regex> = OnceLock::new();
-        let spring_boot_test = SPRING_BOOT_TEST.get_or_init(|| Regex::new(r"@(?:[\w.]+\.)?SpringBootTest\b").unwrap());
-        if is_test && spring_boot_test.is_match(src) {
+        // `@SpringBootTest` loads the whole application context, and a test slice (`@WebMvcTest`, `@DataJpaTest`, ...)
+        // loads part of it, but a slice can include any bean. Either may use any project file.
+        static SPRING_CONTEXT_TEST: OnceLock<Regex> = OnceLock::new();
+        let spring_context_test = SPRING_CONTEXT_TEST.get_or_init(|| {
+            Regex::new(concat!(
+                r"@(?:[\w.]+\.)?(?:SpringBootTest|WebMvcTest|WebFluxTest|DataJpaTest|DataJdbcTest|JdbcTest|JooqTest|JsonTest",
+                r"|RestClientTest|WebClientTest|WebServiceClientTest|GraphQlTest|DataMongoTest|DataRedisTest|DataLdapTest",
+                r"|DataNeo4jTest|DataCassandraTest|DataCouchbaseTest|DataElasticsearchTest|DataR2dbcTest)\b",
+            ))
+            .unwrap()
+        });
+        if is_test && spring_context_test.is_match(src) {
             imports.push(trimtest_core::adapter::ANY_SPEC.to_string());
         }
         Extracted { imports, provides, is_test, reads: vec![] }
@@ -940,6 +949,54 @@ mod tests {
         // A test without it keeps its ordinary, traced imports only.
         let plain = "package p;\nclass PlainTest {\n  @Test void t() {}\n}\n";
         assert!(!j.extract("src/test/java/p/PlainTest.java", plain).imports.contains(&any));
+    }
+
+    /// A test slice (`@WebMvcTest`, `@DataJpaTest`, ...) loads only part of the context, but a slice can
+    /// include any bean, so it depends on every file. Matched by name, qualified or not.
+    #[test]
+    fn a_test_slice_depends_on_every_file() {
+        let j = jvm();
+        let any = trimtest_core::adapter::ANY_SPEC.to_string();
+        let mvc = "package p;\n@WebMvcTest(UserController.class)\nclass UserControllerTest {\n  @Test void f() {}\n}\n";
+        assert!(j.extract("src/test/java/p/UserControllerTest.java", mvc).imports.contains(&any));
+        let qualified = "package p;\n@org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest\nclass UserControllerTest {\n  @Test void f() {}\n}\n";
+        assert!(j.extract("src/test/java/p/UserControllerTest.java", qualified).imports.contains(&any));
+        let jpa = "package p\n\n@DataJpaTest\nclass RepoTest {\n    @Test fun f() {}\n}\n";
+        assert!(j.extract("src/test/kotlin/p/RepoTest.kt", jpa).imports.contains(&any));
+        let json = "package p;\n@JsonTest\nclass JsonTest {\n  @Test void f() {}\n}\n";
+        assert!(j.extract("src/test/java/p/MyJsonTest.java", json).imports.contains(&any));
+        // A name that only contains a slice name is not a slice.
+        let not_slice = "package p;\n@WebMvcTestHelper\nclass HelperTest {\n  @Test void f() {}\n}\n";
+        assert!(!j.extract("src/test/java/p/HelperTest.java", not_slice).imports.contains(&any));
+    }
+
+    /// `@Resource(name = "mailer")` injects by bean name, the same as `@Qualifier("mailer")`, so it must link to the
+    /// file declaring that bean.
+    #[test]
+    fn a_resource_name_links_to_the_bean_that_declares_that_name() {
+        let j = jvm();
+        let decl = "package p;\n@Service(\"mailer\")\npublic class Mailer {}\n";
+        let user = "package p;\nclass Caller {\n  @Resource(name = \"mailer\") Mailer m;\n}\n";
+        let other = "package p;\n@Service(\"billing\")\npublic class Billing {}\n";
+        let (mailer, caller, billing) = ("src/main/java/p/Mailer.java", "src/main/java/p/Caller.java", "src/main/java/p/Billing.java");
+        assert!(j.extract(caller, user).imports.contains(&"bean:mailer".to_string()));
+        let idx = spring_index(&j, &[(mailer, decl), (caller, user), (billing, other)]);
+        assert_eq!(j.resolve(caller, "bean:mailer", &idx), vec![mailer.to_string()]);
+    }
+
+    /// A bean declared only in XML (`<bean id="mailer" class="...">` under `src/main/resources`) is in no Java
+    /// file, so a qualifier for it finds no declaration and widens to every file. XML edits are already a full run
+    /// (`src/main/resources/` is a trigger). This guards that fallback.
+    #[test]
+    fn a_qualifier_for_an_xml_only_bean_widens_to_every_file() {
+        let j = jvm();
+        let user = "package p;\nclass Caller {\n  @Qualifier(\"mailer\") Object m;\n}\n";
+        let other = "package p;\nclass Other {}\n";
+        let (caller, other_path) = ("src/main/java/p/Caller.java", "src/main/java/p/Other.java");
+        let idx = spring_index(&j, &[(caller, user), (other_path, other)]);
+        let mut got = j.resolve(caller, "bean:mailer", &idx);
+        got.sort();
+        assert_eq!(got, vec![caller.to_string(), other_path.to_string()]);
     }
 
     fn maven_at(abs: &Path) -> Jvm {

@@ -21,6 +21,28 @@ pub struct Zig {
     pub root: String,
 }
 
+/// An `@import` argument that names a data file (`config.zon`, `table.txt`) rather than a Zig module. Module
+/// names have no dot (`std`); a `.zig` path is a module.
+fn is_data_file(spec: &str) -> bool {
+    let last = spec.rsplit(['/', '\\']).next().unwrap_or(spec);
+    last.contains('.') && !spec.ends_with(".zig")
+}
+
+/// The files a literal path names, tried against each base directory. An absolute path names a file outside
+/// the tree, and joining it would re-root it, so it widens. A path that cannot be normalized (it climbs out of
+/// the root) is not a name we can give, so it widens too.
+fn literal_read(path: &str, bases: &[&str]) -> Vec<String> {
+    if path.starts_with('/') || path.starts_with('\\') || path.as_bytes().get(1) == Some(&b':') {
+        return vec!["**".into()];
+    }
+    let found: Vec<String> = bases.iter().filter_map(|base| normalize(&join(base, path))).collect();
+    if found.is_empty() {
+        vec!["**".into()]
+    } else {
+        found
+    }
+}
+
 impl Adapter for Zig {
     fn name(&self) -> String {
         if self.root.is_empty() {
@@ -43,7 +65,18 @@ impl Adapter for Zig {
         static TEST: OnceLock<Regex> = OnceLock::new();
         let imp = IMP.get_or_init(|| Regex::new(r#"@import\("([^"]+)"\)"#).unwrap());
         let test = TEST.get_or_init(|| Regex::new(r#"(?m)^\s*test\b\s*(?:"|\{|[A-Za-z_@])"#).unwrap());
-        let mut imports: Vec<String> = imp.captures_iter(src).map(|c| c[1].to_string()).collect();
+        // `@import("config.zon")` loads a data file, not a module: it is read the way `@embedFile` reads.
+        // Module imports are `.zig` paths and bare names (`std`, build.zig module names).
+        let mut imports: Vec<String> = Vec::new();
+        let mut data_imports: Vec<String> = Vec::new();
+        for c in imp.captures_iter(src) {
+            let spec = c[1].to_string();
+            if is_data_file(&spec) {
+                data_imports.push(spec);
+            } else {
+                imports.push(spec);
+            }
+        }
         imports.sort();
         imports.dedup();
         // Files read at build time without being imported. `@embedFile` paths are relative to the importing
@@ -62,20 +95,14 @@ impl Adapter for Zig {
                 reads.insert("**".into());
                 continue;
             };
-            let path = &l[1];
             // `@embedFile` paths are relative to the importer; `@cInclude` headers are also searched on the include
-            // path (the project root). An absolute literal names a file outside the tree: joining it would re-root it.
-            if path.starts_with('/') || path.starts_with('\\') || path.as_bytes().get(1) == Some(&b':') {
-                reads.insert("**".into());
-                continue;
-            }
+            // path (the project root).
             let bases = if &c[1] == "embedFile" { vec![parent(rel)] } else { vec![parent(rel), self.root.as_str()] };
-            let found: Vec<String> = bases.iter().filter_map(|base| normalize(&join(base, path))).collect();
-            // A literal that cannot be normalized (it climbs out of the root) is not a path we can name: widen.
-            if found.is_empty() {
-                reads.insert("**".into());
-            }
-            reads.extend(found);
+            reads.extend(literal_read(&l[1], &bases));
+        }
+        // Data files named by `@import` are relative to the importer, like `@embedFile`.
+        for spec in &data_imports {
+            reads.extend(literal_read(spec, &[parent(rel)]));
         }
         Extracted { imports, provides: vec![], is_test: test.is_match(src), reads: reads.into_iter().collect() }
     }
@@ -112,6 +139,33 @@ mod tests {
         let e = zig().extract("src/b.zig", "const a = @import(\"a.zig\");\n");
         assert_eq!(e.imports, vec!["a.zig".to_string()]);
         assert!(e.reads.is_empty());
+    }
+
+    #[test]
+    fn zon_import_is_a_read_of_the_data_file_not_a_module() {
+        // `@import("config.zon")` loads a ZON data file: changing it must select the importer.
+        let e = zig().extract("src/b.zig", "const cfg = @import(\"config.zon\");\n");
+        assert_eq!(e.reads, vec!["src/config.zon".to_string()]);
+        assert!(e.imports.is_empty(), "{:?}", e.imports);
+    }
+
+    #[test]
+    fn zon_import_resolves_parent_directories() {
+        let e = zig().extract("src/nested/b.zig", "const cfg = @import(\"../config.zon\");\n");
+        assert_eq!(e.reads, vec!["src/config.zon".to_string()]);
+    }
+
+    #[test]
+    fn non_zig_extension_import_is_a_read_and_named_modules_stay_imports() {
+        let e = zig().extract("src/b.zig", "const t = @import(\"table.txt\");\nconst s = @import(\"std\");\n");
+        assert_eq!(e.reads, vec!["src/table.txt".to_string()]);
+        assert_eq!(e.imports, vec!["std".to_string()]);
+    }
+
+    #[test]
+    fn absolute_zon_import_widens_instead_of_being_rerooted() {
+        let e = zig().extract("src/b.zig", "const cfg = @import(\"/etc/config.zon\");\n");
+        assert!(e.reads.iter().any(|g| glob::matches(g, "top.txt")), "an absolute data import must widen: {:?}", e.reads);
     }
 
     #[test]

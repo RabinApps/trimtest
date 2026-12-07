@@ -136,6 +136,10 @@ impl Adapter for Go {
             };
             return non_test(idx.in_dir(&join(dir, &rest)));
         }
+        // A go.work member outside the repo (recorded as ANY_SPEC) may provide this import: widen to every file.
+        if self.local_modules.iter().any(|(m, _)| m == trimtest_core::adapter::ANY_SPEC) {
+            return non_test(idx.files.iter().cloned().collect());
+        }
         vec![]
     }
     fn full_run_triggers(&self) -> Vec<String> {
@@ -340,6 +344,34 @@ mod tests {
         write(d.path(), "app/app_test.go", "package app\n\nimport \"example.com/svc/lib\"\n");
         let got = resolved_from(d.path(), "app/app_test.go", &["svc/lib/lib.go", "app/app_test.go"]);
         assert!(got.contains(&"svc/lib/lib.go".to_string()), "bare go.work use line was dropped: {got:?}");
+    }
+
+    #[test]
+    fn go_work_absolute_use_inside_the_repo_is_read_as_repo_relative() {
+        let d = tempfile::tempdir().unwrap();
+        write(d.path(), "go.mod", "module example.com/app\n\ngo 1.22\n");
+        write(d.path(), "svc/go.mod", "module example.com/svc\n\ngo 1.22\n");
+        write(d.path(), "svc/lib/lib.go", "package lib\n");
+        write(d.path(), "app/app_test.go", "package app\n\nimport \"example.com/svc/lib\"\n");
+        let abs = d.path().join("svc").display().to_string();
+        write(d.path(), "go.work", &format!("go 1.22\n\nuse {abs}\n"));
+        let got = resolved_from(d.path(), "app/app_test.go", &["svc/lib/lib.go", "app/app_test.go"]);
+        assert!(got.contains(&"svc/lib/lib.go".to_string()), "in-repo absolute go.work use was joined onto the go.work dir: {got:?}");
+    }
+
+    #[test]
+    fn go_work_absolute_use_outside_the_repo_widens_instead_of_being_rerooted() {
+        // The module behind an outside path is unknown, so any import it might provide must reach every file.
+        let d = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        write(d.path(), "go.mod", "module example.com/app\n\ngo 1.22\n");
+        write(outside.path(), "go.mod", "module example.com/outside\n\ngo 1.22\n");
+        write(outside.path(), "lib/lib.go", "package lib\n");
+        write(d.path(), "go.work", &format!("go 1.22\n\nuse {}\n", outside.path().join("svc").display()));
+        write(d.path(), "other/other.go", "package other\n");
+        write(d.path(), "app/app_test.go", "package app\n\nimport \"example.com/outside/lib\"\n");
+        let got = resolved_from(d.path(), "app/app_test.go", &["other/other.go", "app/app_test.go"]);
+        assert!(got.contains(&"other/other.go".to_string()), "an outside go.work use must widen to every file: {got:?}");
     }
 
     #[test]

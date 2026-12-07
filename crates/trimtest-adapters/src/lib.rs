@@ -184,7 +184,26 @@ fn dart_assets(dir: &str, spec: &str) -> Vec<String> {
     out
 }
 
+/// The repo-relative directory a go.work `use` names, or None when it lies outside the repo or climbs out of it.
+/// A relative member is joined onto the go.work dir. An absolute one is a path on disk: it is read as
+/// repo-relative only when it is inside the repo (`root`), and joining it onto the go.work dir would be wrong.
+fn work_member_dir(root: &Path, work_dir: &str, member: &str) -> Option<String> {
+    let absolute = Path::new(member).is_absolute() || member.starts_with('\\') || member.as_bytes().get(1) == Some(&b':');
+    if !absolute {
+        return normalize(&join(work_dir, member));
+    }
+    let relative_to = |r: &Path, a: &Path| -> Option<String> { a.strip_prefix(r).ok().map(|p| p.to_string_lossy().replace('\\', "/")) };
+    // The repo root may be reached through a symlink (`/var` for `/private/var`): compare canonical paths then.
+    let inside = relative_to(root, Path::new(member)).or_else(|| {
+        let canon_root = std::fs::canonicalize(root).ok()?;
+        relative_to(&canon_root, &std::fs::canonicalize(member).ok()?)
+    })?;
+    normalize(&inside)
+}
+
 /// Local modules a Go module can import: `replace x => ../x` and `go.work` members.
+/// A go.work member outside the repo is recorded as `(ANY_SPEC, path)`: its module is unknown, so Go imports
+/// that match no known module widen to every file.
 fn go_local_modules(root: &Path, dir: &str) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = Vec::new();
     let module_of = |d: &str| go::go_mod_module(&read(root, d, "go.mod"));
@@ -200,11 +219,14 @@ fn go_local_modules(root: &Path, dir: &str) -> Vec<(String, String)> {
         let work = read(root, &d, "go.work");
         if !work.is_empty() {
             for member in go::go_work_uses(&work) {
-                if let Some(m) = normalize(&join(&d, &member)) {
-                    if m != dir {
-                        if let Some(name) = module_of(&m) {
-                            out.push((name, m));
-                        }
+                // A member outside the repo has no module we can name: it widens to every file.
+                let Some(m) = work_member_dir(root, &d, &member) else {
+                    out.push((trimtest_core::adapter::ANY_SPEC.to_string(), member));
+                    continue;
+                };
+                if m != dir {
+                    if let Some(name) = module_of(&m) {
+                        out.push((name, m));
                     }
                 }
             }
@@ -764,7 +786,7 @@ mod arg_safety {
         let rb = ruby::Ruby { root: String::new(), rspec: true, minitest: true, rails: false, has_rakefile: true, prefix: vec![], implicit: vec![] };
         assert_safe(&rb.run_commands(&s(&["-dashx_spec.rb", "-dashx_test.rb"]), false), "ruby");
 
-        let php = php::Php { root: String::new(), abs: "/nonexistent".into(), pest: false, framework: false, prefix: vec![], extra_triggers: vec![] };
+        let php = php::Php { root: String::new(), abs: "/nonexistent".into(), pest: false, framework: false, prefix: vec![], extra_triggers: vec![], rules: Default::default() };
         assert_safe(&php.run_commands(&s(&["-dashxTest.php"]), false), "php");
 
         let ex = elixir::Elixir::from_texts("", &[(String::new(), "defmodule M.MixProject do\n  def project, do: [app: :m]\nend\n".into())]);
@@ -822,7 +844,7 @@ mod arg_safety {
         all.push(Box::new(go::Go { root: "g".into(), module: "m".into(), local_modules: vec![] }));
         all.push(Box::new(dart::Dart { root: "d".into(), package: "p".into(), flutter: true, local_packages: vec![], assets: vec!["assets/**".into()], patrol: None }));
         all.push(Box::new(ruby::Ruby { root: "r".into(), rspec: true, minitest: true, rails: false, has_rakefile: true, prefix: vec![], implicit: vec![] }));
-        all.push(Box::new(php::Php { root: "x".into(), abs: d.path().into(), pest: false, framework: false, prefix: vec![], extra_triggers: vec![] }));
+        all.push(Box::new(php::Php { root: "x".into(), abs: d.path().into(), pest: false, framework: false, prefix: vec![], extra_triggers: vec![], rules: Default::default() }));
         all.push(Box::new(elixir::Elixir::from_texts("e", &[("e".into(), "def project, do: [app: :m]".into())])));
         all.push(Box::new(dotnet::Dotnet { root: "n".into(), abs: d.path().into(), projects: Default::default(), solutions: vec![] }));
         all.push(Box::new(sql::Sql { root: "q".into(), repo: d.path().into(), prefix: vec![] }));

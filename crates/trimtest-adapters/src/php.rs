@@ -13,9 +13,9 @@
 use crate::util::re;
 use crate::util::*;
 use regex::Regex;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, OnceLock};
 use trimtest_core::adapter::{join, normalize, parent, under_root};
 use trimtest_core::{hash_str, Adapter, Command, CoverageRun, Covered, Extracted, Index};
 
@@ -29,6 +29,8 @@ pub struct Php {
     pub prefix: Vec<String>,
     /// Extra full-run triggers: the phpunit bootstrap file and composer `autoload.files` (repo-relative).
     pub extra_triggers: Vec<String>,
+    /// Which files the phpunit XML files name as tests, read once when the adapter is detected.
+    pub(crate) rules: Arc<TestRules>,
 }
 
 /// Loaded into every PHP process of a measured run (`auto_prepend_file`, set through `PHP_INI_SCAN_DIR` so it
@@ -91,7 +93,8 @@ pub fn detect(root: &Path, dir: &str, names: &[String], cfg: &trimtest_core::con
         }
     }
     let prefix = cfg.runner.get("php").or_else(|| cfg.runner.get("phpunit")).or_else(|| cfg.runner.get("pest")).map(|v| trimtest_core::proc::split_runner_prefix(v)).unwrap_or_default();
-    Some(Php { root: dir.to_string(), abs: root.join(dir), pest, framework, prefix, extra_triggers: extra })
+    let rules = Arc::new(read_rules(&root.join(dir), dir));
+    Some(Php { root: dir.to_string(), abs: root.join(dir), pest, framework, prefix, extra_triggers: extra, rules })
 }
 
 // ---------------------------------------------------------------------------------------------- lexing
@@ -246,7 +249,7 @@ fn phpunit_xml(name: &str) -> bool {
 
 /// Which files PHPUnit runs as tests, read from the phpunit XML files beside the project.
 #[derive(Default)]
-struct TestRules {
+pub(crate) struct TestRules {
     /// `(repo-relative directory, file-name suffix)` from a testsuite's `<directory suffix="...">`.
     suffixes: Vec<(String, String)>,
     /// `<file>` entries of a testsuite: exact repo-relative paths.
@@ -266,18 +269,6 @@ impl TestRules {
             || self.files.contains(rel)
             || self.suffixes.iter().any(|(dir, suffix)| under_root(dir, rel) && n.ends_with(suffix.as_str()))
     }
-}
-
-/// The rules of the project in `abs`, read once per directory.
-fn test_rules(abs: &Path, root: &str) -> Arc<TestRules> {
-    static CACHE: OnceLock<Mutex<HashMap<PathBuf, Arc<TestRules>>>> = OnceLock::new();
-    let cache = CACHE.get_or_init(Default::default);
-    if let Some(r) = cache.lock().unwrap().get(abs) {
-        return r.clone();
-    }
-    let r = Arc::new(read_rules(abs, root));
-    cache.lock().unwrap().insert(abs.to_path_buf(), r.clone());
-    r
 }
 
 /// Reads the `<testsuite>` blocks of each phpunit XML file in `abs`. Only testsuites name tests: `<source>` and
@@ -743,7 +734,7 @@ fn include_target(from: &str, arg: &str) -> Option<String> {
 
 impl Php {
     fn rules(&self) -> Arc<TestRules> {
-        test_rules(&self.abs, &self.root)
+        self.rules.clone()
     }
     fn non_test(&self, idx: &Index) -> Vec<String> {
         let rules = self.rules();
@@ -916,7 +907,7 @@ mod tests {
     use super::*;
 
     fn php(framework: bool) -> Php {
-        Php { root: String::new(), abs: PathBuf::from("/nonexistent"), pest: false, framework, prefix: vec![], extra_triggers: vec![] }
+        Php { root: String::new(), abs: PathBuf::from("/nonexistent"), pest: false, framework, prefix: vec![], extra_triggers: vec![], rules: Default::default() }
     }
 
     fn idx(files: &[(&str, &str)]) -> Index {
@@ -1124,6 +1115,38 @@ mod tests {
         assert!(p.extract("tests/UserCheck.php", case).is_test, "a `suffix` in phpunit.xml names the test files");
         assert!(p.extract("tests/Sub/UserCheck.php", case).is_test, "the suffix applies below the directory");
         assert!(!p.extract("src/UserCheck.php", case).is_test, "the suffix applies only inside the suite directory");
+    }
+
+    #[test]
+    fn a_rewritten_phpunit_xml_is_read_again_in_the_same_process() {
+        let d = tempfile::tempdir().unwrap();
+        let cfg = trimtest_core::config::Config::default();
+        let names = ["composer.json", "phpunit.xml"].map(String::from);
+        let case = "<?php\nclass UserCheck extends TestCase { function t() {} }\n";
+        std::fs::write(d.path().join("composer.json"), r#"{"require-dev":{"phpunit/phpunit":"^11"}}"#).unwrap();
+        let xml = |suffix: &str| format!(r#"<phpunit><testsuites><testsuite name="a"><directory suffix="{suffix}">tests</directory></testsuite></testsuites></phpunit>"#);
+        std::fs::write(d.path().join("phpunit.xml"), xml("Check.php")).unwrap();
+        let first = detect(d.path(), "", &names, &cfg).expect("php project");
+        assert!(first.extract("tests/UserCheck.php", case).is_test);
+        std::fs::write(d.path().join("phpunit.xml"), xml("Spec.php")).unwrap();
+        let second = detect(d.path(), "", &names, &cfg).expect("php project");
+        assert!(!second.extract("tests/UserCheck.php", case).is_test, "the rewritten suffix replaces the old one");
+        assert!(second.extract("tests/UserSpec.php", "<?php\nclass UserSpec extends TestCase {}\n").is_test);
+    }
+
+    #[test]
+    fn two_project_roots_in_one_process_keep_their_own_suffixes() {
+        let case = "<?php\nclass UserCheck extends TestCase { function t() {} }\n";
+        let (_a, pa) = detect_in(&[
+            ("composer.json", r#"{"require-dev":{"phpunit/phpunit":"^11"}}"#),
+            ("phpunit.xml", r#"<phpunit><testsuites><testsuite name="a"><directory suffix="Check.php">tests</directory></testsuite></testsuites></phpunit>"#),
+        ]);
+        let (_b, pb) = detect_in(&[
+            ("composer.json", r#"{"require-dev":{"phpunit/phpunit":"^11"}}"#),
+            ("phpunit.xml", r#"<phpunit><testsuites><testsuite name="a"><directory suffix="Spec.php">tests</directory></testsuite></testsuites></phpunit>"#),
+        ]);
+        assert!(pa.extract("tests/UserCheck.php", case).is_test);
+        assert!(!pb.extract("tests/UserCheck.php", case).is_test, "the second root must not inherit the first root's suffix");
     }
 
     #[test]
