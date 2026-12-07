@@ -118,15 +118,15 @@ pub(crate) fn is_android_test(rel: &str) -> bool {
 
 /// A test method or class marker (JUnit 4/5, JUnit 3), or a Kotest spec: a Kotlin class or object whose
 /// supertype is one of Kotest's spec base classes (`class UserSpec : FunSpec({ ... })`). The header is matched
-/// up to the first `{` or `;`, so a multi-line constructor still counts. A spec class that is also a
-/// constructor parameter typed with a spec name would match too, which only runs an extra test.
+/// the primary constructor (parameters may span lines and hold one level of parentheses) is skipped, so a
+/// parameter typed with a spec name (`class Fixture(val t: FunSpec)`) is not taken for the superclass colon.
 pub(crate) fn test_marker_re() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     R.get_or_init(|| {
         Regex::new(concat!(
             r"@(?:\w+\.)*(?:Test|ParameterizedTest|RepeatedTest|TestFactory)\b",
             r"|extends\s+TestCase",
-            r"|\b(?:class|object)\s+\w+[^{;]*?:\s*(?:[\w.]+\.)?(?:",
+            r"|\b(?:class|object)\s+\w+\s*(?:<[^{;()]*>)?\s*(?:\((?:[^()]|\([^()]*\))*\))?\s*:\s*(?:[\w.]+\.)?(?:",
             "FunSpec|StringSpec|DescribeSpec|WordSpec|FreeSpec|BehaviorSpec|ShouldSpec|ExpectSpec|FeatureSpec|FannySpec|",
             r"AnnotationSpec|DataTestSpec)\b",
         ))
@@ -840,6 +840,8 @@ mod tests {
             "class UserSpec : BehaviorSpec({ given(\"a\") { } })",
             "class UserSpec : io.kotest.core.spec.style.FunSpec({ })",
             "class UserSpec(val seed: Int) :\n    FunSpec({ })",
+            "class UserSpec(val seed: Int = size()) : FunSpec({ })",
+            "class UserSpec<T>(val seed: T) : FunSpec({ })",
             "object UserSpec : FunSpec({ })",
         ] {
             let src = format!("package p\n\nimport io.kotest.core.spec.style.*\n\n{header}\n");
@@ -854,6 +856,9 @@ mod tests {
             "package p\n\nclass User(val name: String) : Base() {\n    fun f() = name\n}\n",
             "package p\n\nclass Helper {\n    fun spec() = 1\n}\n",
             "package p\n\nclass Specs : Iterable<Int> {\n    override fun iterator() = listOf(1).iterator()\n}\n",
+            // A spec type passed as a constructor parameter is not a superclass.
+            "package p\n\nimport io.kotest.core.spec.style.FunSpec\n\nclass Fixture(val template: FunSpec) {\n    fun value() = 1\n}\n",
+            "package p\n\nimport io.kotest.core.spec.style.FunSpec\n\nclass Fixture(\n    val template: FunSpec,\n    val other: Int,\n) {\n    fun value() = 1\n}\n",
         ] {
             assert!(!test_marker_re().is_match(src), "{src}");
         }

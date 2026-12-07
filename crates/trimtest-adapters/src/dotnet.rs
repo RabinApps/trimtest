@@ -286,7 +286,7 @@ fn opaque_re() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     re(
         &R,
-        r"Assembly\.(?:Load|LoadFrom|LoadFile|GetExecutingAssembly|GetCallingAssembly|GetEntryAssembly)|\.GetTypes\s*\(|GetExportedTypes|\bType\.GetType\b|Activator\.Create\w*|\.Assembly\b|\bAppDomain\b|AssemblyLoadContext|DependencyContext|\.AddAssembly|ModuleInitializer|CSharpScript|MetadataReference",
+        r"Assembly\.(?:Load|LoadFrom|LoadFile|GetExecutingAssembly|GetCallingAssembly|GetEntryAssembly)|\.GetTypes\s*\(|GetExportedTypes|Type\.GetType\b|Activator\.Create\w*|\.Assembly\b|\bAppDomain\b|AssemblyLoadContext|DependencyContext|\.AddAssembly|ModuleInitializer|CSharpScript|MetadataReference",
     )
 }
 
@@ -794,6 +794,15 @@ mod tests {
             let e = edges(&a, &files, "tests/Lib.Tests/DiTests.cs");
             assert!(e.contains("src/Lib/Calc.cs"), "{name} loads a type by name, so it depends on every file: {e:?}");
         }
+    }
+
+    /// An alias of `System.Type` still loads a type by a computed name, so the file must still depend on every file.
+    #[test]
+    fn aliased_type_get_type_is_opaque() {
+        let a = adapter();
+        let src = r#"using System; using RuntimeType = System.Type; class DiTests { [Fact] void T() { var n = "Lib.Calc, Lib"; var t = RuntimeType.GetType(n, true); } }"#;
+        let e = a.extract("tests/Lib.Tests/DiTests.cs", src);
+        assert!(e.imports.iter().any(|i| i == "@all"), "an aliased Type.GetType loads a type by name: {:?}", e.imports);
     }
 
     #[test]
