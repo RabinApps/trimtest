@@ -242,6 +242,25 @@ fn go_local_modules(root: &Path, dir: &str) -> Vec<(String, String)> {
     out
 }
 
+/// Repo-relative directories of the `go.work` members that sit inside the repo and are not `dir` itself. Each is
+/// its own module (it has a go.mod), so `go test ./...` from `dir` does not reach its packages.
+fn go_work_member_dirs(root: &Path, dir: &str) -> Vec<String> {
+    let mut d = dir.to_string();
+    loop {
+        let work = read(root, &d, "go.work");
+        if !work.is_empty() {
+            let mut out: Vec<String> = go::go_work_uses(&work).iter().filter_map(|m| work_member_dir(root, &d, m)).filter(|m| m != dir).collect();
+            out.sort();
+            out.dedup();
+            return out;
+        }
+        if d.is_empty() {
+            return Vec::new();
+        }
+        d = trimtest_core::adapter::parent(&d).to_string();
+    }
+}
+
 /// Is `dir` (below `outer`) a workspace member of the `kind` project rooted at `outer`?
 /// Kinds without a workspace notion always count as members, so their nested markers stay skipped.
 fn is_member(root: &Path, kind: &str, outer: &str, dir: &str) -> bool {
@@ -513,7 +532,7 @@ pub fn detect(root: &Path, cfg: &trimtest_core::config::Config) -> Vec<Box<dyn A
         // Go
         if names.iter().any(|n| n == "go.mod") && claim("go", dir) {
             let module = go::go_mod_module(&read(root, dir, "go.mod")).unwrap_or_default();
-            out.push(Box::new(go::Go { root: dir.clone(), module, local_modules: go_local_modules(root, dir) }));
+            out.push(Box::new(go::Go { root: dir.clone(), module, local_modules: go_local_modules(root, dir), work_dirs: go_work_member_dirs(root, dir) }));
         }
         // Dart / Flutter
         if names.iter().any(|n| n == "pubspec.yaml") {
@@ -773,7 +792,7 @@ mod arg_safety {
 
     #[test]
     fn go_dart_patrol_ruby_php_elixir_never_read_a_test_file_as_an_option() {
-        let go = go::Go { root: String::new(), module: "m".into(), local_modules: vec![] };
+        let go = go::Go { root: String::new(), module: "m".into(), local_modules: vec![], work_dirs: vec![] };
         assert_safe(&go.run_commands(&s(&["-dashx/a_test.go"]), false), "go");
 
         for flutter in [false, true] {
@@ -841,7 +860,7 @@ mod arg_safety {
         for r in [python::PyRunner::Pytest, python::PyRunner::Unittest, python::PyRunner::Nose2, python::PyRunner::Behave] {
             all.push(Box::new(py(r)));
         }
-        all.push(Box::new(go::Go { root: "g".into(), module: "m".into(), local_modules: vec![] }));
+        all.push(Box::new(go::Go { root: "g".into(), module: "m".into(), local_modules: vec![], work_dirs: vec![] }));
         all.push(Box::new(dart::Dart { root: "d".into(), package: "p".into(), flutter: true, local_packages: vec![], assets: vec!["assets/**".into()], patrol: None }));
         all.push(Box::new(ruby::Ruby { root: "r".into(), rspec: true, minitest: true, rails: false, has_rakefile: true, prefix: vec![], implicit: vec![] }));
         all.push(Box::new(php::Php { root: "x".into(), abs: d.path().into(), pest: false, framework: false, prefix: vec![], extra_triggers: vec![], rules: Default::default() }));

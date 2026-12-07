@@ -29,6 +29,8 @@ pub struct Go {
     /// Other local modules this one imports: `replace x => ../x` and `go.work` members
     /// (module path, repo-relative dir). Their sources are part of the graph, their tests are not.
     pub local_modules: Vec<(String, String)>,
+    /// Repo-relative dirs of the go.work members inside the repo. Each is a nested module that `./...` skips.
+    pub work_dirs: Vec<String>,
 }
 
 impl Go {
@@ -123,6 +125,8 @@ impl Adapter for Go {
         let Some(path) = spec.strip_prefix("imp:") else { return vec![] };
         let mut modules: Vec<(&str, &str)> = vec![(self.module.as_str(), self.root.as_str())];
         modules.extend(self.local_modules.iter().map(|(m, d)| (m.as_str(), d.as_str())));
+        // Longest module path first: `example.com/app/svc` must claim its own imports before `example.com/app` does.
+        modules.sort_by_key(|(m, _)| std::cmp::Reverse(m.len()));
         for (module, dir) in modules {
             if module.is_empty() {
                 continue;
@@ -149,6 +153,10 @@ impl Adapter for Go {
         let mut argv: Vec<String> = vec!["go".into(), "test".into()];
         if all {
             argv.push("./...".into());
+            // A go.work member is a nested module, which `./...` skips: name its packages as well.
+            for d in &self.work_dirs {
+                argv.push(format!("{}/...", pattern_from(&self.root, d)));
+            }
         } else {
             let dirs: BTreeSet<String> = rel_args(&self.root, tests)
                 .iter()
@@ -236,6 +244,20 @@ impl Adapter for Go {
 }
 
 /// Drop a `//` comment and any `/* ... */` comment from a go.mod or go.work line.
+/// `dir` written relative to `base`, as a go command pattern: `./sub` below it, `../sibling` beside it.
+fn pattern_from(base: &str, dir: &str) -> String {
+    let b: Vec<&str> = base.split('/').filter(|c| !c.is_empty()).collect();
+    let t: Vec<&str> = dir.split('/').filter(|c| !c.is_empty()).collect();
+    let common = b.iter().zip(&t).take_while(|(x, y)| x == y).count();
+    let mut parts: Vec<&str> = vec![".."; b.len() - common];
+    parts.extend(&t[common..]);
+    if parts.first() == Some(&"..") {
+        parts.join("/")
+    } else {
+        format!("./{}", parts.join("/"))
+    }
+}
+
 fn strip_go_comments(line: &str) -> String {
     static BLOCK: OnceLock<Regex> = OnceLock::new();
     let line = line.split("//").next().unwrap_or("");
@@ -372,6 +394,39 @@ mod tests {
         write(d.path(), "app/app_test.go", "package app\n\nimport \"example.com/outside/lib\"\n");
         let got = resolved_from(d.path(), "app/app_test.go", &["other/other.go", "app/app_test.go"]);
         assert!(got.contains(&"other/other.go".to_string()), "an outside go.work use must widen to every file: {got:?}");
+    }
+
+    /// A full run is `go test ./...` from the root module, and that pattern does not reach a nested module. A
+    /// go.work member has its own go.mod, so the full run must name its packages too, or its tests never run.
+    #[test]
+    fn a_full_run_includes_go_work_members_that_are_nested_modules() {
+        let d = tempfile::tempdir().unwrap();
+        write(d.path(), "go.mod", "module example.com/app\n\ngo 1.22\n");
+        write(d.path(), "go.work", "go 1.22\n\nuse components/service\n");
+        write(d.path(), "components/service/go.mod", "module example.com/svc\n\ngo 1.22\n");
+        write(d.path(), "components/service/svc.go", "package svc\n");
+        write(d.path(), "app/app_test.go", "package app\n");
+        let adapters = crate::detect(d.path(), &trimtest_core::config::Config::default());
+        let go = adapters.iter().find(|a| a.name() == "go").expect("a root go adapter");
+        let argv = go.run_commands(&[], true).remove(0).argv;
+        assert!(argv.contains(&"./...".to_string()), "{argv:?}");
+        assert!(argv.contains(&"./components/service/...".to_string()), "a go.work member was left out of the full run: {argv:?}");
+    }
+
+    /// Where a module path is a prefix of another (`example.com/app` and `example.com/app/svc`), the longer one owns
+    /// the import. Matching the root first sends `svc/lib` to the root's directory instead of the member's.
+    #[test]
+    fn the_longest_module_path_owns_an_import() {
+        let d = tempfile::tempdir().unwrap();
+        write(d.path(), "go.mod", "module example.com/app\n\ngo 1.22\n");
+        write(d.path(), "go.work", "go 1.22\n\nuse components/service\n");
+        write(d.path(), "components/service/go.mod", "module example.com/app/svc\n\ngo 1.22\n");
+        write(d.path(), "components/service/lib/lib.go", "package lib\n");
+        write(d.path(), "svc/lib/lib.go", "package lib\n");
+        write(d.path(), "app/app_test.go", "package app\n\nimport \"example.com/app/svc/lib\"\n");
+        let got = resolved_from(d.path(), "app/app_test.go", &["components/service/lib/lib.go", "svc/lib/lib.go", "app/app_test.go"]);
+        assert!(got.contains(&"components/service/lib/lib.go".to_string()), "the member's package lost its edge: {got:?}");
+        assert!(!got.contains(&"svc/lib/lib.go".to_string()), "the root module claimed the member's import: {got:?}");
     }
 
     #[test]
