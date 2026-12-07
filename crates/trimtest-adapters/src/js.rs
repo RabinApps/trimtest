@@ -435,7 +435,10 @@ impl Adapter for Js {
     }
     fn discovery_key(&self) -> String {
         // Everything outside a source file that decides how it is extracted.
-        format!("{:?}", (&self.peers, &self.test_globs, &self.e2e_dirs, &self.e2e_rules, &self.setup_files, self.peer_unit_runner, &self.aliases))
+        // A `re:` test pattern is matched against the absolute path too, so a moved project changes the key. Plain
+        // globs do not depend on the location, and their key stays the same wherever the project is.
+        let abs = self.test_globs.iter().any(|g| g.starts_with(crate::jsconfig::RE_PREFIX)).then(|| self.abs.display().to_string());
+        format!("{:?}", (&self.peers, &self.test_globs, &self.e2e_dirs, &self.e2e_rules, &self.setup_files, self.peer_unit_runner, &self.aliases, abs))
     }
     fn run_all_reason(&self, total_tests: usize) -> Option<String> {
         if self.test_globs.iter().any(|g| g == UNREADABLE_TESTS) {
@@ -1078,6 +1081,22 @@ mod tests {
         let mut j = runner(Flavor::Jest, "", all_peers(&[Flavor::Jest]));
         j.test_globs = vec![format!("{RE_PREFIX}^/.+/checks/.*\\.js$")];
         assert!(j.extract("checks/a.js", "test('x', () => {});\n").is_test);
+    }
+
+    /// A `re:` test pattern matches the absolute path, so a moved project must not reuse extractions made where it
+    /// was. A project with only plain globs has no such dependence, and its key does not change when it moves.
+    #[test]
+    fn a_regex_test_pattern_keys_the_absolute_root() {
+        let mut j = runner(Flavor::Jest, "", all_peers(&[Flavor::Jest]));
+        j.test_globs = vec![format!("{RE_PREFIX}^/repo/tests/")];
+        let before = j.discovery_key();
+        j.abs = PathBuf::from("/elsewhere");
+        assert_ne!(before, j.discovery_key(), "a moved project with a regex pattern must rebuild its extractions");
+        let mut plain = runner(Flavor::Jest, "", all_peers(&[Flavor::Jest]));
+        plain.test_globs = vec!["tests/**/*.test.js".to_string()];
+        let here = plain.discovery_key();
+        plain.abs = PathBuf::from("/elsewhere");
+        assert_eq!(here, plain.discovery_key(), "plain globs do not depend on where the project lives");
     }
 
     #[test]
