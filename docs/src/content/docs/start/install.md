@@ -22,7 +22,7 @@ cargo install --path crates/trimtest-cli
 In CI, pin the installer script as well as the binary, so neither changes under you:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/RabinApps/trimtest/v0.1.5/install.sh | TRIMTEST_VERSION=v0.1.5 sh
+curl -fsSL https://raw.githubusercontent.com/RabinApps/trimtest/v0.1.6/install.sh | TRIMTEST_VERSION=v0.1.6 sh
 ```
 
 The installer adds its install directory to the `PATH` of later GitHub Actions steps when `GITHUB_PATH` is set and
