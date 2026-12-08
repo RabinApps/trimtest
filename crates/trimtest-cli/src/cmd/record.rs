@@ -241,7 +241,14 @@ pub(crate) fn record_coverage(
                 while let Some(n) = stack.pop() {
                     if let Some(e) = graph.get(n) {
                         for d in &e.edges {
-                            if seen.insert(d.as_str()) {
+                            // The broad marker reaches every file, as the explicit edges to each file used to.
+                            if d == trimtest_core::adapter::ANY_SPEC {
+                                for f in graph.keys() {
+                                    if seen.insert(f.as_str()) {
+                                        stack.push(f.as_str());
+                                    }
+                                }
+                            } else if seen.insert(d.as_str()) {
                                 stack.push(d.as_str());
                             }
                         }

@@ -3,6 +3,26 @@
 ## 0.1.6 - 2026-12-06
 
 - `select`: a SwiftPM selection that covers at least 90% of a package with 20 or more tests, with no recorded test in it, prints a hint on stderr that `trimtest record --coverage` narrows it. Stdout is unchanged. Single large targets (one library holding most of the code) select most tests statically; recording with coverage selected 14 of 482 for a one-line edit that statically selected 476 (issue #34).
+- Go: a `// comment` after `module` in `go.mod` no longer breaks import edges, and a `go.work` `use` line with a trailing comment, or a bare `use svc`, is read.
+- Python: `importlib.import_module("name")`, `__import__("name")` and similar literal loads link to that module, and widen to every Python file when the module cannot be found. pytest `python_files` is read from `pytest.ini`, `.pytest.ini`, `tox.ini`, `setup.cfg` and `pyproject.toml`, and a config that cannot be read runs the whole suite.
+- JavaScript: Jest `testRegex` is read, a computed `testMatch` or `testRegex` runs the full suite, and Vite `resolve.alias`, Jest `moduleNameMapper` and `modulePaths` are followed. An alias map that cannot be read widens selection for the specifiers it might cover.
+- Zig: `@embedFile("path")` and `@cInclude("header.h")` link the file to the embedding source, and a computed path widens selection.
+- Kotlin: Kotest specs (`FunSpec`, `StringSpec`, `DescribeSpec`, `WordSpec`, `FreeSpec`, `BehaviorSpec` and others) are recognised as test files.
+- A static selection now selects a test that spawns a process running a changed file, or that imports a file which spawns one, as recorded selection already did.
+- Jest: a `testRegex` file is Jest's test even when a Mocha, Cypress, Wdio, NodeTest, Bun or Deno config also names it, so a change it covers runs it.
+- Dart and Maestro: a fixture or flow path with interpolation (`'test/fixtures/$name.json'`, `flows/${LANG}.yaml`) links the literal directory before the first `$`, and widens to every file when there is none.
+- PHP: phpunit `<directory suffix>` and `<file>` entries name the test files, an unreadable suite widens, and any runtime Composer dependency counts as a framework. `bootstrap` is read with either quote style.
+- Elixir: `apply/3`, `Kernel.apply` and `function_exported?` widen to every file, and `alias __MODULE__.Sub` resolves to the enclosing module's child.
+- .NET: `Activator.CreateInstance("Ns.Type")` and `Type.GetType` widen to every file.
+- Java and Kotlin (Spring): a `@Qualifier`, `@Named`, `@Resource(name=...)` or `@Bean` name links to the class that declares that bean, and widens when no declaration is found. A `@SpringBootTest` or test slice such as `@WebMvcTest` or `@DataJpaTest` depends on every file. A bean declared in both Java and XML links only to the Java declaration.
+- Zig: an `@import` of a non-`.zig` file such as `config.zon` is read as a data file, as `@embedFile` is.
+- Go: an absolute `use` path in `go.work` inside the repository is read as repository-relative. One outside it widens every unmatched import to every file.
+- `verify`: Ruby runs get an empty bootsnap cache before every command, so a stale compiled file cannot make a mutation look caught or survived.
+- Go: a `go.work` member is a nested module, so the full run also names its packages (`./components/service/...`), and the longest matching module path owns an import.
+- Java and Kotlin (Spring): a `@Named` on a field or parameter is an injection point and no longer declares a bean. Only a class-header `@Named` does.
+- Kotlin: a Kotest spec with the `constructor` keyword or a nested default in its primary constructor is still recognised.
+- Selection: a process-spawning test is recorded with one broad marker instead of an edge to every file, so maps stay small on large projects.
+- `trimtest.toml`: new `unobserved_exclude = [globs]`. Changed files matching it are acknowledged as not test input (agent skills, examples): they never appear in `unobserved`, so they no longer force a strict full run (`--strict` / `on_unobserved = "full"`) or exit 3 from `select --exit-code`, and deleting one no longer forces a full run. They stay listed in `changed`, and a test that reaches one still runs — unlike `ignore`, tracking is not turned off. (issue #43)
 
 ## 0.1.5 - 2026-12-06
 

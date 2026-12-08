@@ -4,7 +4,7 @@
 //! literal parts of each runner's config, per-source ownership (two runners never claim one file) and
 //! safe argument construction live here; `js.rs` wires them into the `Js` adapter.
 use crate::js::Flavor;
-use crate::jsconfig::strip_jsonc;
+use crate::jsconfig::{strip_jsonc, RE_PREFIX};
 use crate::util::{ext, file_name};
 use std::path::Path;
 use trimtest_core::adapter::{join, normalize};
@@ -154,7 +154,7 @@ fn candidate(p: &Peers, f: Flavor, root: &str, rel: &str, in_e2e: bool, test_glo
     let suffix = name_has(n, &[".test.", ".spec."]);
     let r = trimtest_core::adapter::strip_root(root, rel);
     match f {
-        Flavor::Jest => !in_e2e && (suffix || r.starts_with("__tests__/") || r.contains("/__tests__/") || test_globs.iter().any(|g| trimtest_core::glob::matches(g, rel))),
+        Flavor::Jest => !in_e2e && (suffix || r.starts_with("__tests__/") || r.contains("/__tests__/") || test_globs.iter().any(|g| crate::js::test_glob_matches(g, rel, None))),
         Flavor::Vitest => match &p.vitest {
             Some(v) => v.matches(rel),
             None => !in_e2e && suffix,
@@ -213,10 +213,13 @@ pub fn owner(p: &Peers, root: &str, rel: &str, src: &str, in_e2e: bool, test_glo
             return Some(f);
         }
     }
-    // 3. Name and place, most specific runner first.
+    // 3. Name and place, most specific runner first. A Jest `testRegex` match is the last resort: a file in
+    // another runner's default folder (Mocha's `test/`) stays that runner's. Jest still runs it (`Js::extract`).
+    let globs: Vec<String> = test_globs.iter().filter(|g| !g.starts_with(RE_PREFIX)).cloned().collect();
     [Flavor::Cypress, Flavor::Wdio, Flavor::Playwright, Flavor::Jest, Flavor::Vitest, Flavor::Bun, Flavor::Deno, Flavor::Mocha, Flavor::NodeTest]
         .into_iter()
-        .find(|f| p.has(*f) && candidate(p, *f, root, rel, in_e2e, test_globs))
+        .find(|f| p.has(*f) && candidate(p, *f, root, rel, in_e2e, &globs))
+        .or_else(|| (p.has(Flavor::Jest) && candidate(p, Flavor::Jest, root, rel, in_e2e, test_globs)).then_some(Flavor::Jest))
 }
 
 // ---- config reading -------------------------------------------------------------------------------
@@ -745,6 +748,18 @@ mod tests {
         assert_eq!(owner(&p, "", "a.test.ts", "import { test } from 'bun:test';", false, &[]), Some(Flavor::Bun));
         assert_eq!(owner(&p, "", "c.test.ts", "import { it } from 'vitest';", false, &[]), Some(Flavor::Vitest));
         assert_eq!(owner(&p, "", "cypress/e2e/e.cy.ts", "cy.visit('/');", false, &[]), Some(Flavor::Cypress));
+    }
+
+    #[test]
+    fn jest_test_regex_claims_file_when_another_runner_is_configured() {
+        // Jest's `testRegex` is a regex, not a glob: `tests/a.unit.js` is Jest's test. `test/a.unit.js` sits in
+        // Mocha's default folder, which Mocha selected before any regex existed, so Mocha keeps it (Jest still
+        // runs it through its own regex rule in `Js::extract`).
+        let p = Peers { flavors: vec![Flavor::Jest, Flavor::Mocha], ..Default::default() };
+        let src = "test('x', () => {});\n";
+        let globs = ["re:/tests?/.*\\.unit\\.js$".to_string()];
+        assert_eq!(owner(&p, "", "tests/a.unit.js", src, false, &globs), Some(Flavor::Jest));
+        assert_eq!(owner(&p, "", "test/a.unit.js", src, false, &globs), Some(Flavor::Mocha));
     }
 
     #[test]

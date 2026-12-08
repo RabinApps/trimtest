@@ -184,38 +184,103 @@ fn dart_assets(dir: &str, spec: &str) -> Vec<String> {
     out
 }
 
+/// The repo-relative directory a go.work `use` names, or None when it lies outside the repo or climbs out of it.
+/// A relative member is joined onto the go.work dir; an absolute one is a path on disk. Either way the join is
+/// read as repo-relative only when it lands inside the repo (`root`), because a workspace file may sit outside
+/// the checkout and name a member by a path relative to itself.
+fn work_member_dir(root: &Path, work_dir: &str, member: &str) -> Option<String> {
+    let absolute = |p: &str| Path::new(p).is_absolute() || p.starts_with('\\') || p.as_bytes().get(1) == Some(&b':');
+    if !absolute(member) && !absolute(work_dir) {
+        return normalize(&join(work_dir, member));
+    }
+    let path = if absolute(member) { Path::new(member).to_path_buf() } else { Path::new(work_dir).join(member) };
+    let relative_to = |r: &Path, a: &Path| -> Option<String> { a.strip_prefix(r).ok().map(|p| p.to_string_lossy().replace('\\', "/")) };
+    // The repo root may be reached through a symlink (`/var` for `/private/var`): compare canonical paths then.
+    let inside = relative_to(root, &path).or_else(|| {
+        let canon_root = std::fs::canonicalize(root).ok()?;
+        relative_to(&canon_root, &std::fs::canonicalize(&path).ok()?)
+    })?;
+    normalize(&inside)
+}
+
+/// The workspace file in effect for a module in `dir`: `(its directory, its text)`. `GOWORK` naming a
+/// file selects that file whatever the ancestors say — a relative path is resolved against the repo
+/// root (the pragmatic reading: trimtest runs from the repo root) — while unset searches `dir` and its
+/// ancestors for a go.work. The directory is repo-relative when the file is inside the repo and an
+/// absolute path when it is not.
+fn effective_workspace(root: &Path, dir: &str, ws: &go::GoWorkspace) -> Option<(String, String)> {
+    match ws {
+        go::GoWorkspace::Off => None,
+        go::GoWorkspace::File(p) => {
+            let abs = if p.is_absolute() { p.clone() } else { root.join(p) };
+            let text = std::fs::read_to_string(&abs).ok()?;
+            let parent = abs.parent()?;
+            let rel_to = |base: &Path, a: &Path| a.strip_prefix(base).ok().map(|x| x.to_string_lossy().replace('\\', "/"));
+            let work_dir = rel_to(root, parent)
+                .or_else(|| {
+                    let canon_root = std::fs::canonicalize(root).ok()?;
+                    let canon_parent = std::fs::canonicalize(parent).ok()?;
+                    rel_to(&canon_root, &canon_parent)
+                })
+                .unwrap_or_else(|| parent.to_string_lossy().replace('\\', "/"));
+            Some((work_dir, text))
+        }
+        go::GoWorkspace::Auto => {
+            let mut d = dir.to_string();
+            loop {
+                let work = read(root, &d, "go.work");
+                if !work.is_empty() {
+                    return Some((d, work));
+                }
+                if d.is_empty() {
+                    return None;
+                }
+                d = trimtest_core::adapter::parent(&d).to_string();
+            }
+        }
+    }
+}
+
 /// Local modules a Go module can import: `replace x => ../x` and `go.work` members.
-fn go_local_modules(root: &Path, dir: &str) -> Vec<(String, String)> {
+/// A go.work member outside the repo is recorded as `(ANY_SPEC, path)`: its module is unknown, so Go imports
+/// that match no known module widen to every file.
+fn go_local_modules(root: &Path, dir: &str, ws: &go::GoWorkspace) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = Vec::new();
-    let module_of = |d: &str| read(root, d, "go.mod").lines().find_map(|l| l.trim().strip_prefix("module ").map(|m| m.trim().trim_matches('"').to_string()));
+    let module_of = |d: &str| go::go_mod_module(&read(root, d, "go.mod"));
     let replace = regex::Regex::new(r"(?m)^\s*(?:replace\s+)?(\S+)(?:\s+v\S+)?\s*=>\s*(\.{1,2}[/\\]\S*)").unwrap();
     for c in replace.captures_iter(&read(root, dir, "go.mod")) {
         if let Some(d) = normalize(&join(dir, &c[2])) {
             out.push((c[1].to_string(), d));
         }
     }
-    // go.work in the project dir or an ancestor
-    let item = regex::Regex::new(r"(?m)^\s*(?:use\s+)?(\.{1,2}(?:[/\\]\S*)?)\s*$").unwrap();
-    let mut d = dir.to_string();
-    loop {
-        let work = read(root, &d, "go.work");
-        if !work.is_empty() {
-            for c in item.captures_iter(&work) {
-                if let Some(m) = normalize(&join(&d, &c[1])) {
-                    if m != dir {
-                        if let Some(name) = module_of(&m) {
-                            out.push((name, m));
-                        }
-                    }
+    // The effective workspace file (only while workspace mode is in effect: with `GOWORK=off` the go
+    // tool ignores go.work, so its members are not importable from here).
+    if let Some((work_dir, work)) = effective_workspace(root, dir, ws) {
+        for member in go::go_work_uses(&work) {
+            // A member outside the repo has no module we can name: it widens to every file.
+            let Some(m) = work_member_dir(root, &work_dir, &member) else {
+                out.push((trimtest_core::adapter::ANY_SPEC.to_string(), member));
+                continue;
+            };
+            if m != dir {
+                if let Some(name) = module_of(&m) {
+                    out.push((name, m));
                 }
             }
-            break;
         }
-        if d.is_empty() {
-            break;
-        }
-        d = trimtest_core::adapter::parent(&d).to_string();
     }
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// Repo-relative directories of the `go.work` members that sit inside the repo and are not `dir` itself. Each is
+/// its own module (it has a go.mod), so `go test ./...` from `dir` does not reach its packages.
+fn go_work_member_dirs(root: &Path, dir: &str, ws: &go::GoWorkspace) -> Vec<String> {
+    let Some((work_dir, work)) = effective_workspace(root, dir, ws) else {
+        return Vec::new();
+    };
+    let mut out: Vec<String> = go::go_work_uses(&work).iter().filter_map(|m| work_member_dir(root, &work_dir, m)).filter(|m| m != dir).collect();
     out.sort();
     out.dedup();
     out
@@ -223,10 +288,12 @@ fn go_local_modules(root: &Path, dir: &str) -> Vec<(String, String)> {
 
 /// Is `dir` (below `outer`) a workspace member of the `kind` project rooted at `outer`?
 /// Kinds without a workspace notion always count as members, so their nested markers stay skipped.
-fn is_member(root: &Path, kind: &str, outer: &str, dir: &str) -> bool {
+fn is_member(root: &Path, kind: &str, outer: &str, dir: &str, ws: &go::GoWorkspace) -> bool {
     match kind {
         "jest" | "vitest" | "playwright" | "mocha" | "node-test" | "bun" | "deno" | "cypress" | "wdio" => jsconfig::workspace_packages(root, outer).iter().any(|p| p.dir == dir),
-        "go" => go_local_modules(root, outer).iter().any(|(_, d)| d == dir),
+        // With workspace mode off a nested module is outside the outer one's `./...` patterns, so it
+        // must run as its own project even when a `replace` also names it.
+        "go" => ws.active() && go_local_modules(root, outer, ws).iter().any(|(_, d)| d == dir),
         "python" => {
             let t = read(root, outer, "pyproject.toml");
             t.contains("tool.uv.workspace") || t.contains("tool.hatch.envs") || t.contains("tool.pdm") || t.contains("tool.poetry.packages")
@@ -249,6 +316,11 @@ fn has_own_specs(root: &Path, dir: &str, configured: &[&String]) -> bool {
 
 /// Find projects by marker files (package.json, Cargo.toml, go.mod, ...) up to a few levels deep.
 pub fn detect(root: &Path, cfg: &trimtest_core::config::Config) -> Vec<Box<dyn Adapter>> {
+    detect_with(root, cfg, &go::go_workspace())
+}
+
+/// `detect` with the effective Go workspace supplied (tests pass `GoWorkspace::Off` for `GOWORK=off`).
+pub(crate) fn detect_with(root: &Path, cfg: &trimtest_core::config::Config, ws: &go::GoWorkspace) -> Vec<Box<dyn Adapter>> {
     // dir -> file names present
     let mut markers: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let walker = WalkBuilder::new(root).hidden(false).require_git(false).max_depth(Some(cfg.max_depth.unwrap_or(6))).follow_links(true).filter_entry(|e| !trimtest_core::select::skip_entry(e)).build();
@@ -300,7 +372,7 @@ pub fn detect(root: &Path, cfg: &trimtest_core::config::Config) -> Vec<Box<dyn A
         let list = taken.entry(kind).or_default();
         // A project nested under a claimed one is skipped only when it is a workspace member of it;
         // a separate project that happens to live below gets its own adapter.
-        if list.iter().any(|r| under_root(r, dir) && (r == dir || is_member(root, kind, r, dir))) {
+        if list.iter().any(|r| under_root(r, dir) && (r == dir || is_member(root, kind, r, dir, ws))) {
             return false;
         }
         list.push(dir.to_string());
@@ -329,6 +401,7 @@ pub fn detect(root: &Path, cfg: &trimtest_core::config::Config) -> Vec<Box<dyn A
                     prefix: runner_prefix(cfg, runner.kinds(), root, dir, &[("uv.lock", &["uv", "run"]), ("poetry.lock", &["poetry", "run"])]),
                     extra_roots: cfg.import_roots.iter().cloned().chain(pythonpath).collect(),
                     doctest,
+                    test_files: python::pytest_test_files(root, dir, &markers),
                 }
             }));
         }
@@ -490,8 +563,8 @@ pub fn detect(root: &Path, cfg: &trimtest_core::config::Config) -> Vec<Box<dyn A
         }
         // Go
         if names.iter().any(|n| n == "go.mod") && claim("go", dir) {
-            let module = read(root, dir, "go.mod").lines().find_map(|l| l.trim().strip_prefix("module ").map(|m| m.trim().trim_matches('"').to_string())).unwrap_or_default();
-            out.push(Box::new(go::Go { root: dir.clone(), module, local_modules: go_local_modules(root, dir) }));
+            let module = go::go_mod_module(&read(root, dir, "go.mod")).unwrap_or_default();
+            out.push(Box::new(go::Go { root: dir.clone(), module, local_modules: go_local_modules(root, dir, ws), work_dirs: go_work_member_dirs(root, dir, ws) }));
         }
         // Dart / Flutter
         if names.iter().any(|n| n == "pubspec.yaml") {
@@ -609,6 +682,7 @@ pub fn detect(root: &Path, cfg: &trimtest_core::config::Config) -> Vec<Box<dyn A
                 root: dir,
                 extra_roots: cfg.import_roots.clone(),
                 doctest: false,
+                test_files: Default::default(),
             }));
         }
     }
@@ -701,7 +775,7 @@ mod arg_safety {
     }
 
     fn py(runner: python::PyRunner) -> python::Python {
-        python::Python { runner, root: String::new(), prefix: vec![], extra_roots: vec![], doctest: false }
+        python::Python { runner, root: String::new(), prefix: vec![], extra_roots: vec![], doctest: false, test_files: Default::default() }
     }
 
     #[test]
@@ -750,7 +824,7 @@ mod arg_safety {
 
     #[test]
     fn go_dart_patrol_ruby_php_elixir_never_read_a_test_file_as_an_option() {
-        let go = go::Go { root: String::new(), module: "m".into(), local_modules: vec![] };
+        let go = go::Go { root: String::new(), module: "m".into(), local_modules: vec![], work_dirs: vec![] };
         assert_safe(&go.run_commands(&s(&["-dashx/a_test.go"]), false), "go");
 
         for flutter in [false, true] {
@@ -763,7 +837,7 @@ mod arg_safety {
         let rb = ruby::Ruby { root: String::new(), rspec: true, minitest: true, rails: false, has_rakefile: true, prefix: vec![], implicit: vec![] };
         assert_safe(&rb.run_commands(&s(&["-dashx_spec.rb", "-dashx_test.rb"]), false), "ruby");
 
-        let php = php::Php { root: String::new(), abs: "/nonexistent".into(), pest: false, framework: false, prefix: vec![], extra_triggers: vec![] };
+        let php = php::Php { root: String::new(), abs: "/nonexistent".into(), pest: false, framework: false, prefix: vec![], extra_triggers: vec![], rules: Default::default() };
         assert_safe(&php.run_commands(&s(&["-dashxTest.php"]), false), "php");
 
         let ex = elixir::Elixir::from_texts("", &[(String::new(), "defmodule M.MixProject do\n  def project, do: [app: :m]\nend\n".into())]);
@@ -818,10 +892,10 @@ mod arg_safety {
         for r in [python::PyRunner::Pytest, python::PyRunner::Unittest, python::PyRunner::Nose2, python::PyRunner::Behave] {
             all.push(Box::new(py(r)));
         }
-        all.push(Box::new(go::Go { root: "g".into(), module: "m".into(), local_modules: vec![] }));
+        all.push(Box::new(go::Go { root: "g".into(), module: "m".into(), local_modules: vec![], work_dirs: vec![] }));
         all.push(Box::new(dart::Dart { root: "d".into(), package: "p".into(), flutter: true, local_packages: vec![], assets: vec!["assets/**".into()], patrol: None }));
         all.push(Box::new(ruby::Ruby { root: "r".into(), rspec: true, minitest: true, rails: false, has_rakefile: true, prefix: vec![], implicit: vec![] }));
-        all.push(Box::new(php::Php { root: "x".into(), abs: d.path().into(), pest: false, framework: false, prefix: vec![], extra_triggers: vec![] }));
+        all.push(Box::new(php::Php { root: "x".into(), abs: d.path().into(), pest: false, framework: false, prefix: vec![], extra_triggers: vec![], rules: Default::default() }));
         all.push(Box::new(elixir::Elixir::from_texts("e", &[("e".into(), "def project, do: [app: :m]".into())])));
         all.push(Box::new(dotnet::Dotnet { root: "n".into(), abs: d.path().into(), projects: Default::default(), solutions: vec![] }));
         all.push(Box::new(sql::Sql { root: "q".into(), repo: d.path().into(), prefix: vec![] }));

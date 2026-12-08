@@ -113,7 +113,7 @@ fn opaque_re() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     re(
         &R,
-        r"\bCode\.(?:eval_\w+|compile_\w+|require_file|load_file)|Module\.(?:concat|safe_concat)|String\.to_(?:existing_)?atom|binary_to_(?:existing_)?atom|\bimport_file\b|Mix\.Task\.run|\bMix\.install",
+        r"\bCode\.(?:eval_\w+|compile_\w+|require_file|load_file)|Module\.(?:concat|safe_concat)|String\.to_(?:existing_)?atom|binary_to_(?:existing_)?atom|\bimport_file\b|Mix\.Task\.run|\bMix\.install|\bapply\b|\bfunction_exported\?",
     )
 }
 
@@ -302,6 +302,9 @@ impl Adapter for Elixir {
         let defimpl = re(&DEFIMPL, r"^\s*defimpl\s+([A-Z][\w.]*)(?:\s*,\s*for:\s*(\[[^\]]*\]|[A-Z][\w.]*))?");
         let mut provides: BTreeSet<String> = BTreeSet::new();
         let mut stack: Vec<(usize, String)> = Vec::new();
+        // `__MODULE__` is the enclosing module; it is only known when the file declares exactly one module.
+        let mut decls = 0usize;
+        let mut sole: Option<String> = None;
         for line in src.lines() {
             if let Some(c) = defmod.captures(line) {
                 let indent = c[1].len();
@@ -313,6 +316,8 @@ impl Adapter for Elixir {
                     Some((_, p)) => format!("{p}.{}", name.strip_prefix("__MODULE__.").unwrap_or(&name)),
                     None => name.clone(),
                 };
+                decls += 1;
+                sole = if name.starts_with("__MODULE__") { None } else { Some(full.clone()) };
                 provides.insert(format!("m:{full}"));
                 if !stack.is_empty() {
                     // Nested names are also reachable under the bare name through an alias.
@@ -321,6 +326,8 @@ impl Adapter for Elixir {
                 stack.push((indent, full));
             } else if let Some(c) = defimpl.captures(line) {
                 let proto = c[1].to_string();
+                decls += 1;
+                sole = None;
                 provides.insert(format!("impl:{proto}"));
                 if let Some(f) = c.get(2) {
                     for t in chain_re().find_iter(f.as_str()) {
@@ -333,6 +340,24 @@ impl Adapter for Elixir {
         // Aliases: `alias A.B.C`, `alias A.B.C, as: D`, `alias A.B.{C, D.E}`.
         let mut aliases: BTreeMap<String, String> = BTreeMap::new();
         let mut chains: BTreeSet<String> = chain_re().find_iter(src).map(|m| m.as_str().to_string()).collect();
+        static SELF_USE: OnceLock<Regex> = OnceLock::new();
+        static SELF_ALIAS: OnceLock<Regex> = OnceLock::new();
+        let self_mod = if decls == 1 { sole.clone() } else { None };
+        let directives = re(&SELF_USE, r"\b(?:alias|import|require|use)\s+__MODULE__\b").find_iter(src).count();
+        let mut widen_self = false;
+        if directives > 0 {
+            let mut handled = 0;
+            for c in re(&SELF_ALIAS, r"\balias\s+__MODULE__\.([A-Z][\w.]*?)(?:\s*,\s*as:\s*([A-Z]\w*))?\s*(?:$|\n|,|;|\bdo\b|#)").captures_iter(src) {
+                handled += 1;
+                if let Some(m) = &self_mod {
+                    let child = c[1].trim_end_matches('.');
+                    let short = c.get(2).map(|m| m.as_str().to_string()).unwrap_or_else(|| child.rsplit('.').next().unwrap_or(child).to_string());
+                    aliases.insert(short, format!("{m}.{child}"));
+                }
+            }
+            // Any other `__MODULE__` directive, or one in a file whose enclosing module is unknown, could reach anything.
+            widen_self = handled != directives || self_mod.is_none();
+        }
         for c in re(&ALIAS, r"\balias\s+([A-Z][\w.]*?)(?:\s*,\s*as:\s*([A-Z]\w*))?\s*(?:$|\n|,|;|\bdo\b|#)").captures_iter(src) {
             let full = c[1].trim_end_matches('.').to_string();
             let short = c.get(2).map(|m| m.as_str().to_string()).unwrap_or_else(|| full.rsplit('.').next().unwrap_or(&full).to_string());
@@ -383,7 +408,7 @@ impl Adapter for Elixir {
         if config_re().is_match(src) {
             imports.insert("@config".into());
         }
-        if opaque_re().is_match(src) {
+        if opaque_re().is_match(src) || widen_self {
             imports.insert("@all".into());
         }
         let reads = if io_re().is_match(src) {
@@ -557,6 +582,45 @@ mod tests {
         assert!(e.contains("lib/a.ex") && e.contains("lib/b.ex"), "{e:?}");
         let e = edges(&a, &[files[0], files[1], ("test/e_test.exs", "defmodule ETest do\n  def f, do: Code.eval_string(\"1 + 1\")\nend\n")], "test/e_test.exs");
         assert!(e.contains("lib/a.ex"));
+    }
+
+    #[test]
+    fn apply_and_function_exported_are_opaque() {
+        let a = app();
+        let files = [("lib/a.ex", "defmodule A do\nend\n"), ("lib/b.ex", "defmodule B do\nend\n")];
+        let apply = [files[0], files[1], ("test/p_test.exs", "defmodule PTest do\n  use ExUnit.Case\n  test \"p\" do\n    mod = Map.fetch!(reg, k)\n    apply(mod, :run, [])\n  end\nend\n")];
+        let e = edges(&a, &apply, "test/p_test.exs");
+        assert!(e.contains("lib/a.ex") && e.contains("lib/b.ex"), "apply/3 is dynamic dispatch: {e:?}");
+        let kernel = [files[0], files[1], ("test/k_test.exs", "defmodule KTest do\n  use ExUnit.Case\n  test \"k\", do: Kernel.apply(mod, :run, [])\nend\n")];
+        let e = edges(&a, &kernel, "test/k_test.exs");
+        assert!(e.contains("lib/a.ex") && e.contains("lib/b.ex"), "Kernel.apply is dynamic dispatch: {e:?}");
+        let exported = [files[0], files[1], ("test/f_test.exs", "defmodule FTest do\n  use ExUnit.Case\n  test \"f\", do: function_exported?(mod, :run, 0)\nend\n")];
+        let e = edges(&a, &exported, "test/f_test.exs");
+        assert!(e.contains("lib/a.ex") && e.contains("lib/b.ex"), "function_exported? is reflection: {e:?}");
+    }
+
+    #[test]
+    fn alias_of_the_enclosing_module_resolves_to_its_child() {
+        let a = app();
+        let files = [
+            ("lib/outer.ex", "defmodule MyApp.Outer do\n  alias __MODULE__.Sub\n  def f, do: Sub.run()\nend\n"),
+            ("lib/sub.ex", "defmodule MyApp.Outer.Sub do\nend\n"),
+            ("lib/decoy.ex", "defmodule Sub do\nend\n"),
+        ];
+        let e = edges(&a, &files, "lib/outer.ex");
+        assert!(e.contains("lib/sub.ex"), "`alias __MODULE__.Sub` is MyApp.Outer.Sub: {e:?}");
+    }
+
+    #[test]
+    fn module_alias_widens_when_the_enclosing_module_is_ambiguous() {
+        let a = app();
+        let files = [
+            ("lib/two.ex", "defmodule MyApp.One do\n  alias __MODULE__.Sub\nend\ndefmodule MyApp.Two do\n  def f, do: Sub.run()\nend\n"),
+            ("lib/sub.ex", "defmodule MyApp.One.Sub do\nend\n"),
+            ("lib/other.ex", "defmodule MyApp.Other do\nend\n"),
+        ];
+        let e = edges(&a, &files, "lib/two.ex");
+        assert!(e.contains("lib/sub.ex") && e.contains("lib/other.ex"), "cannot tell which module __MODULE__ is, so widen: {e:?}");
     }
 
     #[test]

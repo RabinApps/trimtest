@@ -5,16 +5,18 @@
 //! statements (unqualified names in a namespace mean `namespace\Name`, so same-namespace classes need no `use`).
 //! Names in strings and docblocks (`'App\\Foo'`, `@covers \App\Foo`) count too. Functions and constants are
 //! matched the same way. Dynamic class names (`new $x`, `$x::m()`, `call_user_func`, reflection, computed
-//! `include`) become the `@all` edge: the file depends on every non-test file. Framework apps (Laravel, Symfony,
+//! `include`) become the `trimtest:any` edge (`ANY_SPEC`): the core makes the file depend on every non-test file. Framework apps (Laravel, Symfony,
 //! ...) resolve classes through containers, config and routes, so their tests depend on every non-test file
-//! (`@framework`). `vendor/` is never owned, so a vendored class resolves to nothing.
+//! (`@framework`). A project is taken as a framework app when it requires any runtime package, since a package
+//! that is not recognised may call back into the project. `vendor/` is never owned, so a vendored class resolves
+//! to nothing.
 use crate::util::re;
 use crate::util::*;
 use regex::Regex;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
-use trimtest_core::adapter::{join, normalize, parent, under_root};
+use std::sync::{Arc, OnceLock};
+use trimtest_core::adapter::{join, normalize, parent, under_root, ANY_SPEC};
 use trimtest_core::{hash_str, Adapter, Command, CoverageRun, Covered, Extracted, Index};
 
 pub struct Php {
@@ -27,6 +29,8 @@ pub struct Php {
     pub prefix: Vec<String>,
     /// Extra full-run triggers: the phpunit bootstrap file and composer `autoload.files` (repo-relative).
     pub extra_triggers: Vec<String>,
+    /// Which files the phpunit XML files name as tests, read once when the adapter is detected.
+    pub(crate) rules: Arc<TestRules>,
 }
 
 /// Loaded into every PHP process of a measured run (`auto_prepend_file`, set through `PHP_INI_SCAN_DIR` so it
@@ -50,7 +54,7 @@ fn skipped(rel: &str) -> bool {
 /// Detect a PHP test project in `dir`.
 pub fn detect(root: &Path, dir: &str, names: &[String], cfg: &trimtest_core::config::Config) -> Option<Php> {
     let has = |n: &str| names.iter().any(|x| x == n);
-    let xml: Vec<&String> = names.iter().filter(|n| n.starts_with("phpunit") && (n.ends_with(".xml") || n.ends_with(".xml.dist") || n.ends_with(".dist.xml"))).collect();
+    let xml: Vec<&String> = names.iter().filter(|n| phpunit_xml(n)).collect();
     let composer: serde_json::Value = if has("composer.json") { serde_json::from_str(&crate::read(root, dir, "composer.json")).unwrap_or_default() } else { serde_json::Value::Null };
     let mut deps: Vec<String> = Vec::new();
     for k in ["require", "require-dev"] {
@@ -63,24 +67,31 @@ pub fn detect(root: &Path, dir: &str, names: &[String], cfg: &trimtest_core::con
     if !(dep(&["phpunit/phpunit", "pestphp/pest"]) || !xml.is_empty()) {
         return None;
     }
-    let framework = dep(&[
-        "laravel/framework",
-        "symfony/framework-bundle",
-        "symfony/symfony",
-        "codeigniter4/framework",
-        "cakephp/cakephp",
-        "yiisoft/yii2",
-        "slim/slim",
-        "laminas/laminas-mvc",
-        "drupal/core",
-        "roots/wordpress",
-    ]) || has("artisan");
+    // Any runtime package may be a framework this list does not name: widen rather than miss its callbacks.
+    let platform = |k: &str| k == "php" || k == "hhvm" || k.starts_with("ext-") || k.starts_with("lib-") || k.starts_with("composer-");
+    let runtime = composer["require"].as_object().is_some_and(|o| o.keys().any(|k| !platform(k)));
+    // The known frameworks count in `require` and `require-dev` alike: integration tests may use one from dev only.
+    let framework = runtime
+        || has("artisan")
+        || dep(&[
+            "laravel/framework",
+            "symfony/framework-bundle",
+            "symfony/symfony",
+            "codeigniter4/framework",
+            "cakephp/cakephp",
+            "yiisoft/yii2",
+            "slim/slim",
+            "laminas/laminas-mvc",
+            "drupal/core",
+            "roots/wordpress",
+        ]);
     let mut extra: Vec<String> = Vec::new();
-    // phpunit.xml `bootstrap="..."` runs before every test.
-    let bs = Regex::new(r#"bootstrap\s*=\s*"([^"]+)""#).unwrap();
+    // phpunit.xml `bootstrap="..."` (either quote style) runs before every test.
+    let bs = Regex::new(r#"bootstrap\s*=\s*(?:"([^"]+)"|'([^']+)')"#).unwrap();
     for x in &xml {
         for c in bs.captures_iter(&crate::read(root, dir, x)) {
-            if let Some(p) = normalize(&join(dir, &c[1])) {
+            let v = c.get(1).or(c.get(2)).map_or("", |m| m.as_str());
+            if let Some(p) = normalize(&join(dir, v)) {
                 extra.push(p);
             }
         }
@@ -96,7 +107,8 @@ pub fn detect(root: &Path, dir: &str, names: &[String], cfg: &trimtest_core::con
         }
     }
     let prefix = cfg.runner.get("php").or_else(|| cfg.runner.get("phpunit")).or_else(|| cfg.runner.get("pest")).map(|v| trimtest_core::proc::split_runner_prefix(v)).unwrap_or_default();
-    Some(Php { root: dir.to_string(), abs: root.join(dir), pest, framework, prefix, extra_triggers: extra })
+    let rules = Arc::new(read_rules(&root.join(dir), dir));
+    Some(Php { root: dir.to_string(), abs: root.join(dir), pest, framework, prefix, extra_triggers: extra, rules })
 }
 
 // ---------------------------------------------------------------------------------------------- lexing
@@ -245,10 +257,93 @@ pub fn fp_php(src: &str) -> String {
 
 // -------------------------------------------------------------------------------------------- extraction
 
-/// Path-only test rule. PHPUnit's default suffix is `Test.php`; `Tests.php` and `_test.php` are common overrides.
-fn test_name(rel: &str) -> bool {
-    let n = file_name(rel);
-    n.ends_with("Test.php") || n.ends_with("Tests.php") || n.ends_with("_test.php")
+fn phpunit_xml(name: &str) -> bool {
+    name.starts_with("phpunit") && (name.ends_with(".xml") || name.ends_with(".xml.dist") || name.ends_with(".dist.xml"))
+}
+
+/// Which files PHPUnit runs as tests, read from the phpunit XML files beside the project.
+#[derive(Default)]
+pub(crate) struct TestRules {
+    /// `(repo-relative directory, file-name suffix)` from a testsuite's `<directory suffix="...">`.
+    suffixes: Vec<(String, String)>,
+    /// `<file>` entries of a testsuite: exact repo-relative paths.
+    files: BTreeSet<String>,
+    /// A phpunit XML file exists whose test suites cannot be read: any PHP file may be a test.
+    unreadable: bool,
+}
+
+impl TestRules {
+    /// Path-only test rule: the PHPUnit default `Test.php` and the common `Tests.php` and `_test.php`, plus what
+    /// the project's phpunit.xml names.
+    fn named(&self, rel: &str) -> bool {
+        let n = file_name(rel);
+        n.ends_with("Test.php")
+            || n.ends_with("Tests.php")
+            || n.ends_with("_test.php")
+            || self.files.contains(rel)
+            || self.suffixes.iter().any(|(dir, suffix)| under_root(dir, rel) && n.ends_with(suffix.as_str()))
+    }
+}
+
+/// Reads the `<testsuite>` blocks of each phpunit XML file in `abs`. Only testsuites name tests: `<source>` and
+/// coverage directories are not run. Anything it cannot read in a testsuite (a `%`/`$` parameter, an unquoted or
+/// odd `suffix`, an element it does not match) marks the rules unreadable.
+fn read_rules(abs: &Path, root: &str) -> TestRules {
+    static SUITE: OnceLock<Regex> = OnceLock::new();
+    static ELEM: OnceLock<Regex> = OnceLock::new();
+    static OPEN: OnceLock<Regex> = OnceLock::new();
+    static SUFFIX: OnceLock<Regex> = OnceLock::new();
+    let suite = re(&SUITE, r"(?s)<testsuite\b[^>]*>(.*?)</testsuite\s*>");
+    let elem = re(&ELEM, r#"<(directory|file)(\s[^>]*)?>([^<]*)</(?:directory|file)\s*>"#);
+    let open = re(&OPEN, r"<(?:directory|file)\b");
+    let suffix = re(&SUFFIX, r#"\bsuffix\s*=\s*(?:"([^"]*)"|'([^']*)')"#);
+    let dynamic = |s: &str| s.contains(['%', '$']);
+    let mut rules = TestRules::default();
+    let Ok(entries) = std::fs::read_dir(abs) else {
+        return rules;
+    };
+    let mut names: Vec<String> = entries.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| phpunit_xml(n)).collect();
+    names.sort();
+    for n in names {
+        let Ok(xml) = std::fs::read_to_string(abs.join(&n)) else {
+            rules.unreadable = true;
+            continue;
+        };
+        for s in suite.captures_iter(&xml) {
+            let body = s.get(1).map_or("", |m| m.as_str());
+            let mut seen = 0;
+            for e in elem.captures_iter(body) {
+                seen += 1;
+                let text = e[3].trim();
+                let path = if dynamic(text) { None } else { normalize(&join(root, text)) };
+                let Some(path) = path else {
+                    rules.unreadable = true;
+                    continue;
+                };
+                if &e[1] == "file" {
+                    rules.files.insert(path);
+                    continue;
+                }
+                let attrs = e.get(2).map_or("", |m| m.as_str());
+                match suffix.captures(attrs) {
+                    Some(v) => {
+                        let value = v.get(1).or(v.get(2)).map_or("", |m| m.as_str());
+                        if dynamic(value) {
+                            rules.unreadable = true;
+                        } else {
+                            rules.suffixes.push((path, value.to_string()));
+                        }
+                    }
+                    None if attrs.contains("suffix") => rules.unreadable = true,
+                    None => {}
+                }
+            }
+            if open.find_iter(body).count() != seen {
+                rules.unreadable = true;
+            }
+        }
+    }
+    rules
 }
 
 /// Constant key: lower-cased namespace, case-sensitive name.
@@ -329,7 +424,7 @@ struct Names {
     consts: BTreeMap<String, String>,
 }
 
-fn extract_php(rel: &str, src: &str) -> Extracted {
+fn extract_php(rel: &str, src: &str, rules: &TestRules, framework: bool) -> Extracted {
     static EVT: OnceLock<Regex> = OnceLock::new();
     static DYN: OnceLock<Regex> = OnceLock::new();
     static INC: OnceLock<Regex> = OnceLock::new();
@@ -614,12 +709,19 @@ fn extract_php(rel: &str, src: &str) -> Extracted {
         }
     }
     if dyn_found {
-        imports.insert("@all".into());
+        // The core widens this to every non-test file, judged by `is_test`, so a support file (a fixture under a
+        // configured `.php` suffix) stays in the dependencies. Matching by file name alone would drop it.
+        imports.insert(ANY_SPEC.into());
     }
     let is_abstract_only = !declared.is_empty() && declared.iter().all(|a| *a);
-    let is_test = test_name(rel) && !is_abstract_only && testy.is_match(&code);
+    let is_test = rules.named(rel) && !is_abstract_only && testy.is_match(&code);
     if is_test {
         imports.insert("@framework".into());
+        if framework {
+            // `@framework` filters by file name, which drops a support file under a configured suffix. The core's
+            // `ANY_SPEC` keeps every non-test file, so a framework test depends on the fixtures it might load.
+            imports.insert(ANY_SPEC.into());
+        }
     }
     // Path suffixes for `include 'x.php'` that PHP resolves through include_path.
     let stem: Vec<&str> = rel.split('/').collect();
@@ -651,11 +753,14 @@ fn include_target(from: &str, arg: &str) -> Option<String> {
     None
 }
 
-fn non_test(idx: &Index) -> Vec<String> {
-    idx.files.iter().filter(|f| !test_name(f)).cloned().collect()
-}
-
 impl Php {
+    fn rules(&self) -> Arc<TestRules> {
+        self.rules.clone()
+    }
+    fn non_test(&self, idx: &Index) -> Vec<String> {
+        let rules = self.rules();
+        idx.files.iter().filter(|f| !rules.named(f)).cloned().collect()
+    }
     fn binary(&self, name: &str) -> Vec<String> {
         if !self.prefix.is_empty() {
             return self.prefix.clone();
@@ -684,13 +789,17 @@ impl Adapter for Php {
     fn fingerprint(&self, _rel: &str, src: &str) -> String {
         fp_php(src)
     }
+    fn discovery_key(&self) -> String {
+        // The phpunit XML rules decide which files are tests, so they decide every extraction.
+        let r = self.rules();
+        format!("{:?}", (&r.suffixes, &r.files, r.unreadable, self.framework))
+    }
     fn extract(&self, rel: &str, src: &str) -> Extracted {
-        extract_php(rel, src)
+        extract_php(rel, src, &self.rules(), self.framework)
     }
     fn resolve(&self, _from: &str, spec: &str, idx: &Index) -> Vec<String> {
         match spec {
-            "@all" => non_test(idx),
-            "@framework" if self.framework => non_test(idx),
+            "@framework" if self.framework => self.non_test(idx),
             "@framework" => vec![],
             _ => {
                 if let Some(p) = spec.strip_prefix("inc:") {
@@ -721,6 +830,10 @@ impl Adapter for Php {
         .map(|s| s.to_string())
         .collect();
         t.extend(self.extra_triggers.iter().cloned());
+        if self.rules().unreadable {
+            // The test files cannot be named, so any PHP change runs everything.
+            t.push(join(&self.root, "**/*.php"));
+        }
         if self.framework {
             // Read by the framework at boot (config, routes, views, migrations), never `use`d by a test.
             for d in ["config", "routes", "resources", "lang", "database", "bootstrap", "templates", "translations", "migrations", "public"] {
@@ -819,7 +932,7 @@ mod tests {
     use super::*;
 
     fn php(framework: bool) -> Php {
-        Php { root: String::new(), abs: PathBuf::from("/nonexistent"), pest: false, framework, prefix: vec![], extra_triggers: vec![] }
+        Php { root: String::new(), abs: PathBuf::from("/nonexistent"), pest: false, framework, prefix: vec![], extra_triggers: vec![], rules: Default::default() }
     }
 
     fn idx(files: &[(&str, &str)]) -> Index {
@@ -900,13 +1013,14 @@ mod tests {
             "<?php\nrequire __DIR__ . \"/$name.php\";\n",
             "<?php\nclass_exists($c);\n",
         ] {
-            assert!(p.extract("src/D.php", src).imports.contains(&"@all".to_string()), "{src}");
+            assert!(p.extract("src/D.php", src).imports.contains(&ANY_SPEC.to_string()), "{src}");
         }
         for src in ["<?php\nnew Foo();\n", "<?php\nrequire_once __DIR__ . '/../vendor/autoload.php';\n", "<?php\n// new $x();\n$s = '$class::x';\n"] {
-            assert!(!p.extract("src/D.php", src).imports.contains(&"@all".to_string()), "{src}");
+            assert!(!p.extract("src/D.php", src).imports.contains(&ANY_SPEC.to_string()), "{src}");
         }
+        // The adapter names no files for the spec: the core adds every non-test file (see `select::scan`).
         let i = idx(&[("src/a.php", "<?php\n"), ("tests/ATest.php", "<?php\n")]);
-        assert_eq!(p.resolve("src/D.php", "@all", &i), vec!["src/a.php"]);
+        assert!(p.resolve("src/D.php", ANY_SPEC, &i).is_empty());
     }
 
     #[test]
@@ -917,6 +1031,17 @@ mod tests {
         assert_eq!(r("<?php\n$d = require __DIR__ . '/fixtures/data.php';\n"), vec!["tests/fixtures/data.php"]);
         assert_eq!(r("<?php\nrequire_once 'lib/util.php';\n"), vec!["lib/util.php"]);
         assert_eq!(r("<?php\nrequire_once dirname(__FILE__) . '/../lib/util.php';\n"), vec!["lib/util.php"]);
+    }
+
+    /// A framework test's `@framework` dependency is the path-only `non_test` filter, which drops a fixture under a
+    /// configured suffix. The framework test must also depend on every non-test file, as the core judges by `is_test`.
+    #[test]
+    fn a_framework_test_also_depends_on_support_files_under_a_configured_suffix() {
+        let src = "<?php\nclass UserTest extends TestCase { function t() { $this->get('/'); } }\n";
+        let framework = php(true).extract("tests/UserTest.php", src).imports;
+        assert!(framework.contains(&ANY_SPEC.to_string()), "a framework test must depend on non-test files too: {framework:?}");
+        // Without a framework, a test does not depend on the whole project, so the widening stays off.
+        assert!(!php(false).extract("tests/UserTest.php", src).imports.contains(&ANY_SPEC.to_string()));
     }
 
     #[test]
@@ -1003,6 +1128,151 @@ mod tests {
         std::fs::write(scratch.path().join("php/inc-5.txt"), format!("{}\n{}\n/usr/share/php/x.php", abs("src/A.php"), abs("vendor/p/q.php"))).unwrap();
         let c = (run.parse)().unwrap();
         assert!(!c.unmapped && c.files.iter().eq(["src/A.php".to_string()].iter()), "{:?}", c.files);
+    }
+
+    /// A project in a temp dir: `files` are top-level files; `detect` is run on them.
+    fn detect_in(files: &[(&str, &str)]) -> (tempfile::TempDir, Php) {
+        let d = tempfile::tempdir().unwrap();
+        let mut names = Vec::new();
+        for (f, body) in files {
+            std::fs::write(d.path().join(f), body).unwrap();
+            names.push(f.to_string());
+        }
+        let p = detect(d.path(), "", &names, &trimtest_core::config::Config::default()).expect("php project");
+        (d, p)
+    }
+
+    #[test]
+    fn phpunit_directory_suffix_names_the_test_files() {
+        let (_d, p) = detect_in(&[
+            ("composer.json", r#"{"require-dev":{"phpunit/phpunit":"^11"}}"#),
+            ("phpunit.xml", r#"<phpunit><testsuites><testsuite name="a"><directory suffix="Check.php">tests</directory></testsuite></testsuites></phpunit>"#),
+        ]);
+        let case = "<?php\nclass UserCheck extends TestCase { function t() {} }\n";
+        assert!(p.extract("tests/UserCheck.php", case).is_test, "a `suffix` in phpunit.xml names the test files");
+        assert!(p.extract("tests/Sub/UserCheck.php", case).is_test, "the suffix applies below the directory");
+        assert!(!p.extract("src/UserCheck.php", case).is_test, "the suffix applies only inside the suite directory");
+    }
+
+    #[test]
+    fn a_rewritten_phpunit_xml_is_read_again_in_the_same_process() {
+        let d = tempfile::tempdir().unwrap();
+        let cfg = trimtest_core::config::Config::default();
+        let names = ["composer.json", "phpunit.xml"].map(String::from);
+        let case = "<?php\nclass UserCheck extends TestCase { function t() {} }\n";
+        std::fs::write(d.path().join("composer.json"), r#"{"require-dev":{"phpunit/phpunit":"^11"}}"#).unwrap();
+        let xml = |suffix: &str| format!(r#"<phpunit><testsuites><testsuite name="a"><directory suffix="{suffix}">tests</directory></testsuite></testsuites></phpunit>"#);
+        std::fs::write(d.path().join("phpunit.xml"), xml("Check.php")).unwrap();
+        let first = detect(d.path(), "", &names, &cfg).expect("php project");
+        assert!(first.extract("tests/UserCheck.php", case).is_test);
+        std::fs::write(d.path().join("phpunit.xml"), xml("Spec.php")).unwrap();
+        let second = detect(d.path(), "", &names, &cfg).expect("php project");
+        assert!(!second.extract("tests/UserCheck.php", case).is_test, "the rewritten suffix replaces the old one");
+        assert!(second.extract("tests/UserSpec.php", "<?php\nclass UserSpec extends TestCase {}\n").is_test);
+    }
+
+    #[test]
+    fn two_project_roots_in_one_process_keep_their_own_suffixes() {
+        let case = "<?php\nclass UserCheck extends TestCase { function t() {} }\n";
+        let (_a, pa) = detect_in(&[
+            ("composer.json", r#"{"require-dev":{"phpunit/phpunit":"^11"}}"#),
+            ("phpunit.xml", r#"<phpunit><testsuites><testsuite name="a"><directory suffix="Check.php">tests</directory></testsuite></testsuites></phpunit>"#),
+        ]);
+        let (_b, pb) = detect_in(&[
+            ("composer.json", r#"{"require-dev":{"phpunit/phpunit":"^11"}}"#),
+            ("phpunit.xml", r#"<phpunit><testsuites><testsuite name="a"><directory suffix="Spec.php">tests</directory></testsuite></testsuites></phpunit>"#),
+        ]);
+        assert!(pa.extract("tests/UserCheck.php", case).is_test);
+        assert!(!pb.extract("tests/UserCheck.php", case).is_test, "the second root must not inherit the first root's suffix");
+    }
+
+    #[test]
+    fn phpunit_file_entries_are_tests_whatever_their_name() {
+        let (_d, p) = detect_in(&[
+            ("composer.json", r#"{"require-dev":{"phpunit/phpunit":"^11"}}"#),
+            ("phpunit.xml", "<phpunit><testsuites><testsuite name=\"a\"><file>tests/Special.php</file></testsuite></testsuites></phpunit>"),
+        ]);
+        assert!(p.extract("tests/Special.php", "<?php\nclass Special extends TestCase {}\n").is_test, "a <file> entry runs");
+    }
+
+    /// Whether the project is a framework app decides which files a framework test depends on, so a composer change
+    /// that adds or removes the framework must rebuild the cached extractions.
+    #[test]
+    fn discovery_key_follows_the_framework_flag() {
+        let check = r#"<phpunit><testsuites><testsuite name="a"><directory suffix="Check.php">tests</directory></testsuite></testsuites></phpunit>"#;
+        let with = r#"{"require":{"laravel/framework":"^11"}}"#;
+        let without = r#"{"require-dev":{"phpunit/phpunit":"^11"}}"#;
+        let (_a, framework) = detect_in(&[("composer.json", with), ("phpunit.xml", check)]);
+        let (_b, plain) = detect_in(&[("composer.json", without), ("phpunit.xml", check)]);
+        assert_ne!(framework.discovery_key(), plain.discovery_key(), "a framework flip must invalidate cached PHP extractions");
+    }
+
+    #[test]
+    fn discovery_key_follows_the_phpunit_rules() {
+        let check = r#"<phpunit><testsuites><testsuite name="a"><directory suffix="Check.php">tests</directory></testsuite></testsuites></phpunit>"#;
+        let spec = r#"<phpunit><testsuites><testsuite name="a"><directory suffix="Spec.php">tests</directory></testsuite></testsuites></phpunit>"#;
+        let composer = r#"{"require-dev":{"phpunit/phpunit":"^11"}}"#;
+        let (_a, pa) = detect_in(&[("composer.json", composer), ("phpunit.xml", check)]);
+        let (_b, pb) = detect_in(&[("composer.json", composer), ("phpunit.xml", spec)]);
+        let (_c, pc) = detect_in(&[("composer.json", composer), ("phpunit.xml", check)]);
+        assert_ne!(pa.discovery_key(), pb.discovery_key(), "a changed suffix changes what is a test, so cached extractions must be discarded");
+        assert_eq!(pa.discovery_key(), pc.discovery_key(), "the same rules give the same key");
+        assert!(!pa.discovery_key().is_empty(), "a suffix rule decides extraction, so the key is not empty");
+    }
+
+    #[test]
+    fn unreadable_phpunit_suffix_widens_to_every_php_file() {
+        let (_d, p) = detect_in(&[
+            ("composer.json", r#"{"require-dev":{"phpunit/phpunit":"^11"}}"#),
+            ("phpunit.xml", r#"<phpunit><testsuites><testsuite name="a"><directory suffix="%SUFFIX%">tests</directory></testsuite></testsuites></phpunit>"#),
+        ]);
+        assert!(p.full_run_triggers().iter().any(|t| trimtest_core::glob::matches_trigger(t, "src/Deep/User.php")), "a suffix that cannot be read runs everything on any PHP change");
+    }
+
+    #[test]
+    fn a_framework_is_any_runtime_dependency_not_only_a_known_one() {
+        let (_d, p) = detect_in(&[("composer.json", r#"{"require":{"php":"^8.2","mezzio/mezzio":"^3"},"require-dev":{"phpunit/phpunit":"^11"}}"#), ("phpunit.xml", "<phpunit/>")]);
+        assert!(p.framework, "mezzio is not on the list, so it cannot be ruled out as a framework");
+        let (_d, p) = detect_in(&[("composer.json", r#"{"require":{"php":"^8.2","ext-json":"*"},"require-dev":{"phpunit/phpunit":"^11"}}"#), ("phpunit.xml", "<phpunit/>")]);
+        assert!(!p.framework, "platform requirements and dev tools alone are not a framework");
+    }
+
+    #[test]
+    fn a_known_framework_in_require_dev_still_makes_a_framework() {
+        let (_d, p) = detect_in(&[("composer.json", r#"{"require":{"php":"^8.2"},"require-dev":{"phpunit/phpunit":"^11","symfony/framework-bundle":"^7"}}"#), ("phpunit.xml", "<phpunit/>")]);
+        assert!(p.framework, "a framework listed only in require-dev (integration tests) must still count");
+    }
+
+    #[test]
+    fn a_fixture_loaded_by_a_computed_path_stays_in_the_widened_dependencies() {
+        let d = tempfile::tempdir().unwrap();
+        let files = [
+            ("composer.json", r#"{"require-dev":{"phpunit/phpunit":"^11"}}"#),
+            ("phpunit.xml", r#"<phpunit><testsuites><testsuite name="a"><directory suffix=".php">tests</directory></testsuite></testsuites></phpunit>"#),
+            ("tests/ATest.php", "<?php\nclass ATest extends TestCase {\n    function t($name) { return require __DIR__ . '/fixtures/' . $name . '.php'; }\n}\n"),
+            ("tests/fixtures/data.php", "<?php\nreturn [];\n"),
+        ];
+        for (f, body) in files {
+            let path = d.path().join(f);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, body).unwrap();
+        }
+        let p = detect(d.path(), "", &["composer.json".to_string(), "phpunit.xml".to_string()], &trimtest_core::config::Config::default()).expect("php project");
+        let adapters: Vec<Box<dyn Adapter>> = vec![Box::new(p)];
+        let cfg = trimtest_core::config::Config::default();
+        let sc = trimtest_core::select::scan(d.path(), &adapters, &cfg, None).unwrap();
+        // `.php` is a configured suffix, so the fixture is "named" but is not a test: the widened dependency must keep it.
+        let base = trimtest_core::select::Baseline::Git { changed: vec!["tests/fixtures/data.php".into()], deleted: vec![], label: "fixture".into(), merge_base: String::new() };
+        let sel = trimtest_core::select::select(&sc, &adapters, &cfg, &base, &[], None, trimtest_core::select::Tier::Static).unwrap();
+        assert!(sel.adapters[0].selected.iter().any(|t| t.test == "tests/ATest.php"), "a fixture loaded by a computed path must select the test that loads it: {:?}", sel.adapters[0].selected);
+    }
+
+    #[test]
+    fn phpunit_bootstrap_is_read_in_both_quote_styles() {
+        let (_d, p) = detect_in(&[("composer.json", r#"{"require-dev":{"phpunit/phpunit":"^11"}}"#), ("phpunit.xml", "<phpunit bootstrap='tests/single.php'/>")]);
+        assert!(p.extra_triggers.iter().any(|t| t == "tests/single.php"), "{:?}", p.extra_triggers);
+        let (_d, p) = detect_in(&[("composer.json", r#"{"require-dev":{"phpunit/phpunit":"^11"}}"#), ("phpunit.xml", r#"<phpunit bootstrap="tests/double.php"/>"#)]);
+        assert!(p.extra_triggers.iter().any(|t| t == "tests/double.php"), "{:?}", p.extra_triggers);
     }
 
     #[test]

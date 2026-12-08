@@ -10,6 +10,8 @@ pub fn python_imports(src: &str) -> Vec<String> {
     let bytes = src.as_bytes();
     static DOTTED: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     let dotted = DOTTED.get_or_init(|| regex::Regex::new(r"^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+$").unwrap());
+    static WORD: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let word = WORD.get_or_init(|| regex::Regex::new(r"^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*$").unwrap());
     let mut strings = 0usize;
     let mut capped = false;
     walk(tree.root_node(), &mut |node| match node.kind() {
@@ -28,6 +30,23 @@ pub fn python_imports(src: &str) -> Vec<String> {
                         // Past the cap later references would be dropped: reach everything instead.
                         capped = true;
                         out.push(ANY_SPEC.to_string());
+                    }
+                }
+            }
+        }
+        // `importlib.import_module("helpers")`, `__import__("utils")`: a literal module name, dotted or not.
+        // The adapter resolves it like any dotted string, and widens when no project file matches.
+        "call" => {
+            let callee = node.child_by_field_name("function").map(|f| text(f, bytes)).unwrap_or("");
+            let loader = matches!(callee, "import_module" | "importlib.import_module" | "__import__" | "builtins.__import__");
+            let first = node.child_by_field_name("arguments").and_then(|a| a.named_child(0));
+            if let (true, Some(arg)) = (loader, first.filter(|a| a.kind() == "string")) {
+                let mut c = arg.walk();
+                let content: Vec<Node> = arg.children(&mut c).filter(|n| n.kind() == "string_content").collect();
+                if let [only] = content.as_slice() {
+                    let t = text(*only, bytes);
+                    if t.len() < 200 && word.is_match(t) {
+                        out.push(format!("load:{t}"));
                     }
                 }
             }
@@ -228,5 +247,26 @@ fn python_def(node: Node, outer: Node, prefix: &str, src: &[u8], units: &mut Vec
             }
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod load_tests {
+    use super::python_imports;
+
+    #[test]
+    fn single_word_literal_loads_name_their_module() {
+        // A one-word name is a module too: `helpers.py` or the `helpers` package.
+        assert!(python_imports("import importlib\nimportlib.import_module(\"helpers\")\n").contains(&"load:helpers".to_string()));
+        assert!(python_imports("mod = __import__('utils')\n").contains(&"load:utils".to_string()));
+        assert!(python_imports("from importlib import import_module\nimport_module('helpers')\n").contains(&"load:helpers".to_string()));
+        // A dotted literal keeps its load spec too.
+        assert!(python_imports("importlib.import_module('pkg.a')\n").contains(&"load:pkg.a".to_string()));
+        // A string that is not a load argument does not become a load (`mock.patch` is a plain reference).
+        let plain = python_imports("x = mock.patch('helpers')\ny = 'helpers'\n");
+        assert!(!plain.iter().any(|s| s.starts_with("load:")), "{plain:?}");
+        // A computed name or an f-string is not a literal load.
+        assert!(!python_imports("importlib.import_module(name)\n").iter().any(|s| s.starts_with("load:")));
+        assert!(!python_imports("importlib.import_module(f'{name}')\n").iter().any(|s| s.starts_with("load:")));
     }
 }

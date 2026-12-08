@@ -256,19 +256,47 @@ pub fn scan(root: &Path, adapters: &[Box<dyn Adapter>], cfg: &Config, old: Optio
         let froms: Vec<String> = entries.keys().cloned().collect();
         // Files a computed load could reach: everything but tests (a test that is edited is selected anyway).
         let non_test: Vec<String> = entries.iter().filter(|(_, e)| !e.ex.is_test).map(|(p, _)| p.clone()).collect();
-        for from in froms {
+        let mut base: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for from in &froms {
             let mut edges: BTreeSet<String> = BTreeSet::new();
-            for spec in &entries[&from].ex.imports {
-                for target in a.resolve(&from, spec, &idx) {
-                    if target != from && idx.has(&target) {
+            for spec in &entries[from].ex.imports {
+                for target in a.resolve(from, spec, &idx) {
+                    if target != *from && idx.has(&target) {
                         edges.insert(target);
                     }
                 }
                 if spec == crate::adapter::ANY_SPEC {
-                    edges.extend(non_test.iter().filter(|t| **t != from).cloned());
+                    edges.extend(non_test.iter().filter(|t| *t != from).cloned());
                 }
             }
-            entries.get_mut(&from).unwrap().edges = edges.into_iter().collect();
+            base.insert(from.clone(), edges);
+        }
+        // A process started by a file can run any project file, and no import says which. Every file that
+        // spawns processes, and every file that reaches one through its imports, is found by walking the
+        // import edges backwards from the spawning files. A test in that set depends on every file, as the
+        // recording tier does (see `Adapter::spawns_processes`); a test that only imports a spawner is covered.
+        let mut importers: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+        for (from, edges) in &base {
+            for to in edges {
+                importers.entry(to.as_str()).or_default().push(from.as_str());
+            }
+        }
+        let mut reaches: BTreeSet<String> = froms.iter().filter(|f| sources.get(*f).is_some_and(|src| a.spawns_processes(src))).cloned().collect();
+        let mut queue: Vec<String> = reaches.iter().cloned().collect();
+        while let Some(file) = queue.pop() {
+            for importer in importers.get(file.as_str()).into_iter().flatten() {
+                if reaches.insert(importer.to_string()) {
+                    queue.push(importer.to_string());
+                }
+            }
+        }
+        for from in &froms {
+            let mut edges = base.remove(from).unwrap_or_default();
+            // One marker stands for "every other file". Naming each file would store N edges per spawning test.
+            if entries[from].ex.is_test && reaches.contains(from) {
+                edges.insert(crate::adapter::ANY_SPEC.to_string());
+            }
+            entries.get_mut(from).unwrap().edges = edges.into_iter().collect();
         }
         graphs.push(entries);
     }
@@ -417,6 +445,8 @@ struct Pass<'a> {
     tests: &'a [&'a String],
     /// Reverse dependency graph: importee -> importers.
     rev: HashMap<&'a str, Vec<&'a str>>,
+    /// Tests that depend on every file (the broad marker). They are importers of every file, kept out of `rev`.
+    broad: Vec<&'a str>,
     /// Recordings usable for this adapter (`None` on the static tier).
     rec: Option<&'a BTreeMap<String, RecEntry>>,
     cur_tool: String,
@@ -463,7 +493,7 @@ fn full_run_reason(ch: &Change, a: &dyn Adapter, force_full: &Option<String>, ha
 fn reverse_graph<'a>(graph: &'a BTreeMap<String, CacheEntry>, old_cache: Option<&'a BTreeMap<String, CacheEntry>>) -> HashMap<&'a str, Vec<&'a str>> {
     let mut rev: HashMap<&str, Vec<&str>> = HashMap::new();
     for (p, e) in graph {
-        for t in &e.edges {
+        for t in e.edges.iter().filter(|t| t.as_str() != crate::adapter::ANY_SPEC) {
             rev.entry(t.as_str()).or_default().push(p.as_str());
         }
     }
@@ -472,12 +502,23 @@ fn reverse_graph<'a>(graph: &'a BTreeMap<String, CacheEntry>, old_cache: Option<
             if !graph.contains_key(p) {
                 continue;
             }
-            for t in &e.edges {
+            for t in e.edges.iter().filter(|t| t.as_str() != crate::adapter::ANY_SPEC) {
                 rev.entry(t.as_str()).or_default().push(p.as_str());
             }
         }
     }
     rev
+}
+
+/// Tests that depend on every file through the broad marker (see the spawning pass in `scan`). Current edges and
+/// recorded ones count, as in `reverse_graph`, so a stale recording can only widen the set.
+fn broad_tests<'a>(graph: &'a BTreeMap<String, CacheEntry>, old_cache: Option<&'a BTreeMap<String, CacheEntry>>) -> Vec<&'a str> {
+    let marked = |e: &CacheEntry| e.edges.iter().any(|t| t.as_str() == crate::adapter::ANY_SPEC);
+    let mut out: BTreeSet<&str> = graph.iter().filter(|(_, e)| marked(e)).map(|(p, _)| p.as_str()).collect();
+    if let Some(old_cache) = old_cache {
+        out.extend(old_cache.iter().filter(|(p, e)| graph.contains_key(*p) && marked(e)).map(|(p, _)| p.as_str()));
+    }
+    out.into_iter().collect()
 }
 
 impl<'a> Pass<'a> {
@@ -487,7 +528,8 @@ impl<'a> Pass<'a> {
         let rec: Option<&BTreeMap<String, RecEntry>> = if ch.tier == Tier::Auto { ch.recorded.and_then(|m| m.rec.get(&a.name())) } else { None };
         // A recording is also stale when the coverage tool changed since it was made.
         let cur_tool = if rec.is_some() { a.tool_version(&ch.scan.root) } else { String::new() };
-        let mut pass = Pass { ch, a, graph, tests, rev, rec, cur_tool, rec_hit: BTreeSet::new(), coarse: Default::default() };
+        let broad = broad_tests(graph, ch.old_map.and_then(|m| m.cache.get(&a.name())));
+        let mut pass = Pass { ch, a, graph, tests, rev, broad, rec, cur_tool, rec_hit: BTreeSet::new(), coarse: Default::default() };
         if let Some(r) = rec {
             for (t, e) in r {
                 if pass.valid_rec(t).is_some() {
@@ -601,7 +643,6 @@ impl<'a> Pass<'a> {
             for (f, e) in graph.iter() {
                 if e.ex.reads.iter().any(|g| glob::matches(g, c)) {
                     seeds.push((f.clone(), Some(c.clone())));
-                    handled.insert(c.clone());
                 }
             }
         }
@@ -615,6 +656,13 @@ impl<'a> Pass<'a> {
             let mut queue: VecDeque<&str> = VecDeque::new();
             seen.insert(seed.as_str());
             queue.push_back(seed.as_str());
+            // Every broad test imports every file, so each seed reaches all of them in one step.
+            for &b in &self.broad {
+                if b != seed.as_str() && seen.insert(b) {
+                    parent.insert(b, seed.as_str());
+                    queue.push_back(b);
+                }
+            }
             let mut reached_test = false;
             // Reached by name, whether or not a recording then rules that test out.
             let mut named = false;
@@ -680,10 +728,17 @@ impl<'a> Pass<'a> {
                 } else if !deleted.contains(seed) {
                     unobserved.insert(seed.clone());
                 }
+            } else if let Some(v) = via {
+                // A reader glob matching the change only handles it when the reader reaches a test. Otherwise the
+                // change stays untraced and is reported as unobserved, so strict runs the full suite.
+                if reached_test {
+                    handled.insert(v.clone());
+                }
             }
             // A deleted file nothing is known to depend on can still break the build (a bench or
             // example target the manifest declares, a file pulled in by a macro): run everything.
-            if via.is_none() && !reached_test && deleted.contains(seed) && !tests.contains(&seed) {
+            // Acknowledged deletions (`unobserved_exclude`) are exempt: not test input by fiat.
+            if via.is_none() && !reached_test && deleted.contains(seed) && !tests.contains(&seed) && !self.ch.cfg.unobserved_exclude.iter().any(|g| glob::matches(g, seed)) {
                 orphan_deleted.get_or_insert_with(|| format!("{seed} was deleted and no test is known to depend on it"));
             }
             // Scope files (conftest.py etc.) affect everything beneath their directory, whether
@@ -721,7 +776,8 @@ impl<'a> Pass<'a> {
                 let mut unit_key = String::new();
                 let reason = match (new_units, old_units, e.exec.get(f)) {
                     (Some(n), Some(o), Some(exec)) => {
-                        let importers: Vec<&str> = rev.get(f.as_str()).map(|v| v.iter().copied().filter(|g| e.files.iter().any(|x| x == g)).collect()).unwrap_or_default();
+                        let mut importers: Vec<&str> = rev.get(f.as_str()).map(|v| v.iter().copied().filter(|g| e.files.iter().any(|x| x == g)).collect()).unwrap_or_default();
+                        importers.extend(self.broad.iter().copied().filter(|g| *g != f.as_str() && e.files.iter().any(|x| x == g)));
                         unit_decision(f, o, n, exec, e, &importers, old_cache).map(|(r, k)| {
                             unit_key = k;
                             r
@@ -772,9 +828,8 @@ impl<'a> Pass<'a> {
     fn non_code_files(&self, chosen: &mut Chosen, handled: &mut BTreeSet<String>) {
         let (a, adapters) = (self.a, self.ch.adapters);
         for c in self.ch.all_changed.iter().filter(|c| !a.owns(c) && adapters.iter().all(|x| !x.owns(c) || x.shares_data(c))) {
-            if handled.contains(c) {
-                continue;
-            }
+            // Runs even when a read or mapping already handled `c`: a read link selects the readers it reaches, and
+            // the name fallback is a separate, additive way to find tests (never fewer tests).
             let base = c.rsplit('/').next().unwrap_or(c);
             let mut hit = false;
             if let Some(owner) = snapshot_owner(c) {
@@ -834,9 +889,11 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
             for p in changed {
                 if scan.snap.contains_key(p) {
                     known.push(p.clone());
-                } else if cfg.ignore.iter().any(|g| glob::matches(g, p)) || under_skipped_dir(&scan.root, p) {
-                    // Deliberately outside the graph (`ignore`, `node_modules`, build output): not
-                    // traced, but never silently dropped either.
+                } else if cfg.ignore.iter().any(|g| glob::matches(g, p)) || under_skipped_dir(&scan.root, p) || cfg.unobserved_exclude.iter().any(|g| glob::matches(g, p)) {
+                    // Deliberately outside the graph (`ignore`, `node_modules`, build output) or
+                    // acknowledged as not test input (`unobserved_exclude`): not traced, and never
+                    // a force-full. Acknowledged paths are filtered out of `unobserved` below;
+                    // both stay listed in `changed`.
                     untraced.push(p.clone());
                 } else {
                     // A path git reports but we do not track (a submodule bump, a tracked file that
@@ -936,6 +993,10 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
     }
     // trimtest's own state and VCS metadata are never test input.
     unobserved.retain(|c| !c.split('/').any(|p| p == ".trimtest" || p == ".git"));
+    // Paths the user acknowledges as not test input (`unobserved_exclude`, e.g. agent skills):
+    // never reported as unobserved, so no strict full run and no exit-3 uncertainty. They are
+    // still listed in `changed`, and a test reaching one still selects normally.
+    unobserved.retain(|c| !cfg.unobserved_exclude.iter().any(|g| glob::matches(g, c)));
 
     let mut all_changed = all_changed;
     all_changed.extend(untraced);
@@ -1099,6 +1160,7 @@ fn unit_decision(file: &str, old: &[Unit], new: &[Unit], exec: &[String], rec: &
 mod tests {
     use super::*;
     use crate::adapter::UnitKind;
+    use crate::{Command, Extracted};
 
     fn func(key: &str, hash: &str) -> Unit {
         Unit { key: key.into(), kind: UnitKind::Func, hash: hash.into(), names: vec![], refs: vec![], lines: (1, 2) }
@@ -1207,6 +1269,41 @@ mod tests {
         assert_eq!(sel.unobserved, vec!["gen/g.py".to_string(), "node_modules/x/i.js".to_string()]);
     }
 
+    #[test]
+    fn excluded_ignored_paths_are_not_unobserved() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path();
+        std::fs::create_dir_all(p.join("node_modules/x")).unwrap();
+        std::fs::create_dir_all(p.join("gen")).unwrap();
+        std::fs::write(p.join("node_modules/x/i.js"), "1").unwrap();
+        std::fs::write(p.join("gen/g.py"), "1").unwrap();
+        let mut cfg = cfg_default();
+        cfg.ignore = vec!["gen/".to_string()];
+        cfg.unobserved_exclude = vec!["gen/**".to_string()];
+        let sc = Scan { root: p.to_path_buf(), snap: BTreeMap::new(), graphs: vec![], sources: BTreeMap::new(), commit: String::new(), ignored: BTreeMap::new(), ignored_truncated: false };
+        let base = Baseline::Git { changed: vec!["node_modules/x/i.js".into(), "gen/g.py".into(), ".trimtest/map.json".into()], deleted: vec![], label: "git x".into(), merge_base: "x".into() };
+        let sel = select(&sc, &[], &cfg, &base, &[], None, Tier::Auto).unwrap();
+        assert_eq!(sel.unobserved, vec!["node_modules/x/i.js".to_string()], "acknowledged paths are dropped, others still reported");
+        assert!(sel.changed.contains(&"gen/g.py".to_string()), "acknowledged paths stay listed as changed: {:?}", sel.changed);
+    }
+
+    #[test]
+    fn excluded_untracked_paths_do_not_force_full() {
+        // Git reports a path the walker never tracked (not in the snapshot, not `ignore`d):
+        // normally that forces a full run. Acknowledged paths instead take the untraced route:
+        // listed in `changed`, absent from `unobserved`, no force-full.
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path();
+        let mut cfg = cfg_default();
+        cfg.unobserved_exclude = vec!["skills/**".to_string()];
+        let sc = Scan { root: p.to_path_buf(), snap: BTreeMap::new(), graphs: vec![], sources: BTreeMap::new(), commit: String::new(), ignored: BTreeMap::new(), ignored_truncated: false };
+        let base = Baseline::Git { changed: vec!["skills/SKILL.md".into(), "notes/x.txt".into()], deleted: vec![], label: "git x".into(), merge_base: "x".into() };
+        let sel = select(&sc, &[], &cfg, &base, &[], None, Tier::Auto).unwrap();
+        assert!(sel.unobserved.is_empty(), "{:?}", sel.unobserved);
+        assert!(sel.changed.contains(&"skills/SKILL.md".to_string()), "excluded path is untraced, not force-full: {:?}", sel.changed);
+        assert!(!sel.changed.contains(&"notes/x.txt".to_string()), "control path still takes the force-full route: {:?}", sel.changed);
+    }
+
     fn ignoring_cfg() -> Config {
         let mut cfg = cfg_default();
         cfg.ignore = vec!["gen/**".to_string()];
@@ -1234,6 +1331,19 @@ mod tests {
         assert!(map_unobserved(d.path(), &cfg, &map).is_empty(), "unchanged ignored files are silent");
         std::fs::write(d.path().join("gen/a.txt"), "changed\n").unwrap();
         assert_eq!(map_unobserved(d.path(), &cfg, &map), vec!["gen/a.txt".to_string()]);
+    }
+
+    #[test]
+    fn map_baseline_excluded_ignored_file_is_silent() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d.path().join("skills")).unwrap();
+        std::fs::write(d.path().join("skills/SKILL.md"), "one\n").unwrap();
+        let mut cfg = cfg_default();
+        cfg.ignore = vec!["skills/**".to_string()];
+        cfg.unobserved_exclude = vec!["skills/**".to_string()];
+        let map = scan(d.path(), &[], &cfg, None).unwrap().to_map(&[]);
+        std::fs::write(d.path().join("skills/SKILL.md"), "two\n").unwrap();
+        assert!(map_unobserved(d.path(), &cfg, &map).is_empty(), "acknowledged paths never reach `unobserved`");
     }
 
     #[test]
@@ -1334,5 +1444,78 @@ mod tests {
         assert!(is_skipped_dir(&p.join("ex/_build")) && is_skipped_dir(&p.join("ex/deps")));
         // a real source package may be called `bin` or `deps`: only a marker makes it build output
         assert!(!is_skipped_dir(&p.join("plain/bin")) && !is_skipped_dir(&p.join("plain/obj")) && !is_skipped_dir(&p.join("plain/deps")));
+    }
+
+    /// A reader adapter: `read <glob>` lines are file reads, `import <m>` lines are imports, `test_*` files are tests.
+    struct Reader;
+
+    impl Adapter for Reader {
+        fn name(&self) -> String {
+            "reader".into()
+        }
+        fn root(&self) -> &str {
+            ""
+        }
+        fn owns(&self, rel: &str) -> bool {
+            rel.ends_with(".py")
+        }
+        fn fingerprint(&self, _rel: &str, src: &str) -> String {
+            hash_bytes(src.as_bytes()).to_string()
+        }
+        fn extract(&self, rel: &str, src: &str) -> Extracted {
+            let imports = src.lines().filter_map(|l| l.strip_prefix("import ")).map(|s| s.trim().to_string()).collect();
+            let reads = src.lines().filter_map(|l| l.strip_prefix("read ")).map(|s| s.trim().to_string()).collect();
+            Extracted { imports, provides: vec![], is_test: rel.starts_with("test_"), reads }
+        }
+        fn resolve(&self, _from: &str, spec: &str, idx: &Index) -> Vec<String> {
+            let f = format!("{spec}.py");
+            if idx.has(&f) {
+                vec![f]
+            } else {
+                vec![]
+            }
+        }
+        fn full_run_triggers(&self) -> Vec<String> {
+            vec![]
+        }
+        fn run_commands(&self, _tests: &[String], _all: bool) -> Vec<Command> {
+            vec![]
+        }
+    }
+
+    /// A fixture that an unimported helper reads by pattern must not hide the filename fallback: the test that
+    /// mentions `user.json` is still selected (CodeRabbit 4827873919).
+    #[test]
+    fn an_unimported_reader_does_not_hide_the_filename_fallback() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path();
+        std::fs::create_dir_all(p.join("fixtures")).unwrap();
+        std::fs::write(p.join("fixtures/user.json"), "{}\n").unwrap();
+        std::fs::write(p.join("helper.py"), "read fixtures/*.json\nX = 1\n").unwrap();
+        std::fs::write(p.join("test_a.py"), "open('fixtures/' + 'user.json')\n").unwrap();
+        let adapters: Vec<Box<dyn Adapter>> = vec![Box::new(Reader)];
+        let sc = scan(p, &adapters, &cfg_default(), None).unwrap();
+        let b = Baseline::Git { changed: vec!["fixtures/user.json".into()], deleted: vec![], label: "t".into(), merge_base: "HEAD".into() };
+        let sel = select(&sc, &adapters, &cfg_default(), &b, &[], None, Tier::Static).unwrap();
+        let picked: Vec<&str> = sel.adapters[0].selected.iter().map(|t| t.test.as_str()).collect();
+        assert_eq!(picked, vec!["test_a.py"], "{:?}", sel.adapters[0].selected);
+    }
+
+    /// A changed fixture that only an unimported helper reads, and that no test reaches, must stay unobserved (strict
+    /// then runs everything). It must not count as handled just because a reader glob matched it (CodeRabbit 4828918202).
+    #[test]
+    fn a_read_that_reaches_no_test_leaves_the_fixture_unobserved() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path();
+        std::fs::create_dir_all(p.join("fixtures")).unwrap();
+        std::fs::write(p.join("fixtures/user.json"), "{}\n").unwrap();
+        std::fs::write(p.join("helper.py"), "read fixtures/*.json\nX = 1\n").unwrap();
+        std::fs::write(p.join("test_a.py"), "X = 2\n").unwrap();
+        let adapters: Vec<Box<dyn Adapter>> = vec![Box::new(Reader)];
+        let sc = scan(p, &adapters, &cfg_default(), None).unwrap();
+        let b = Baseline::Git { changed: vec!["fixtures/user.json".into()], deleted: vec![], label: "t".into(), merge_base: "HEAD".into() };
+        let sel = select(&sc, &adapters, &cfg_default(), &b, &[], None, Tier::Static).unwrap();
+        assert!(sel.adapters[0].selected.is_empty(), "{:?}", sel.adapters[0].selected);
+        assert_eq!(sel.unobserved, vec!["fixtures/user.json".to_string()]);
     }
 }

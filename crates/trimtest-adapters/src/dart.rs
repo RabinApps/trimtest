@@ -19,6 +19,14 @@ const DART_STYLE: Style = Style {
     keep_comment: |c| c.starts_with("///"),
 };
 
+/// The directory an interpolated path certainly sits in: its text before the first `$`, cut at any glob metacharacter,
+/// then up to the last `/` (`test/fixtures/${name}.json` gives `test/fixtures`). Empty when no directory is literal.
+fn literal_dir(path: &str) -> &str {
+    let before = path.split('$').next().unwrap_or("");
+    let literal = before.split(['*', '?', '[', ']', '{', '}']).next().unwrap_or("");
+    literal.rfind('/').map_or("", |i| &literal[..i])
+}
+
 #[derive(Clone)]
 pub struct Dart {
     pub root: String,
@@ -73,6 +81,13 @@ impl Adapter for Dart {
         static GOLDEN: OnceLock<Regex> = OnceLock::new();
         let data = DATA.get_or_init(|| Regex::new(r#"['"]([^'"$\\\s:]+\.[A-Za-z0-9]{1,6})['"]"#).unwrap());
         let golden = GOLDEN.get_or_init(|| Regex::new(r#"matchesGoldenFile\(\s*([^)\s])"#).unwrap());
+        // A path with an interpolation (`'test/fixtures/$name.json'`): any file in its literal directory could be it.
+        static INTERP: OnceLock<Regex> = OnceLock::new();
+        static INTERP_BARE: OnceLock<Regex> = OnceLock::new();
+        let interp = INTERP.get_or_init(|| Regex::new(r#"['"]([^'"$\\\s:]*\$[^'"\\\s:]*\.[A-Za-z0-9]{1,6})['"]"#).unwrap());
+        // An interpolated path with no extension (`'test/fixtures/$name'`). Only strings containing a `/` are paths;
+        // `'$count items'` and similar prose never reach the glob.
+        let interp_bare = INTERP_BARE.get_or_init(|| Regex::new(r#"['"]([^'"\\\s:]*\$[^'"\\\s:]*)['"]"#).unwrap());
         let mut reads: BTreeSet<String> = BTreeSet::new();
         for c in data.captures_iter(src) {
             if c[1].ends_with(".dart") {
@@ -83,6 +98,25 @@ impl Adapter for Dart {
                     reads.insert(p);
                 }
             }
+        }
+        let interpolated = interp.captures_iter(src).chain(interp_bare.captures_iter(src).filter(|c| c[1].contains('/')));
+        for c in interpolated {
+            if c[1].ends_with(".dart") {
+                continue;
+            }
+            let dir = literal_dir(&c[1]);
+            let mut globs: Vec<String> = Vec::new();
+            if !dir.is_empty() {
+                for base in [self.root.as_str(), parent(rel)] {
+                    if let Some(p) = normalize(&join(base, dir)).filter(|p| !p.is_empty()) {
+                        globs.push(format!("{p}/**"));
+                    }
+                }
+            }
+            if globs.is_empty() {
+                globs.push("**".into());
+            }
+            reads.extend(globs);
         }
         // A golden named by an expression: any file beside the test could be it.
         if golden.captures_iter(src).any(|c| !matches!(&c[1], "'" | "\"")) {
@@ -506,5 +540,61 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let s = tempfile::tempdir().unwrap();
         assert!(p.coverage("patrol_test/a_test.dart", d.path(), s.path()).is_none());
+    }
+
+    fn plain_dart() -> Dart {
+        Dart { root: String::new(), package: "p".into(), flutter: true, local_packages: vec![], assets: vec![], patrol: None }
+    }
+
+    #[test]
+    fn interpolated_fixture_path_reads_its_literal_directory() {
+        let src = "void main() {\n  final a = File('test/fixtures/$name.json');\n  final b = File('test/fixtures/${name}.json');\n}\n";
+        let ex = plain_dart().extract("test/a_test.dart", src);
+        assert!(ex.reads.contains(&"test/fixtures/**".to_string()), "{:?}", ex.reads);
+        assert!(ex.reads.iter().any(|g| trimtest_core::glob::matches(g, "test/fixtures/user.json")), "{:?}", ex.reads);
+    }
+
+    #[test]
+    fn interpolated_path_without_literal_directory_widens_to_every_file() {
+        let ex = plain_dart().extract("test/a_test.dart", "void main() {\n  final s = File('$dir/x.json');\n}\n");
+        assert!(ex.reads.contains(&"**".to_string()), "{:?}", ex.reads);
+    }
+
+    #[test]
+    fn interpolated_path_without_extension_reads_its_literal_directory() {
+        let src = "void main() {\n  final a = File('test/fixtures/$name');\n  final b = File('fixtures/${kind}');\n}\n";
+        let ex = plain_dart().extract("test/a_test.dart", src);
+        assert!(ex.reads.contains(&"test/fixtures/**".to_string()), "{:?}", ex.reads);
+        assert!(ex.reads.iter().any(|g| trimtest_core::glob::matches(g, "test/fixtures/user")), "{:?}", ex.reads);
+        assert!(ex.reads.contains(&"fixtures/**".to_string()), "{:?}", ex.reads);
+    }
+
+    #[test]
+    fn interpolated_text_without_a_path_adds_no_reads() {
+        let ex = plain_dart().extract("test/a_test.dart", "void main() {\n  print('$count items');\n}\n");
+        assert!(ex.reads.is_empty(), "{:?}", ex.reads);
+    }
+
+    /// CodeRabbit 4827873919: an unimported helper's `fixtures/$name.json` read must not hide the filename fallback
+    /// that selects `test/a_test.dart` (which mentions `user.json`) when `app/fixtures/user.json` changes.
+    #[test]
+    fn an_unimported_pattern_read_does_not_hide_a_test_that_names_the_fixture() {
+        let d = tempfile::tempdir().unwrap();
+        for (rel, body) in [
+            ("app/fixtures/user.json", "{}\n"),
+            ("app/test/helper.dart", "String load(String name) => File('fixtures/$name.json').readAsStringSync();\n"),
+            ("app/test/a_test.dart", "void main() { File('fixtures/' + 'user.json'); }\n"),
+        ] {
+            let p = d.path().join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, body).unwrap();
+        }
+        let adapters: Vec<Box<dyn Adapter>> = vec![Box::new(Dart { root: "app".into(), package: "app".into(), flutter: false, local_packages: vec![], assets: vec![], patrol: None })];
+        let cfg = trimtest_core::config::Config::default();
+        let sc = trimtest_core::select::scan(d.path(), &adapters, &cfg, None).unwrap();
+        let base = trimtest_core::select::Baseline::Git { changed: vec!["app/fixtures/user.json".into()], deleted: vec![], label: "t".into(), merge_base: "HEAD".into() };
+        let sel = trimtest_core::select::select(&sc, &adapters, &cfg, &base, &[], None, trimtest_core::select::Tier::Static).unwrap();
+        let picked: Vec<&str> = sel.adapters[0].selected.iter().map(|t| t.test.as_str()).collect();
+        assert_eq!(picked, vec!["app/test/a_test.dart"], "{:?}", sel.adapters[0].selected);
     }
 }

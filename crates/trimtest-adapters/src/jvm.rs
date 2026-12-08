@@ -116,10 +116,38 @@ pub(crate) fn is_android_test(rel: &str) -> bool {
     rel.starts_with("src/androidTest/") || rel.contains("/src/androidTest/")
 }
 
-/// A test method or class marker (JUnit 4/5, JUnit 3).
+/// A test method or class marker (JUnit 4/5, JUnit 3), or a Kotest spec: a Kotlin class or object whose
+/// supertype is one of Kotest's spec base classes (`class UserSpec : FunSpec({ ... })`). The header is matched
+/// the primary constructor (`constructor` keyword optional; parameters may span lines and hold two levels of parentheses) is skipped, so a
+/// parameter typed with a spec name (`class Fixture(val t: FunSpec)`) is not taken for the superclass colon.
 pub(crate) fn test_marker_re() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
-    R.get_or_init(|| Regex::new(r"@(?:\w+\.)*(?:Test|ParameterizedTest|RepeatedTest|TestFactory)\b|extends\s+TestCase").unwrap())
+    R.get_or_init(|| {
+        Regex::new(concat!(
+            r"@(?:\w+\.)*(?:Test|ParameterizedTest|RepeatedTest|TestFactory)\b",
+            r"|extends\s+TestCase",
+            r"|(?P<spec>\b(?:class|object)\s+\w+\s*(?:<[^{;()]*>)?\s*(?:constructor\s*)?(?:\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\))?\s*:\s*(?:(?P<q>[\w.]+)\.)?(?:",
+            "FunSpec|StringSpec|DescribeSpec|WordSpec|FreeSpec|BehaviorSpec|ShouldSpec|ExpectSpec|FeatureSpec|FannySpec|",
+            r"AnnotationSpec|DataTestSpec)\b)",
+        ))
+        .unwrap()
+    })
+}
+
+/// Does the source hold a test marker? A JUnit annotation or `extends TestCase` always counts. A Kotest spec header
+/// counts when its superclass is qualified with `io.kotest`, or is unqualified in a file that imports from it. A bare
+/// `FunSpec` with no Kotest import is a same-named class of the file's own, not a Kotest spec.
+pub(crate) fn is_test_marker(src: &str) -> bool {
+    static KOTEST_IMPORT: OnceLock<Regex> = OnceLock::new();
+    // An import may follow the package clause's semicolon on the same line (`package p; import ...`).
+    let imports_kotest = KOTEST_IMPORT.get_or_init(|| Regex::new(r"(?m)(?:^|;)\s*import\s+io\.kotest\.").unwrap()).is_match(src);
+    test_marker_re().captures_iter(src).any(|c| match c.name("spec") {
+        None => true,
+        Some(_) => match c.name("q") {
+            Some(q) => q.as_str().starts_with("io.kotest."),
+            None => imports_kotest,
+        },
+    })
 }
 
 fn test_path_re() -> &'static Regex {
@@ -232,6 +260,215 @@ pub(crate) struct TestRef {
     pub classes: Vec<String>,
 }
 
+/// Spring bean names in a source file, as `(declared, referenced)`.
+///
+/// Declared: a `@Service`/`@Component`/`@Repository`/`@Controller`/`@Named` class, named by its literal argument
+/// or, with none, by its decapitalised class name; a `@Bean` method, named by its literal argument or else by the
+/// method name. Referenced: a literal name in `@Qualifier` or `@Resource` (both inject by bean name), and in `@Named`
+/// (which also injects). Declaring a name that a file does not own only adds candidates, so it is always safe; a
+/// missing declaration is what would hide a link, so every declaration form above is read. A bean declared only in
+/// XML is in no Java file, so its name has no declaration and a reference to it widens (see `resolve`).
+/// `src` with Java/Kotlin comments blanked out: strings and char literals stay verbatim, so an annotation's
+/// literal argument is still readable, but a commented-out `@Service("mailer")` declares no bean. Newlines
+/// are kept so line-anchored patterns still see the same lines. Kotlin nests block comments; Java does not.
+fn strip_jvm_comments(src: &str, kotlin: bool) -> String {
+    let b = src.as_bytes();
+    let n = b.len();
+    let mut out: Vec<u8> = Vec::with_capacity(n);
+    let mut i = 0;
+    while i < n {
+        if b[i] == b'"' || b[i] == b'\'' {
+            i = scan_jvm_quoted(b, i, kotlin, &mut out);
+        } else if b[i..].starts_with(b"//") {
+            let j = b[i..].iter().position(|&c| c == b'\n').map(|e| i + e).unwrap_or(n);
+            blank_range(&mut out, b, i, j);
+            i = j;
+        } else if b[i..].starts_with(b"/*") {
+            let mut depth = 1;
+            let mut j = i + 2;
+            while j < n && depth > 0 {
+                if b[j..].starts_with(b"*/") {
+                    depth -= 1;
+                    j += 2;
+                } else if kotlin && b[j..].starts_with(b"/*") {
+                    depth += 1;
+                    j += 2;
+                } else {
+                    j += 1;
+                }
+            }
+            blank_range(&mut out, b, i, j.min(n));
+            i = j;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).unwrap_or_default()
+}
+
+fn blank_range(out: &mut Vec<u8>, b: &[u8], from: usize, to: usize) {
+    for &c in &b[from..to] {
+        out.push(if c == b'\n' { b'\n' } else { b' ' });
+    }
+}
+
+/// Append the string or char literal at `i` verbatim and return the index just past it. A Java text
+/// block processes escapes, so `\"` cannot hide its delimiter; a Kotlin raw string processes none, so
+/// `\"` is a backslash followed by the first quote of the closing delimiter. Kotlin templates
+/// (`${...}`) inside a string are code again, scanned by `scan_jvm_template`.
+fn scan_jvm_quoted(b: &[u8], i: usize, kotlin: bool, out: &mut Vec<u8>) -> usize {
+    let n = b.len();
+    let raw = b[i] == b'"' && b[i..].starts_with(b"\"\"\"");
+    let mut j = i + if raw { 3 } else { 1 };
+    let mut seg = i;
+    while j < n {
+        if raw && b[j..].starts_with(b"\"\"\"") {
+            j += 3;
+            break;
+        }
+        let c = b[j];
+        if c == b'\\' && (!raw || !kotlin) {
+            j = (j + 2).min(n);
+            continue;
+        }
+        if kotlin && b[j] == b'$' && b.get(j + 1) == Some(&b'{') {
+            out.extend_from_slice(&b[seg..j]);
+            j = scan_jvm_template(b, j, out);
+            seg = j;
+            continue;
+        }
+        if !raw && c == b[i] {
+            j += 1;
+            break;
+        }
+        j += 1;
+    }
+    out.extend_from_slice(&b[seg..j.min(n)]);
+    j.min(n)
+}
+
+/// Append a Kotlin template expression (at the `$` of `${`) and return the index just past its
+/// matching `}`. The expression is code: strings inside it are literals again, comments inside it
+/// are blanked, and braces nest.
+fn scan_jvm_template(b: &[u8], mut i: usize, out: &mut Vec<u8>) -> usize {
+    let n = b.len();
+    out.extend_from_slice(b"${");
+    i += 2;
+    let mut depth = 1usize;
+    while i < n {
+        if b[i] == b'"' || b[i] == b'\'' {
+            i = scan_jvm_quoted(b, i, true, out);
+        } else if b[i..].starts_with(b"//") {
+            let j = b[i..].iter().position(|&c| c == b'\n').map(|e| i + e).unwrap_or(n);
+            blank_range(out, b, i, j);
+            i = j;
+        } else if b[i..].starts_with(b"/*") {
+            let mut d = 1;
+            let mut j = i + 2;
+            while j < n && d > 0 {
+                if b[j..].starts_with(b"*/") {
+                    d -= 1;
+                    j += 2;
+                } else if b[j..].starts_with(b"/*") {
+                    d += 1;
+                    j += 2;
+                } else {
+                    j += 1;
+                }
+            }
+            blank_range(out, b, i, j.min(n));
+            i = j;
+        } else if b[i] == b'{' {
+            depth += 1;
+            out.push(b[i]);
+            i += 1;
+        } else if b[i] == b'}' {
+            depth -= 1;
+            out.push(b[i]);
+            i += 1;
+            if depth == 0 {
+                return i;
+            }
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    i
+}
+
+fn spring_bean_names(src: &str, kotlin: bool) -> (Vec<String>, Vec<String>) {
+    let stripped = strip_jvm_comments(src, kotlin);
+    let src = &stripped;
+    static NAMED: OnceLock<Regex> = OnceLock::new();
+    static BARE_TYPE: OnceLock<Regex> = OnceLock::new();
+    static BEAN: OnceLock<Regex> = OnceLock::new();
+    static LITERAL_ARG: OnceLock<Regex> = OnceLock::new();
+    static ANNOT: OnceLock<Regex> = OnceLock::new();
+    static CALL: OnceLock<Regex> = OnceLock::new();
+    static CLASS_HEADER: OnceLock<Regex> = OnceLock::new();
+    // What follows an annotation when it sits on a class header: the rest of its argument list (the `named` match
+    // stops at the closing quote), more annotations, modifiers, then `class`.
+    let class_header = CLASS_HEADER.get_or_init(|| {
+        Regex::new(r"^\s*\)?\s*(?:@[\w.]+(?:\s*\([^)]*\))?\s*)*(?:(?:public|internal|private|protected|open|abstract|final|static|data|sealed)\s+)*(?:class|object|record)\s").unwrap()
+    });
+    let named = NAMED.get_or_init(|| Regex::new(r#"@(?:[\w.]+\.)?(Qualifier|Resource|Service|Component|Repository|Controller|Named|Bean)\s*\(\s*(?:(?:value|name)\s*=\s*)?"([^"\n\\]*)""#).unwrap());
+    // A stereotype with no literal name, then (past other annotations and modifiers) its class header.
+    let bare_type = BARE_TYPE.get_or_init(|| {
+        Regex::new(r"@(?:[\w.]+\.)?(?:Service|Component|Repository|Controller|Named)\b(?:\s*@[\w.]+(?:\s*\([^)]*\))?)*\s*(?:(?:public|internal|private|protected|open|abstract|final|static|data|sealed)\s+)*(?:class|object|record)\s+([A-Z]\w*)")
+            .unwrap()
+    });
+    let bean = BEAN.get_or_init(|| Regex::new(r"@(?:[\w.]+\.)?Bean\b").unwrap());
+    let literal_arg = LITERAL_ARG.get_or_init(|| Regex::new(r#"^\s*\(\s*(?:(?:value|name)\s*=\s*)?""#).unwrap());
+    let annot = ANNOT.get_or_init(|| Regex::new(r"^\s*@[\w.]+(?:\s*\([^)]*\))?").unwrap());
+    let call = CALL.get_or_init(|| Regex::new(r"\b([A-Za-z_]\w*)\s*\(").unwrap());
+    let mut declared = Vec::new();
+    let mut referenced = Vec::new();
+    for c in named.captures_iter(src) {
+        let name = c[2].to_string();
+        match &c[1] {
+            "Qualifier" | "Resource" => referenced.push(name),
+            // `@Named` injects by name wherever it sits. It declares a bean only on a class header.
+            "Named" => {
+                let whole = c.get(0).map_or("", |m| &src[m.end()..]);
+                if class_header.is_match(whole) {
+                    declared.push(name.clone());
+                }
+                referenced.push(name);
+            }
+            _ => declared.push(name),
+        }
+    }
+    for c in bare_type.captures_iter(src) {
+        declared.push(decapitalise(&c[1]));
+    }
+    for m in bean.find_iter(src) {
+        let rest = &src[m.end()..];
+        if literal_arg.is_match(rest) {
+            continue;
+        }
+        // Skip the method's own annotations (`@Scope("x")`), then the first call is the method name.
+        let mut text = rest;
+        while let Some(a) = annot.find(text) {
+            text = &text[a.end()..];
+        }
+        if let Some(c) = call.captures(text) {
+            declared.push(c[1].to_string());
+        }
+    }
+    (declared, referenced)
+}
+
+/// Spring's default bean name for a class: the first letter lower-cased, unless the first two letters are upper case.
+fn decapitalise(class: &str) -> String {
+    let mut chars = class.chars();
+    match chars.next() {
+        Some(first) if !(first.is_uppercase() && class.chars().nth(1).is_some_and(char::is_uppercase)) => first.to_lowercase().chain(chars).collect(),
+        _ => class.to_string(),
+    }
+}
+
 /// Does the source load a class through something other than a plain string literal? `Class.forName(name)`,
 /// `classLoader.loadClass(n)`, `Class.forName("a." + n)`, any `ServiceLoader` use (it reads `META-INF/services`).
 /// A literal name is already matched by its tokens, so it does not count.
@@ -270,7 +507,6 @@ impl Adapter for Jvm {
         let imp = IMP.get_or_init(|| Regex::new(r"(?m)^\s*import\s+(?:static\s+)?([\w.]+(?:\.\*)?)").unwrap());
         let ty = TYPE.get_or_init(|| Regex::new(r"\b(?:class|interface|enum|object|record)\s+([A-Z]\w*)").unwrap());
         let tok = TOK.get_or_init(|| Regex::new(r"\b[A-Z][A-Za-z0-9_]*\b").unwrap());
-        let test = test_marker_re();
         let package = pkg.captures(src).map(|c| c[1].to_string()).unwrap_or_default();
         let mut provides = vec![format!("pkg:{package}")];
         // Kotlin top-level functions/properties are visible to the whole package without an import
@@ -305,11 +541,31 @@ impl Adapter for Jvm {
         if is_kt {
             imports.push(format!("kt-top:{package}"));
         }
+        // Spring beans: a qualifier's name links to the file that declares a bean of that name (see `resolve`).
+        let (declared, referenced) = spring_bean_names(src, is_kt);
+        provides.extend(declared.into_iter().map(|b| format!("bean:{b}")));
+        imports.extend(referenced.into_iter().map(|b| format!("bean:{b}")));
         imports.sort();
         imports.dedup();
-        let is_test = test_path_re().is_match(rel) && !is_android_test(rel) && test.is_match(src);
+        let is_test = test_path_re().is_match(rel) && !is_android_test(rel) && is_test_marker(src);
         // A test that loads a class by a name only known at run time may use any project file.
         if is_test && computed_class_load(src) {
+            imports.push(trimtest_core::adapter::ANY_SPEC.to_string());
+        }
+        // `@SpringBootTest` loads the whole application context, and a test slice (`@WebMvcTest`, `@DataJpaTest`, ...)
+        // loads part of it, but a slice can include any bean. Either may use any project file. The annotation also
+        // counts on a base class with no test methods: a concrete subclass inherits the context, and the dependency
+        // must sit on the base for the inheritance edge to carry it there.
+        static SPRING_CONTEXT_TEST: OnceLock<Regex> = OnceLock::new();
+        let spring_context_test = SPRING_CONTEXT_TEST.get_or_init(|| {
+            Regex::new(concat!(
+                r"@(?:[\w.]+\.)?(?:SpringBootTest|WebMvcTest|WebFluxTest|DataJpaTest|DataJdbcTest|JdbcTest|JooqTest|JsonTest",
+                r"|RestClientTest|WebClientTest|WebServiceClientTest|GraphQlTest|DataMongoTest|DataRedisTest|DataLdapTest",
+                r"|DataNeo4jTest|DataCassandraTest|DataCouchbaseTest|DataElasticsearchTest|DataR2dbcTest)\b",
+            ))
+            .unwrap()
+        });
+        if spring_context_test.is_match(src) {
             imports.push(trimtest_core::adapter::ANY_SPEC.to_string());
         }
         Extracted { imports, provides, is_test, reads: vec![] }
@@ -349,6 +605,14 @@ impl Adapter for Jvm {
             }
         } else if spec.starts_with("kt-top:") {
             out.extend(idx.provided(spec));
+        } else if spec.starts_with("bean:") {
+            // A name no project file declares (an XML bean, say) cannot be traced: widen to every file.
+            let hit = idx.provided(spec);
+            if hit.is_empty() {
+                out.extend(idx.files.iter().cloned());
+            } else {
+                out.extend(hit);
+            }
         } else if let Some(rest) = spec.strip_prefix("refs:") {
             if let Some((pkg, names)) = rest.split_once(':') {
                 for n in names.split(',') {
@@ -722,11 +986,278 @@ mod tests {
         assert!(j.units("A.scala", src).is_none());
     }
 
+    /// Kotest specs declare their tests in the class header (`class UserSpec : FunSpec({ ... })`), with no
+    /// JUnit annotation, so the header itself must mark the file as a test.
+    #[test]
+    fn a_kotest_spec_class_is_a_test_marker() {
+        for header in [
+            "class UserSpec : FunSpec({ test(\"a\") { } })",
+            "class UserSpec : StringSpec({ \"a\" { } })",
+            "class UserSpec : DescribeSpec({ describe(\"a\") { } })",
+            "class UserSpec : WordSpec({ \"a\" should { } })",
+            "class UserSpec : FreeSpec({ \"a\" - { } })",
+            "class UserSpec : BehaviorSpec({ given(\"a\") { } })",
+            "class UserSpec : io.kotest.core.spec.style.FunSpec({ })",
+            "class UserSpec(val seed: Int) :\n    FunSpec({ })",
+            "class UserSpec(val seed: Int = size()) : FunSpec({ })",
+            "class UserSpec<T>(val seed: T) : FunSpec({ })",
+            "object UserSpec : FunSpec({ })",
+            "class UserSpec constructor() : FunSpec({ })",
+            "class UserSpec constructor(val seed: Int = maxOf(1, size())) : FunSpec({ })",
+        ] {
+            let src = format!("package p\n\nimport io.kotest.core.spec.style.*\n\n{header}\n");
+            assert!(is_test_marker(&src), "{header}");
+        }
+    }
+
+    /// A superclass qualified with another package is not Kotest's, even when it shares the name (CodeRabbit 4831818550).
+    #[test]
+    fn a_qualified_spec_name_from_another_package_is_not_a_test() {
+        let src = "package p\n\nopen class FunSpec\nclass Fixture : p.FunSpec()\n";
+        assert!(!is_test_marker(src), "{src}");
+    }
+
+    /// A bare `FunSpec` is Kotest only where the file imports Kotest. With no import it names the file's own class
+    /// (CodeRabbit 4831818550): selecting it could give Gradle a `--tests` filter that matches nothing.
+    #[test]
+    fn an_unqualified_spec_name_needs_a_kotest_import() {
+        let own = "package p\n\nopen class FunSpec\nclass Fixture : FunSpec()\n";
+        assert!(!is_test_marker(own), "{own}");
+        let imported = "package p\n\nimport io.kotest.core.spec.style.FunSpec\n\nclass UserSpec : FunSpec({ })\n";
+        assert!(is_test_marker(imported), "{imported}");
+        let wildcard = "package p\n\nimport io.kotest.core.spec.style.*\n\nclass UserSpec : FunSpec({ })\n";
+        assert!(is_test_marker(wildcard), "{wildcard}");
+        // Kotlin allows a semicolon after the package clause, with the import on the same line.
+        let semi = "package p; import io.kotest.core.spec.style.FunSpec\n\nclass UserSpec : FunSpec({ })\n";
+        assert!(is_test_marker(semi), "{semi}");
+        assert!(jvm().extract("src/test/kotlin/p/UserSpec.kt", semi).is_test);
+    }
+
+    /// A `@Named` class header with a space before its closing parenthesis still declares its bean (CodeRabbit 4831818564).
+    #[test]
+    fn a_spaced_named_class_header_declares_its_bean() {
+        let decl = "package p;\n@Named(\"mailer\" )\npublic class Mailer {}\n";
+        assert!(jvm().extract("src/main/java/p/Mailer.java", decl).provides.contains(&"bean:mailer".to_string()));
+    }
+
+    /// A plain Kotlin class, even one in a test source set, is not a test: no spec base, no annotation.
+    #[test]
+    fn a_plain_kotlin_class_is_not_a_test_marker() {
+        for src in [
+            "package p\n\nclass User(val name: String) : Base() {\n    fun f() = name\n}\n",
+            "package p\n\nclass Helper {\n    fun spec() = 1\n}\n",
+            "package p\n\nclass Specs : Iterable<Int> {\n    override fun iterator() = listOf(1).iterator()\n}\n",
+            // A spec type passed as a constructor parameter is not a superclass.
+            "package p\n\nimport io.kotest.core.spec.style.FunSpec\n\nclass Fixture(val template: FunSpec) {\n    fun value() = 1\n}\n",
+            "package p\n\nimport io.kotest.core.spec.style.FunSpec\n\nclass Fixture(\n    val template: FunSpec,\n    val other: Int,\n) {\n    fun value() = 1\n}\n",
+        ] {
+            assert!(!is_test_marker(src), "{src}");
+        }
+        let j = jvm();
+        let src = "package p\n\nclass Helper : Base()\n";
+        assert!(!j.extract("src/test/kotlin/p/Helper.kt", src).is_test);
+        let spec = "package p\n\nimport io.kotest.core.spec.style.FunSpec\n\nclass UserSpec : FunSpec({ })\n";
+        assert!(j.extract("src/test/kotlin/p/UserSpec.kt", spec).is_test);
+    }
+
     #[test]
     fn a_slash_star_inside_a_java_comment_does_not_hide_later_edits() {
         let src = "/** Lines starting with '/*' start a comment. */\nclass A { int f() { return 1; } }\n";
         let j = jvm();
         assert_ne!(j.fingerprint("A.java", src), j.fingerprint("A.java", &src.replace("return 1", "return 2")));
+    }
+
+    /// An index over the given files, built from what `extract` says each file provides.
+    fn spring_index(j: &Jvm, files: &[(&str, &str)]) -> Index {
+        let mut idx = Index::default();
+        for (rel, src) in files {
+            idx.files.insert(rel.to_string());
+            for p in j.extract(rel, src).provides {
+                idx.provides.entry(p).or_default().push(rel.to_string());
+            }
+        }
+        idx
+    }
+
+    /// `@Qualifier("mailer")` names a Spring bean. It must link to the class declared `@Service("mailer")`
+    /// and to no other bean's file.
+    #[test]
+    fn a_qualifier_string_links_to_the_bean_that_declares_that_name() {
+        let j = jvm();
+        let decl = "package p;\n@Service(\"mailer\")\npublic class Mailer {}\n";
+        let user = "package p;\nclass Caller {\n  @Autowired @Qualifier(\"mailer\") Mailer m;\n}\n";
+        let other = "package p;\n@Service(\"billing\")\npublic class Billing {}\n";
+        let (mailer, caller, billing) = ("src/main/java/p/Mailer.java", "src/main/java/p/Caller.java", "src/main/java/p/Billing.java");
+        assert!(j.extract(mailer, decl).provides.contains(&"bean:mailer".to_string()));
+        assert!(j.extract(caller, user).imports.contains(&"bean:mailer".to_string()));
+        let idx = spring_index(&j, &[(mailer, decl), (caller, user), (billing, other)]);
+        assert_eq!(j.resolve(caller, "bean:mailer", &idx), vec![mailer.to_string()]);
+    }
+
+    /// A qualifier naming a bean that no project file declares (an XML bean, say) cannot be traced, so it
+    /// widens to every file rather than to none.
+    #[test]
+    fn a_qualifier_with_no_declaration_widens_to_every_file() {
+        let j = jvm();
+        let user = "package p;\nclass Caller {\n  @Qualifier(\"ghost\") Mailer m;\n}\n";
+        let other = "package p;\nclass Other {}\n";
+        let (caller, other_path) = ("src/main/java/p/Caller.java", "src/main/java/p/Other.java");
+        assert!(j.extract(caller, user).imports.contains(&"bean:ghost".to_string()));
+        let idx = spring_index(&j, &[(caller, user), (other_path, other)]);
+        let mut got = j.resolve(caller, "bean:ghost", &idx);
+        got.sort();
+        assert_eq!(got, vec![caller.to_string(), other_path.to_string()]);
+    }
+
+    /// A `@Bean` method is the bean named after the method, unless the annotation gives a name.
+    #[test]
+    fn a_bean_method_declares_its_method_name_or_its_explicit_name() {
+        let j = jvm();
+        let java = "package p;\n@Configuration\nclass Cfg {\n  @Bean\n  public Mailer mailer() { return null; }\n  @Bean(\"ledger\")\n  Ledger books() { return null; }\n  @Bean @Scope(\"prototype\")\n  Audit audit() { return null; }\n}\n";
+        let provides = j.extract("src/main/java/p/Cfg.java", java).provides;
+        assert!(provides.contains(&"bean:mailer".to_string()), "{provides:?}");
+        assert!(provides.contains(&"bean:ledger".to_string()), "{provides:?}");
+        assert!(provides.contains(&"bean:audit".to_string()), "{provides:?}");
+        let kt = "package p\n\n@Configuration\nclass Cfg {\n    @Bean\n    fun mailer(): Mailer = Mailer()\n}\n";
+        assert!(j.extract("src/main/kotlin/p/Cfg.kt", kt).provides.contains(&"bean:mailer".to_string()));
+    }
+
+    /// A stereotype with no name takes the decapitalised class name as its bean name, so a qualifier can
+    /// reach it by that name.
+    #[test]
+    fn an_unnamed_stereotype_declares_its_decapitalised_class_name() {
+        let j = jvm();
+        let java = "package p;\n@Service\npublic class MailService {}\n";
+        assert!(j.extract("src/main/java/p/MailService.java", java).provides.contains(&"bean:mailService".to_string()));
+        let kt = "package p\n\n@Component\nclass URLCache\n";
+        assert!(j.extract("src/main/kotlin/p/URLCache.kt", kt).provides.contains(&"bean:URLCache".to_string()));
+    }
+
+    /// `@SpringBootTest` loads the whole application context, so a test carrying it depends on every file.
+    #[test]
+    fn a_spring_boot_test_depends_on_every_file() {
+        let j = jvm();
+        let any = trimtest_core::adapter::ANY_SPEC.to_string();
+        let java = "package p;\n@SpringBootTest\nclass AppTest {\n  @Test void boots() {}\n}\n";
+        assert!(j.extract("src/test/java/p/AppTest.java", java).imports.contains(&any));
+        let kt = "package p\n\n@SpringBootTest\nclass AppTest {\n    @Test fun boots() {}\n}\n";
+        assert!(j.extract("src/test/kotlin/p/AppTest.kt", kt).imports.contains(&any));
+        // A test without it keeps its ordinary, traced imports only.
+        let plain = "package p;\nclass PlainTest {\n  @Test void t() {}\n}\n";
+        assert!(!j.extract("src/test/java/p/PlainTest.java", plain).imports.contains(&any));
+    }
+
+    /// A test slice (`@WebMvcTest`, `@DataJpaTest`, ...) loads only part of the context, but a slice can
+    /// include any bean, so it depends on every file. Matched by name, qualified or not.
+    #[test]
+    fn a_test_slice_depends_on_every_file() {
+        let j = jvm();
+        let any = trimtest_core::adapter::ANY_SPEC.to_string();
+        let mvc = "package p;\n@WebMvcTest(UserController.class)\nclass UserControllerTest {\n  @Test void f() {}\n}\n";
+        assert!(j.extract("src/test/java/p/UserControllerTest.java", mvc).imports.contains(&any));
+        let qualified = "package p;\n@org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest\nclass UserControllerTest {\n  @Test void f() {}\n}\n";
+        assert!(j.extract("src/test/java/p/UserControllerTest.java", qualified).imports.contains(&any));
+        let jpa = "package p\n\n@DataJpaTest\nclass RepoTest {\n    @Test fun f() {}\n}\n";
+        assert!(j.extract("src/test/kotlin/p/RepoTest.kt", jpa).imports.contains(&any));
+        let json = "package p;\n@JsonTest\nclass JsonTest {\n  @Test void f() {}\n}\n";
+        assert!(j.extract("src/test/java/p/MyJsonTest.java", json).imports.contains(&any));
+        // A name that only contains a slice name is not a slice.
+        let not_slice = "package p;\n@WebMvcTestHelper\nclass HelperTest {\n  @Test void f() {}\n}\n";
+        assert!(!j.extract("src/test/java/p/HelperTest.java", not_slice).imports.contains(&any));
+    }
+
+    /// An abstract base carrying `@SpringBootTest` loads the context for its concrete subclasses, which
+    /// inherit the annotation. The base is not itself a test, but it must carry the context dependency so
+    /// the inheritance edge from a subclass reaches every file the context can load.
+    #[test]
+    fn a_spring_boot_test_on_an_abstract_base_covers_its_subclasses() {
+        let j = jvm();
+        let any = trimtest_core::adapter::ANY_SPEC.to_string();
+        let base = "package p;\n@SpringBootTest\npublic abstract class BaseTest {}\n";
+        let e = j.extract("src/test/java/p/BaseTest.java", base);
+        assert!(!e.is_test, "the base has no test methods and must not run as a test");
+        assert!(e.imports.contains(&any), "the context dependency was dropped with the base: {:?}", e.imports);
+    }
+
+    /// `@Resource(name = "mailer")` injects by bean name, the same as `@Qualifier("mailer")`, so it must link to the
+    /// file declaring that bean.
+    #[test]
+    fn a_resource_name_links_to_the_bean_that_declares_that_name() {
+        let j = jvm();
+        let decl = "package p;\n@Service(\"mailer\")\npublic class Mailer {}\n";
+        let user = "package p;\nclass Caller {\n  @Resource(name = \"mailer\") Mailer m;\n}\n";
+        let other = "package p;\n@Service(\"billing\")\npublic class Billing {}\n";
+        let (mailer, caller, billing) = ("src/main/java/p/Mailer.java", "src/main/java/p/Caller.java", "src/main/java/p/Billing.java");
+        assert!(j.extract(caller, user).imports.contains(&"bean:mailer".to_string()));
+        let idx = spring_index(&j, &[(mailer, decl), (caller, user), (billing, other)]);
+        assert_eq!(j.resolve(caller, "bean:mailer", &idx), vec![mailer.to_string()]);
+    }
+
+    /// A bean declared only in XML (`<bean id="mailer" class="...">` under `src/main/resources`) is in no Java
+    /// file, so a qualifier for it finds no declaration and widens to every file. XML edits are already a full run
+    /// (`src/main/resources/` is a trigger). This guards that fallback.
+    #[test]
+    fn a_qualifier_for_an_xml_only_bean_widens_to_every_file() {
+        let j = jvm();
+        let user = "package p;\nclass Caller {\n  @Qualifier(\"mailer\") Object m;\n}\n";
+        let other = "package p;\nclass Other {}\n";
+        let (caller, other_path) = ("src/main/java/p/Caller.java", "src/main/java/p/Other.java");
+        let idx = spring_index(&j, &[(caller, user), (other_path, other)]);
+        let mut got = j.resolve(caller, "bean:mailer", &idx);
+        got.sort();
+        assert_eq!(got, vec![caller.to_string(), other_path.to_string()]);
+        // A commented-out declaration is not a declaration: it must not stop the widening above.
+        let commented = "package p;\n// @Service(\"mailer\")\n/* @Service(\"billing\") */\npublic class Mailer {}\n";
+        let commented_path = "src/main/java/p/Mailer.java";
+        let provides = j.extract(commented_path, commented).provides;
+        assert!(!provides.contains(&"bean:mailer".to_string()), "{provides:?}");
+        assert!(!provides.contains(&"bean:billing".to_string()), "{provides:?}");
+        let idx = spring_index(&j, &[(caller, user), (commented_path, commented), (other_path, other)]);
+        let mut got = j.resolve(caller, "bean:mailer", &idx);
+        got.sort();
+        assert_eq!(got, vec![caller.to_string(), commented_path.to_string(), other_path.to_string()]);
+        // Kotlin raw strings process no escapes, so a `\"` before the closing delimiter does not hide it:
+        // the commented-out declaration on the next line is still a comment (CodeRabbit 4846532019).
+        let raw = "package p\n\nval path = \"\"\"C:\\\"\"\"\n// @Service(\"mailer\")\nclass Mailer\n";
+        let raw_path = "src/main/kotlin/p/Mailer.kt";
+        let provides = j.extract(raw_path, raw).provides;
+        assert!(!provides.contains(&"bean:mailer".to_string()), "a comment after a Kotlin raw string declared a bean: {provides:?}");
+    }
+
+    /// A Kotlin string template may contain a string holding a comment marker: `"${"/*"}"` must not end
+    /// the outer string early and blank real code below it as a block comment (CodeRabbit 4846532032).
+    #[test]
+    fn a_kotlin_template_string_with_a_comment_marker_keeps_the_qualifier_below() {
+        let j = jvm();
+        let user = "package p\n\nval label = \"${\"/*\"}\"\n\nclass Caller {\n  @Autowired @Qualifier(\"mailer\") lateinit var sender: Sender\n}\n";
+        let caller = "src/main/kotlin/p/Caller.kt";
+        let imports = j.extract(caller, user).imports;
+        assert!(imports.contains(&"bean:mailer".to_string()), "the qualifier below the template was blanked: {imports:?}");
+        // An ordinary string holding the same marker is a control: it behaved already.
+        let plain = "package p\n\nval label = \"/*\"\n\nclass Caller {\n  @Autowired @Qualifier(\"mailer\") lateinit var sender: Sender\n}\n";
+        assert!(j.extract(caller, plain).imports.contains(&"bean:mailer".to_string()));
+    }
+
+    /// `@Named` on a field or parameter is an injection point, not a bean declaration. Only a `@Named` on a class
+    /// header declares a bean. Otherwise the file would be taken as the provider of `mailer`, and the resolver
+    /// would skip the widening fallback for a bean that only XML declares.
+    #[test]
+    fn a_named_injection_point_does_not_declare_a_bean() {
+        let j = jvm();
+        let user = "package p;\nclass Caller {\n  @Inject @Named(\"mailer\") Object mailer;\n  void f(@Named(\"ledger\") Object l) {}\n}\n";
+        let caller = "src/main/java/p/Caller.java";
+        let provides = j.extract(caller, user).provides;
+        assert!(!provides.contains(&"bean:mailer".to_string()), "{provides:?}");
+        assert!(!provides.contains(&"bean:ledger".to_string()), "{provides:?}");
+        let other = "package p;\nclass Other {}\n";
+        let other_path = "src/main/java/p/Other.java";
+        let idx = spring_index(&j, &[(caller, user), (other_path, other)]);
+        let mut got = j.resolve(caller, "bean:mailer", &idx);
+        got.sort();
+        assert_eq!(got, vec![caller.to_string(), other_path.to_string()]);
+        // A `@Named` class header still declares its bean.
+        let decl = "package p;\n@Named(\"mailer\")\npublic class Mailer {}\n";
+        assert!(j.extract("src/main/java/p/Mailer.java", decl).provides.contains(&"bean:mailer".to_string()));
     }
 
     fn maven_at(abs: &Path) -> Jvm {
