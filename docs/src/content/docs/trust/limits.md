@@ -20,6 +20,11 @@ genuinely untested, but it means an edit to a file linked to tests only in a way
 generated code, a file read by name) will not be caught by the selection. In CI, use `--strict` so an unobserved change
 runs everything. See [safety rules](/concepts/safety-rules/#unobserved-changes).
 
+If a path is genuinely never test input (agent skill definitions, examples), `unobserved_exclude = [globs]`
+acknowledges it: matching edits and deletions are dropped from `unobserved` entirely. Unlike `ignore` — which
+only stops tracking, so edits are still reported here — this is an explicit statement that the file cannot
+affect tests; only use it where that is certain.
+
 ## Ignored and gitignored paths
 
 Files matched by `ignore` globs are never traced: they are not part of the dependency graph and select no tests. Their
