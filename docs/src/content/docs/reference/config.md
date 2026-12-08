@@ -17,6 +17,7 @@ line of the file.
 | `import_roots = [dirs]` | extra Python import roots |
 | `respect_gitignore = false` | also track gitignored files |
 | `on_unobserved = "full"` | what to do with a changed file no test is known to reach: `"warn"` (the default) lists it and runs only the selected tests, `"full"` runs everything. It also applies when some projects already run in full: those keep their reason, and every other one reports `strict: not known to affect any test:` with the files |
+| `unobserved_exclude = [globs]` | changed files acknowledged as not test input (agent skills, examples): never reported as `unobserved`, so they never force a strict full run nor `select --exit-code` 3. They stay listed in `changed`, and a test that reaches one still runs; unlike `ignore`, tracking is not turned off |
 | `timeout = secs` | kill a runner command that runs longer (and its descendants); its tests count as failed. `run --timeout` overrides; 0 = no limit |
 | `total_timeout = secs` | stop the whole run after this long: the running command is killed (with its descendants), the rest are not started, and their tests count as failed. `run --total-timeout` overrides; 0 = no limit |
 | `max_depth = n` | how deep project markers are searched (default 6) |
@@ -36,6 +37,7 @@ line of the file.
 #:schema https://trimtest.dev/schema/trimtest.schema.json
 ignore = ["vendor/**", "examples/**"]
 on_unobserved = "full"
+unobserved_exclude = ["skills/**"]
 timeout = 600
 total_timeout = 1800
 

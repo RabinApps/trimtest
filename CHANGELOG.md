@@ -23,6 +23,7 @@
 - Java and Kotlin (Spring): a `@Named` on a field or parameter is an injection point and no longer declares a bean. Only a class-header `@Named` does.
 - Kotlin: a Kotest spec with the `constructor` keyword or a nested default in its primary constructor is still recognised.
 - Selection: a process-spawning test is recorded with one broad marker instead of an edge to every file, so maps stay small on large projects.
+- `trimtest.toml`: new `unobserved_exclude = [globs]`. Changed files matching it are acknowledged as not test input (agent skills, examples): they never appear in `unobserved`, so they no longer force a strict full run (`--strict` / `on_unobserved = "full"`) or exit 3 from `select --exit-code`, and deleting one no longer forces a full run. They stay listed in `changed`, and a test that reaches one still runs — unlike `ignore`, tracking is not turned off. (issue #43)
 
 ## 0.1.5 - 2026-12-06
 

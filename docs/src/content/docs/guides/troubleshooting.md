@@ -9,6 +9,9 @@ That is deliberate when trimtest cannot trace the change. Run `trimtest select` 
 causes: no baseline yet, a lockfile or build config changed, a deleted file nothing depends on, or `--strict`. See
 [Safety rules](/concepts/safety-rules/).
 
+If the change is to a file that is knowingly not test input (an agent skill, an example), acknowledge it with
+`unobserved_exclude` in `trimtest.toml` so it stops triggering this. See [the config reference](/reference/config/).
+
 ## `record --run` says "tests failed; baseline not recorded"
 
 `record --run` only records a baseline from a green run. Fix the failing tests, or use `record --coverage --lenient`
