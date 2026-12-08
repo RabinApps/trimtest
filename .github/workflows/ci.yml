@@ -130,13 +130,23 @@ jobs:
           # fight over the dpkg lock and delete each other's partial downloads, so they take turns: `flock`
           # between our jobs, a lock timeout and retries against anything else using apt.
           lock=""
+          SUDO=""
           if [ "$RUNNER_ENVIRONMENT" = self-hosted ]; then
-            echo 'DPkg::Lock::Timeout "300";' > /etc/apt/apt.conf.d/99-lock-timeout
+            if [ "$(id -u)" = "0" ]; then
+              echo 'DPkg::Lock::Timeout "300";' > /etc/apt/apt.conf.d/99-lock-timeout || true
+            elif command -v sudo >/dev/null 2>&1 && sudo -n true >/dev/null 2>&1; then
+              echo 'DPkg::Lock::Timeout "300";' | sudo -n tee /etc/apt/apt.conf.d/99-lock-timeout >/dev/null || true
+              SUDO="sudo -n"
+            fi
             lock="flock /tmp/kinhin-apt.lock"
           fi
           installed=""
           for i in 1 2 3 4 5 6 7 8 9 10; do
-            if (cd "$RUNNER_TEMP/pw" && $lock npx playwright install --with-deps chromium); then installed=1; break; fi
+            if (cd "$RUNNER_TEMP/pw" && $lock $SUDO env "PATH=$PATH" npx playwright install --with-deps chromium); then installed=1; break; fi
+            # Pool containers may be unprivileged with deps preinstalled; fall back to browser-only install.
+            if [ -n "$SUDO" ] || [ "$(id -u)" != "0" ]; then
+              if (cd "$RUNNER_TEMP/pw" && npx playwright install chromium); then installed=1; break; fi
+            fi
             echo "playwright install failed (attempt $i); waiting for the other apt user"
             sleep 30
           done
