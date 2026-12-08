@@ -139,7 +139,8 @@ pub(crate) fn test_marker_re() -> &'static Regex {
 /// `FunSpec` with no Kotest import is a same-named class of the file's own, not a Kotest spec.
 pub(crate) fn is_test_marker(src: &str) -> bool {
     static KOTEST_IMPORT: OnceLock<Regex> = OnceLock::new();
-    let imports_kotest = KOTEST_IMPORT.get_or_init(|| Regex::new(r"(?m)^\s*import\s+io\.kotest\.").unwrap()).is_match(src);
+    // An import may follow the package clause's semicolon on the same line (`package p; import ...`).
+    let imports_kotest = KOTEST_IMPORT.get_or_init(|| Regex::new(r"(?m)(?:^|;)\s*import\s+io\.kotest\.").unwrap()).is_match(src);
     test_marker_re().captures_iter(src).any(|c| match c.name("spec") {
         None => true,
         Some(_) => match c.name("q") {
@@ -267,7 +268,69 @@ pub(crate) struct TestRef {
 /// (which also injects). Declaring a name that a file does not own only adds candidates, so it is always safe; a
 /// missing declaration is what would hide a link, so every declaration form above is read. A bean declared only in
 /// XML is in no Java file, so its name has no declaration and a reference to it widens (see `resolve`).
-fn spring_bean_names(src: &str) -> (Vec<String>, Vec<String>) {
+/// `src` with Java/Kotlin comments blanked out: strings and char literals stay verbatim, so an annotation's
+/// literal argument is still readable, but a commented-out `@Service("mailer")` declares no bean. Newlines
+/// are kept so line-anchored patterns still see the same lines. Kotlin nests block comments; Java does not.
+fn strip_jvm_comments(src: &str, nested_blocks: bool) -> String {
+    let b = src.as_bytes();
+    let n = b.len();
+    let mut out: Vec<u8> = Vec::with_capacity(n);
+    let blank = |out: &mut Vec<u8>, from: usize, to: usize, b: &[u8]| {
+        for &c in &b[from..to] {
+            out.push(if c == b'\n' { b'\n' } else { b' ' });
+        }
+    };
+    let mut i = 0;
+    while i < n {
+        if b[i..].starts_with(b"\"\"\"") {
+            let mut j = i + 3;
+            while j < n && !b[j..].starts_with(b"\"\"\"") {
+                j += if b[j] == b'\\' { 2 } else { 1 };
+            }
+            let j = (j + 3).min(n);
+            out.extend_from_slice(&b[i..j]);
+            i = j;
+        } else if b[i] == b'"' || b[i] == b'\'' {
+            let quote = b[i];
+            let mut j = i + 1;
+            while j < n && b[j] != quote {
+                j += if b[j] == b'\\' { 2 } else { 1 };
+            }
+            let j = (j + 1).min(n);
+            out.extend_from_slice(&b[i..j]);
+            i = j;
+        } else if b[i..].starts_with(b"//") {
+            let j = b[i..].iter().position(|&c| c == b'\n').map(|e| i + e).unwrap_or(n);
+            blank(&mut out, i, j, b);
+            i = j;
+        } else if b[i..].starts_with(b"/*") {
+            let mut depth = 1;
+            let mut j = i + 2;
+            while j < n && depth > 0 {
+                if b[j..].starts_with(b"*/") {
+                    depth -= 1;
+                    j += 2;
+                } else if nested_blocks && b[j..].starts_with(b"/*") {
+                    depth += 1;
+                    j += 2;
+                } else {
+                    j += 1;
+                }
+            }
+            let j = j.min(n);
+            blank(&mut out, i, j, b);
+            i = j;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).unwrap_or_default()
+}
+
+fn spring_bean_names(src: &str, kotlin: bool) -> (Vec<String>, Vec<String>) {
+    let stripped = strip_jvm_comments(src, kotlin);
+    let src = &stripped;
     static NAMED: OnceLock<Regex> = OnceLock::new();
     static BARE_TYPE: OnceLock<Regex> = OnceLock::new();
     static BEAN: OnceLock<Regex> = OnceLock::new();
@@ -409,7 +472,7 @@ impl Adapter for Jvm {
             imports.push(format!("kt-top:{package}"));
         }
         // Spring beans: a qualifier's name links to the file that declares a bean of that name (see `resolve`).
-        let (declared, referenced) = spring_bean_names(src);
+        let (declared, referenced) = spring_bean_names(src, is_kt);
         provides.extend(declared.into_iter().map(|b| format!("bean:{b}")));
         imports.extend(referenced.into_iter().map(|b| format!("bean:{b}")));
         imports.sort();
@@ -420,7 +483,9 @@ impl Adapter for Jvm {
             imports.push(trimtest_core::adapter::ANY_SPEC.to_string());
         }
         // `@SpringBootTest` loads the whole application context, and a test slice (`@WebMvcTest`, `@DataJpaTest`, ...)
-        // loads part of it, but a slice can include any bean. Either may use any project file.
+        // loads part of it, but a slice can include any bean. Either may use any project file. The annotation also
+        // counts on a base class with no test methods: a concrete subclass inherits the context, and the dependency
+        // must sit on the base for the inheritance edge to carry it there.
         static SPRING_CONTEXT_TEST: OnceLock<Regex> = OnceLock::new();
         let spring_context_test = SPRING_CONTEXT_TEST.get_or_init(|| {
             Regex::new(concat!(
@@ -430,7 +495,7 @@ impl Adapter for Jvm {
             ))
             .unwrap()
         });
-        if is_test && spring_context_test.is_match(src) {
+        if spring_context_test.is_match(src) {
             imports.push(trimtest_core::adapter::ANY_SPEC.to_string());
         }
         Extracted { imports, provides, is_test, reads: vec![] }
@@ -892,6 +957,10 @@ mod tests {
         assert!(is_test_marker(imported), "{imported}");
         let wildcard = "package p\n\nimport io.kotest.core.spec.style.*\n\nclass UserSpec : FunSpec({ })\n";
         assert!(is_test_marker(wildcard), "{wildcard}");
+        // Kotlin allows a semicolon after the package clause, with the import on the same line.
+        let semi = "package p; import io.kotest.core.spec.style.FunSpec\n\nclass UserSpec : FunSpec({ })\n";
+        assert!(is_test_marker(semi), "{semi}");
+        assert!(jvm().extract("src/test/kotlin/p/UserSpec.kt", semi).is_test);
     }
 
     /// A `@Named` class header with a space before its closing parenthesis still declares its bean (CodeRabbit 4831818564).
@@ -1027,6 +1096,19 @@ mod tests {
         assert!(!j.extract("src/test/java/p/HelperTest.java", not_slice).imports.contains(&any));
     }
 
+    /// An abstract base carrying `@SpringBootTest` loads the context for its concrete subclasses, which
+    /// inherit the annotation. The base is not itself a test, but it must carry the context dependency so
+    /// the inheritance edge from a subclass reaches every file the context can load.
+    #[test]
+    fn a_spring_boot_test_on_an_abstract_base_covers_its_subclasses() {
+        let j = jvm();
+        let any = trimtest_core::adapter::ANY_SPEC.to_string();
+        let base = "package p;\n@SpringBootTest\npublic abstract class BaseTest {}\n";
+        let e = j.extract("src/test/java/p/BaseTest.java", base);
+        assert!(!e.is_test, "the base has no test methods and must not run as a test");
+        assert!(e.imports.contains(&any), "the context dependency was dropped with the base: {:?}", e.imports);
+    }
+
     /// `@Resource(name = "mailer")` injects by bean name, the same as `@Qualifier("mailer")`, so it must link to the
     /// file declaring that bean.
     #[test]
@@ -1054,6 +1136,16 @@ mod tests {
         let mut got = j.resolve(caller, "bean:mailer", &idx);
         got.sort();
         assert_eq!(got, vec![caller.to_string(), other_path.to_string()]);
+        // A commented-out declaration is not a declaration: it must not stop the widening above.
+        let commented = "package p;\n// @Service(\"mailer\")\n/* @Service(\"billing\") */\npublic class Mailer {}\n";
+        let commented_path = "src/main/java/p/Mailer.java";
+        let provides = j.extract(commented_path, commented).provides;
+        assert!(!provides.contains(&"bean:mailer".to_string()), "{provides:?}");
+        assert!(!provides.contains(&"bean:billing".to_string()), "{provides:?}");
+        let idx = spring_index(&j, &[(caller, user), (commented_path, commented), (other_path, other)]);
+        let mut got = j.resolve(caller, "bean:mailer", &idx);
+        got.sort();
+        assert_eq!(got, vec![caller.to_string(), commented_path.to_string(), other_path.to_string()]);
     }
 
     /// `@Named` on a field or parameter is an injection point, not a bean declaration. Only a `@Named` on a class
