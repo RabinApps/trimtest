@@ -111,13 +111,20 @@ jobs:
           # fight over the dpkg lock and delete each other's partial downloads, so they take turns: `flock`
           # between our jobs, a lock timeout and retries against anything else using apt.
           lock=""
+          deps="--with-deps"
           if [ "$RUNNER_ENVIRONMENT" = self-hosted ]; then
-            echo 'DPkg::Lock::Timeout "300";' > /etc/apt/apt.conf.d/99-lock-timeout
+            # The job runs as a non-root user here and the image has no sudo, so apt cannot run at all. The
+            # image already ships Chromium's system libraries, so only ask apt for them where it is usable.
+            if [ -w /etc/apt/apt.conf.d ]; then
+              echo 'DPkg::Lock::Timeout "300";' > /etc/apt/apt.conf.d/99-lock-timeout
+            else
+              deps=""
+            fi
             lock="flock /tmp/kinhin-apt.lock"
           fi
           installed=""
           for i in 1 2 3 4 5 6 7 8 9 10; do
-            if (cd "$RUNNER_TEMP/pw" && $lock npx playwright install --with-deps chromium); then installed=1; break; fi
+            if (cd "$RUNNER_TEMP/pw" && $lock npx playwright install $deps chromium); then installed=1; break; fi
             echo "playwright install failed (attempt $i); waiting for the other apt user"
             sleep 30
           done
