@@ -138,7 +138,12 @@ impl Adapter for Go {
             } else {
                 continue;
             };
-            return non_test(idx.in_dir(&join(dir, &rest)));
+            // The go tool accepts a module candidate only where the package exists: when the longest
+            // matching module has no such package, a shorter module may still provide it.
+            let hit = non_test(idx.in_dir(&join(dir, &rest)));
+            if !hit.is_empty() {
+                return hit;
+            }
         }
         // A go.work member outside the repo (recorded as ANY_SPEC) may provide this import: widen to every file.
         if self.local_modules.iter().any(|(m, _)| m == trimtest_core::adapter::ANY_SPEC) {
@@ -244,7 +249,7 @@ impl Adapter for Go {
 /// Drop a `//` comment and any `/* ... */` comment from a go.mod or go.work line.
 /// `dir` written relative to `base`, as a go command pattern: `./sub` below it, `../sibling` beside it.
 /// Whether `go` reads go.work: `GOWORK=off` disables it, and then a nested member is outside the main module.
-fn go_work_active() -> bool {
+pub(crate) fn go_work_active() -> bool {
     std::env::var("GOWORK").map_or(true, |v| v != "off")
 }
 
@@ -449,6 +454,42 @@ mod tests {
         let got = resolved_from(d.path(), "app/app_test.go", &["components/service/lib/lib.go", "svc/lib/lib.go", "app/app_test.go"]);
         assert!(got.contains(&"components/service/lib/lib.go".to_string()), "the member's package lost its edge: {got:?}");
         assert!(!got.contains(&"svc/lib/lib.go".to_string()), "the root module claimed the member's import: {got:?}");
+    }
+
+    /// When the longer matching module has no such package, the import belongs to a shorter module:
+    /// `example.com/app/svc/lib` resolves through the root module when the `example.com/app/svc` member
+    /// has no `lib` package (the go tool accepts a candidate only where the package exists).
+    #[test]
+    fn an_import_falls_through_when_the_longer_module_has_no_such_package() {
+        let d = tempfile::tempdir().unwrap();
+        write(d.path(), "go.mod", "module example.com/app\n\ngo 1.22\n");
+        write(d.path(), "go.work", "go 1.22\n\nuse components/service\n");
+        write(d.path(), "components/service/go.mod", "module example.com/app/svc\n\ngo 1.22\n");
+        write(d.path(), "components/service/svc.go", "package svc\n");
+        write(d.path(), "svc/lib/lib.go", "package lib\n");
+        write(d.path(), "app/app_test.go", "package app\n\nimport \"example.com/app/svc/lib\"\n");
+        let got = resolved_from(d.path(), "app/app_test.go", &["svc/lib/lib.go", "app/app_test.go"]);
+        assert!(got.contains(&"svc/lib/lib.go".to_string()), "the root module's package lost its edge: {got:?}");
+    }
+
+    /// With workspace mode off (`GOWORK=off`) the nested member is outside the main module: discovery must
+    /// give it its own adapter so its tests run, and the root full run must not name its packages.
+    #[test]
+    fn a_member_of_a_disabled_workspace_gets_its_own_adapter() {
+        let d = tempfile::tempdir().unwrap();
+        write(d.path(), "go.mod", "module example.com/app\n\ngo 1.22\n");
+        write(d.path(), "go.work", "go 1.22\n\nuse components/service\n");
+        write(d.path(), "components/service/go.mod", "module example.com/svc\n\ngo 1.22\n");
+        write(d.path(), "components/service/svc.go", "package svc\n");
+        write(d.path(), "components/service/svc_test.go", "package svc\n");
+        write(d.path(), "app/app_test.go", "package app\n");
+        let adapters = crate::detect_with(d.path(), &trimtest_core::config::Config::default(), false);
+        let names: Vec<String> = adapters.iter().map(|a| a.name()).collect();
+        assert!(names.contains(&"go".to_string()), "no root go adapter: {names:?}");
+        assert!(names.contains(&"go@components/service".to_string()), "the member was suppressed with the workspace off: {names:?}");
+        let go = adapters.iter().find(|a| a.name() == "go").unwrap();
+        let argv = go.run_commands(&[], true).remove(0).argv;
+        assert_eq!(argv, vec!["go".to_string(), "test".to_string(), "./...".to_string()], "{argv:?}");
     }
 
     #[test]

@@ -204,7 +204,7 @@ fn work_member_dir(root: &Path, work_dir: &str, member: &str) -> Option<String> 
 /// Local modules a Go module can import: `replace x => ../x` and `go.work` members.
 /// A go.work member outside the repo is recorded as `(ANY_SPEC, path)`: its module is unknown, so Go imports
 /// that match no known module widen to every file.
-fn go_local_modules(root: &Path, dir: &str) -> Vec<(String, String)> {
+fn go_local_modules(root: &Path, dir: &str, workspace_active: bool) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = Vec::new();
     let module_of = |d: &str| go::go_mod_module(&read(root, d, "go.mod"));
     let replace = regex::Regex::new(r"(?m)^\s*(?:replace\s+)?(\S+)(?:\s+v\S+)?\s*=>\s*(\.{1,2}[/\\]\S*)").unwrap();
@@ -213,29 +213,32 @@ fn go_local_modules(root: &Path, dir: &str) -> Vec<(String, String)> {
             out.push((c[1].to_string(), d));
         }
     }
-    // go.work in the project dir or an ancestor
+    // go.work in the project dir or an ancestor (only while workspace mode is in effect: with
+    // `GOWORK=off` the go tool ignores go.work, so its members are not importable from here).
     let mut d = dir.to_string();
-    loop {
-        let work = read(root, &d, "go.work");
-        if !work.is_empty() {
-            for member in go::go_work_uses(&work) {
-                // A member outside the repo has no module we can name: it widens to every file.
-                let Some(m) = work_member_dir(root, &d, &member) else {
-                    out.push((trimtest_core::adapter::ANY_SPEC.to_string(), member));
-                    continue;
-                };
-                if m != dir {
-                    if let Some(name) = module_of(&m) {
-                        out.push((name, m));
+    if workspace_active {
+        loop {
+            let work = read(root, &d, "go.work");
+            if !work.is_empty() {
+                for member in go::go_work_uses(&work) {
+                    // A member outside the repo has no module we can name: it widens to every file.
+                    let Some(m) = work_member_dir(root, &d, &member) else {
+                        out.push((trimtest_core::adapter::ANY_SPEC.to_string(), member));
+                        continue;
+                    };
+                    if m != dir {
+                        if let Some(name) = module_of(&m) {
+                            out.push((name, m));
+                        }
                     }
                 }
+                break;
             }
-            break;
+            if d.is_empty() {
+                break;
+            }
+            d = trimtest_core::adapter::parent(&d).to_string();
         }
-        if d.is_empty() {
-            break;
-        }
-        d = trimtest_core::adapter::parent(&d).to_string();
     }
     out.sort();
     out.dedup();
@@ -244,7 +247,10 @@ fn go_local_modules(root: &Path, dir: &str) -> Vec<(String, String)> {
 
 /// Repo-relative directories of the `go.work` members that sit inside the repo and are not `dir` itself. Each is
 /// its own module (it has a go.mod), so `go test ./...` from `dir` does not reach its packages.
-fn go_work_member_dirs(root: &Path, dir: &str) -> Vec<String> {
+fn go_work_member_dirs(root: &Path, dir: &str, workspace_active: bool) -> Vec<String> {
+    if !workspace_active {
+        return Vec::new();
+    }
     let mut d = dir.to_string();
     loop {
         let work = read(root, &d, "go.work");
@@ -263,10 +269,12 @@ fn go_work_member_dirs(root: &Path, dir: &str) -> Vec<String> {
 
 /// Is `dir` (below `outer`) a workspace member of the `kind` project rooted at `outer`?
 /// Kinds without a workspace notion always count as members, so their nested markers stay skipped.
-fn is_member(root: &Path, kind: &str, outer: &str, dir: &str) -> bool {
+fn is_member(root: &Path, kind: &str, outer: &str, dir: &str, go_workspace_active: bool) -> bool {
     match kind {
         "jest" | "vitest" | "playwright" | "mocha" | "node-test" | "bun" | "deno" | "cypress" | "wdio" => jsconfig::workspace_packages(root, outer).iter().any(|p| p.dir == dir),
-        "go" => go_local_modules(root, outer).iter().any(|(_, d)| d == dir),
+        // With workspace mode off a nested module is outside the outer one's `./...` patterns, so it
+        // must run as its own project even when a `replace` also names it.
+        "go" => go_workspace_active && go_local_modules(root, outer, go_workspace_active).iter().any(|(_, d)| d == dir),
         "python" => {
             let t = read(root, outer, "pyproject.toml");
             t.contains("tool.uv.workspace") || t.contains("tool.hatch.envs") || t.contains("tool.pdm") || t.contains("tool.poetry.packages")
@@ -289,6 +297,11 @@ fn has_own_specs(root: &Path, dir: &str, configured: &[&String]) -> bool {
 
 /// Find projects by marker files (package.json, Cargo.toml, go.mod, ...) up to a few levels deep.
 pub fn detect(root: &Path, cfg: &trimtest_core::config::Config) -> Vec<Box<dyn Adapter>> {
+    detect_with(root, cfg, go::go_work_active())
+}
+
+/// `detect` with the effective Go workspace state supplied (tests pass `false` for `GOWORK=off`).
+pub(crate) fn detect_with(root: &Path, cfg: &trimtest_core::config::Config, go_workspace_active: bool) -> Vec<Box<dyn Adapter>> {
     // dir -> file names present
     let mut markers: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let walker = WalkBuilder::new(root).hidden(false).require_git(false).max_depth(Some(cfg.max_depth.unwrap_or(6))).follow_links(true).filter_entry(|e| !trimtest_core::select::skip_entry(e)).build();
@@ -340,7 +353,7 @@ pub fn detect(root: &Path, cfg: &trimtest_core::config::Config) -> Vec<Box<dyn A
         let list = taken.entry(kind).or_default();
         // A project nested under a claimed one is skipped only when it is a workspace member of it;
         // a separate project that happens to live below gets its own adapter.
-        if list.iter().any(|r| under_root(r, dir) && (r == dir || is_member(root, kind, r, dir))) {
+        if list.iter().any(|r| under_root(r, dir) && (r == dir || is_member(root, kind, r, dir, go_workspace_active))) {
             return false;
         }
         list.push(dir.to_string());
@@ -532,7 +545,7 @@ pub fn detect(root: &Path, cfg: &trimtest_core::config::Config) -> Vec<Box<dyn A
         // Go
         if names.iter().any(|n| n == "go.mod") && claim("go", dir) {
             let module = go::go_mod_module(&read(root, dir, "go.mod")).unwrap_or_default();
-            out.push(Box::new(go::Go { root: dir.clone(), module, local_modules: go_local_modules(root, dir), work_dirs: go_work_member_dirs(root, dir) }));
+            out.push(Box::new(go::Go { root: dir.clone(), module, local_modules: go_local_modules(root, dir, go_workspace_active), work_dirs: go_work_member_dirs(root, dir, go_workspace_active) }));
         }
         // Dart / Flutter
         if names.iter().any(|n| n == "pubspec.yaml") {
