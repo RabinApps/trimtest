@@ -77,10 +77,34 @@ jobs:
           curl -fsSL "https://ziglang.org/download/0.15.1/zig-$zig_arch-linux-0.15.1.tar.xz" -o "$d/zig.tar.xz"
           python3 -c "import tarfile,sys; tarfile.open(sys.argv[1]).extractall(sys.argv[2], filter='data')" "$d/zig.tar.xz" "$d"
           zigbin="$d/zig-$zig_arch-linux-0.15.1/zig"
-          for t in cc ar ranlib; do
+          for t in ar ranlib; do
             printf '#!/bin/sh\nexec "%s" %s "$@"\n' "$zigbin" "$t" > "$d/bin/$t"
             chmod +x "$d/bin/$t"
           done
+          # zig's cc needs two translations from what rustc/cc-rs pass it: drop GNU ld's
+          # --fix-cortex-a53-843419 (for one old aarch64 core; zig rejects unknown linker
+          # args), and rewrite --target=aarch64-unknown-linux-gnu to aarch64-linux-gnu
+          # (zig takes no vendor segment).
+          {
+            echo '#!/bin/bash'
+            echo 'out=()'
+            echo 'rewrite=0'
+            echo 'for a in "$@"; do'
+            echo '  if [ "$rewrite" = 1 ]; then'
+            echo '    out+=("${a/-unknown-/-}")'
+            echo '    rewrite=0'
+            echo '    continue'
+            echo '  fi'
+            echo '  case "$a" in'
+            echo '    -Wl,--fix-cortex-a53-843419|--fix-cortex-a53-843419) ;;'
+            echo '    --target|-target) rewrite=1; out+=("$a") ;;'
+            echo '    --target=*) t="${a#--target=}"; out+=("--target=${t/-unknown-/-}") ;;'
+            echo '    *) out+=("$a") ;;'
+            echo '  esac'
+            echo 'done'
+            printf 'exec "%s" cc "${out[@]}"\n' "$zigbin"
+          } > "$d/bin/cc"
+          chmod +x "$d/bin/cc"
           export PATH="$d/bin:$PATH"
           echo "$d/bin" >> "$GITHUB_PATH"
           cc --version
@@ -129,10 +153,34 @@ jobs:
           curl -fsSL "https://ziglang.org/download/0.15.1/zig-$zig_arch-linux-0.15.1.tar.xz" -o "$d/zig.tar.xz"
           python3 -c "import tarfile,sys; tarfile.open(sys.argv[1]).extractall(sys.argv[2], filter='data')" "$d/zig.tar.xz" "$d"
           zigbin="$d/zig-$zig_arch-linux-0.15.1/zig"
-          for t in cc ar ranlib; do
+          for t in ar ranlib; do
             printf '#!/bin/sh\nexec "%s" %s "$@"\n' "$zigbin" "$t" > "$d/bin/$t"
             chmod +x "$d/bin/$t"
           done
+          # zig's cc needs two translations from what rustc/cc-rs pass it: drop GNU ld's
+          # --fix-cortex-a53-843419 (for one old aarch64 core; zig rejects unknown linker
+          # args), and rewrite --target=aarch64-unknown-linux-gnu to aarch64-linux-gnu
+          # (zig takes no vendor segment).
+          {
+            echo '#!/bin/bash'
+            echo 'out=()'
+            echo 'rewrite=0'
+            echo 'for a in "$@"; do'
+            echo '  if [ "$rewrite" = 1 ]; then'
+            echo '    out+=("${a/-unknown-/-}")'
+            echo '    rewrite=0'
+            echo '    continue'
+            echo '  fi'
+            echo '  case "$a" in'
+            echo '    -Wl,--fix-cortex-a53-843419|--fix-cortex-a53-843419) ;;'
+            echo '    --target|-target) rewrite=1; out+=("$a") ;;'
+            echo '    --target=*) t="${a#--target=}"; out+=("--target=${t/-unknown-/-}") ;;'
+            echo '    *) out+=("$a") ;;'
+            echo '  esac'
+            echo 'done'
+            printf 'exec "%s" cc "${out[@]}"\n' "$zigbin"
+          } > "$d/bin/cc"
+          chmod +x "$d/bin/cc"
           export PATH="$d/bin:$PATH"
           echo "$d/bin" >> "$GITHUB_PATH"
           cc --version
