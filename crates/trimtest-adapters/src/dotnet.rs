@@ -289,7 +289,8 @@ fn opaque_re() -> &'static Regex {
         // `System.Type.GetType(name)` loads a type by a computed name. The receiver can be any alias of
         // `System.Type` (`using RT = System.Type;`) or a `using static System.Type`, so match any
         // `GetType` call that takes an argument: `Object.GetType()` takes none and loads nothing.
-        r"Assembly\.(?:Load|LoadFrom|LoadFile|GetExecutingAssembly|GetCallingAssembly|GetEntryAssembly)|\.GetTypes\s*\(|GetExportedTypes|(?:[\w.]+\.)?GetType\s*\(\s*[^)\s]|Activator\.Create\w*|\.Assembly\b|\bAppDomain\b|AssemblyLoadContext|DependencyContext|\.AddAssembly|ModuleInitializer|CSharpScript|MetadataReference",
+        // A comment may sit between the name and the argument list.
+        r"Assembly\.(?:Load|LoadFrom|LoadFile|GetExecutingAssembly|GetCallingAssembly|GetEntryAssembly)|\.GetTypes\s*\(|GetExportedTypes|(?:[\w.]+\.)?GetType(?:\s|/\*[\s\S]*?\*/|//[^\n]*\n)*\(\s*[^)\s]|Activator\.Create\w*|\.Assembly\b|\bAppDomain\b|AssemblyLoadContext|DependencyContext|\.AddAssembly|ModuleInitializer|CSharpScript|MetadataReference",
     )
 }
 
@@ -818,6 +819,8 @@ mod tests {
             ("static using", r#"using System; using static System.Type; class DiTests { [Fact] void T() { var t = GetType("Lib.Calc, Lib"); } }"#),
             ("qualified", r#"using System; class DiTests { [Fact] void T() { var t = System.Type.GetType("Lib.Calc, Lib"); } }"#),
             ("generic alias", r#"using System; using T2 = System.Type; class DiTests { [Fact] void T<V>() { var t = T2.GetType("Lib.Calc", false); } }"#),
+            ("block comment before the argument list", r#"using System; using RT = System.Type; class DiTests { [Fact] void T() { var t = RT.GetType /* load by name */ ("Lib.Calc, Lib"); } }"#),
+            ("line comment before the argument list", "using System; using RT = System.Type; class DiTests { [Fact] void T() { var t = RT.GetType // load by name\n (\"Lib.Calc, Lib\"); } }"),
         ];
         for (name, src) in calls {
             let e = a.extract("tests/Lib.Tests/DiTests.cs", src);
@@ -833,9 +836,11 @@ mod tests {
     /// therefore widen, or a plugin change omits the loader test that exercises it.
     #[test]
     fn an_aliased_get_type_reaches_a_plugin_in_another_project() {
-        let a = adapter();
+        // The projects match the fixture, so the loader and plugin boundaries are real: the loader has no
+        // ProjectReference to the plugin, and only the opaque wildcard can reach it.
+        let a = Dotnet::from_texts("", &[("src/Plugin/Plugin.csproj".into(), LIB.into()), ("tests/Loader.Tests/Loader.Tests.csproj".into(), LIB.into())]);
         // The type name is computed, so no string literal names the plugin: only GetType can reach it.
-        let loader = r#"using System; using RT = System.Type; namespace Loader.Tests; public class LoadTests { [Fact] void T() { var n = Console.ReadLine(); var t = RT.GetType(n, true); } }"#;
+        let loader = r#"using System; using RT = System.Type; namespace Loader.Tests; public class LoadTests { [Fact] void T() { var n = Console.ReadLine(); var t = RT.GetType /* load by name */ (n, true); } }"#;
         let files = [
             ("src/Plugin/Thing.cs", "namespace Plugin; public class Thing {}"),
             ("src/Plugin/Plugin.csproj", LIB),
