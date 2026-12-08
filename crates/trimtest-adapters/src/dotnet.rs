@@ -286,7 +286,10 @@ fn opaque_re() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     re(
         &R,
-        r"Assembly\.(?:Load|LoadFrom|LoadFile|GetExecutingAssembly|GetCallingAssembly|GetEntryAssembly)|\.GetTypes\s*\(|GetExportedTypes|Type\.GetType\b|Activator\.Create\w*|\.Assembly\b|\bAppDomain\b|AssemblyLoadContext|DependencyContext|\.AddAssembly|ModuleInitializer|CSharpScript|MetadataReference",
+        // `System.Type.GetType(name)` loads a type by a computed name. The receiver can be any alias of
+        // `System.Type` (`using RT = System.Type;`) or a `using static System.Type`, so match any
+        // `GetType` call that takes an argument: `Object.GetType()` takes none and loads nothing.
+        r"Assembly\.(?:Load|LoadFrom|LoadFile|GetExecutingAssembly|GetCallingAssembly|GetEntryAssembly)|\.GetTypes\s*\(|GetExportedTypes|(?:[\w.]+\.)?GetType\s*\(\s*[^)\s]|Activator\.Create\w*|\.Assembly\b|\bAppDomain\b|AssemblyLoadContext|DependencyContext|\.AddAssembly|ModuleInitializer|CSharpScript|MetadataReference",
     )
 }
 
@@ -803,6 +806,44 @@ mod tests {
         let src = r#"using System; using RuntimeType = System.Type; class DiTests { [Fact] void T() { var n = "Lib.Calc, Lib"; var t = RuntimeType.GetType(n, true); } }"#;
         let e = a.extract("tests/Lib.Tests/DiTests.cs", src);
         assert!(e.imports.iter().any(|i| i == "@all"), "an aliased Type.GetType loads a type by name: {:?}", e.imports);
+    }
+
+    /// The alias need not be named after the type: `GetType` is `System.Type`'s only method that takes a name,
+    /// and `System.Object.GetType()` takes no argument, so any argument-taking `GetType` loads by name.
+    #[test]
+    fn any_get_type_call_with_an_argument_is_opaque() {
+        let a = adapter();
+        let calls = [
+            ("arbitrary alias", r#"using System; using RT = System.Type; class DiTests { [Fact] void T() { var n = "Lib.Calc, Lib"; var t = RT.GetType(n, true); } }"#),
+            ("static using", r#"using System; using static System.Type; class DiTests { [Fact] void T() { var t = GetType("Lib.Calc, Lib"); } }"#),
+            ("qualified", r#"using System; class DiTests { [Fact] void T() { var t = System.Type.GetType("Lib.Calc, Lib"); } }"#),
+            ("generic alias", r#"using System; using T2 = System.Type; class DiTests { [Fact] void T<V>() { var t = T2.GetType("Lib.Calc", false); } }"#),
+        ];
+        for (name, src) in calls {
+            let e = a.extract("tests/Lib.Tests/DiTests.cs", src);
+            assert!(e.imports.iter().any(|i| i == "@all"), "{name} loads a type by name: {:?}", e.imports);
+        }
+        // An instance call takes no argument and only reports the runtime type: it loads nothing.
+        let plain = "using System; class DiTests { [Fact] void T() { var n = new object().GetType().Name; } }";
+        assert!(!a.extract("tests/Lib.Tests/DiTests.cs", plain).imports.iter().any(|i| i == "@all"), "an argument-less GetType is not opaque");
+    }
+
+    /// The loader and the plugin can be separate projects with no `ProjectReference` between them, so the
+    /// named import cannot find the plugin: only the opaque wildcard reaches it. An aliased `GetType` must
+    /// therefore widen, or a plugin change omits the loader test that exercises it.
+    #[test]
+    fn an_aliased_get_type_reaches_a_plugin_in_another_project() {
+        let a = adapter();
+        // The type name is computed, so no string literal names the plugin: only GetType can reach it.
+        let loader = r#"using System; using RT = System.Type; namespace Loader.Tests; public class LoadTests { [Fact] void T() { var n = Console.ReadLine(); var t = RT.GetType(n, true); } }"#;
+        let files = [
+            ("src/Plugin/Thing.cs", "namespace Plugin; public class Thing {}"),
+            ("src/Plugin/Plugin.csproj", LIB),
+            ("tests/Loader.Tests/LoadTests.cs", loader),
+            ("tests/Loader.Tests/Loader.Tests.csproj", LIB),
+        ];
+        let e = edges(&a, &files, "tests/Loader.Tests/LoadTests.cs");
+        assert!(e.contains("src/Plugin/Thing.cs"), "an aliased GetType can load the plugin, so the test depends on it: {e:?}");
     }
 
     #[test]
