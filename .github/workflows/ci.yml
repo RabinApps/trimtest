@@ -52,12 +52,22 @@ jobs:
     steps:
       # The jobs share one container, so wait out the other job's apt lock instead of failing.
       # (GitHub-hosted runners already have a compiler and Python, and are not root.)
-      # apt lists/cache stay in /tmp: on pool containers the job user cannot write
-      # /var/lib/apt (`mkdir /var/lib/apt/lists/partial: Permission denied`), while /tmp it can.
+      # Use per-job lists/cache under /tmp to avoid shared /var/lib/apt permission issues on
+      # pool containers; dpkg still needs root, so elevate when the job user is not root.
       - if: runner.environment == 'self-hosted'
         run: |
+          if command -v cc >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1; then exit 0; fi
+          SUDO=""
+          if [ "$(id -u)" != "0" ]; then
+            if command -v sudo >/dev/null 2>&1 && sudo -n true >/dev/null 2>&1; then SUDO="sudo -n";
+            else
+              echo "::error::need build-essential/python3 but job user is not root and has no passwordless sudo"
+              exit 1
+            fi
+          fi
+          APT_DIR="/tmp/kinhin-apt-${GITHUB_JOB}-${GITHUB_RUN_ID}"
           for i in 1 2 3 4 5 6; do
-            flock /tmp/kinhin-apt.lock sh -c 'mkdir -p /tmp/kinhin-apt/lists/partial /tmp/kinhin-apt/cache/archives && apt-get -o Dir::State::lists=/tmp/kinhin-apt/lists -o Dir::Cache=/tmp/kinhin-apt/cache -o DPkg::Lock::Timeout=120 update && apt-get -o Dir::State::lists=/tmp/kinhin-apt/lists -o Dir::Cache=/tmp/kinhin-apt/cache -o DPkg::Lock::Timeout=120 install -y build-essential python3' && exit 0
+            flock /tmp/kinhin-apt.lock sh -c "mkdir -p '$APT_DIR/lists/partial' '$APT_DIR/cache/archives' && $SUDO apt-get -o Dir::State::lists='$APT_DIR/lists' -o Dir::Cache::archives='$APT_DIR/cache/archives' -o DPkg::Lock::Timeout=120 update && $SUDO apt-get -o Dir::State::lists='$APT_DIR/lists' -o Dir::Cache::archives='$APT_DIR/cache/archives' -o DPkg::Lock::Timeout=120 install -y build-essential python3" && exit 0
             sleep 20
           done
           exit 1
@@ -80,10 +90,22 @@ jobs:
     steps:
       # The jobs share one container, so wait out the other job's apt lock instead of failing.
       # (GitHub-hosted runners already have a compiler and Python, and are not root.)
+      # Use per-job lists/cache under /tmp to avoid shared /var/lib/apt permission issues on
+      # pool containers; dpkg still needs root, so elevate when the job user is not root.
       - if: runner.environment == 'self-hosted'
         run: |
+          if command -v cc >/dev/null 2>&1; then exit 0; fi
+          SUDO=""
+          if [ "$(id -u)" != "0" ]; then
+            if command -v sudo >/dev/null 2>&1 && sudo -n true >/dev/null 2>&1; then SUDO="sudo -n";
+            else
+              echo "::error::need build-essential but job user is not root and has no passwordless sudo"
+              exit 1
+            fi
+          fi
+          APT_DIR="/tmp/kinhin-apt-${GITHUB_JOB}-${GITHUB_RUN_ID}"
           for i in 1 2 3 4 5 6; do
-            flock /tmp/kinhin-apt.lock sh -c 'mkdir -p /tmp/kinhin-apt/lists/partial /tmp/kinhin-apt/cache/archives && apt-get -o Dir::State::lists=/tmp/kinhin-apt/lists -o Dir::Cache=/tmp/kinhin-apt/cache -o DPkg::Lock::Timeout=120 update && apt-get -o Dir::State::lists=/tmp/kinhin-apt/lists -o Dir::Cache=/tmp/kinhin-apt/cache -o DPkg::Lock::Timeout=120 install -y build-essential' && exit 0
+            flock /tmp/kinhin-apt.lock sh -c "mkdir -p '$APT_DIR/lists/partial' '$APT_DIR/cache/archives' && $SUDO apt-get -o Dir::State::lists='$APT_DIR/lists' -o Dir::Cache::archives='$APT_DIR/cache/archives' -o DPkg::Lock::Timeout=120 update && $SUDO apt-get -o Dir::State::lists='$APT_DIR/lists' -o Dir::Cache::archives='$APT_DIR/cache/archives' -o DPkg::Lock::Timeout=120 install -y build-essential" && exit 0
             sleep 20
           done
           exit 1
