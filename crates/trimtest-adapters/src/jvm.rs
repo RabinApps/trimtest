@@ -271,37 +271,17 @@ pub(crate) struct TestRef {
 /// `src` with Java/Kotlin comments blanked out: strings and char literals stay verbatim, so an annotation's
 /// literal argument is still readable, but a commented-out `@Service("mailer")` declares no bean. Newlines
 /// are kept so line-anchored patterns still see the same lines. Kotlin nests block comments; Java does not.
-fn strip_jvm_comments(src: &str, nested_blocks: bool) -> String {
+fn strip_jvm_comments(src: &str, kotlin: bool) -> String {
     let b = src.as_bytes();
     let n = b.len();
     let mut out: Vec<u8> = Vec::with_capacity(n);
-    let blank = |out: &mut Vec<u8>, from: usize, to: usize, b: &[u8]| {
-        for &c in &b[from..to] {
-            out.push(if c == b'\n' { b'\n' } else { b' ' });
-        }
-    };
     let mut i = 0;
     while i < n {
-        if b[i..].starts_with(b"\"\"\"") {
-            let mut j = i + 3;
-            while j < n && !b[j..].starts_with(b"\"\"\"") {
-                j += if b[j] == b'\\' { 2 } else { 1 };
-            }
-            let j = (j + 3).min(n);
-            out.extend_from_slice(&b[i..j]);
-            i = j;
-        } else if b[i] == b'"' || b[i] == b'\'' {
-            let quote = b[i];
-            let mut j = i + 1;
-            while j < n && b[j] != quote {
-                j += if b[j] == b'\\' { 2 } else { 1 };
-            }
-            let j = (j + 1).min(n);
-            out.extend_from_slice(&b[i..j]);
-            i = j;
+        if b[i] == b'"' || b[i] == b'\'' {
+            i = scan_jvm_quoted(b, i, kotlin, &mut out);
         } else if b[i..].starts_with(b"//") {
             let j = b[i..].iter().position(|&c| c == b'\n').map(|e| i + e).unwrap_or(n);
-            blank(&mut out, i, j, b);
+            blank_range(&mut out, b, i, j);
             i = j;
         } else if b[i..].starts_with(b"/*") {
             let mut depth = 1;
@@ -310,15 +290,14 @@ fn strip_jvm_comments(src: &str, nested_blocks: bool) -> String {
                 if b[j..].starts_with(b"*/") {
                     depth -= 1;
                     j += 2;
-                } else if nested_blocks && b[j..].starts_with(b"/*") {
+                } else if kotlin && b[j..].starts_with(b"/*") {
                     depth += 1;
                     j += 2;
                 } else {
                     j += 1;
                 }
             }
-            let j = j.min(n);
-            blank(&mut out, i, j, b);
+            blank_range(&mut out, b, i, j.min(n));
             i = j;
         } else {
             out.push(b[i]);
@@ -326,6 +305,97 @@ fn strip_jvm_comments(src: &str, nested_blocks: bool) -> String {
         }
     }
     String::from_utf8(out).unwrap_or_default()
+}
+
+fn blank_range(out: &mut Vec<u8>, b: &[u8], from: usize, to: usize) {
+    for &c in &b[from..to] {
+        out.push(if c == b'\n' { b'\n' } else { b' ' });
+    }
+}
+
+/// Append the string or char literal at `i` verbatim and return the index just past it. A Java text
+/// block processes escapes, so `\"` cannot hide its delimiter; a Kotlin raw string processes none, so
+/// `\"` is a backslash followed by the first quote of the closing delimiter. Kotlin templates
+/// (`${...}`) inside a string are code again, scanned by `scan_jvm_template`.
+fn scan_jvm_quoted(b: &[u8], i: usize, kotlin: bool, out: &mut Vec<u8>) -> usize {
+    let n = b.len();
+    let raw = b[i] == b'"' && b[i..].starts_with(b"\"\"\"");
+    let mut j = i + if raw { 3 } else { 1 };
+    let mut seg = i;
+    while j < n {
+        if raw && b[j..].starts_with(b"\"\"\"") {
+            j += 3;
+            break;
+        }
+        let c = b[j];
+        if c == b'\\' && (!raw || !kotlin) {
+            j = (j + 2).min(n);
+            continue;
+        }
+        if kotlin && b[j] == b'$' && b.get(j + 1) == Some(&b'{') {
+            out.extend_from_slice(&b[seg..j]);
+            j = scan_jvm_template(b, j, out);
+            seg = j;
+            continue;
+        }
+        if !raw && c == b[i] {
+            j += 1;
+            break;
+        }
+        j += 1;
+    }
+    out.extend_from_slice(&b[seg..j.min(n)]);
+    j.min(n)
+}
+
+/// Append a Kotlin template expression (at the `$` of `${`) and return the index just past its
+/// matching `}`. The expression is code: strings inside it are literals again, comments inside it
+/// are blanked, and braces nest.
+fn scan_jvm_template(b: &[u8], mut i: usize, out: &mut Vec<u8>) -> usize {
+    let n = b.len();
+    out.extend_from_slice(b"${");
+    i += 2;
+    let mut depth = 1usize;
+    while i < n {
+        if b[i] == b'"' || b[i] == b'\'' {
+            i = scan_jvm_quoted(b, i, true, out);
+        } else if b[i..].starts_with(b"//") {
+            let j = b[i..].iter().position(|&c| c == b'\n').map(|e| i + e).unwrap_or(n);
+            blank_range(out, b, i, j);
+            i = j;
+        } else if b[i..].starts_with(b"/*") {
+            let mut d = 1;
+            let mut j = i + 2;
+            while j < n && d > 0 {
+                if b[j..].starts_with(b"*/") {
+                    d -= 1;
+                    j += 2;
+                } else if b[j..].starts_with(b"/*") {
+                    d += 1;
+                    j += 2;
+                } else {
+                    j += 1;
+                }
+            }
+            blank_range(out, b, i, j.min(n));
+            i = j;
+        } else if b[i] == b'{' {
+            depth += 1;
+            out.push(b[i]);
+            i += 1;
+        } else if b[i] == b'}' {
+            depth -= 1;
+            out.push(b[i]);
+            i += 1;
+            if depth == 0 {
+                return i;
+            }
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    i
 }
 
 fn spring_bean_names(src: &str, kotlin: bool) -> (Vec<String>, Vec<String>) {
@@ -1146,6 +1216,26 @@ mod tests {
         let mut got = j.resolve(caller, "bean:mailer", &idx);
         got.sort();
         assert_eq!(got, vec![caller.to_string(), commented_path.to_string(), other_path.to_string()]);
+        // Kotlin raw strings process no escapes, so a `\"` before the closing delimiter does not hide it:
+        // the commented-out declaration on the next line is still a comment (CodeRabbit 4846532019).
+        let raw = "package p\n\nval path = \"\"\"C:\\\"\"\"\n// @Service(\"mailer\")\nclass Mailer\n";
+        let raw_path = "src/main/kotlin/p/Mailer.kt";
+        let provides = j.extract(raw_path, raw).provides;
+        assert!(!provides.contains(&"bean:mailer".to_string()), "a comment after a Kotlin raw string declared a bean: {provides:?}");
+    }
+
+    /// A Kotlin string template may contain a string holding a comment marker: `"${"/*"}"` must not end
+    /// the outer string early and blank real code below it as a block comment (CodeRabbit 4846532032).
+    #[test]
+    fn a_kotlin_template_string_with_a_comment_marker_keeps_the_qualifier_below() {
+        let j = jvm();
+        let user = "package p\n\nval label = \"${\"/*\"}\"\n\nclass Caller {\n  @Autowired @Qualifier(\"mailer\") lateinit var sender: Sender\n}\n";
+        let caller = "src/main/kotlin/p/Caller.kt";
+        let imports = j.extract(caller, user).imports;
+        assert!(imports.contains(&"bean:mailer".to_string()), "the qualifier below the template was blanked: {imports:?}");
+        // An ordinary string holding the same marker is a control: it behaved already.
+        let plain = "package p\n\nval label = \"/*\"\n\nclass Caller {\n  @Autowired @Qualifier(\"mailer\") lateinit var sender: Sender\n}\n";
+        assert!(j.extract(caller, plain).imports.contains(&"bean:mailer".to_string()));
     }
 
     /// `@Named` on a field or parameter is an injection point, not a bean declaration. Only a `@Named` on a class
