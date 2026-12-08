@@ -52,10 +52,12 @@ jobs:
     steps:
       # The jobs share one container, so wait out the other job's apt lock instead of failing.
       # (GitHub-hosted runners already have a compiler and Python, and are not root.)
+      # apt lists/cache stay in /tmp: on pool containers the job user cannot write
+      # /var/lib/apt (`mkdir /var/lib/apt/lists/partial: Permission denied`), while /tmp it can.
       - if: runner.environment == 'self-hosted'
         run: |
           for i in 1 2 3 4 5 6; do
-            flock /tmp/kinhin-apt.lock sh -c 'mkdir -p /var/lib/apt/lists/partial && apt-get -o DPkg::Lock::Timeout=120 update && apt-get -o DPkg::Lock::Timeout=120 install -y build-essential python3' && exit 0
+            flock /tmp/kinhin-apt.lock sh -c 'mkdir -p /tmp/kinhin-apt/lists/partial /tmp/kinhin-apt/cache/archives && apt-get -o Dir::State::lists=/tmp/kinhin-apt/lists -o Dir::Cache=/tmp/kinhin-apt/cache -o DPkg::Lock::Timeout=120 update && apt-get -o Dir::State::lists=/tmp/kinhin-apt/lists -o Dir::Cache=/tmp/kinhin-apt/cache -o DPkg::Lock::Timeout=120 install -y build-essential python3' && exit 0
             sleep 20
           done
           exit 1
@@ -81,7 +83,7 @@ jobs:
       - if: runner.environment == 'self-hosted'
         run: |
           for i in 1 2 3 4 5 6; do
-            flock /tmp/kinhin-apt.lock sh -c 'mkdir -p /var/lib/apt/lists/partial && apt-get -o DPkg::Lock::Timeout=120 update && apt-get -o DPkg::Lock::Timeout=120 install -y build-essential' && exit 0
+            flock /tmp/kinhin-apt.lock sh -c 'mkdir -p /tmp/kinhin-apt/lists/partial /tmp/kinhin-apt/cache/archives && apt-get -o Dir::State::lists=/tmp/kinhin-apt/lists -o Dir::Cache=/tmp/kinhin-apt/cache -o DPkg::Lock::Timeout=120 update && apt-get -o Dir::State::lists=/tmp/kinhin-apt/lists -o Dir::Cache=/tmp/kinhin-apt/cache -o DPkg::Lock::Timeout=120 install -y build-essential' && exit 0
             sleep 20
           done
           exit 1
