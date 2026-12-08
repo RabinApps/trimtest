@@ -139,9 +139,11 @@ impl Adapter for Go {
                 continue;
             };
             // The go tool accepts a module candidate only where the package exists: when the longest
-            // matching module has no such package, a shorter module may still provide it.
+            // matching module has no such package, a shorter module may still provide it. A directory
+            // with no Go source is no package at all, however many native files it holds; when it does
+            // hold Go source, its native files stay among the dependencies (cgo and assembly).
             let hit = non_test(idx.in_dir(&join(dir, &rest)));
-            if !hit.is_empty() {
+            if hit.iter().any(|f| ext(f) == "go") {
                 return hit;
             }
         }
@@ -248,9 +250,33 @@ impl Adapter for Go {
 
 /// Drop a `//` comment and any `/* ... */` comment from a go.mod or go.work line.
 /// `dir` written relative to `base`, as a go command pattern: `./sub` below it, `../sibling` beside it.
+/// Which go.work `go` reads for this run, from `GOWORK`: `off` disables workspace mode, a path names
+/// the workspace file to use, and unset means search the module's ancestors for one.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum GoWorkspace {
+    Off,
+    Auto,
+    File(std::path::PathBuf),
+}
+
+impl GoWorkspace {
+    /// Is a workspace file in effect at all (any value but `off`)?
+    pub(crate) fn active(&self) -> bool {
+        !matches!(self, GoWorkspace::Off)
+    }
+}
+
+pub(crate) fn go_workspace() -> GoWorkspace {
+    match std::env::var("GOWORK") {
+        Ok(v) if v == "off" => GoWorkspace::Off,
+        Ok(v) if !v.trim().is_empty() => GoWorkspace::File(std::path::PathBuf::from(v)),
+        _ => GoWorkspace::Auto,
+    }
+}
+
 /// Whether `go` reads go.work: `GOWORK=off` disables it, and then a nested member is outside the main module.
 pub(crate) fn go_work_active() -> bool {
-    std::env::var("GOWORK").map_or(true, |v| v != "off")
+    go_workspace().active()
 }
 
 /// `<member>/...` patterns for a full run, none when the workspace is not in effect.
@@ -472,6 +498,24 @@ mod tests {
         assert!(got.contains(&"svc/lib/lib.go".to_string()), "the root module's package lost its edge: {got:?}");
     }
 
+    /// A native file in the longer module's candidate directory does not make that directory a Go
+    /// package: `example.com/app/svc/lib` still belongs to the root module's `svc/lib/lib.go` when the
+    /// `example.com/app/svc` member has only a header there (the go tool accepts a candidate only
+    /// where the package exists, CodeRabbit 4846531999).
+    #[test]
+    fn a_native_file_in_the_longer_module_does_not_claim_an_import() {
+        let d = tempfile::tempdir().unwrap();
+        write(d.path(), "go.mod", "module example.com/app\n\ngo 1.22\n");
+        write(d.path(), "go.work", "go 1.22\n\nuse components/service\n");
+        write(d.path(), "components/service/go.mod", "module example.com/app/svc\n\ngo 1.22\n");
+        write(d.path(), "components/service/lib/config.h", "/* header */\n");
+        write(d.path(), "svc/lib/lib.go", "package lib\n");
+        write(d.path(), "app/app_test.go", "package app\n\nimport \"example.com/app/svc/lib\"\n");
+        let got = resolved_from(d.path(), "app/app_test.go", &["components/service/lib/config.h", "svc/lib/lib.go", "app/app_test.go"]);
+        assert!(got.contains(&"svc/lib/lib.go".to_string()), "the root module package lost the import to a header: {got:?}");
+        assert!(!got.contains(&"components/service/lib/config.h".to_string()), "the header claimed the import: {got:?}");
+    }
+
     /// With workspace mode off (`GOWORK=off`) the nested member is outside the main module: discovery must
     /// give it its own adapter so its tests run, and the root full run must not name its packages.
     #[test]
@@ -483,13 +527,37 @@ mod tests {
         write(d.path(), "components/service/svc.go", "package svc\n");
         write(d.path(), "components/service/svc_test.go", "package svc\n");
         write(d.path(), "app/app_test.go", "package app\n");
-        let adapters = crate::detect_with(d.path(), &trimtest_core::config::Config::default(), false);
+        let adapters = crate::detect_with(d.path(), &trimtest_core::config::Config::default(), &GoWorkspace::Off);
         let names: Vec<String> = adapters.iter().map(|a| a.name()).collect();
         assert!(names.contains(&"go".to_string()), "no root go adapter: {names:?}");
         assert!(names.contains(&"go@components/service".to_string()), "the member was suppressed with the workspace off: {names:?}");
         let go = adapters.iter().find(|a| a.name() == "go").unwrap();
         let argv = go.run_commands(&[], true).remove(0).argv;
         assert_eq!(argv, vec!["go".to_string(), "test".to_string(), "./...".to_string()], "{argv:?}");
+    }
+
+    /// `GOWORK` naming a workspace file selects that file, not the nearest repo go.work: when the named
+    /// workspace includes only the root, the `components/service` member of the repo go.work is outside
+    /// the effective workspace, so it gets its own adapter and the root full run does not name its
+    /// packages (the go tool would reject the pattern) (CodeRabbit 4846532045).
+    #[test]
+    fn a_gowork_file_naming_a_narrower_workspace_wins() {
+        let d = tempfile::tempdir().unwrap();
+        write(d.path(), "go.mod", "module example.com/app\n\ngo 1.22\n");
+        write(d.path(), "go.work", "go 1.22\n\nuse components/service\n");
+        write(d.path(), "narrow.work", "go 1.22\n\nuse .\n");
+        write(d.path(), "components/service/go.mod", "module example.com/svc\n\ngo 1.22\n");
+        write(d.path(), "components/service/svc.go", "package svc\n");
+        write(d.path(), "components/service/svc_test.go", "package svc\n");
+        write(d.path(), "app/app_test.go", "package app\n");
+        let ws = GoWorkspace::File(d.path().join("narrow.work"));
+        let adapters = crate::detect_with(d.path(), &trimtest_core::config::Config::default(), &ws);
+        let names: Vec<String> = adapters.iter().map(|a| a.name()).collect();
+        assert!(names.contains(&"go".to_string()), "no root go adapter: {names:?}");
+        assert!(names.contains(&"go@components/service".to_string()), "the member was suppressed by the repo go.work, not the selected one: {names:?}");
+        let go = adapters.iter().find(|a| a.name() == "go").unwrap();
+        let argv = go.run_commands(&[], true).remove(0).argv;
+        assert_eq!(argv, vec!["go".to_string(), "test".to_string(), "./...".to_string()], "the full run named a member the selected workspace excludes: {argv:?}");
     }
 
     #[test]
