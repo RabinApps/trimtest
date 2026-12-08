@@ -66,7 +66,7 @@ fn init_template_is_idempotent_and_parses() {
     assert_eq!(first, std::fs::read_to_string(d.path().join("trimtest.toml")).unwrap());
     assert_eq!(gi, std::fs::read_to_string(d.path().join(".gitignore")).unwrap());
     // Uncommenting the documented top-level keys must still parse (they precede the tables).
-    let uncommented = first.replace("# ignore =", "ignore =").replace("# on_unobserved =", "on_unobserved =");
+    let uncommented = first.replace("# ignore =", "ignore =").replace("# on_unobserved =", "on_unobserved =").replace("# unobserved_exclude =", "unobserved_exclude =");
     write(d.path(), "trimtest.toml", &uncommented);
     assert!(t(d.path(), &["check"]).status.success(), "{}", String::from_utf8_lossy(&t(d.path(), &["check"]).stderr));
 }
@@ -81,6 +81,35 @@ fn strict_runs_everything_when_a_change_reaches_no_test() {
     assert_eq!(strict.lines().count(), 3, "{strict}");
     write(d.path(), "trimtest.toml", "on_unobserved = \"full\"\n");
     assert_eq!(out(&t(d.path(), &["select", "--paths"])).lines().count(), 3);
+}
+
+#[test]
+fn excluded_paths_never_trigger_strict_or_exit_3() {
+    // Like `repo()`, but the config is in place before recording: writing `trimtest.toml`
+    // afterwards would itself be a changed file no test reaches.
+    let d = tempfile::tempdir().unwrap();
+    for (p, c) in [
+        ("pyproject.toml", "[project]\nname='x'\n"),
+        ("pkg/__init__.py", ""),
+        ("pkg/util.py", "def f():\n    return 1\n"),
+        ("tests/test_a.py", "from pkg.util import f\n\ndef test_a():\n    assert f() == 1\n"),
+        ("tests/test_b.py", "from pkg.util import f\n\ndef test_b():\n    assert f() == 1\n"),
+        ("tests/test_c.py", "def test_c():\n    assert True\n"),
+        ("notes/readme.cfg", "a=1\n"),
+        ("trimtest.toml", "unobserved_exclude = [\"notes/**\"]\n"),
+    ] {
+        write(d.path(), p, c);
+    }
+    assert!(t(d.path(), &["record"]).status.success());
+    write(d.path(), "notes/readme.cfg", "a=2\n");
+    let strict = out(&t(d.path(), &["select", "--paths", "--strict"]));
+    assert!(strict.trim().is_empty(), "acknowledged paths must not force a full run: {strict}");
+    assert_eq!(t(d.path(), &["select", "--exit-code"]).status.code(), Some(0));
+    // Deleting an acknowledged file is likewise silent (no orphan-deleted full run).
+    std::fs::remove_file(d.path().join("notes/readme.cfg")).unwrap();
+    let strict = out(&t(d.path(), &["select", "--paths", "--strict"]));
+    assert!(strict.trim().is_empty(), "deleted acknowledged file must not force a full run: {strict}");
+    assert_eq!(t(d.path(), &["select", "--exit-code"]).status.code(), Some(0));
 }
 
 #[test]
