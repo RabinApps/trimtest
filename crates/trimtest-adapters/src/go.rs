@@ -560,6 +560,31 @@ mod tests {
         assert_eq!(argv, vec!["go".to_string(), "test".to_string(), "./...".to_string()], "the full run named a member the selected workspace excludes: {argv:?}");
     }
 
+    /// A `GOWORK` file outside the repo keeps relative members relative to *its* directory: when a
+    /// workspace above the checkout uses `repo` and `repo/svc`, both joins land back inside the repo
+    /// and must be named repo-relative. Serializing the absolute join as if it were repo-relative
+    /// (`base/repo/svc`) names a directory that does not exist, so `svc` stops being a member and the
+    /// root full run tests a bogus pattern (CodeRabbit follow-up on 4846532045).
+    #[test]
+    fn a_gowork_file_outside_the_repo_names_its_relative_members() {
+        let base = tempfile::tempdir().unwrap();
+        let root = base.path().join("repo");
+        std::fs::create_dir_all(&root).unwrap();
+        write(&root, "go.mod", "module example.com/app\n\ngo 1.22\n");
+        write(&root, "svc/go.mod", "module example.com/svc\n\ngo 1.22\n");
+        write(&root, "svc/svc.go", "package svc\n");
+        write(&root, "svc/svc_test.go", "package svc\n");
+        write(&root, "app/app_test.go", "package app\n");
+        write(base.path(), "go.work", "go 1.22\n\nuse repo\nuse repo/svc\n");
+        let ws = GoWorkspace::File(base.path().join("go.work"));
+        let adapters = crate::detect_with(&root, &trimtest_core::config::Config::default(), &ws);
+        let names: Vec<String> = adapters.iter().map(|a| a.name()).collect();
+        assert!(!names.contains(&"go@svc".to_string()), "svc is a member of the workspace the GOWORK file names: {names:?}");
+        let go = adapters.iter().find(|a| a.name() == "go").unwrap();
+        let argv = go.run_commands(&[], true).remove(0).argv;
+        assert_eq!(argv, vec!["go".to_string(), "test".to_string(), "./...".to_string(), "./svc/...".to_string()], "relative members resolve against the workspace file: {argv:?}");
+    }
+
     #[test]
     fn go_mod_module_reads_the_bare_path() {
         assert_eq!(go_mod_module("module example.com/app\n").as_deref(), Some("example.com/app"));

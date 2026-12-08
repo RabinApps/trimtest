@@ -185,18 +185,20 @@ fn dart_assets(dir: &str, spec: &str) -> Vec<String> {
 }
 
 /// The repo-relative directory a go.work `use` names, or None when it lies outside the repo or climbs out of it.
-/// A relative member is joined onto the go.work dir. An absolute one is a path on disk: it is read as
-/// repo-relative only when it is inside the repo (`root`), and joining it onto the go.work dir would be wrong.
+/// A relative member is joined onto the go.work dir; an absolute one is a path on disk. Either way the join is
+/// read as repo-relative only when it lands inside the repo (`root`), because a workspace file may sit outside
+/// the checkout and name a member by a path relative to itself.
 fn work_member_dir(root: &Path, work_dir: &str, member: &str) -> Option<String> {
-    let absolute = Path::new(member).is_absolute() || member.starts_with('\\') || member.as_bytes().get(1) == Some(&b':');
-    if !absolute {
+    let absolute = |p: &str| Path::new(p).is_absolute() || p.starts_with('\\') || p.as_bytes().get(1) == Some(&b':');
+    if !absolute(member) && !absolute(work_dir) {
         return normalize(&join(work_dir, member));
     }
+    let path = if absolute(member) { Path::new(member).to_path_buf() } else { Path::new(work_dir).join(member) };
     let relative_to = |r: &Path, a: &Path| -> Option<String> { a.strip_prefix(r).ok().map(|p| p.to_string_lossy().replace('\\', "/")) };
     // The repo root may be reached through a symlink (`/var` for `/private/var`): compare canonical paths then.
-    let inside = relative_to(root, Path::new(member)).or_else(|| {
+    let inside = relative_to(root, &path).or_else(|| {
         let canon_root = std::fs::canonicalize(root).ok()?;
-        relative_to(&canon_root, &std::fs::canonicalize(member).ok()?)
+        relative_to(&canon_root, &std::fs::canonicalize(&path).ok()?)
     })?;
     normalize(&inside)
 }
@@ -239,23 +241,6 @@ fn effective_workspace(root: &Path, dir: &str, ws: &go::GoWorkspace) -> Option<(
     }
 }
 
-/// The repo-relative directory a member of the effective workspace names. `work_member_dir`, plus: when
-/// the workspace file itself sits outside the repo, a relative member joins onto its absolute directory,
-/// which names a repo directory only if the join lands back inside.
-fn workspace_member_dir(root: &Path, work_dir: &str, member: &str) -> Option<String> {
-    let m = work_member_dir(root, work_dir, member)?;
-    let p = Path::new(&m);
-    if !p.is_absolute() {
-        return Some(m);
-    }
-    let rel_to = |base: &Path| p.strip_prefix(base).ok().map(|x| x.to_string_lossy().replace('\\', "/"));
-    rel_to(root).or_else(|| {
-        let canon_root = std::fs::canonicalize(root).ok()?;
-        let canon_p = std::fs::canonicalize(p).ok()?;
-        canon_p.strip_prefix(&canon_root).ok().map(|x| x.to_string_lossy().replace('\\', "/"))
-    })
-}
-
 /// Local modules a Go module can import: `replace x => ../x` and `go.work` members.
 /// A go.work member outside the repo is recorded as `(ANY_SPEC, path)`: its module is unknown, so Go imports
 /// that match no known module widen to every file.
@@ -273,7 +258,7 @@ fn go_local_modules(root: &Path, dir: &str, ws: &go::GoWorkspace) -> Vec<(String
     if let Some((work_dir, work)) = effective_workspace(root, dir, ws) {
         for member in go::go_work_uses(&work) {
             // A member outside the repo has no module we can name: it widens to every file.
-            let Some(m) = workspace_member_dir(root, &work_dir, &member) else {
+            let Some(m) = work_member_dir(root, &work_dir, &member) else {
                 out.push((trimtest_core::adapter::ANY_SPEC.to_string(), member));
                 continue;
             };
@@ -295,7 +280,7 @@ fn go_work_member_dirs(root: &Path, dir: &str, ws: &go::GoWorkspace) -> Vec<Stri
     let Some((work_dir, work)) = effective_workspace(root, dir, ws) else {
         return Vec::new();
     };
-    let mut out: Vec<String> = go::go_work_uses(&work).iter().filter_map(|m| workspace_member_dir(root, &work_dir, m)).filter(|m| m != dir).collect();
+    let mut out: Vec<String> = go::go_work_uses(&work).iter().filter_map(|m| work_member_dir(root, &work_dir, m)).filter(|m| m != dir).collect();
     out.sort();
     out.dedup();
     out
