@@ -898,6 +898,29 @@ fn playwright_recording_adds_browser_execution_to_the_static_graph() {
     assert_eq!(selected(&d), set(&["e2e/b.spec.ts"]));
 }
 
+/// An abstract `@SpringBootTest` base has no test methods, so it is not itself a test, but a concrete
+/// JUnit subclass inherits the context: the base must carry the context dependency for the inheritance
+/// edge to select the subclass when a component it never names changes (CodeRabbit 4836399763). A second
+/// test names the changed component directly, so core selection has a precise edge for the change and
+/// the subclass can only be selected through the base.
+#[test]
+fn a_spring_context_on_an_abstract_base_selects_its_concrete_subclass() {
+    let d = repo(&[
+        ("pom.xml", "<project/>\n"),
+        ("src/main/java/p/Mailer.java", "package p;\npublic class Mailer { public String send() { return \"a\"; } }\n"),
+        ("src/test/java/p/BaseTest.java", "package p;\nimport org.springframework.boot.test.context.SpringBootTest;\n@SpringBootTest\npublic abstract class BaseTest {}\n"),
+        ("src/test/java/p/SubTest.java", "package p;\nimport org.junit.jupiter.api.Test;\npublic class SubTest extends BaseTest { @Test void t() {} }\n"),
+        ("src/test/java/p/DirectTest.java", "package p;\nimport org.junit.jupiter.api.Test;\npublic class DirectTest { @Test void t() { new Mailer(); } }\n"),
+    ]);
+    assert_eq!(selected(&d), set(&[]), "unchanged tree selects nothing");
+    write(d.path(), "src/main/java/p/Mailer.java", "package p;\npublic class Mailer { public String send() { return \"b\"; } }\n");
+    assert_eq!(
+        selected(&d),
+        set(&["src/test/java/p/DirectTest.java", "src/test/java/p/SubTest.java"]),
+        "the direct test names the component; the subclass reaches it only through the base's context dependency"
+    );
+}
+
 #[test]
 fn playwright_scripts_that_cannot_be_traced_make_the_spec_depend_on_everything() {
     let Some(d) = playwright_repo(&[("e2e/c.spec.ts", "import { test } from '@playwright/test';\ntest('c', async ({ page }) => { await page.goto('http://localhost:9/'); });\n")]) else { return };
