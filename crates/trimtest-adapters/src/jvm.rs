@@ -554,69 +554,42 @@ fn spring_bean_names(src: &str, kotlin: bool) -> (Vec<String>, Vec<String>) {
 }
 
 /// The names an explicit `@Bean` argument list gives the bean, or `None` when it gives none and Spring uses the
-/// method name (`@Bean()`, `@Bean(initMethod = "close")`, another annotation before the method). A list that names
-/// the bean with something other than a string literal yields an empty set: the method name is then not its name.
+/// method name (`@Bean()`, `@Bean(initMethod = "close")`). A list that names the bean with something other than a
+/// string literal yields an empty set: the method name is then not its name.
 fn explicit_bean_names(rest: &str) -> Option<Vec<String>> {
     static LITERAL: OnceLock<Regex> = OnceLock::new();
     let literal = LITERAL.get_or_init(|| Regex::new(r#""([^"\n\\]*)""#).unwrap());
-    let after = rest.trim_start().strip_prefix('(')?;
-    // The list ends at its matching `)`: a value may hold a call (`@Bean(name = Name.of())`).
-    let mut depth = 1usize;
-    let mut end = after.len();
-    for (i, ch) in after.char_indices() {
-        match ch {
-            '(' => depth += 1,
-            ')' => {
-                depth -= 1;
-                if depth == 0 {
-                    end = i;
-                    break;
-                }
-            }
-            _ => {}
-        }
+    let args = annotation_args(rest)?;
+    // `name` and `value` are aliases, and Spring reads either one at any position in the list.
+    let named = args.iter().find_map(|arg| match attribute(arg) {
+        Some((attr, value)) if matches!(attr, "name" | "value") => Some(value),
+        _ => None,
+    });
+    if let Some(value) = named {
+        return Some(bean_literals(value, literal));
     }
-    let inner = after[..end].trim();
-    if inner.is_empty() {
-        return None;
+    // A lone positional value also names the bean; any other attribute keeps Spring's method-name default.
+    match args.as_slice() {
+        [only] if attribute(only).is_none() => Some(bean_literals(only, literal)),
+        _ => None,
     }
-    let args = split_top_level(inner, ',');
-    for arg in &args {
-        let assignment = split_top_level(arg, '=');
-        if assignment.len() == 2 && matches!(assignment[0].trim(), "value" | "name") {
-            return Some(bean_name_values(assignment[1].trim(), literal));
-        }
-    }
-    // A positional string value is also a bean name; other attributes keep Spring's method-name default.
-    if args.len() != 1 || split_top_level(args[0], '=').len() != 1 {
-        return None;
-    }
-    let value = args[0].trim();
-    if let Some(list) = value.strip_prefix('{') {
-        // Only the array holds names: a later attribute's literal (`initMethod = "close"`) is not one.
-        let names = list.split_once('}').map_or(list, |(names, _)| names);
-        return Some(literal.captures_iter(names).map(|c| c[1].to_string()).collect());
-    }
-    if value.starts_with('"') {
-        return Some(literal.captures(value).map(|c| vec![c[1].to_string()]).unwrap_or_default());
-    }
-    Some(Vec::new())
 }
 
-/// Split on a delimiter only when it is outside nested annotation values and string literals.
-fn split_top_level(input: &str, delimiter: char) -> Vec<&str> {
-    let mut parts = Vec::new();
+/// Split an annotation's argument list on its top-level commas. The list ends at its matching `)`, so a comma in a
+/// string, an array or a call does not split it, and text after the annotation is not read.
+fn annotation_args(rest: &str) -> Option<Vec<&str>> {
+    let after = rest.trim_start().strip_prefix('(')?;
+    let mut args = Vec::new();
     let mut start = 0;
-    let mut parens = 0usize;
+    let mut parens = 1usize;
     let mut braces = 0usize;
-    let mut brackets = 0usize;
     let mut quoted = false;
     let mut escaped = false;
-    for (i, ch) in input.char_indices() {
+    for (i, ch) in after.char_indices() {
         if quoted {
             if escaped {
                 escaped = false;
-            } else if ch == char::from(92) {
+            } else if ch == '\\' {
                 escaped = true;
             } else if ch == '"' {
                 quoted = false;
@@ -626,33 +599,43 @@ fn split_top_level(input: &str, delimiter: char) -> Vec<&str> {
         match ch {
             '"' => quoted = true,
             '(' => parens += 1,
-            ')' => parens = parens.saturating_sub(1),
+            ')' if parens == 1 => {
+                args.push(&after[start..i]);
+                args.retain(|arg| !arg.trim().is_empty());
+                return Some(args);
+            }
+            ')' => parens -= 1,
             '{' => braces += 1,
             '}' => braces = braces.saturating_sub(1),
-            '[' => brackets += 1,
-            ']' => brackets = brackets.saturating_sub(1),
+            ',' if parens == 1 && braces == 0 => {
+                args.push(&after[start..i]);
+                start = i + 1;
+            }
             _ => {}
         }
-        if ch == delimiter && parens == 0 && braces == 0 && brackets == 0 {
-            parts.push(&input[start..i]);
-            start = i + ch.len_utf8();
-        }
     }
-    parts.push(&input[start..]);
-    parts
+    // An unterminated list still reads the arguments it has.
+    args.push(&after[start..]);
+    args.retain(|arg| !arg.trim().is_empty());
+    Some(args)
 }
 
-/// Read the literal bean names from a `name` or `value` annotation argument.
-fn bean_name_values(value: &str, literal: &Regex) -> Vec<String> {
-    if let Some(list) = value.strip_prefix('{') {
-        // Only the array holds names: a later attribute's literal is not one.
-        let names = list.split_once('}').map_or(list, |(names, _)| names);
-        return literal.captures_iter(names).map(|c| c[1].to_string()).collect();
+/// The attribute name and value of one annotation argument, or `None` for a positional value. An `=` inside a
+/// string or a call does not separate an attribute, because a bare identifier does not precede it.
+fn attribute(arg: &str) -> Option<(&str, &str)> {
+    let (name, value) = arg.split_once('=')?;
+    let name = name.trim();
+    name.chars().all(|c| c.is_alphanumeric() || c == '_').then_some((name, value))
+}
+
+/// The literal names in a `name` or `value` argument: one string, or an array of them. An expression such as
+/// `Name.of("x")` names nothing, so the method name is not read in its place.
+fn bean_literals(value: &str, literal: &Regex) -> Vec<String> {
+    let value = value.trim();
+    if !(value.starts_with('"') || value.starts_with('{')) {
+        return Vec::new();
     }
-    if value.starts_with('"') {
-        return literal.captures(value).map(|c| vec![c[1].to_string()]).unwrap_or_default();
-    }
-    Vec::new()
+    literal.captures_iter(value).map(|c| c[1].to_string()).collect()
 }
 
 /// Spring's default bean name for a class: the first letter lower-cased, unless the first two letters are upper case.
