@@ -505,8 +505,10 @@ fn spring_bean_names(src: &str, kotlin: bool) -> (Vec<String>, Vec<String>) {
             // Spring also matches a qualifier on the bean's own class (`@Component @Qualifier("fast")`), so the
             // class is a candidate for that name even when its bean name differs. Declaring it only adds a file.
             "Qualifier" => {
-                let rest = &src[c.get(0).map_or(0, |m| m.end())..];
-                if class_header.is_match(rest) {
+                let m = c.get(0).map_or(0..0, |m| m.range());
+                let rest = &src[m.end..];
+                // A qualifier on a bean method (`@Bean @Qualifier("fast")`) names that bean, like one on its class.
+                if class_header.is_match(rest) || shares_a_bean_method(src, code.as_bytes(), m.start) {
                     declared.push(name.clone());
                 }
                 referenced.push(name);
@@ -551,6 +553,49 @@ fn spring_bean_names(src: &str, kotlin: bool) -> (Vec<String>, Vec<String>) {
     declared.sort();
     declared.dedup();
     (declared, referenced)
+}
+
+/// Does the annotation that starts at `start` share a stack with a `@Bean`? A qualifier on a bean method names that
+/// bean; one on an injection point, field or parameter does not. `code` marks the `@` of real annotations, so an
+/// `@Bean` inside a string is not counted.
+fn shares_a_bean_method(src: &str, code: &[u8], start: usize) -> bool {
+    static SELF: OnceLock<Regex> = OnceLock::new();
+    static NEXT: OnceLock<Regex> = OnceLock::new();
+    static PREVIOUS: OnceLock<Regex> = OnceLock::new();
+    let annotation = SELF.get_or_init(|| Regex::new(r"@[\w.]+(?:\s*\([^)]*\))?").unwrap());
+    let next = NEXT.get_or_init(|| Regex::new(r"^\s*@[\w.]+(?:\s*\([^)]*\))?\s*").unwrap());
+    let previous = PREVIOUS.get_or_init(|| Regex::new(r"@[\w.]+(?:\s*\([^)]*\))?\s*$").unwrap());
+    let is_bean = |annotation: &str| {
+        let name = annotation.trim_start().trim_start_matches('@');
+        let name = name.split(|c: char| !(c.is_alphanumeric() || c == '.' || c == '_')).next().unwrap_or("");
+        name.rsplit('.').next() == Some("Bean")
+    };
+    // The annotations after this one, up to the declaration that the stack decorates. The `named` match can stop
+    // inside this annotation's argument list, so its end is read again here.
+    let end = annotation.find(&src[start..]).map_or(start, |m| start + m.end());
+    let mut at = end;
+    while let Some(m) = next.find(&src[at..]) {
+        let at_sign = at + m.as_str().find('@').unwrap_or(0);
+        if code.get(at_sign) != Some(&b'@') {
+            break;
+        }
+        if is_bean(m.as_str()) {
+            return true;
+        }
+        at += m.end();
+    }
+    // The annotations before it, back to the start of the stack.
+    let mut at = start;
+    while let Some(m) = previous.find(&src[..at]) {
+        if code.get(m.start()) != Some(&b'@') {
+            break;
+        }
+        if is_bean(m.as_str()) {
+            return true;
+        }
+        at = m.start();
+    }
+    false
 }
 
 /// The names an explicit `@Bean` argument list gives the bean, or `None` when it gives none and Spring uses the
@@ -1376,6 +1421,32 @@ mod tests {
         let idx = spring_index(&j, &[(fast_p, fast), (cache_p, cache), (caller_p, caller)]);
         let got = j.resolve(caller_p, "bean:fast", &idx);
         assert!(got.contains(&fast_p.to_string()) && got.contains(&cache_p.to_string()), "only some candidates were found: {got:?}");
+    }
+
+    /// A qualifier on a bean method names that bean (CodeRabbit 4862795347): Spring matches `@Bean @Qualifier("fast")`
+    /// to a `@Qualifier("fast")` injection point, so the method's file is a candidate for that name.
+    #[test]
+    fn a_qualifier_on_a_bean_method_is_a_candidate() {
+        let j = jvm();
+        let after = "package p\n\n@Configuration\nclass Cfg {\n  @Bean\n  @Qualifier(\"fast\")\n  fun fastSender(): Sender = FastSender()\n}\n";
+        let before = "package p\n\n@Configuration\nclass Cfg {\n  @Qualifier(\"fast\")\n  @Bean\n  fun fastSender(): Sender = FastSender()\n}\n";
+        for src in [after, before] {
+            let provides = j.extract("src/main/kotlin/p/Cfg.kt", src).provides;
+            assert!(provides.contains(&"bean:fast".to_string()), "{src}\n{provides:?}");
+        }
+    }
+
+    /// A qualifier on an injection point, field or parameter names no bean. Declaring one there would look like a
+    /// provider, stop `Jvm::resolve` from widening, and hide a test (CodeRabbit 4862795347).
+    #[test]
+    fn a_qualifier_on_an_injection_point_declares_no_bean() {
+        let j = jvm();
+        let field = "package p\n\nclass Caller {\n  @Autowired @Qualifier(\"fast\") lateinit var sender: Sender\n}\n";
+        let parameter = "package p\n\n@Configuration\nclass Cfg {\n  @Bean\n  fun sender(@Qualifier(\"fast\") kind: String): Sender = sender()\n}\n";
+        for src in [field, parameter] {
+            let provides = j.extract("src/main/kotlin/p/Cfg.kt", src).provides;
+            assert!(!provides.contains(&"bean:fast".to_string()), "{src}\n{provides:?}");
+        }
     }
 
     /// An index over the given files, built from what `extract` says each file provides.
