@@ -1292,6 +1292,18 @@ mod tests {
         assert!(!provides.contains(&"bean:mailer".to_string()), "the method name stood in for an explicit value: {provides:?}");
     }
 
+    /// A `}` inside a name does not end the array: the names come from the whole value, not from text cut at the
+    /// first brace (4fa3759).
+    #[test]
+    fn an_array_bean_name_may_hold_a_closing_brace() {
+        let j = jvm();
+        let cfg = "package p\n\n@Configuration\nclass Cfg {\n  @Bean(name = {\"ledger}\", \"journal\"}) fun mailer(): Any = Any()\n}\n";
+        let provides = j.extract("src/main/kotlin/p/Cfg.kt", cfg).provides;
+        assert!(provides.contains(&"bean:ledger}".to_string()), "a name holding a closing brace was lost: {provides:?}");
+        assert!(provides.contains(&"bean:journal".to_string()), "{provides:?}");
+        assert!(!provides.contains(&"bean:mailer".to_string()), "the method name stood in for an array name: {provides:?}");
+    }
+
     /// A commented-out or quoted Kotest header does not make the file a test (CodeRabbit 4862795328): Gradle would
     /// be given a `--tests` filter that matches nothing.
     #[test]
