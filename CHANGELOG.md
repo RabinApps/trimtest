@@ -9,13 +9,13 @@
 - JavaScript: Jest `testRegex` is read, a computed `testMatch` or `testRegex` runs the full suite, and Vite `resolve.alias`, Jest `moduleNameMapper` and `modulePaths` are followed. An alias map that cannot be read widens selection for the specifiers it might cover.
 - Zig: `@embedFile("path")` and `@cInclude("header.h")` link the file to the embedding source, and a computed path widens selection.
 - Kotlin: Kotest specs (`FunSpec`, `StringSpec`, `DescribeSpec`, `WordSpec`, `FreeSpec`, `BehaviorSpec` and others) are recognised as test files.
-- A static selection now selects a test that spawns a process running a changed file, or that imports a file which spawns one, as recorded selection already did.
+- A static selection now selects a test that spawns a process running a changed file, or that imports a file which spawns one, as recorded selection already did. The link covers the files the test's own adapter owns, so a Jest test that spawns a Python script does not answer a change to that script.
 - Jest: a `testRegex` file is Jest's test even when a Mocha, Cypress, Wdio, NodeTest, Bun or Deno config also names it, so a change it covers runs it.
 - Dart and Maestro: a fixture or flow path with interpolation (`'test/fixtures/$name.json'`, `flows/${LANG}.yaml`) links the literal directory before the first `$`, and widens to every file when there is none.
 - PHP: phpunit `<directory suffix>` and `<file>` entries name the test files, an unreadable suite widens, and any runtime Composer dependency counts as a framework. `bootstrap` is read with either quote style.
 - Elixir: `apply/3`, `Kernel.apply` and `function_exported?` widen to every file, and `alias __MODULE__.Sub` resolves to the enclosing module's child.
 - .NET: `Activator.CreateInstance("Ns.Type")` and `Type.GetType` widen to every file.
-- Java and Kotlin (Spring): a `@Qualifier`, `@Named`, `@Resource(name=...)` or `@Bean` name links to the class that declares that bean, and widens when no declaration is found. A `@SpringBootTest` or test slice such as `@WebMvcTest` or `@DataJpaTest` depends on every file. A bean declared in both Java and XML links only to the Java declaration.
+- Java and Kotlin (Spring): a `@Qualifier`, `@Named`, `@Resource(name=...)` or `@Bean` name links to the class that declares that bean, and widens when no declaration is found. A `@SpringBootTest` or test slice such as `@WebMvcTest` or `@DataJpaTest` depends on every non-test file the adapter owns; it adds no edge to another test file. A bean declared in both Java and XML links only to the Java declaration.
 - Zig: an `@import` of a non-`.zig` file such as `config.zon` is read as a data file, as `@embedFile` is.
 - Go: an absolute `use` path in `go.work` inside the repository is read as repository-relative. One outside it widens every unmatched import to every file.
 - `verify`: Ruby runs get an empty bootsnap cache before every command, so a stale compiled file cannot make a mutation look caught or survived.
