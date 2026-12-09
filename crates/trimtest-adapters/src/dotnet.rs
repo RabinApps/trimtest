@@ -290,7 +290,7 @@ fn opaque_re() -> &'static Regex {
         // `System.Type` (`using RT = System.Type;`) or a `using static System.Type`, so match any
         // `GetType` call that takes an argument: `Object.GetType()` takes none and loads nothing.
         // A comment may sit between the name and the argument list.
-        r"Assembly\.(?:Load|LoadFrom|LoadFile|GetExecutingAssembly|GetCallingAssembly|GetEntryAssembly)|\.GetTypes\s*\(|GetExportedTypes|(?:[\w.]+\.)?GetType(?:\s|/\*[\s\S]*?\*/|//[^\n]*\n)*\(\s*[^)\s]|Activator\.Create\w*|\.Assembly\b|\bAppDomain\b|AssemblyLoadContext|DependencyContext|\.AddAssembly|ModuleInitializer|CSharpScript|MetadataReference",
+        r"Assembly\.(?:Load|LoadFrom|LoadFile|GetExecutingAssembly|GetCallingAssembly|GetEntryAssembly)|\.GetTypes\s*\(|GetExportedTypes|(?:[\w.]+\.)?GetType(?:\s|/\*[\s\S]*?\*/|//[^\n]*\n)*\(\s*[^)\s]|\bType\.GetType\b|Activator\.Create\w*|\.Assembly\b|\bAppDomain\b|AssemblyLoadContext|DependencyContext|\.AddAssembly|ModuleInitializer|CSharpScript|MetadataReference",
     )
 }
 
@@ -849,6 +849,25 @@ mod tests {
         ];
         let e = edges(&a, &files, "tests/Loader.Tests/LoadTests.cs");
         assert!(e.contains("src/Plugin/Thing.cs"), "an aliased GetType can load the plugin, so the test depends on it: {e:?}");
+    }
+
+    /// A method-group reference (`Func<string, Type?> resolve = Type.GetType;`) loads a type by name through a
+    /// delegate: there is no argument list to match. The plugin can be another project with no
+    /// `ProjectReference`, so only the opaque wildcard reaches it (CodeRabbit 4847856334).
+    #[test]
+    fn a_type_get_type_method_group_is_opaque() {
+        let a = Dotnet::from_texts("", &[("src/Plugin/Plugin.csproj".into(), LIB.into()), ("tests/Loader.Tests/Loader.Tests.csproj".into(), LIB.into())]);
+        // The type name is computed, so no string literal names the plugin: only GetType can reach it.
+        let loader =
+            r#"using System; namespace Loader.Tests; public class LoadTests { [Fact] void T() { var n = Console.ReadLine(); Func<string, Type?> resolve = Type.GetType; var t = resolve(n); } }"#;
+        let files = [
+            ("src/Plugin/Thing.cs", "namespace Plugin; public class Thing {}"),
+            ("src/Plugin/Plugin.csproj", LIB),
+            ("tests/Loader.Tests/LoadTests.cs", loader),
+            ("tests/Loader.Tests/Loader.Tests.csproj", LIB),
+        ];
+        let e = edges(&a, &files, "tests/Loader.Tests/LoadTests.cs");
+        assert!(e.contains("src/Plugin/Thing.cs"), "a Type.GetType method group can load the plugin, so the test depends on it: {e:?}");
     }
 
     #[test]
