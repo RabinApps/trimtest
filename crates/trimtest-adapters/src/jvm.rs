@@ -1301,6 +1301,24 @@ mod tests {
         assert!(imports.contains(&"bean:mailer".to_string()), "the qualifier below a multi-dollar interpolation was lost: {imports:?}");
     }
 
+    /// In a single-line `$$"..."` string, `${` is literal text. The real qualifier after the string must still
+    /// be found (CodeRabbit follow-up to 4847856360).
+    #[test]
+    fn a_multi_dollar_single_line_string_keeps_the_qualifier_below() {
+        let j = jvm();
+        let src = r#"package p
+
+val label = $$"literal ${/*"
+
+class Caller {
+  @Autowired @Qualifier("mailer") lateinit var sender: Sender
+}
+"#;
+        let caller = "src/main/kotlin/p/Caller.kt";
+        let imports = j.extract(caller, src).imports;
+        assert!(imports.contains(&"bean:mailer".to_string()), "the qualifier below a single-line $$ string was lost: {imports:?}");
+    }
+
     /// `@Named` on a field or parameter is an injection point, not a bean declaration. Only a `@Named` on a class
     /// header declares a bean. Otherwise the file would be taken as the provider of `mailer`, and the resolver
     /// would skip the widening fallback for a bean that only XML declares.
