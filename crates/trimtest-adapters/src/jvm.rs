@@ -320,6 +320,17 @@ fn blank_range(out: &mut Vec<u8>, b: &[u8], from: usize, to: usize) {
 fn scan_jvm_quoted(b: &[u8], i: usize, kotlin: bool, out: &mut Vec<u8>) -> usize {
     let n = b.len();
     let raw = b[i] == b'"' && b[i..].starts_with(b"\"\"\"");
+    // Kotlin 2.2 multi-dollar strings: the dollars before the opening quote set how many are needed to
+    // interpolate, so in a `$$` string a single `${` is literal text.
+    let dollars = if kotlin {
+        let mut k = i;
+        while k > 0 && b[k - 1] == b'$' {
+            k -= 1;
+        }
+        (i - k).max(1)
+    } else {
+        1
+    };
     let mut j = i + if raw { 3 } else { 1 };
     let mut seg = i;
     while j < n {
@@ -339,10 +350,20 @@ fn scan_jvm_quoted(b: &[u8], i: usize, kotlin: bool, out: &mut Vec<u8>) -> usize
             j = (j + 2).min(n);
             continue;
         }
-        if kotlin && b[j] == b'$' && b.get(j + 1) == Some(&b'{') {
-            out.extend_from_slice(&b[seg..j]);
-            j = scan_jvm_template(b, j, out);
-            seg = j;
+        if kotlin && c == b'$' {
+            let mut run = 1;
+            while b.get(j + run) == Some(&b'$') {
+                run += 1;
+            }
+            if run >= dollars && b.get(j + run) == Some(&b'{') {
+                // The last `dollars` dollars open the template; an earlier one is literal text.
+                let opener = j + (run - dollars);
+                out.extend_from_slice(&b[seg..opener]);
+                j = scan_jvm_template(b, opener, dollars, out);
+                seg = j;
+                continue;
+            }
+            j += run;
             continue;
         }
         if !raw && c == b[i] {
@@ -355,13 +376,14 @@ fn scan_jvm_quoted(b: &[u8], i: usize, kotlin: bool, out: &mut Vec<u8>) -> usize
     j.min(n)
 }
 
-/// Append a Kotlin template expression (at the `$` of `${`) and return the index just past its
-/// matching `}`. The expression is code: strings inside it are literals again, comments inside it
-/// are blanked, and braces nest.
-fn scan_jvm_template(b: &[u8], mut i: usize, out: &mut Vec<u8>) -> usize {
+/// Append a Kotlin template expression (at the first `$` of its opener, `dollars` dollars then `{`) and
+/// return the index just past its matching `}`. The expression is code: strings inside it are literals
+/// again, comments inside it are blanked, and braces nest.
+fn scan_jvm_template(b: &[u8], i: usize, dollars: usize, out: &mut Vec<u8>) -> usize {
     let n = b.len();
-    out.extend_from_slice(b"${");
-    i += 2;
+    let open = (i + dollars + 1).min(n);
+    out.extend_from_slice(&b[i..open]);
+    let mut i = open;
     let mut depth = 1usize;
     while i < n {
         if b[i] == b'"' || b[i] == b'\'' {
@@ -1259,6 +1281,23 @@ mod tests {
         // A real annotation after the same string is still read.
         let real = "package p\n\nval label = \"\"\"hello\"\"\"\"\n@Service(\"mailer\")\nclass Fixture\n";
         assert!(j.extract(path, real).provides.contains(&"bean:mailer".to_string()), "the real annotation after the raw string was lost");
+    }
+
+    /// Kotlin 2.2 multi-dollar strings: with a `$$` prefix, a single `${` is literal text. A scanner that
+    /// interpolates it starts a template that runs to the end of the file, so the qualifier below is lost
+    /// (CodeRabbit 4847856360).
+    #[test]
+    fn a_multi_dollar_kotlin_string_keeps_the_qualifier_below() {
+        let j = jvm();
+        let src = "package p\n\nval label = $$\"\"\"${/*\"\"\"\n\nclass Caller {\n  @Autowired @Qualifier(\"mailer\") lateinit var sender: Sender\n}\n";
+        let caller = "src/main/kotlin/p/Caller.kt";
+        let imports = j.extract(caller, src).imports;
+        assert!(imports.contains(&"bean:mailer".to_string()), "the qualifier below a $$ string was lost: {imports:?}");
+        // The `$${...}` form is still an interpolation: its comment marker is inside a nested string, so it
+        // must not blank the code below either.
+        let tpl = "package p\n\nval label = $$\"\"\"a $${{\"/*\"}} b\"\"\"\n\nclass Caller {\n  @Autowired @Qualifier(\"mailer\") lateinit var sender: Sender\n}\n";
+        let imports = j.extract(caller, tpl).imports;
+        assert!(imports.contains(&"bean:mailer".to_string()), "the qualifier below a multi-dollar interpolation was lost: {imports:?}");
     }
 
     /// `@Named` on a field or parameter is an injection point, not a bean declaration. Only a `@Named` on a class
