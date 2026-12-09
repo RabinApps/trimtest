@@ -485,7 +485,7 @@ fn spring_bean_names(src: &str, kotlin: bool) -> (Vec<String>, Vec<String>) {
     let class_header = CLASS_HEADER.get_or_init(|| {
         Regex::new(r"^\s*\)?\s*(?:@[\w.]+(?:\s*\([^)]*\))?\s*)*(?:(?:public|internal|private|protected|open|abstract|final|static|data|sealed)\s+)*(?:class|object|record)\s").unwrap()
     });
-    let named = NAMED.get_or_init(|| Regex::new(r#"@(?:[\w.]+\.)?(Qualifier|Resource|Service|Component|Repository|Controller|Named|Bean)\s*\(\s*(?:(?:value|name)\s*=\s*)?"([^"\n\\]*)""#).unwrap());
+    let named = NAMED.get_or_init(|| Regex::new(r#"@(?:[\w.]+\.)?(Qualifier|Resource|Service|Component|Repository|Controller|Named)\s*\(\s*(?:(?:value|name)\s*=\s*)?"([^"\n\\]*)""#).unwrap());
     // A stereotype with no literal name, then (past other annotations and modifiers) its class header.
     let bare_type = BARE_TYPE.get_or_init(|| {
         Regex::new(r"@(?:[\w.]+\.)?(?:Service|Component|Repository|Controller|Named)\b(?:\s*@[\w.]+(?:\s*\([^)]*\))?)*\s*(?:(?:public|internal|private|protected|open|abstract|final|static|data|sealed)\s+)*(?:class|object|record)\s+([A-Z]\w*)")
@@ -557,20 +557,18 @@ fn spring_bean_names(src: &str, kotlin: bool) -> (Vec<String>, Vec<String>) {
 /// method name (`@Bean()`, `@Bean(initMethod = "close")`). A list that names the bean with something other than a
 /// string literal yields an empty set: the method name is then not its name.
 fn explicit_bean_names(rest: &str) -> Option<Vec<String>> {
-    static LITERAL: OnceLock<Regex> = OnceLock::new();
-    let literal = LITERAL.get_or_init(|| Regex::new(r#""([^"\n\\]*)""#).unwrap());
     let args = annotation_args(rest)?;
     // `name` and `value` are aliases, and Spring reads either one at any position in the list.
     let named = args.iter().find_map(|arg| match attribute(arg) {
-        Some((attr, value)) if matches!(attr, "name" | "value") => Some(value),
+        Some(("name" | "value", value)) => Some(value),
         _ => None,
     });
     if let Some(value) = named {
-        return Some(bean_literals(value, literal));
+        return Some(bean_literals(value));
     }
     // A lone positional value also names the bean; any other attribute keeps Spring's method-name default.
     match args.as_slice() {
-        [only] if attribute(only).is_none() => Some(bean_literals(only, literal)),
+        [only] if attribute(only).is_none() => Some(bean_literals(only)),
         _ => None,
     }
 }
@@ -628,14 +626,28 @@ fn attribute(arg: &str) -> Option<(&str, &str)> {
     name.chars().all(|c| c.is_alphanumeric() || c == '_').then_some((name, value))
 }
 
-/// The literal names in a `name` or `value` argument: one string, or an array of them. An expression such as
-/// `Name.of("x")` names nothing, so the method name is not read in its place.
-fn bean_literals(value: &str, literal: &Regex) -> Vec<String> {
+/// The names a `name` or `value` argument gives: one whole string literal, or an array of them. A concatenation
+/// (`"mailer-" + SUFFIX`), a Kotlin template (`"ledger${suffix}"`) or any other expression names nothing, so the
+/// method name is not read in its place.
+fn bean_literals(value: &str) -> Vec<String> {
     let value = value.trim();
-    if !(value.starts_with('"') || value.starts_with('{')) {
-        return Vec::new();
+    let Some(list) = value.strip_prefix('{').and_then(|list| list.trim_end().strip_suffix('}')) else {
+        return whole_literal(value).into_iter().collect();
+    };
+    // A trailing comma after the last element is allowed.
+    list.trim_end_matches(',').split(',').map(|part| whole_literal(part.trim())).collect::<Option<Vec<_>>>().unwrap_or_default()
+}
+
+/// The text of `value` when it is exactly one string literal: nothing after it, no escape, no template.
+fn whole_literal(value: &str) -> Option<String> {
+    let value = value.trim();
+    let body = value.strip_prefix('"')?.strip_suffix('"')?;
+    // An escape or a `$` before a brace or a name is resolved only at run time, so the text is not the name.
+    let template = body.char_indices().any(|(i, ch)| ch == '$' && body[i + 1..].chars().next().is_some_and(|next| next == '{' || next.is_alphanumeric() || next == '_'));
+    if body.contains('"') || body.contains('\\') || template {
+        return None;
     }
-    literal.captures_iter(value).map(|c| c[1].to_string()).collect()
+    Some(body.to_string())
 }
 
 /// Spring's default bean name for a class: the first letter lower-cased, unless the first two letters are upper case.
@@ -1302,6 +1314,28 @@ mod tests {
         assert!(provides.contains(&"bean:ledger}".to_string()), "a name holding a closing brace was lost: {provides:?}");
         assert!(provides.contains(&"bean:journal".to_string()), "{provides:?}");
         assert!(!provides.contains(&"bean:mailer".to_string()), "the method name stood in for an array name: {provides:?}");
+    }
+
+    /// A concatenated name holds its text only at run time, so neither the prefix nor the method name is its name:
+    /// a false provider would block widening to the file that really declares the bean.
+    #[test]
+    fn a_concatenated_bean_name_declares_no_bean() {
+        let j = jvm();
+        let cfg = "package p\n\n@Configuration\nclass Cfg {\n  @Bean(name = \"mailer-\" + SUFFIX) fun mailer(): Any = Any()\n}\n";
+        let provides = j.extract("src/main/kotlin/p/Cfg.kt", cfg).provides;
+        assert!(!provides.contains(&"bean:mailer-".to_string()), "a prefix of a concatenated name was published: {provides:?}");
+        assert!(!provides.contains(&"bean:mailer".to_string()), "the method name stood in for a concatenated name: {provides:?}");
+    }
+
+    /// A Kotlin template holds its text only at run time, so neither the template nor its prefix is the bean name.
+    #[test]
+    fn a_templated_bean_name_declares_no_bean() {
+        let j = jvm();
+        let cfg = "package p\n\n@Configuration\nclass Cfg {\n  @Bean(value = \"ledger${suffix}\") fun mailer(): Any = Any()\n}\n";
+        let provides = j.extract("src/main/kotlin/p/Cfg.kt", cfg).provides;
+        assert!(!provides.contains(&"bean:ledger".to_string()), "a prefix of a template was published: {provides:?}");
+        assert!(!provides.contains(&"bean:ledger${suffix}".to_string()), "a template was published as a name: {provides:?}");
+        assert!(!provides.contains(&"bean:mailer".to_string()), "the method name stood in for a template: {provides:?}");
     }
 
     /// A commented-out or quoted Kotest header does not make the file a test (CodeRabbit 4862795328): Gradle would
