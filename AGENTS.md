@@ -45,7 +45,7 @@ Distilled from PR #37's repeated review/CI cycles. Apply to any task.
 
 ### Shell/GitHub CLI hygiene
 - Write commit messages to a file (`git commit -F <file>`); inline double-quoted messages let zsh execute backticks and destroy code spans.
-- `gh pr comment --jq` is not a flag; use `gh api repos/.../issues/.../comments -X POST` (the plain comments endpoint 404s under some configs; the replies endpoint works).
+- `gh pr comment --jq` is not a flag; use `gh api repos/.../issues/.../comments -X POST -f body='<text>'` (the plain comments endpoint 404s under some configs; the replies endpoint works). GitHub rejects the POST without a `body`.
 
 ### API economy
-- Polling `gh` every minute burns the shared-IP rate limit; use `gh run watch`/event listen or sparse checks instead of loops.
+- Polling burns the shared-IP rate limit; `gh run watch` polls every 3 seconds by default, so pass a long `--interval` (for example `gh run watch --interval 60`) or use event listen or sparse checks instead of loops.
