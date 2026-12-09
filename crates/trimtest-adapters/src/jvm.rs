@@ -580,12 +580,18 @@ fn explicit_bean_names(rest: &str) -> Option<Vec<String>> {
     if inner.is_empty() {
         return None;
     }
-    let value = match inner.split_once('=') {
-        Some((attr, v)) if matches!(attr.trim(), "value" | "name") => v.trim(),
-        // Another attribute (`initMethod = "x"`) does not name the bean.
-        Some(_) => return None,
-        None => inner,
-    };
+    let args = split_top_level(inner, ',');
+    for arg in &args {
+        let assignment = split_top_level(arg, '=');
+        if assignment.len() == 2 && matches!(assignment[0].trim(), "value" | "name") {
+            return Some(bean_name_values(assignment[1].trim(), literal));
+        }
+    }
+    // A positional string value is also a bean name; other attributes keep Spring's method-name default.
+    if args.len() != 1 || split_top_level(args[0], '=').len() != 1 {
+        return None;
+    }
+    let value = args[0].trim();
     if let Some(list) = value.strip_prefix('{') {
         // Only the array holds names: a later attribute's literal (`initMethod = "close"`) is not one.
         let names = list.split_once('}').map_or(list, |(names, _)| names);
@@ -595,6 +601,58 @@ fn explicit_bean_names(rest: &str) -> Option<Vec<String>> {
         return Some(literal.captures(value).map(|c| vec![c[1].to_string()]).unwrap_or_default());
     }
     Some(Vec::new())
+}
+
+/// Split on a delimiter only when it is outside nested annotation values and string literals.
+fn split_top_level(input: &str, delimiter: char) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut start = 0;
+    let mut parens = 0usize;
+    let mut braces = 0usize;
+    let mut brackets = 0usize;
+    let mut quoted = false;
+    let mut escaped = false;
+    for (i, ch) in input.char_indices() {
+        if quoted {
+            if escaped {
+                escaped = false;
+            } else if ch == char::from(92) {
+                escaped = true;
+            } else if ch == '"' {
+                quoted = false;
+            }
+            continue;
+        }
+        match ch {
+            '"' => quoted = true,
+            '(' => parens += 1,
+            ')' => parens = parens.saturating_sub(1),
+            '{' => braces += 1,
+            '}' => braces = braces.saturating_sub(1),
+            '[' => brackets += 1,
+            ']' => brackets = brackets.saturating_sub(1),
+            _ => {}
+        }
+        if ch == delimiter && parens == 0 && braces == 0 && brackets == 0 {
+            parts.push(&input[start..i]);
+            start = i + ch.len_utf8();
+        }
+    }
+    parts.push(&input[start..]);
+    parts
+}
+
+/// Read the literal bean names from a `name` or `value` annotation argument.
+fn bean_name_values(value: &str, literal: &Regex) -> Vec<String> {
+    if let Some(list) = value.strip_prefix('{') {
+        // Only the array holds names: a later attribute's literal is not one.
+        let names = list.split_once('}').map_or(list, |(names, _)| names);
+        return literal.captures_iter(names).map(|c| c[1].to_string()).collect();
+    }
+    if value.starts_with('"') {
+        return literal.captures(value).map(|c| vec![c[1].to_string()]).unwrap_or_default();
+    }
+    Vec::new()
 }
 
 /// Spring's default bean name for a class: the first letter lower-cased, unless the first two letters are upper case.
@@ -1240,6 +1298,15 @@ mod tests {
         let provides = j.extract("src/main/kotlin/p/Cfg.kt", both).provides;
         assert!(provides.contains(&"bean:ledger".to_string()), "{provides:?}");
         assert!(!provides.contains(&"bean:close".to_string()), "an attribute value was read as a bean name: {provides:?}");
+        let reversed = "package p\n\nclass Cfg {\n  @Bean(initMethod = \"start\", name = {\"ledger\"}) fun mailer(): Any = Any()\n}\n";
+        let provides = j.extract("src/main/kotlin/p/Cfg.kt", reversed).provides;
+        assert!(provides.contains(&"bean:ledger".to_string()), "an explicit name after another attribute was missed: {provides:?}");
+        assert!(!provides.contains(&"bean:mailer".to_string()), "the method name stood in for an explicit name after another attribute: {provides:?}");
+        assert!(!provides.contains(&"bean:start".to_string()), "an initMethod value was read as a bean name: {provides:?}");
+        let value_late = "package p\n\nclass Cfg {\n  @Bean(initMethod = \"start\", value = {\"ledger\"}) fun mailer(): Any = Any()\n}\n";
+        let provides = j.extract("src/main/kotlin/p/Cfg.kt", value_late).provides;
+        assert!(provides.contains(&"bean:ledger".to_string()), "an explicit value after another attribute was missed: {provides:?}");
+        assert!(!provides.contains(&"bean:mailer".to_string()), "the method name stood in for an explicit value: {provides:?}");
     }
 
     /// A commented-out or quoted Kotest header does not make the file a test (CodeRabbit 4862795328): Gradle would
