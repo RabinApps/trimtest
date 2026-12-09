@@ -316,7 +316,8 @@ fn blank_range(out: &mut Vec<u8>, b: &[u8], from: usize, to: usize) {
 /// Append the string or char literal at `i` verbatim and return the index just past it. A Java text
 /// block processes escapes, so `\"` cannot hide its delimiter; a Kotlin raw string processes none, so
 /// `\"` is a backslash followed by the first quote of the closing delimiter. Kotlin templates
-/// (`${...}`) inside a string are code again, scanned by `scan_jvm_template`.
+/// inside a string are code again, scanned by `scan_jvm_template`; their opener needs as many
+/// dollars as the string's prefix, so a single `${` is text in a `$$` string.
 fn scan_jvm_quoted(b: &[u8], i: usize, kotlin: bool, out: &mut Vec<u8>) -> usize {
     let n = b.len();
     let raw = b[i] == b'"' && b[i..].starts_with(b"\"\"\"");
@@ -1295,7 +1296,7 @@ mod tests {
         assert!(imports.contains(&"bean:mailer".to_string()), "the qualifier below a $$ string was lost: {imports:?}");
         // The `$${...}` form is still an interpolation: its comment marker is inside a nested string, so it
         // must not blank the code below either.
-        let tpl = "package p\n\nval label = $$\"\"\"a $${{\"/*\"}} b\"\"\"\n\nclass Caller {\n  @Autowired @Qualifier(\"mailer\") lateinit var sender: Sender\n}\n";
+        let tpl = "package p\n\nval label = $$\"\"\"a $${\"/*\"} b\"\"\"\n\nclass Caller {\n  @Autowired @Qualifier(\"mailer\") lateinit var sender: Sender\n}\n";
         let imports = j.extract(caller, tpl).imports;
         assert!(imports.contains(&"bean:mailer".to_string()), "the qualifier below a multi-dollar interpolation was lost: {imports:?}");
     }
