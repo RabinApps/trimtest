@@ -586,8 +586,10 @@ fn explicit_bean_names(rest: &str) -> Option<Vec<String>> {
         Some(_) => return None,
         None => inner,
     };
-    if value.starts_with('{') {
-        return Some(literal.captures_iter(value).map(|c| c[1].to_string()).collect());
+    if let Some(list) = value.strip_prefix('{') {
+        // Only the array holds names: a later attribute's literal (`initMethod = "close"`) is not one.
+        let names = list.split_once('}').map_or(list, |(names, _)| names);
+        return Some(literal.captures_iter(names).map(|c| c[1].to_string()).collect());
     }
     if value.starts_with('"') {
         return Some(literal.captures(value).map(|c| vec![c[1].to_string()]).unwrap_or_default());
@@ -1231,9 +1233,13 @@ mod tests {
         let computed = "package p\n\nclass Cfg {\n  @Bean(name = NAMES) fun mailer(): Any = Any()\n}\n";
         let provides = j.extract("src/main/kotlin/p/Cfg.kt", computed).provides;
         assert!(!provides.contains(&"bean:mailer".to_string()), "an unreadable name fell back to the method name: {provides:?}");
-        // An attribute that does not name the bean keeps Spring's default.
+        // An attribute that does not name the bean keeps Spring's default, and its literal names no other bean.
         let init = "package p\n\nclass Cfg {\n  @Bean(initMethod = \"close\") fun mailer(): Any = Any()\n}\n";
         assert!(j.extract("src/main/kotlin/p/Cfg.kt", init).provides.contains(&"bean:mailer".to_string()));
+        let both = "package p\n\nclass Cfg {\n  @Bean(name = {\"ledger\"}, initMethod = \"close\") fun mailer(): Any = Any()\n}\n";
+        let provides = j.extract("src/main/kotlin/p/Cfg.kt", both).provides;
+        assert!(provides.contains(&"bean:ledger".to_string()), "{provides:?}");
+        assert!(!provides.contains(&"bean:close".to_string()), "an attribute value was read as a bean name: {provides:?}");
     }
 
     /// A commented-out or quoted Kotest header does not make the file a test (CodeRabbit 4862795328): Gradle would
