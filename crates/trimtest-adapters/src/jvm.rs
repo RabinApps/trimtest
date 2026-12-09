@@ -325,6 +325,13 @@ fn scan_jvm_quoted(b: &[u8], i: usize, kotlin: bool, out: &mut Vec<u8>) -> usize
     while j < n {
         if raw && b[j..].starts_with(b"\"\"\"") {
             j += 3;
+            // Kotlin lets a raw string end with extra quotes that belong to its contents: consume the
+            // whole run, or the leftover quote starts a new string and hides the comments below it.
+            if kotlin {
+                while j < n && b[j] == b'"' {
+                    j += 1;
+                }
+            }
             break;
         }
         let c = b[j];
@@ -1236,6 +1243,22 @@ mod tests {
         // An ordinary string holding the same marker is a control: it behaved already.
         let plain = "package p\n\nval label = \"/*\"\n\nclass Caller {\n  @Autowired @Qualifier(\"mailer\") lateinit var sender: Sender\n}\n";
         assert!(j.extract(caller, plain).imports.contains(&"bean:mailer".to_string()));
+    }
+
+    /// A Kotlin raw string that ends with more than three quotes: the extra quotes are its contents.
+    /// The scan must consume the whole closing run. Otherwise the leftover quote starts another string
+    /// and the commented-out annotation below it is read as code, which declares a false bean
+    /// (CodeRabbit 4847856341).
+    #[test]
+    fn a_kotlin_raw_string_with_a_trailing_quote_keeps_the_comment_below() {
+        let j = jvm();
+        let src = "package p\n\nval label = \"\"\"hello\"\"\"\"\n// @Service(\"mailer\")\nclass Fixture\n";
+        let path = "src/main/kotlin/p/Fixture.kt";
+        let provides = j.extract(path, src).provides;
+        assert!(!provides.contains(&"bean:mailer".to_string()), "a comment after the raw string declared a bean: {provides:?}");
+        // A real annotation after the same string is still read.
+        let real = "package p\n\nval label = \"\"\"hello\"\"\"\"\n@Service(\"mailer\")\nclass Fixture\n";
+        assert!(j.extract(path, real).provides.contains(&"bean:mailer".to_string()), "the real annotation after the raw string was lost");
     }
 
     /// `@Named` on a field or parameter is an injection point, not a bean declaration. Only a `@Named` on a class
