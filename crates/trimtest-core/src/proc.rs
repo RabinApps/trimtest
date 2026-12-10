@@ -7,6 +7,8 @@
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, MutexGuard};
 
 /// Which set of rules to apply. `Platform::host()` is what real code uses; tests pass both.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -152,25 +154,90 @@ pub fn command(argv: &[String], dir: &Path) -> Command {
     c
 }
 
+/// Ids of the commands of every [`Group`] that has not been reaped yet.
+static LIVE: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+static SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
+
+fn live() -> MutexGuard<'static, Vec<u32>> {
+    LIVE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Note that the process is about to exit because of a signal. From here on a thread that starts a command, or
+/// sees one finish, stops for good: a runner killed by the signal must not be reported or recorded as a failed
+/// test. Only stores to an atomic, so a signal handler may call it.
+pub fn begin_shutdown() {
+    SHUTTING_DOWN.store(true, Ordering::SeqCst);
+}
+
+fn park_if_shutting_down() {
+    while SHUTTING_DOWN.load(Ordering::SeqCst) {
+        std::thread::park();
+    }
+}
+
+/// Kill the tree of every running [`Group`]. For a process about to exit without running destructors; call
+/// [`begin_shutdown`] first. Windows needs none of this: a console event reaches the whole process group.
+pub fn kill_all_groups() {
+    #[cfg(not(windows))]
+    for pid in live().iter() {
+        kill_tree_unix(*pid);
+    }
+}
+
+/// [`std::thread::spawn`] for a thread SIGINT, SIGTERM and SIGHUP are never delivered to. The command line's
+/// handlers then run only on the main thread, which is the one that exits: no handler can be left half way on
+/// another thread while the process ends with its own status.
+#[doc(hidden)]
+pub fn spawn_without_signals<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> std::thread::JoinHandle<T> {
+    // A new thread starts with its creator's mask, so block here and put the mask back afterwards: there is no
+    // moment at which the new thread could be signalled.
+    #[cfg(unix)]
+    // SAFETY: both sets are initialised before use, and the calls only read and write them.
+    unsafe {
+        let mut block: libc::sigset_t = std::mem::zeroed();
+        let mut old: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut block);
+        for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
+            libc::sigaddset(&mut block, signal);
+        }
+        libc::pthread_sigmask(libc::SIG_BLOCK, &block, &mut old);
+        let thread = std::thread::spawn(f);
+        libc::pthread_sigmask(libc::SIG_SETMASK, &old, std::ptr::null_mut());
+        thread
+    }
+    #[cfg(not(unix))]
+    std::thread::spawn(f)
+}
+
 /// A spawned command that can be killed together with everything it started.
 pub struct Group {
     child: Child,
+    reaped: bool,
     #[cfg(windows)]
     job: Option<win::Job>,
 }
 
 impl Group {
     pub fn spawn(cmd: &mut Command) -> io::Result<Group> {
+        // Held across the spawn, so `kill_all_groups` cannot miss a command that is just starting.
+        let mut running = live();
+        if SHUTTING_DOWN.load(Ordering::SeqCst) {
+            drop(running);
+            park_if_shutting_down();
+            running = live();
+        }
         let child = cmd.spawn()?;
+        running.push(child.id());
+        drop(running);
         #[cfg(windows)]
         {
             // If the job cannot be created or joined we fall back to killing just the child.
             let job = win::Job::new().filter(|j| j.assign(&child));
-            Ok(Group { child, job })
+            Ok(Group { child, reaped: false, job })
         }
         #[cfg(not(windows))]
         {
-            Ok(Group { child })
+            Ok(Group { child, reaped: false })
         }
     }
 
@@ -188,12 +255,34 @@ impl Group {
         self.child.stderr.take()
     }
 
+    /// Reaping frees the id for reuse, so it happens only while [`LIVE`] is held and the id leaves the list at
+    /// once: [`kill_all_groups`] can never signal a stranger.
     pub fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
-        self.child.try_wait()
+        let mut running = live();
+        if SHUTTING_DOWN.load(Ordering::SeqCst) {
+            drop(running);
+            park_if_shutting_down();
+            running = live();
+        }
+        let status = self.child.try_wait()?;
+        if status.is_some() && !std::mem::replace(&mut self.reaped, true) {
+            if let Some(i) = running.iter().position(|p| *p == self.child.id()) {
+                running.swap_remove(i);
+            }
+        }
+        Ok(status)
     }
 
+    /// Polls, because a blocking wait would have to hold [`LIVE`] for as long as the command runs.
     pub fn wait(&mut self) -> io::Result<ExitStatus> {
-        self.child.wait()
+        // As `Child::wait` does: a command reading its stdin must see the end of it.
+        drop(self.child.stdin.take());
+        loop {
+            if let Some(status) = self.try_wait()? {
+                return Ok(status);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
     }
 
     /// Kill the child and every descendant, children first, then reap the child.
@@ -207,9 +296,11 @@ impl Group {
         }
         #[cfg(not(windows))]
         {
+            // One traversal at a time: `kill_all_groups` holds this too.
+            let _traversing = live();
             kill_tree_unix(self.child.id());
         }
-        let _ = self.child.wait();
+        let _ = self.wait();
     }
 }
 
@@ -217,7 +308,7 @@ impl Drop for Group {
     /// A group dropped while its command is still running (an early `?` return, a panic) must not leave
     /// the runner and its workers behind.
     fn drop(&mut self) {
-        if matches!(self.child.try_wait(), Ok(None)) {
+        if matches!(self.try_wait(), Ok(None)) {
             self.kill_tree();
         }
     }
@@ -234,7 +325,7 @@ pub fn output_with_timeout(cmd: &mut Command, timeout: std::time::Duration) -> i
     let mut g = Group::spawn(cmd)?;
     fn drain<R: Read + Send + 'static>(r: Option<R>) -> mpsc::Receiver<Vec<u8>> {
         let (tx, rx) = mpsc::channel();
-        std::thread::spawn(move || {
+        spawn_without_signals(move || {
             let mut buf = Vec::new();
             if let Some(mut r) = r {
                 let _ = r.read_to_end(&mut buf);
@@ -263,9 +354,11 @@ pub fn output_with_timeout(cmd: &mut Command, timeout: std::time::Duration) -> i
 }
 
 /// SIGKILL a process and all its descendants, children first. Walks `pgrep -P` because runners such
-/// as `swift test` start their workers in a session of their own, out of reach of a group kill.
+/// as `swift test` start their workers in a session of their own, out of reach of a group kill. Each process
+/// is stopped before its children are listed, so it cannot start another one in the meantime.
 #[cfg(not(windows))]
 fn kill_tree_unix(pid: u32) {
+    let _ = Command::new("kill").args(["-STOP", &pid.to_string()]).output();
     let kids = Command::new("pgrep")
         .args(["-P", &pid.to_string()])
         .output()
@@ -286,9 +379,24 @@ pub fn pid_alive(pid: u32) -> bool {
     }
     #[cfg(not(windows))]
     {
-        let signalled = Command::new("kill").args(["-0", &pid.to_string()]).output().map(|o| o.status.success()).unwrap_or(false);
-        // A killed process nobody has reaped (no init in a container) is a zombie, and still takes a signal.
-        signalled && !Command::new("ps").args(["-o", "stat=", "-p", &pid.to_string()]).output().map(|o| String::from_utf8_lossy(&o.stdout).trim_start().starts_with('Z')).unwrap_or(false)
+        alive_by(pid, "ps")
+    }
+}
+
+/// [`pid_alive`] with the program that reports a process's state named, so a test can give it one that fails.
+#[cfg(not(windows))]
+fn alive_by(pid: u32, ps: &str) -> bool {
+    let signals = || Command::new("kill").args(["-0", &pid.to_string()]).output().map(|o| o.status.success()).unwrap_or(false);
+    if !signals() {
+        return false;
+    }
+    let stat = Command::new(ps).args(["-o", "stat=", "-p", &pid.to_string()]).output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
+    // A killed process nobody has reaped (no init in a container) is a zombie, and still takes a signal. No state
+    // at all means it was reaped since, or `ps` failed: ask `kill` again.
+    if stat.is_empty() {
+        signals()
+    } else {
+        !stat.starts_with('Z')
     }
 }
 
@@ -425,13 +533,86 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn a_live_process_stays_alive_when_ps_fails() {
+        let mut child = std::process::Command::new("sleep").arg("600").spawn().unwrap();
+        let alive = alive_by(child.id(), "false");
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(alive);
+        assert!(!alive_by(child.id(), "false"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_side_thread_never_receives_a_signal_to_end() {
+        fn blocked() -> [bool; 3] {
+            // SAFETY: a null new set only reads the current mask into `now`.
+            unsafe {
+                let mut now: libc::sigset_t = std::mem::zeroed();
+                libc::pthread_sigmask(libc::SIG_BLOCK, std::ptr::null(), &mut now);
+                [libc::SIGINT, libc::SIGTERM, libc::SIGHUP].map(|s| libc::sigismember(&now, s) == 1)
+            }
+        }
+        let before = blocked();
+        assert_eq!(spawn_without_signals(blocked).join().unwrap(), [true; 3]);
+        assert_eq!(blocked(), before, "the caller's own mask is put back");
+    }
+
+    /// `kill_all_groups` signals the ids in `LIVE` while holding it, so none of them may be freed meanwhile.
+    #[cfg(unix)]
+    #[test]
+    fn a_command_is_not_reaped_while_the_running_list_is_held() {
+        let mut g = Group::spawn(&mut std::process::Command::new("true")).unwrap();
+        let pid = g.id().to_string();
+        let held = live();
+        let waiter = std::thread::spawn(move || g.wait().unwrap().success());
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        let state = std::process::Command::new("ps").args(["-o", "stat=", "-p", &pid]).output().unwrap();
+        drop(held);
+        assert!(waiter.join().unwrap());
+        assert!(String::from_utf8_lossy(&state.stdout).trim_start().starts_with('Z'), "the id was released while it could still be signalled");
+    }
+
+    /// Two traversals of one tree at once could signal a descendant's id after the other had freed it.
+    #[cfg(unix)]
+    #[test]
+    fn a_tree_is_not_killed_while_the_running_list_is_held() {
+        let mut g = Group::spawn(std::process::Command::new("sleep").arg("600")).unwrap();
+        let pid = g.id();
+        let held = live();
+        let killer = std::thread::spawn(move || g.kill_tree());
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        let alive = pid_alive(pid);
+        drop(held);
+        killer.join().unwrap();
+        assert!(alive, "the traversal did not wait its turn");
+        assert!(!pid_alive(pid));
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn output_with_timeout_kills_a_hung_command() {
+        let dir = tempfile::tempdir().unwrap();
         let mut c = std::process::Command::new("sh");
-        c.args(["-c", "sleep 600 & wait"]);
+        c.args(["-c", "sleep 600 & echo $! > pid; wait"]).current_dir(dir.path());
         let started = std::time::Instant::now();
-        let e = output_with_timeout(&mut c, std::time::Duration::from_millis(500)).unwrap_err();
+        let e = output_with_timeout(&mut c, std::time::Duration::from_secs(2)).unwrap_err();
         assert_eq!(e.kind(), io::ErrorKind::TimedOut);
         assert!(started.elapsed() < std::time::Duration::from_secs(30));
+        let sleeper: u32 = std::fs::read_to_string(dir.path().join("pid")).unwrap().trim().parse().unwrap();
+        // `kill -9` returns before its target has finished exiting, and the grandchild is not ours to wait on.
+        let killed = std::time::Instant::now();
+        while pid_alive(sleeper) && killed.elapsed() < std::time::Duration::from_secs(5) {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let alive = pid_alive(sleeper);
+        // For the failure message: its parent and state tell an escaped process from a slow exit.
+        let ps = std::process::Command::new("ps").args(["-o", "pid=,ppid=,stat=", "-p", &sleeper.to_string()]).output().unwrap();
+        let state = String::from_utf8_lossy(&ps.stdout).trim().to_string();
+        if alive {
+            kill_pid(sleeper);
+        }
+        assert!(!alive, "the grandchild outlived the timeout: {state}");
     }
 
     #[cfg(unix)]

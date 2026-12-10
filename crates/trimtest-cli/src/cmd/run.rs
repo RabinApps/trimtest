@@ -56,7 +56,7 @@ pub(crate) fn run_cmd(root: &Path, o: RunCmdOpts, level: Level) -> Result<()> {
     let partial = scope.shard.is_some() || !scope.project.is_empty();
     let flaky = FlakyOpts { retries: retries.unwrap_or(cfg.flaky.retries), quarantine: cfg.flaky.quarantine.clone(), quarantine_after: cfg.flaky.quarantine_after, history: true };
     let code = run_selection(&RunOpts { root, adapters: &adapters, sel: &sel, dry_run, base_id: &base_id, partial, level, timeout, total, flaky: &flaky })?;
-    std::process::exit(code);
+    crate::signals::exit(code);
 }
 
 /// Everything `run_selection` needs.

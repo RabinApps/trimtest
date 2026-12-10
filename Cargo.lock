@@ -872,6 +872,7 @@ dependencies = [
  "dunce",
  "globset",
  "ignore",
+ "libc",
  "proptest",
  "schemars",
  "serde",

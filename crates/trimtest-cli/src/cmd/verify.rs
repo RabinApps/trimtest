@@ -11,7 +11,6 @@ use serde_json::json;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use trimtest_core::adapter::{join, Adapter};
 use trimtest_core::config::Config;
@@ -47,7 +46,6 @@ type Pending = Vec<(PathBuf, Option<Vec<u8>>)>;
 
 /// Files to put back: path and original bytes (`None` = the file did not exist, so remove it).
 static PENDING: Mutex<Pending> = Mutex::new(Vec::new());
-static INTERRUPTED: AtomicBool = AtomicBool::new(false);
 
 fn pending() -> std::sync::MutexGuard<'static, Pending> {
     PENDING.lock().unwrap_or_else(|e| e.into_inner())
@@ -82,30 +80,36 @@ impl Drop for Guard {
     }
 }
 
-#[cfg(unix)]
-extern "C" fn on_signal(_: libc::c_int) {
-    INTERRUPTED.store(true, Ordering::SeqCst);
+/// What a signal does once the runners are gone: put every file back. Ctrl-C and SIGTERM end up here even
+/// when the main thread is blocked waiting for a runner.
+fn restore_after_signal() -> i32 {
+    for p in restore_all() {
+        eprintln!("trimtest: ERROR: could not restore {}", p.display());
+    }
+    eprintln!("trimtest: interrupted; every file was restored");
+    130
 }
 
-/// Ctrl-C and SIGTERM: a watcher thread (the handler itself only sets a flag) restores the files and exits,
-/// even when the main thread is blocked waiting for a runner.
-fn install_interrupt_handler() {
-    #[cfg(unix)]
-    // SAFETY: the handler only stores to an atomic, which is async-signal-safe.
-    unsafe {
-        libc::signal(libc::SIGINT, on_signal as *const () as usize as libc::sighandler_t);
-        libc::signal(libc::SIGTERM, on_signal as *const () as usize as libc::sighandler_t);
+/// [`write_source`] for a change that a signal's cleanup has to be able to undo. Returns `false`, having
+/// written nothing, once `interrupted`. It holds the pending list, as the restore does, so a write either ends
+/// before the restore starts or sees the interruption.
+fn write_unless_interrupted(path: &Path, bytes: &[u8], interrupted: impl Fn() -> bool) -> std::io::Result<bool> {
+    let _restoring = pending();
+    if interrupted() {
+        return Ok(false);
     }
-    std::thread::spawn(|| loop {
-        std::thread::sleep(std::time::Duration::from_millis(50));
-        if INTERRUPTED.load(Ordering::SeqCst) {
-            for p in restore_all() {
-                eprintln!("trimtest: ERROR: could not restore {}", p.display());
-            }
-            eprintln!("trimtest: interrupted; every file was restored");
-            std::process::exit(130);
+    write_source(path, bytes).map(|()| true)
+}
+
+/// Put a mutant, or the original it replaced, in place. After a signal nothing more is written: this thread
+/// waits for the signal's cleanup to end the process.
+fn write_mutation(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    if !write_unless_interrupted(path, bytes, crate::signals::received)? {
+        loop {
+            std::thread::park();
         }
-    });
+    }
+    Ok(())
 }
 
 /// Python validates a cached `.pyc` by the source's mtime (whole seconds) and size, and a mutation such as
@@ -383,7 +387,7 @@ fn run_adapter(root: &Path, a: &dyn Adapter, s: &AdapterSelection, reference: bo
     let batches: Vec<Vec<String>> = if full { vec![Vec::new()] } else { tests.chunks(size).map(|c| c.to_vec()).collect() };
     for batch in batches {
         for cmd in a.run_commands(&batch, full) {
-            if INTERRUPTED.load(Ordering::SeqCst) {
+            if crate::signals::received() {
                 bail!("interrupted");
             }
             let dir = root.join(join("", &cmd.cwd));
@@ -464,7 +468,7 @@ fn run_reference(root: &Path, c: &Computed, timeout: Option<std::time::Duration>
                 r.failed.insert(s.adapter.clone());
             }
             Ok(Res::Pass) => {}
-            Err(e) if INTERRUPTED.load(Ordering::SeqCst) => return Err(e),
+            Err(e) if crate::signals::received() => return Err(e),
             Err(_) => {
                 // A runner that cannot start (a tool that is not installed) is that project's problem, and it is
                 // the same on both trees: record it and keep what the other projects showed.
@@ -525,8 +529,9 @@ pub(crate) fn exit_code_for(verdicts: &[&str]) -> i32 {
 }
 
 pub(crate) fn verify_cmd(root: &Path, o: VerifyOpts, level: Level) -> Result<()> {
+    // An error leaves through `main`, which waits for a signal's cleanup before reporting it.
     let code = verify(root, o, level)?;
-    std::process::exit(code);
+    crate::signals::exit(code);
 }
 
 fn verify(root: &Path, o: VerifyOpts, level: Level) -> Result<i32> {
@@ -574,7 +579,7 @@ fn verify(root: &Path, o: VerifyOpts, level: Level) -> Result<i32> {
 
     say(format!("trimtest verify: baseline {} · {} changed file(s) · {} mutation(s)", clean.sel.baseline, changed.len(), all.len()));
     let _guard = Guard;
-    install_interrupt_handler();
+    crate::signals::exit_through(restore_after_signal);
     let failed_path = Map::dir(root).join("lastfailed.json");
     // Put the user's failed-test record back at the end, whatever happens.
     arm(&failed_path, std::fs::read(&failed_path).ok());
@@ -595,11 +600,11 @@ fn verify(root: &Path, o: VerifyOpts, level: Level) -> Result<i32> {
         // Armed before the write: a signal between the two still finds the original to put back.
         arm(&path, Some(original.clone()));
         let mutant_bytes = mutant.clone().into_bytes();
-        let written = write_source(&path, mutant.as_bytes()).with_context(|| format!("cannot write {}", cand.file));
+        let written = write_mutation(&path, mutant.as_bytes()).with_context(|| format!("cannot write {}", cand.file));
         let judged = match written {
             Ok(()) => {
                 // The reference suite's verdict on the unmutated tree needs the original back for a while.
-                let swap = |mutated: bool| write_source(&path, if mutated { &mutant_bytes } else { &original }).with_context(|| format!("cannot write {}", cand.file));
+                let swap = |mutated: bool| write_mutation(&path, if mutated { &mutant_bytes } else { &original }).with_context(|| format!("cannot write {}", cand.file));
                 judge(root, base.clone(), tier, &scope, timeout, level, &failed_path, &mut clean_reference, &swap)
             }
             Err(e) => Err(e),
@@ -608,7 +613,7 @@ fn verify(root: &Path, o: VerifyOpts, level: Level) -> Result<i32> {
         restore_mutant(&path)?;
         let (verdict, note, selected, total, full_selection) = match judged {
             Ok(j) => j,
-            Err(e) if INTERRUPTED.load(Ordering::SeqCst) => return Err(e),
+            Err(e) if crate::signals::received() => return Err(e),
             Err(e) => (Verdict::Inconclusive, format!("{e:#}"), Vec::new(), 0, false),
         };
         say(format!(
@@ -810,6 +815,26 @@ fn emit_json(json: bool, sel: &Selection, reports: &[Report], code: i32, names: 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_write_that_waits_out_the_restore_does_not_happen_after_it() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("m.js");
+        std::fs::write(&f, "a + b\n").unwrap();
+        let interrupted = std::sync::Arc::new(AtomicBool::new(false));
+        // The restore holds the pending list while it writes; the signal arrives while the writer waits.
+        let restoring = super::pending();
+        let writer = {
+            let (f, interrupted) = (f.clone(), interrupted.clone());
+            std::thread::spawn(move || super::write_unless_interrupted(&f, b"a - b\n", || interrupted.load(Ordering::SeqCst)).unwrap())
+        };
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        interrupted.store(true, Ordering::SeqCst);
+        drop(restoring);
+        assert!(!writer.join().unwrap(), "no write may start once cleanup has");
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "a + b\n");
+    }
+
     use super::*;
 
     fn reference(failed: &[&str], unrunnable: &[&str]) -> Reference {

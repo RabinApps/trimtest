@@ -53,7 +53,7 @@ pub(crate) fn select_cmd(root: &Path, o: SelectOpts, level: Level) -> Result<()>
     if exit_code {
         let code = select_exit_code(&sel, !reasons.is_empty());
         if code != 0 {
-            std::process::exit(code);
+            crate::signals::exit(code);
         }
     }
     Ok(())

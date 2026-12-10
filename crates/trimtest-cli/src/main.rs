@@ -1,4 +1,5 @@
 mod cmd;
+mod signals;
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand, ValueEnum};
@@ -196,10 +197,15 @@ enum Cmd {
 }
 
 fn main() {
-    if let Err(e) = real_main() {
-        eprintln!("trimtest: {e:#}");
-        std::process::exit(2);
-    }
+    signals::install();
+    let code = match signals::unless_interrupted(real_main(), signals::received()) {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("trimtest: {e:#}");
+            2
+        }
+    };
+    signals::exit(code);
 }
 
 /// Output verbosity chosen on the command line.
