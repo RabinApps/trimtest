@@ -36,7 +36,7 @@ shared recorded map (or run on the same checkout) in every job. If you cannot gu
       - uses: actions/checkout@v6
         with: { fetch-depth: 0 }
       - run: curl -fsSL https://raw.githubusercontent.com/RabinApps/trimtest/main/install.sh | sh
-      - run: ~/.local/bin/trimtest run --base origin/${{ github.base_ref }} --shard ${{ matrix.shard }}/4
+      - run: ~/.local/bin/trimtest run --base ${{ github.event.pull_request.base.sha }} --shard ${{ matrix.shard }}/4
 ```
 
 ## Narrowing by project

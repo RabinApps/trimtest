@@ -170,6 +170,19 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).to_string()
 }
 
+/// A coverage file that stops short (empty or truncated): the process writing it died first. What it would have
+/// reported is unknown, so the measurement as a whole cannot be used.
+#[derive(Debug)]
+pub struct IncompleteCoverage(pub std::path::PathBuf);
+
+impl std::fmt::Display for IncompleteCoverage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} is incomplete", self.0.display())
+    }
+}
+
+impl std::error::Error for IncompleteCoverage {}
+
 /// Raw V8 coverage (`NODE_V8_COVERAGE` directory of `coverage-*.json`): for every script that ran,
 /// the names of its functions (called or not). Several processes may report the same script, so
 /// names that ran in any of them count as ran.
@@ -181,7 +194,11 @@ pub fn v8_scripts(dir: &Path) -> Result<BTreeMap<String, trimtest_core::FuncName
         if path.extension().and_then(|x| x.to_str()) != Some("json") {
             continue;
         }
-        let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path)?).with_context(|| format!("parsing {}", path.display()))?;
+        let v: serde_json::Value = match serde_json::from_str(&std::fs::read_to_string(&path)?) {
+            Ok(v) => v,
+            Err(e) if e.is_eof() => return Err(IncompleteCoverage(path).into()),
+            Err(e) => return Err(e).with_context(|| format!("parsing {}", path.display())),
+        };
         for script in v["result"].as_array().into_iter().flatten() {
             let Some(url) = script["url"].as_str() else { continue };
             if !names_a_file(url) {

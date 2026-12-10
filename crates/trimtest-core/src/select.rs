@@ -683,7 +683,8 @@ impl<'a> Pass<'a> {
             }
             // A deleted file nothing is known to depend on can still break the build (a bench or
             // example target the manifest declares, a file pulled in by a macro): run everything.
-            if via.is_none() && !reached_test && deleted.contains(seed) && !tests.contains(&seed) {
+            // Acknowledged deletions (`unobserved_exclude`) are exempt: not test input by fiat.
+            if via.is_none() && !reached_test && deleted.contains(seed) && !tests.contains(&seed) && !self.ch.cfg.unobserved_exclude.iter().any(|g| glob::matches(g, seed)) {
                 orphan_deleted.get_or_insert_with(|| format!("{seed} was deleted and no test is known to depend on it"));
             }
             // Scope files (conftest.py etc.) affect everything beneath their directory, whether
@@ -834,9 +835,11 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
             for p in changed {
                 if scan.snap.contains_key(p) {
                     known.push(p.clone());
-                } else if cfg.ignore.iter().any(|g| glob::matches(g, p)) || under_skipped_dir(&scan.root, p) {
-                    // Deliberately outside the graph (`ignore`, `node_modules`, build output): not
-                    // traced, but never silently dropped either.
+                } else if cfg.ignore.iter().any(|g| glob::matches(g, p)) || under_skipped_dir(&scan.root, p) || cfg.unobserved_exclude.iter().any(|g| glob::matches(g, p)) {
+                    // Deliberately outside the graph (`ignore`, `node_modules`, build output) or
+                    // acknowledged as not test input (`unobserved_exclude`): not traced, and never
+                    // a force-full. Acknowledged paths are filtered out of `unobserved` below;
+                    // both stay listed in `changed`.
                     untraced.push(p.clone());
                 } else {
                     // A path git reports but we do not track (a submodule bump, a tracked file that
@@ -936,6 +939,10 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
     }
     // trimtest's own state and VCS metadata are never test input.
     unobserved.retain(|c| !c.split('/').any(|p| p == ".trimtest" || p == ".git"));
+    // Paths the user acknowledges as not test input (`unobserved_exclude`, e.g. agent skills):
+    // never reported as unobserved, so no strict full run and no exit-3 uncertainty. They are
+    // still listed in `changed`, and a test reaching one still selects normally.
+    unobserved.retain(|c| !cfg.unobserved_exclude.iter().any(|g| glob::matches(g, c)));
 
     let mut all_changed = all_changed;
     all_changed.extend(untraced);
@@ -986,7 +993,17 @@ pub fn git_changes(root: &Path, base: &str) -> Result<Baseline<'static>> {
     }
     // Run inside `root` with `--relative` so every path is relative to `root` (not the repo top);
     // changes outside `root` are left out on purpose: they cannot be tests or sources of this project.
-    let from = git(&["merge-base", base, "HEAD"]).map(|b| text(b).trim().to_string()).unwrap_or_else(|_| base.to_string());
+    let contains = |rev: &str| git(&["merge-base", "--is-ancestor", rev, base]).is_ok();
+    // A CI checkout of `refs/pull/N/merge` (parents: base, PR head) whose PR was merged before the job ran:
+    // `base` has both parents, and the merge-base can be the PR head itself, hiding the whole change.
+    // Merging `base` into a branch does not match: the branch parent is not in `base`.
+    let merged = contains("HEAD^1") && contains("HEAD^2") && !contains("HEAD");
+    let from = if merged {
+        eprintln!("trimtest: warning: `{base}` already contains both parents of this merge commit (merged since the run started?); comparing with HEAD^1");
+        text(git(&["rev-parse", "HEAD^1"])?).trim().to_string()
+    } else {
+        git(&["merge-base", base, "HEAD"]).map(|b| text(b).trim().to_string()).unwrap_or_else(|_| base.to_string())
+    };
     let mut changed = BTreeSet::new();
     let mut deleted = BTreeSet::new();
     let diff = text(git(&["diff", "--relative", "--name-status", "-z", "--no-renames", &from])?);
@@ -1000,6 +1017,12 @@ pub fn git_changes(root: &Path, base: &str) -> Result<Baseline<'static>> {
     }
     for p in text(git(&["ls-files", "-z", "--others", "--exclude-standard"])?).split('\0').filter(|t| !t.is_empty()) {
         changed.insert(p.to_string());
+    }
+    // Nothing differs and HEAD is behind `base`: a new branch, or a checkout of a PR head that has been merged.
+    // History cannot tell the two apart, so say why the selection is empty.
+    let rev = |r: &str| git(&["rev-parse", &format!("{r}^{{commit}}")]).ok();
+    if changed.iter().all(|c| c.starts_with(".trimtest/")) && deleted.is_empty() && contains("HEAD") && rev("HEAD") != rev(base) {
+        eprintln!("trimtest: warning: `{base}` already contains HEAD, so there is nothing to compare; in a pull request job pass the base commit the run started from");
     }
     Ok(Baseline::Git { changed: changed.into_iter().collect(), deleted: deleted.into_iter().collect(), label: format!("git {}", short(&from)), merge_base: from })
 }
@@ -1207,6 +1230,41 @@ mod tests {
         assert_eq!(sel.unobserved, vec!["gen/g.py".to_string(), "node_modules/x/i.js".to_string()]);
     }
 
+    #[test]
+    fn excluded_ignored_paths_are_not_unobserved() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path();
+        std::fs::create_dir_all(p.join("node_modules/x")).unwrap();
+        std::fs::create_dir_all(p.join("gen")).unwrap();
+        std::fs::write(p.join("node_modules/x/i.js"), "1").unwrap();
+        std::fs::write(p.join("gen/g.py"), "1").unwrap();
+        let mut cfg = cfg_default();
+        cfg.ignore = vec!["gen/".to_string()];
+        cfg.unobserved_exclude = vec!["gen/**".to_string()];
+        let sc = Scan { root: p.to_path_buf(), snap: BTreeMap::new(), graphs: vec![], sources: BTreeMap::new(), commit: String::new(), ignored: BTreeMap::new(), ignored_truncated: false };
+        let base = Baseline::Git { changed: vec!["node_modules/x/i.js".into(), "gen/g.py".into(), ".trimtest/map.json".into()], deleted: vec![], label: "git x".into(), merge_base: "x".into() };
+        let sel = select(&sc, &[], &cfg, &base, &[], None, Tier::Auto).unwrap();
+        assert_eq!(sel.unobserved, vec!["node_modules/x/i.js".to_string()], "acknowledged paths are dropped, others still reported");
+        assert!(sel.changed.contains(&"gen/g.py".to_string()), "acknowledged paths stay listed as changed: {:?}", sel.changed);
+    }
+
+    #[test]
+    fn excluded_untracked_paths_do_not_force_full() {
+        // Git reports a path the walker never tracked (not in the snapshot, not `ignore`d):
+        // normally that forces a full run. Acknowledged paths instead take the untraced route:
+        // listed in `changed`, absent from `unobserved`, no force-full.
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path();
+        let mut cfg = cfg_default();
+        cfg.unobserved_exclude = vec!["skills/**".to_string()];
+        let sc = Scan { root: p.to_path_buf(), snap: BTreeMap::new(), graphs: vec![], sources: BTreeMap::new(), commit: String::new(), ignored: BTreeMap::new(), ignored_truncated: false };
+        let base = Baseline::Git { changed: vec!["skills/SKILL.md".into(), "notes/x.txt".into()], deleted: vec![], label: "git x".into(), merge_base: "x".into() };
+        let sel = select(&sc, &[], &cfg, &base, &[], None, Tier::Auto).unwrap();
+        assert!(sel.unobserved.is_empty(), "{:?}", sel.unobserved);
+        assert!(sel.changed.contains(&"skills/SKILL.md".to_string()), "excluded path is untraced, not force-full: {:?}", sel.changed);
+        assert!(!sel.changed.contains(&"notes/x.txt".to_string()), "control path still takes the force-full route: {:?}", sel.changed);
+    }
+
     fn ignoring_cfg() -> Config {
         let mut cfg = cfg_default();
         cfg.ignore = vec!["gen/**".to_string()];
@@ -1234,6 +1292,19 @@ mod tests {
         assert!(map_unobserved(d.path(), &cfg, &map).is_empty(), "unchanged ignored files are silent");
         std::fs::write(d.path().join("gen/a.txt"), "changed\n").unwrap();
         assert_eq!(map_unobserved(d.path(), &cfg, &map), vec!["gen/a.txt".to_string()]);
+    }
+
+    #[test]
+    fn map_baseline_excluded_ignored_file_is_silent() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d.path().join("skills")).unwrap();
+        std::fs::write(d.path().join("skills/SKILL.md"), "one\n").unwrap();
+        let mut cfg = cfg_default();
+        cfg.ignore = vec!["skills/**".to_string()];
+        cfg.unobserved_exclude = vec!["skills/**".to_string()];
+        let map = scan(d.path(), &[], &cfg, None).unwrap().to_map(&[]);
+        std::fs::write(d.path().join("skills/SKILL.md"), "two\n").unwrap();
+        assert!(map_unobserved(d.path(), &cfg, &map).is_empty(), "acknowledged paths never reach `unobserved`");
     }
 
     #[test]

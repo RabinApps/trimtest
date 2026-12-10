@@ -37,6 +37,12 @@ pub struct Config {
     /// `full` runs everything (same as `--strict`).
     #[serde(default)]
     pub on_unobserved: OnUnobserved,
+    /// Globs of changed files acknowledged as not test input (agent skills, examples, ...):
+    /// a change to one never appears in `unobserved`, so it never forces a strict full run nor
+    /// `select --exit-code` 3. A test that does reach such a file still runs: this only silences
+    /// the uncertainty, it does not stop tracking (unlike `ignore`).
+    #[serde(default)]
+    pub unobserved_exclude: Vec<String>,
     /// Kill a runner command that takes longer than this many seconds (and everything it started);
     /// the tests it was running count as failed. `--timeout` overrides it. Unset or 0 = no limit.
     #[serde(default)]
@@ -84,6 +90,7 @@ impl Default for Config {
             timeout: None,
             total_timeout: None,
             on_unobserved: OnUnobserved::Warn,
+            unobserved_exclude: Vec::new(),
             max_depth: None,
             project: Vec::new(),
             full_run: FullRun::default(),
@@ -289,6 +296,7 @@ impl Config {
             .chain(self.full_run.extra.iter())
             .chain(self.full_run.exclude.iter())
             .chain(self.ignore.iter())
+            .chain(self.unobserved_exclude.iter())
             .chain(self.tests.iter())
             .chain(self.map.keys())
             .chain(self.map.values().flatten());
@@ -364,6 +372,15 @@ mod tests {
         assert_eq!(load("").unwrap().on_unobserved, OnUnobserved::Warn);
         assert_eq!(load("on_unobserved = \"warn\"\n").unwrap().on_unobserved, OnUnobserved::Warn);
         assert_eq!(load("on_unobserved = \"full\"\n").unwrap().on_unobserved, OnUnobserved::Full);
+    }
+
+    #[test]
+    fn unobserved_exclude_defaults_empty_parses_and_validates() {
+        assert!(Config::default().unobserved_exclude.is_empty());
+        assert!(load("").unwrap().unobserved_exclude.is_empty());
+        let c = load("unobserved_exclude = [\"skills/**\", \"SKILL.md\"]\n").unwrap();
+        assert_eq!(c.unobserved_exclude, vec!["skills/**".to_string(), "SKILL.md".to_string()]);
+        assert!(load("unobserved_exclude = [\"a[\"]\n").is_err(), "bad globs are rejected like `ignore`");
     }
 
     #[test]

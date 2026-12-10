@@ -184,6 +184,14 @@
         "integer",
         "null"
       ]
+    },
+    "unobserved_exclude": {
+      "default": [],
+      "description": "Globs of changed files acknowledged as not test input (agent skills, examples, ...):\na change to one never appears in `unobserved`, so it never forces a strict full run nor\n`select --exit-code` 3. A test that does reach such a file still runs: this only silences\nthe uncertainty, it does not stop tracking (unlike `ignore`).",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
     }
   },
   "title": "trimtest.toml",

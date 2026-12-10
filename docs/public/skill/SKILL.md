@@ -11,7 +11,7 @@ when it cannot trace a change it runs everything. Docs for agents: https://trimt
 ## Do this
 
 1. After editing code, run `trimtest run`. On a branch or fresh clone use `trimtest run --base origin/<base-branch>`
-   (no recorded map needed).
+   (no recorded map needed). In a pull request CI job pass the base commit the run started from instead of the branch.
 2. Handle the exit code:
    - `0` passed or nothing selected: continue.
    - `1` a test failed: fix it and run again (failed tests run first next time).

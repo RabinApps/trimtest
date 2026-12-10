@@ -8,7 +8,7 @@ export const details = [
   '',
   '- Selection is conservative: when trimtest cannot trace a change it runs the whole suite instead of guessing.',
   '- Exit codes: 0 passed or nothing selected, 1 a test failed, 2 trimtest itself failed, 3 selection is uncertain (run the full suite).',
-  '- In pull requests use `trimtest run --base origin/<base-branch>`; it needs no recorded map. Keep a scheduled full run as a safety net.',
+  '- In pull requests use `trimtest run --base <base commit of the run>` (not the base branch, which moves); it needs no recorded map. Keep a scheduled full run as a safety net.',
   '- A green subset is not a green suite: run `trimtest run --full` (or rely on the scheduled full run) before calling work finished.',
   '- Every page is also available as plain markdown by appending `.md` to its URL.',
   `- The trimtest.toml JSON Schema is at ${site}/schema/trimtest.schema.json.`,

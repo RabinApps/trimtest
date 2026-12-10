@@ -45,6 +45,9 @@ curl -fsSL https://raw.githubusercontent.com/RabinApps/trimtest/main/install.sh 
 # Windows (PowerShell), x86_64 and arm64: verifies the checksum, installs to %LOCALAPPDATA%\trimtest\bin
 irm https://raw.githubusercontent.com/RabinApps/trimtest/main/install.ps1 | iex
 
+# from npm: add it to a JavaScript project, or run it once with `npx trimtest`
+npm install --save-dev --save-exact trimtest
+
 # from crates.io (needs a stable Rust toolchain)
 cargo install trimtest
 
@@ -60,6 +63,8 @@ coverage tools and installs none of them: see [what each language needs](https:/
 
 ## Quick start
 
+If you installed with npm, write `npx trimtest` wherever this says `trimtest`.
+
 ```bash
 cd your-repo
 trimtest init                  # writes a commented trimtest.toml and adds .trimtest/ to .gitignore
@@ -69,8 +74,8 @@ trimtest select                # which tests that change reaches, and why
 trimtest run                   # run just those
 ```
 
-In CI use `trimtest run --base origin/main`, which needs no recording, and keep a scheduled
-`trimtest run --full` as the safety net. A complete workflow is in
+In a pull request job use `trimtest run --base <base commit of the run>`, which needs no recording, and keep a
+scheduled `trimtest run --full` as the safety net. A complete workflow is in
 [examples/github-actions.yml](examples/github-actions.yml) and the
 [GitHub Actions guide](https://trimtest.dev/guides/github-actions/).
 

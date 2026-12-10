@@ -13,7 +13,7 @@ fn schema_lists_every_config_key_and_rejects_unknown_ones() {
     assert_eq!(s["type"], "object");
     assert_eq!(s["additionalProperties"], false, "unknown keys are errors, as in trimtest.toml");
     let props = s["properties"].as_object().expect("properties");
-    for key in ["full_run", "map", "ignore", "respect_gitignore", "tests", "runner", "import_roots", "on_unobserved", "timeout", "total_timeout", "max_depth", "project"] {
+    for key in ["full_run", "map", "ignore", "respect_gitignore", "tests", "runner", "import_roots", "on_unobserved", "unobserved_exclude", "timeout", "total_timeout", "max_depth", "project"] {
         assert!(props.contains_key(key), "schema is missing `{key}`: {:?}", props.keys().collect::<Vec<_>>());
     }
     assert!(props["total_timeout"]["description"].as_str().unwrap_or("").contains("whole"), "doc comments become descriptions");
@@ -37,7 +37,7 @@ fn schema_keys_match_the_keys_the_config_accepts() {
     for key in schema_keys.iter().chain(["definitely_not_a_key".to_string()].iter()) {
         let value = match key.as_str() {
             "full_run" | "map" | "runner" => "{}".to_string(),
-            "ignore" | "tests" | "import_roots" | "project" => "[]".to_string(),
+            "ignore" | "tests" | "import_roots" | "project" | "unobserved_exclude" => "[]".to_string(),
             "respect_gitignore" => "true".to_string(),
             "on_unobserved" => "\"warn\"".to_string(),
             "timeout" | "total_timeout" | "max_depth" => "1".to_string(),
