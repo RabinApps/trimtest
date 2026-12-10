@@ -7,6 +7,8 @@
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, MutexGuard};
 
 /// Which set of rules to apply. `Platform::host()` is what real code uses; tests pass both.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -152,25 +154,65 @@ pub fn command(argv: &[String], dir: &Path) -> Command {
     c
 }
 
+/// Ids of the commands of every [`Group`] that has not been reaped yet.
+static LIVE: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+static SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
+
+fn live() -> MutexGuard<'static, Vec<u32>> {
+    LIVE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Note that the process is about to exit because of a signal. From here on a thread that starts a command, or
+/// sees one finish, stops for good: a runner killed by the signal must not be reported or recorded as a failed
+/// test. Only stores to an atomic, so a signal handler may call it.
+pub fn begin_shutdown() {
+    SHUTTING_DOWN.store(true, Ordering::SeqCst);
+}
+
+fn park_if_shutting_down() {
+    while SHUTTING_DOWN.load(Ordering::SeqCst) {
+        std::thread::park();
+    }
+}
+
+/// Kill the tree of every running [`Group`]. For a process about to exit without running destructors; call
+/// [`begin_shutdown`] first. Windows needs none of this: a console event reaches the whole process group.
+pub fn kill_all_groups() {
+    #[cfg(not(windows))]
+    for pid in live().iter() {
+        kill_tree_unix(*pid);
+    }
+}
+
 /// A spawned command that can be killed together with everything it started.
 pub struct Group {
     child: Child,
+    reaped: bool,
     #[cfg(windows)]
     job: Option<win::Job>,
 }
 
 impl Group {
     pub fn spawn(cmd: &mut Command) -> io::Result<Group> {
+        // Held across the spawn, so `kill_all_groups` cannot miss a command that is just starting.
+        let mut running = live();
+        if SHUTTING_DOWN.load(Ordering::SeqCst) {
+            drop(running);
+            park_if_shutting_down();
+            running = live();
+        }
         let child = cmd.spawn()?;
+        running.push(child.id());
+        drop(running);
         #[cfg(windows)]
         {
             // If the job cannot be created or joined we fall back to killing just the child.
             let job = win::Job::new().filter(|j| j.assign(&child));
-            Ok(Group { child, job })
+            Ok(Group { child, reaped: false, job })
         }
         #[cfg(not(windows))]
         {
-            Ok(Group { child })
+            Ok(Group { child, reaped: false })
         }
     }
 
@@ -189,11 +231,28 @@ impl Group {
     }
 
     pub fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
-        self.child.try_wait()
+        let status = self.child.try_wait()?;
+        if status.is_some() {
+            self.reaped();
+        }
+        Ok(status)
     }
 
     pub fn wait(&mut self) -> io::Result<ExitStatus> {
-        self.child.wait()
+        let status = self.child.wait()?;
+        self.reaped();
+        Ok(status)
+    }
+
+    /// The command has been waited on: its id may be reused, so forget it.
+    fn reaped(&mut self) {
+        if !std::mem::replace(&mut self.reaped, true) {
+            let mut running = live();
+            if let Some(i) = running.iter().position(|p| *p == self.child.id()) {
+                running.swap_remove(i);
+            }
+        }
+        park_if_shutting_down();
     }
 
     /// Kill the child and every descendant, children first, then reap the child.
@@ -209,7 +268,7 @@ impl Group {
         {
             kill_tree_unix(self.child.id());
         }
-        let _ = self.child.wait();
+        let _ = self.wait();
     }
 }
 
@@ -217,7 +276,7 @@ impl Drop for Group {
     /// A group dropped while its command is still running (an early `?` return, a panic) must not leave
     /// the runner and its workers behind.
     fn drop(&mut self) {
-        if matches!(self.child.try_wait(), Ok(None)) {
+        if matches!(self.try_wait(), Ok(None)) {
             self.kill_tree();
         }
     }
@@ -263,9 +322,11 @@ pub fn output_with_timeout(cmd: &mut Command, timeout: std::time::Duration) -> i
 }
 
 /// SIGKILL a process and all its descendants, children first. Walks `pgrep -P` because runners such
-/// as `swift test` start their workers in a session of their own, out of reach of a group kill.
+/// as `swift test` start their workers in a session of their own, out of reach of a group kill. Each process
+/// is stopped before its children are listed, so it cannot start another one in the meantime.
 #[cfg(not(windows))]
 fn kill_tree_unix(pid: u32) {
+    let _ = Command::new("kill").args(["-STOP", &pid.to_string()]).output();
     let kids = Command::new("pgrep")
         .args(["-P", &pid.to_string()])
         .output()

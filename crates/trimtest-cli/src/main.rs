@@ -1,4 +1,5 @@
 mod cmd;
+mod signals;
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand, ValueEnum};
@@ -196,6 +197,7 @@ enum Cmd {
 }
 
 fn main() {
+    signals::install();
     if let Err(e) = real_main() {
         eprintln!("trimtest: {e:#}");
         std::process::exit(2);

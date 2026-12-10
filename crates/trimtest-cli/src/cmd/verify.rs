@@ -11,7 +11,6 @@ use serde_json::json;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use trimtest_core::adapter::{join, Adapter};
 use trimtest_core::config::Config;
@@ -47,7 +46,6 @@ type Pending = Vec<(PathBuf, Option<Vec<u8>>)>;
 
 /// Files to put back: path and original bytes (`None` = the file did not exist, so remove it).
 static PENDING: Mutex<Pending> = Mutex::new(Vec::new());
-static INTERRUPTED: AtomicBool = AtomicBool::new(false);
 
 fn pending() -> std::sync::MutexGuard<'static, Pending> {
     PENDING.lock().unwrap_or_else(|e| e.into_inner())
@@ -82,30 +80,14 @@ impl Drop for Guard {
     }
 }
 
-#[cfg(unix)]
-extern "C" fn on_signal(_: libc::c_int) {
-    INTERRUPTED.store(true, Ordering::SeqCst);
-}
-
-/// Ctrl-C and SIGTERM: a watcher thread (the handler itself only sets a flag) restores the files and exits,
-/// even when the main thread is blocked waiting for a runner.
-fn install_interrupt_handler() {
-    #[cfg(unix)]
-    // SAFETY: the handler only stores to an atomic, which is async-signal-safe.
-    unsafe {
-        libc::signal(libc::SIGINT, on_signal as *const () as usize as libc::sighandler_t);
-        libc::signal(libc::SIGTERM, on_signal as *const () as usize as libc::sighandler_t);
+/// What a signal does once the runners are gone: put every file back. Ctrl-C and SIGTERM end up here even
+/// when the main thread is blocked waiting for a runner.
+fn restore_after_signal() -> i32 {
+    for p in restore_all() {
+        eprintln!("trimtest: ERROR: could not restore {}", p.display());
     }
-    std::thread::spawn(|| loop {
-        std::thread::sleep(std::time::Duration::from_millis(50));
-        if INTERRUPTED.load(Ordering::SeqCst) {
-            for p in restore_all() {
-                eprintln!("trimtest: ERROR: could not restore {}", p.display());
-            }
-            eprintln!("trimtest: interrupted; every file was restored");
-            std::process::exit(130);
-        }
-    });
+    eprintln!("trimtest: interrupted; every file was restored");
+    130
 }
 
 /// Python validates a cached `.pyc` by the source's mtime (whole seconds) and size, and a mutation such as
@@ -383,7 +365,7 @@ fn run_adapter(root: &Path, a: &dyn Adapter, s: &AdapterSelection, reference: bo
     let batches: Vec<Vec<String>> = if full { vec![Vec::new()] } else { tests.chunks(size).map(|c| c.to_vec()).collect() };
     for batch in batches {
         for cmd in a.run_commands(&batch, full) {
-            if INTERRUPTED.load(Ordering::SeqCst) {
+            if crate::signals::received() {
                 bail!("interrupted");
             }
             let dir = root.join(join("", &cmd.cwd));
@@ -464,7 +446,7 @@ fn run_reference(root: &Path, c: &Computed, timeout: Option<std::time::Duration>
                 r.failed.insert(s.adapter.clone());
             }
             Ok(Res::Pass) => {}
-            Err(e) if INTERRUPTED.load(Ordering::SeqCst) => return Err(e),
+            Err(e) if crate::signals::received() => return Err(e),
             Err(_) => {
                 // A runner that cannot start (a tool that is not installed) is that project's problem, and it is
                 // the same on both trees: record it and keep what the other projects showed.
@@ -574,7 +556,7 @@ fn verify(root: &Path, o: VerifyOpts, level: Level) -> Result<i32> {
 
     say(format!("trimtest verify: baseline {} · {} changed file(s) · {} mutation(s)", clean.sel.baseline, changed.len(), all.len()));
     let _guard = Guard;
-    install_interrupt_handler();
+    crate::signals::exit_through(restore_after_signal);
     let failed_path = Map::dir(root).join("lastfailed.json");
     // Put the user's failed-test record back at the end, whatever happens.
     arm(&failed_path, std::fs::read(&failed_path).ok());
@@ -608,7 +590,7 @@ fn verify(root: &Path, o: VerifyOpts, level: Level) -> Result<i32> {
         restore_mutant(&path)?;
         let (verdict, note, selected, total, full_selection) = match judged {
             Ok(j) => j,
-            Err(e) if INTERRUPTED.load(Ordering::SeqCst) => return Err(e),
+            Err(e) if crate::signals::received() => return Err(e),
             Err(e) => (Verdict::Inconclusive, format!("{e:#}"), Vec::new(), 0, false),
         };
         say(format!(
