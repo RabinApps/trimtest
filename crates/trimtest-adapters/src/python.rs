@@ -152,11 +152,189 @@ pub struct Python {
     pub extra_roots: Vec<String>,
     /// pytest runs doctests (`--doctest-modules`): modules containing `>>>` are test files.
     pub doctest: bool,
+    /// The `python_files` pytest reads from its config (see `pytest_test_files`).
+    pub test_files: PyTestFiles,
 }
 
-fn is_test_name(rel: &str) -> bool {
+/// What the pytest config says about which files are test modules (`python_files`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PyTestFiles {
+    /// Globs from `python_files`; empty = pytest's default (`test_*.py`, `*_test.py`).
+    pub globs: Vec<String>,
+    /// Set when the config exists but `python_files` cannot be read: the suite then runs whole.
+    pub unreadable: Option<String>,
+}
+
+/// pytest's `python_files` decides which files are tests. The globs are read as added to the defaults
+/// (`test_*.py`, `*_test.py`), never instead of them: pytest collects a file named on its command line
+/// whatever the patterns say, so a default-named file stays a test. Extra names only over-select.
+fn is_test_name(rel: &str, globs: &[String]) -> bool {
     let n = file_name(rel);
-    n.ends_with(".py") && (n.starts_with("test_") || n.ends_with("_test.py"))
+    if !n.ends_with(".py") {
+        return false;
+    }
+    if n.starts_with("test_") || n.ends_with("_test.py") {
+        return true;
+    }
+    globs.iter().any(|g| trimtest_core::glob::matches(g, rel))
+}
+
+/// Read `python_files` from the pytest config that pytest would use for `dir`: the nearest directory
+/// (`dir`, then each ancestor up to `root`) holding one of its config files, checked in pytest's order.
+/// A config that cannot be read (computed, quoted, malformed, or a file this does not parse) is
+/// `unreadable`, so the suite runs whole rather than missing a test file.
+///
+/// pytest picks its config from the common ancestor of the test arguments, so a test under `dir` can also
+/// be run with a config in a directory below `dir` (`tests/pytest.ini` for `tests/check_a.py`). Any such
+/// config that sets `python_files` (or cannot be read) makes the result unreadable: the suite then runs
+/// whole rather than narrowing to the defaults.
+pub(crate) fn pytest_test_files(root: &Path, dir: &str, markers: &Markers) -> PyTestFiles {
+    let mut at = dir.to_string();
+    let chosen = loop {
+        if let Some(found) = pytest_config_in(root, &at) {
+            break Some((at, found));
+        }
+        if at.is_empty() {
+            break None;
+        }
+        at = parent(&at).to_string();
+    };
+    let used = chosen.as_ref().map(|(d, _)| d.clone());
+    for (d, names) in markers.iter().filter(|(d, _)| under_root(dir, d) && Some(*d) != used.as_ref()) {
+        if !names.iter().any(|n| PYTEST_CONFIG_NAMES.contains(&n.as_str())) {
+            continue;
+        }
+        if let Some(other) = pytest_config_in(root, d) {
+            if other.unreadable.is_some() || !other.globs.is_empty() {
+                return unreadable(&format!("{d}/"), "a pytest config below the test directory may set python_files");
+            }
+        }
+    }
+    chosen.map(|(_, found)| found).unwrap_or_default()
+}
+
+/// The files `pytest_config_in` reads.
+const PYTEST_CONFIG_NAMES: &[&str] = &["pytest.toml", ".pytest.toml", "pytest.ini", ".pytest.ini", "pyproject.toml", "tox.ini", "setup.cfg"];
+
+fn file_at(root: &Path, dir: &str, name: &str) -> Option<String> {
+    std::fs::read_to_string(root.join(join(dir, name))).ok()
+}
+
+fn unreadable(config: &str, why: &str) -> PyTestFiles {
+    PyTestFiles { globs: vec![], unreadable: Some(format!("cannot read python_files in {config}: {why}")) }
+}
+
+/// The config pytest would use in `dir`, if there is one there.
+fn pytest_config_in(root: &Path, dir: &str) -> Option<PyTestFiles> {
+    // Not parsed here: a config that may set python_files, so the suite widens.
+    for n in ["pytest.toml", ".pytest.toml"] {
+        if file_at(root, dir, n).is_some() {
+            return Some(unreadable(n, "this file is not read"));
+        }
+    }
+    for n in ["pytest.ini", ".pytest.ini"] {
+        if let Some(text) = file_at(root, dir, n) {
+            return Some(from_ini(&text, "pytest", n));
+        }
+    }
+    if let Some(text) = file_at(root, dir, "pyproject.toml") {
+        if let Some(found) = from_pyproject(&text) {
+            return Some(found);
+        }
+    }
+    if let Some(text) = file_at(root, dir, "tox.ini").filter(|t| ini_has_section(t, "pytest")) {
+        return Some(from_ini(&text, "pytest", "tox.ini"));
+    }
+    if let Some(text) = file_at(root, dir, "setup.cfg").filter(|t| ini_has_section(t, "tool:pytest")) {
+        return Some(from_ini(&text, "tool:pytest", "setup.cfg"));
+    }
+    None
+}
+
+/// `[section]` header names of an ini-style file.
+fn ini_has_section(text: &str, section: &str) -> bool {
+    text.lines().any(|l| !l.starts_with(char::is_whitespace) && l.trim().strip_prefix('[').and_then(|x| x.strip_suffix(']')).map(str::trim) == Some(section))
+}
+
+/// The value of `key` in `[section]`, with its indented continuation lines joined. Err when it is set twice.
+fn ini_value(text: &str, section: &str, key: &str) -> Result<Option<String>, &'static str> {
+    let lines: Vec<&str> = text.lines().collect();
+    let mut in_section = false;
+    let mut found = None;
+    let mut i = 0;
+    while i < lines.len() {
+        let line = lines[i];
+        i += 1;
+        let t = line.trim();
+        if !line.starts_with(char::is_whitespace) && t.starts_with('[') {
+            in_section = t.strip_prefix('[').and_then(|x| x.strip_suffix(']')).map(str::trim) == Some(section);
+            continue;
+        }
+        if !in_section || line.starts_with(char::is_whitespace) || t.is_empty() || t.starts_with(['#', ';']) {
+            continue;
+        }
+        let Some((k, v)) = t.split_once(['=', ':']) else { continue };
+        if k.trim() != key {
+            continue;
+        }
+        if found.is_some() {
+            return Err("set twice");
+        }
+        let mut value = v.trim().to_string();
+        while i < lines.len() && lines[i].starts_with(char::is_whitespace) && !lines[i].trim().is_empty() {
+            value.push(' ');
+            value.push_str(lines[i].trim());
+            i += 1;
+        }
+        found = Some(value);
+    }
+    Ok(found)
+}
+
+fn from_ini(text: &str, section: &str, config: &str) -> PyTestFiles {
+    match ini_value(text, section, "addopts") {
+        Err(_) => return unreadable(config, "addopts is set twice"),
+        Ok(Some(a)) if a.contains("python_files") || a.contains("override") => return unreadable(config, "addopts may set python_files"),
+        Ok(_) => {}
+    }
+    match ini_value(text, section, "python_files") {
+        Ok(None) => PyTestFiles::default(),
+        Ok(Some(v)) => globs(v.split_whitespace().map(String::from).collect(), config),
+        Err(why) => unreadable(config, why),
+    }
+}
+
+/// `[tool.pytest.ini_options]` (or pytest's own `[tool.pytest]` table) in pyproject.toml. None when
+/// pytest would not use this file.
+fn from_pyproject(text: &str) -> Option<PyTestFiles> {
+    let Ok(v) = toml::from_str::<toml::Value>(text) else {
+        return text.contains("tool.pytest").then(|| unreadable("pyproject.toml", "it does not parse"));
+    };
+    let pytest = v.get("tool")?.get("pytest")?;
+    let opts = pytest.get("ini_options").unwrap_or(pytest);
+    if let Some(a) = opts.get("addopts") {
+        if a.to_string().contains("python_files") || a.to_string().contains("override") {
+            return Some(unreadable("pyproject.toml", "addopts may set python_files"));
+        }
+    }
+    Some(match opts.get("python_files") {
+        None => PyTestFiles::default(),
+        Some(toml::Value::String(s)) => globs(s.split_whitespace().map(String::from).collect(), "pyproject.toml"),
+        Some(toml::Value::Array(items)) => match items.iter().map(|i| i.as_str().map(String::from)).collect::<Option<Vec<String>>>() {
+            Some(list) => globs(list, "pyproject.toml"),
+            None => unreadable("pyproject.toml", "python_files is not a list of strings"),
+        },
+        Some(_) => unreadable("pyproject.toml", "python_files has an unexpected type"),
+    })
+}
+
+/// Plain patterns only: an empty list, or one with interpolation or quoting, is not read.
+fn globs(items: Vec<String>, config: &str) -> PyTestFiles {
+    let plain = |g: &String| !g.is_empty() && !g.chars().any(|c| c.is_whitespace() || "%${}\"'".contains(c)) && trimtest_core::glob::validate(g).is_ok();
+    if items.is_empty() || !items.iter().all(plain) {
+        return unreadable(config, "it is empty, is not a valid glob, or uses interpolation or quoting");
+    }
+    PyTestFiles { globs: items, unreadable: None }
 }
 
 /// Does the source load a module or run code through an argument that is not a plain string literal?
@@ -184,7 +362,7 @@ impl Python {
     fn is_test_file(&self, rel: &str) -> bool {
         let n = file_name(rel);
         match self.runner {
-            PyRunner::Pytest => is_test_name(rel),
+            PyRunner::Pytest => is_test_name(rel, &self.test_files.globs),
             // `discover`'s default pattern.
             PyRunner::Unittest | PyRunner::Nose2 => n.ends_with(".py") && n.starts_with("test"),
             PyRunner::Behave => n.ends_with(".feature"),
@@ -278,6 +456,24 @@ impl Python {
         roots.sort();
         roots.dedup();
         roots
+    }
+
+    /// Files a dotted module name (or a string that may name one) resolves to: the longest prefix
+    /// that is a file, since a dotted string may name a module or an attribute of one.
+    fn string_module(&self, from: &str, m: &str, idx: &Index) -> Vec<String> {
+        let segs: Vec<&str> = m.split('.').collect();
+        let roots = self.search_roots(from);
+        for k in (1..=segs.len()).rev() {
+            let prefix = segs[..k].join(".");
+            let mut found = Vec::new();
+            for r in &roots {
+                Self::module_candidates(r, &prefix, idx, &mut found);
+            }
+            if !found.is_empty() {
+                return found;
+            }
+        }
+        Vec::new()
     }
 
     /// The program that starts the runner (`uv` in `C:\tools\uv.exe run`).
@@ -377,6 +573,21 @@ impl Adapter for Python {
     fn owns(&self, rel: &str) -> bool {
         (ext(rel) == "py" || (self.runner == PyRunner::Behave && ext(rel) == "feature")) && under_root(&self.root, rel)
     }
+    fn discovery_key(&self) -> String {
+        // The pytest config decides which files are tests, so it decides every extraction.
+        if self.test_files.globs.is_empty() && self.test_files.unreadable.is_none() {
+            String::new()
+        } else {
+            format!("{:?}", self.test_files)
+        }
+    }
+    fn run_all_reason(&self, _total_tests: usize) -> Option<String> {
+        if matches!(self.runner, PyRunner::Pytest) {
+            self.test_files.unreadable.clone()
+        } else {
+            None
+        }
+    }
     fn fingerprint(&self, rel: &str, src: &str) -> String {
         // A feature file is the test itself: every character of it can change what runs.
         if ext(rel) == "feature" {
@@ -407,9 +618,18 @@ impl Adapter for Python {
         if matches!(self.runner, PyRunner::Unittest | PyRunner::Nose2) && self.loads_dynamically(src) {
             imports.push("all:".to_string());
         }
-        // A test that imports by a name only known at run time may use any project file.
-        if is_test && computed_load(src) {
-            imports.push(trimtest_core::adapter::ANY_SPEC.to_string());
+        // A test that imports by a name only known at run time may use any project file. The extractor also emits
+        // ANY_SPEC once it passes its literal-string cap, which is just as unresolvable, so that counts too.
+        let wildcard = imports.iter().any(|s| s == trimtest_core::adapter::ANY_SPEC);
+        // A wildcard from any file adds `all:`; a computed load only marks a test file (the test-only rule).
+        if wildcard || (is_test && computed_load(src)) {
+            if !wildcard {
+                imports.push(trimtest_core::adapter::ANY_SPEC.to_string());
+            }
+            // `ANY_SPEC` skips test-classified files; `all:` keeps Python files that configuration marks as tests.
+            if !imports.iter().any(|s| s == "all:") {
+                imports.push("all:".to_string());
+            }
         }
         Extracted { imports, provides: vec![], is_test, reads: vec![] }
     }
@@ -437,20 +657,16 @@ impl Adapter for Python {
                 Self::module_candidates(&r, m, idx, &mut out);
             }
         } else if let Some(m) = spec.strip_prefix("str:") {
-            // A dotted string may name a module or an attribute of one: take the longest prefix
-            // that resolves to a file.
-            let segs: Vec<&str> = m.split('.').collect();
-            let roots = self.search_roots(from);
-            for k in (1..=segs.len()).rev() {
-                let prefix = segs[..k].join(".");
-                let mut found = Vec::new();
-                for r in &roots {
-                    Self::module_candidates(r, &prefix, idx, &mut found);
-                }
-                if !found.is_empty() {
-                    out.extend(found);
-                    break;
-                }
+            out.extend(self.string_module(from, m, idx));
+        } else if let Some(m) = spec.strip_prefix("load:") {
+            // A module named by a literal in `import_module` / `__import__`. When no project file
+            // matches, the name may still reach one by a path the graph cannot see: every Python file
+            // is a dependency then (the same widening as `all:`).
+            let found = self.string_module(from, m, idx);
+            if found.is_empty() {
+                out.extend(idx.files.iter().filter(|f| ext(f) == "py").cloned());
+            } else {
+                out.extend(found);
             }
         } else if let Some(rest) = spec.strip_prefix("rel:") {
             let (dots, m) = rest.split_once(':').unwrap_or(("1", ""));
@@ -478,11 +694,28 @@ impl Adapter for Python {
             PyRunner::Nose2 => &["unittest.cfg", "nose2.cfg"],
             _ => &[],
         };
-        ["pyproject.toml", "setup.py", "setup.cfg", "tox.ini", "pytest.ini", "noxfile.py", "requirements*.txt", "*.lock", "Pipfile", ".python-version", "constraints*.txt", "poetry.lock", "uv.lock"]
-            .iter()
-            .chain(extra)
-            .map(|s| s.to_string())
-            .collect()
+        [
+            "pyproject.toml",
+            "setup.py",
+            "setup.cfg",
+            "tox.ini",
+            "pytest.ini",
+            ".pytest.ini",
+            "pytest.toml",
+            ".pytest.toml",
+            "noxfile.py",
+            "requirements*.txt",
+            "*.lock",
+            "Pipfile",
+            ".python-version",
+            "constraints*.txt",
+            "poetry.lock",
+            "uv.lock",
+        ]
+        .iter()
+        .chain(extra)
+        .map(|s| s.to_string())
+        .collect()
     }
     fn scope_dir(&self, rel: &str) -> Option<String> {
         // unittest/nose2 import a test through its packages, so a package `__init__.py` runs for every
@@ -639,7 +872,7 @@ mod tests {
 
     fn steps_in(prefix: &[&str], repo: &Path) -> Vec<Vec<String>> {
         let scratch = tempfile::tempdir().unwrap();
-        let py = Python { runner: PyRunner::Pytest, root: String::new(), prefix: prefix.iter().map(|s| s.to_string()).collect(), extra_roots: vec![], doctest: false };
+        let py = Python { runner: PyRunner::Pytest, root: String::new(), prefix: prefix.iter().map(|s| s.to_string()).collect(), extra_roots: vec![], doctest: false, test_files: Default::default() };
         let run = py.coverage("tests/test_a.py", repo, scratch.path()).expect("a coverage run");
         run.steps.into_iter().map(|(c, _)| c.argv).collect()
     }
@@ -724,7 +957,14 @@ mod tests {
         let stale = venv_at(&repo.path().join(".venv"));
         let configured = venv_at(&repo.path().join("envs").join("ci"));
         let var = |k: &str| (k == UV_PROJECT_ENVIRONMENT).then(|| "envs/ci".to_string());
-        let py = |prefix: &[&str]| Python { runner: PyRunner::Pytest, root: String::new(), prefix: prefix.iter().map(|s| s.to_string()).collect(), extra_roots: vec![], doctest: false };
+        let py = |prefix: &[&str]| Python {
+            runner: PyRunner::Pytest,
+            root: String::new(),
+            prefix: prefix.iter().map(|s| s.to_string()).collect(),
+            extra_roots: vec![],
+            doctest: false,
+            test_files: Default::default(),
+        };
 
         // uv answers to the variable ...
         assert_eq!(py(&["uv", "run"]).venv_python_with(repo.path(), &var), Some(configured.display().to_string()));
@@ -741,7 +981,14 @@ mod tests {
 
     #[test]
     fn the_runner_program_is_recognised_by_its_name() {
-        let py = |prefix: &[&str]| Python { runner: PyRunner::Pytest, root: String::new(), prefix: prefix.iter().map(|s| s.to_string()).collect(), extra_roots: vec![], doctest: false };
+        let py = |prefix: &[&str]| Python {
+            runner: PyRunner::Pytest,
+            root: String::new(),
+            prefix: prefix.iter().map(|s| s.to_string()).collect(),
+            extra_roots: vec![],
+            doctest: false,
+            test_files: Default::default(),
+        };
         assert_eq!(py(&["uv", "run"]).runner_stem(), Some("uv"));
         assert_eq!(py(&["poetry", "run"]).runner_stem(), Some("poetry"));
         assert_eq!(py(&["sandbox", "run"]).runner_stem(), Some("sandbox"));
@@ -771,7 +1018,7 @@ mod tests {
     const UNITTEST_FILE: &str = "import unittest\n\nclass T(unittest.TestCase):\n    def test_a(self):\n        self.assertTrue(True)\n";
 
     fn with_runner(runner: PyRunner) -> Python {
-        Python { runner, root: String::new(), prefix: vec![], extra_roots: vec![], doctest: false }
+        Python { runner, root: String::new(), prefix: vec![], extra_roots: vec![], doctest: false, test_files: Default::default() }
     }
 
     fn argvs(py: &Python, tests: &[&str]) -> Vec<Vec<String>> {
@@ -994,5 +1241,244 @@ mod tests {
         assert!(with_runner(PyRunner::Unittest).records_test_file());
         assert!(with_runner(PyRunner::Nose2).records_test_file());
         assert!(!with_runner(PyRunner::Behave).records_test_file());
+    }
+
+    /// The edges `extract` + `resolve` give one file, as core `scan` draws them.
+    fn edges_of(py: &Python, from: &str, src: &str, files: &[&str]) -> Vec<String> {
+        let mut idx = Index::default();
+        for f in files {
+            idx.files.insert(f.to_string());
+        }
+        let mut out: Vec<String> = py.extract(from, src).imports.iter().flat_map(|s| py.resolve(from, s, &idx)).collect();
+        out.sort();
+        out.dedup();
+        out
+    }
+
+    #[test]
+    fn single_word_literal_load_depends_on_that_module() {
+        let py = with_runner(PyRunner::Pytest);
+        let files = ["tests/test_a.py", "helpers.py", "utils/__init__.py", "src/app.py"];
+        // `import_module("helpers")` names the top-level module: the test depends on helpers.py.
+        let src = "import importlib\n\ndef test_a():\n    importlib.import_module(\"helpers\")\n";
+        assert!(edges_of(&py, "tests/test_a.py", src, &files).contains(&"helpers.py".to_string()));
+        // `__import__("utils")` names a package: its __init__.py is the edge.
+        let src = "def test_b():\n    __import__(\"utils\")\n";
+        assert!(edges_of(&py, "tests/test_a.py", src, &files).contains(&"utils/__init__.py".to_string()));
+    }
+
+    #[test]
+    fn unresolved_literal_load_widens_to_every_python_file() {
+        // `import_module("nosuch")` names no project file: a project file could still be what the
+        // name reaches (sys.path tricks), so every Python file is a dependency (more tests, never fewer).
+        let py = with_runner(PyRunner::Pytest);
+        let files = ["tests/test_a.py", "helpers.py", "src/app.py", "README.md"];
+        let src = "import importlib\n\ndef test_a():\n    importlib.import_module(\"nosuch\")\n";
+        assert_eq!(edges_of(&py, "tests/test_a.py", src, &files), ["helpers.py", "src/app.py", "tests/test_a.py"]);
+    }
+
+    fn write(d: &Path, rel: &str, text: &str) {
+        let p = d.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    }
+
+    /// The directory -> file names map `detect` builds, for the files under `d`.
+    fn markers_of(d: &Path) -> Markers {
+        fn walk(d: &Path, rel: &str, out: &mut Markers) {
+            let mut names = Vec::new();
+            for e in std::fs::read_dir(d.join(rel)).unwrap().flatten() {
+                let n = e.file_name().to_string_lossy().to_string();
+                if e.path().is_dir() {
+                    walk(d, &join(rel, &n), out);
+                } else {
+                    names.push(n);
+                }
+            }
+            out.insert(rel.to_string(), names);
+        }
+        let mut out = Markers::new();
+        walk(d, "", &mut out);
+        out
+    }
+
+    #[test]
+    fn pytest_python_files_names_the_test_modules() {
+        let d = tempfile::tempdir().unwrap();
+        write(d.path(), "pytest.ini", "[pytest]\npython_files = check_*.py\n");
+        let files = pytest_test_files(d.path(), "", &markers_of(d.path()));
+        assert_eq!(files.globs, ["check_*.py"]);
+        assert_eq!(files.unreadable, None);
+        let py = Python { test_files: files, ..with_runner(PyRunner::Pytest) };
+        assert!(py.extract("tests/check_x.py", "").is_test, "a changed check_x.py must count as a test");
+        assert!(!py.extract("tests/helpers.py", "").is_test, "a name matching no pattern is not a test");
+        assert!(!py.discovery_key().is_empty(), "a changed python_files must invalidate cached extractions");
+        assert!(py.run_all_reason(0).is_none());
+    }
+
+    #[test]
+    fn pytest_python_files_from_pyproject_and_setup_cfg() {
+        let a = tempfile::tempdir().unwrap();
+        write(a.path(), "pyproject.toml", "[tool.pytest.ini_options]\npython_files = [\"check_*.py\", \"spec_*.py\"]\n");
+        assert_eq!(pytest_test_files(a.path(), "", &markers_of(a.path())).globs, ["check_*.py", "spec_*.py"]);
+        let b = tempfile::tempdir().unwrap();
+        write(b.path(), "setup.cfg", "[tool:pytest]\npython_files = check_*.py\n");
+        assert_eq!(pytest_test_files(b.path(), "", &markers_of(b.path())).globs, ["check_*.py"]);
+        // Only the section pytest reads counts: a `[pytest]` section in setup.cfg is not its config.
+        let c = tempfile::tempdir().unwrap();
+        write(c.path(), "setup.cfg", "[pytest]\npython_files = check_*.py\n");
+        assert_eq!(pytest_test_files(c.path(), "", &markers_of(c.path())).globs, Vec::<String>::new());
+    }
+
+    #[test]
+    fn pytest_config_is_the_nearest_one_pytest_would_pick() {
+        // pytest.ini wins over setup.cfg in the same directory, even without a python_files key.
+        let d = tempfile::tempdir().unwrap();
+        write(d.path(), "pytest.ini", "[pytest]\naddopts = -q\n");
+        write(d.path(), "setup.cfg", "[tool:pytest]\npython_files = check_*.py\n");
+        assert_eq!(pytest_test_files(d.path(), "", &markers_of(d.path())).globs, Vec::<String>::new());
+        // A project with no config of its own uses the one above it, which pytest also finds.
+        let r = tempfile::tempdir().unwrap();
+        write(r.path(), "pytest.ini", "[pytest]\npython_files = check_*.py\n");
+        assert_eq!(pytest_test_files(r.path(), "svc", &markers_of(r.path())).globs, ["check_*.py"]);
+        // A config below the project is not the one pytest picks for `dir`, but it applies to tests under
+        // it: python_files there must widen rather than be ignored.
+        let s = tempfile::tempdir().unwrap();
+        write(s.path(), "tests/pytest.ini", "[pytest]\npython_files = check_*.py\n");
+        assert!(pytest_test_files(s.path(), "", &markers_of(s.path())).unreadable.is_some(), "a subdirectory python_files must widen, not be ignored");
+        // ... while a subdirectory config that sets no python_files narrows nothing.
+        let q = tempfile::tempdir().unwrap();
+        write(q.path(), "tests/pytest.ini", "[pytest]\naddopts = -q\n");
+        assert!(pytest_test_files(q.path(), "", &markers_of(q.path())).unreadable.is_none());
+        // The nearest ancestor config is the one used: a higher python_files is not, so it does not widen.
+        let n = tempfile::tempdir().unwrap();
+        write(n.path(), "pytest.ini", "[pytest]\npython_files = check_*.py\n");
+        write(n.path(), "svc/pytest.ini", "[pytest]\naddopts = -q\n");
+        assert_eq!(pytest_test_files(n.path(), "svc", &markers_of(n.path())).globs, Vec::<String>::new());
+    }
+
+    #[test]
+    fn subdirectory_pytest_config_widens_the_root_suite() {
+        // The root is a Python project with no pytest config; the only one is tests/pytest.ini, which pytest
+        // uses for test arguments under tests/. A changed check_a.py must run the suite, not select nothing.
+        let repo = tempfile::tempdir().unwrap();
+        write(repo.path(), "pyproject.toml", "[project]\nname = \"demo\"\n");
+        write(repo.path(), "tests/pytest.ini", "[pytest]\npython_files = check_*.py\n");
+        write(repo.path(), "tests/check_a.py", "def check_a():\n    pass\n");
+        let adapters = crate::detect(repo.path(), &trimtest_core::config::Config::default());
+        assert!(adapters.iter().filter(|a| a.name() == "pytest").any(|a| a.run_all_reason(1).is_some()), "a pytest config below the root must widen the root suite");
+    }
+
+    #[test]
+    fn python_files_keeps_the_default_test_names_too() {
+        // pytest still collects a file named on the command line whatever python_files says, so the default
+        // names stay tests as well as the configured globs: over-selecting is safe, missing a test is not.
+        let d = tempfile::tempdir().unwrap();
+        write(d.path(), "pytest.ini", "[pytest]\npython_files = check_*.py\n");
+        let py = Python { test_files: pytest_test_files(d.path(), "", &markers_of(d.path())), ..with_runner(PyRunner::Pytest) };
+        assert!(py.extract("tests/test_x.py", "").is_test, "a changed test_x.py must still count as a test");
+        assert!(py.extract("tests/x_test.py", "").is_test, "a changed x_test.py must still count as a test");
+        assert!(py.extract("tests/check_x.py", "").is_test);
+    }
+
+    #[test]
+    fn detected_pytest_adapter_reads_its_config_from_the_repo() {
+        let repo = tempfile::tempdir().unwrap();
+        write(repo.path(), "pytest.ini", "[pytest]\npython_files = check_*.py\n");
+        write(repo.path(), "tests/check_a.py", "def check_a():\n    pass\n");
+        let adapters = crate::detect(repo.path(), &trimtest_core::config::Config::default());
+        let py = adapters.iter().find(|a| a.name() == "pytest").expect("a pytest adapter");
+        assert!(py.extract("tests/check_a.py", "").is_test, "the repo's python_files must reach the detected adapter");
+        assert!(py.run_all_reason(1).is_none());
+        // Unreadable python_files in the repo's config reaches the adapter as a whole-suite run.
+        write(repo.path(), "pytest.ini", "[pytest]\npython_files = %(pat)s\n");
+        let adapters = crate::detect(repo.path(), &trimtest_core::config::Config::default());
+        let py = adapters.iter().find(|a| a.name() == "pytest").expect("a pytest adapter");
+        assert!(py.run_all_reason(1).is_some());
+    }
+
+    #[test]
+    fn unreadable_python_files_widens_to_the_whole_suite() {
+        for body in ["[pytest]\npython_files = %(pat)s\n", "[pytest]\npython_files =\n", "[pytest]\npython_files = \"check_*.py\"\n", "[pytest]\naddopts = -o python_files=check_*.py\n"] {
+            let d = tempfile::tempdir().unwrap();
+            write(d.path(), "pytest.ini", body);
+            let files = pytest_test_files(d.path(), "", &markers_of(d.path()));
+            assert!(files.unreadable.is_some(), "{body:?} must not be read as a plain list");
+            let py = Python { test_files: files, ..with_runner(PyRunner::Pytest) };
+            assert!(py.run_all_reason(0).is_some(), "{body:?} must run the whole suite when a file changes");
+        }
+        // A config that does not set python_files is read: the defaults apply and nothing widens.
+        let d = tempfile::tempdir().unwrap();
+        write(d.path(), "pytest.ini", "[pytest]\naddopts = -q\n");
+        assert!(pytest_test_files(d.path(), "", &markers_of(d.path())).unreadable.is_none());
+    }
+
+    #[test]
+    fn computed_load_reaches_a_helper_that_python_files_makes_a_test() {
+        // `python_files = *.py` makes helpers.py a test. A computed load emits ANY_SPEC, which skips test
+        // files, so the driver must also depend on helpers.py directly (more tests, never fewer).
+        let d = tempfile::tempdir().unwrap();
+        write(d.path(), "pytest.ini", "[pytest]\npython_files = *.py\n");
+        let py = Python { test_files: pytest_test_files(d.path(), "", &markers_of(d.path())), ..with_runner(PyRunner::Pytest) };
+        let src = "def test_driver(name):\n    __import__(name)\n";
+        assert!(py.extract("test_driver.py", src).is_test);
+        let got = edges_of(&py, "test_driver.py", src, &["helpers.py", "test_driver.py"]);
+        assert!(got.contains(&"helpers.py".to_string()), "{got:?}");
+    }
+
+    /// Past its literal-string cap the extractor emits ANY_SPEC for later references, and ANY_SPEC skips test-classified
+    /// files. A test with that marker must also depend on `all:`, or `helpers.py` (a test under `python_files = *.py`)
+    /// is dropped and an edit to it selects nothing.
+    #[test]
+    fn a_capped_string_list_reaches_a_helper_that_python_files_makes_a_test() {
+        let d = tempfile::tempdir().unwrap();
+        write(d.path(), "pytest.ini", "[pytest]\npython_files = *.py\n");
+        let py = Python { test_files: pytest_test_files(d.path(), "", &markers_of(d.path())), ..with_runner(PyRunner::Pytest) };
+        let mut src = String::from("def test_driver():\n    names = [");
+        for i in 0..410 {
+            src.push_str(&format!("\"m{i}.x\", "));
+        }
+        src.push_str("]\n    mock.patch(\"helpers.target\")\n");
+        let imports = py.extract("test_driver.py", &src).imports;
+        assert!(imports.contains(&trimtest_core::adapter::ANY_SPEC.to_string()), "the cap must have been reached: {imports:?}");
+        let got = edges_of(&py, "test_driver.py", &src, &["helpers.py", "test_driver.py"]);
+        assert!(got.contains(&"helpers.py".to_string()), "{got:?}");
+    }
+
+    /// A non-test helper that carries ANY_SPEC (past the string cap) must add `all:` too. Otherwise the test that
+    /// imports it loses the helper's wildcard, since core drops test-classified files from ANY_SPEC (CodeRabbit 4831818578).
+    #[test]
+    fn a_non_test_helper_past_the_string_cap_keeps_the_wildcard() {
+        let d = tempfile::tempdir().unwrap();
+        write(d.path(), "pytest.ini", "[pytest]\npython_files = check_*.py\n");
+        let py = Python { test_files: pytest_test_files(d.path(), "", &markers_of(d.path())), ..with_runner(PyRunner::Pytest) };
+        let mut util = String::from("NAMES = [");
+        for i in 0..410 {
+            util.push_str(&format!("\"m{i}.x\", "));
+        }
+        util.push_str("]\n");
+        let imports = py.extract("util.py", &util).imports;
+        assert!(imports.contains(&trimtest_core::adapter::ANY_SPEC.to_string()), "the cap must have been reached: {imports:?}");
+        assert!(imports.contains(&"all:".to_string()), "a non-test helper lost the wildcard: {imports:?}");
+    }
+
+    #[test]
+    fn every_pytest_config_file_is_a_full_run_trigger() {
+        // pytest reads each of PYTEST_CONFIG_NAMES, so an edit to any of them can change collection.
+        let triggers = with_runner(PyRunner::Pytest).full_run_triggers();
+        for name in PYTEST_CONFIG_NAMES {
+            assert!(triggers.iter().any(|g| trimtest_core::glob::matches_trigger(g, name)), "{name} must run the whole suite when edited");
+        }
+    }
+
+    #[test]
+    fn python_files_glob_that_is_not_a_valid_glob_widens_the_suite() {
+        // `check[.py` is a literal name to pytest but matches nothing in trimtest: the suite must run whole.
+        let d = tempfile::tempdir().unwrap();
+        write(d.path(), "pytest.ini", "[pytest]\npython_files = check[.py\n");
+        let files = pytest_test_files(d.path(), "", &markers_of(d.path()));
+        assert!(files.unreadable.is_some(), "an invalid glob must not be read as a plain pattern");
+        let py = Python { test_files: files, ..with_runner(PyRunner::Pytest) };
+        assert!(py.run_all_reason(0).is_some());
     }
 }

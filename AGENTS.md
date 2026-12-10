@@ -3,6 +3,8 @@
 Rust workspace: `trimtest-core` (selection, fingerprints, map, config), `trimtest-graph` (tree-sitter units),
 `trimtest-adapters` (per-language adapters), `trimtest-cli` (the `trimtest` binary). Docs site in `docs/` (Astro Starlight).
 
+Before planning any task, run through the "Hard-won lessons" checklist below.
+
 ## Before you finish
 
 - `cargo test --workspace` and `cargo clippy --workspace` must be clean.
@@ -23,3 +25,27 @@ Rust workspace: `trimtest-core` (selection, fingerprints, map, config), `trimtes
 ## Using trimtest in another repository
 
 See https://trimtest.dev/agents/for-ai-agents/ (and `/llms.txt`).
+
+## Hard-won lessons (check before planning)
+
+Distilled from PR #37's repeated review/CI cycles. Apply to any task.
+
+### Verify the environment, don't assume it
+- Probe the actual CI/container image; don't infer from a recycled worker that had tools left behind (fresh pool images had no apt/compiler, so the apt guard failed with Permission denied).
+- Check `--help`/usage before chaining flags through nested shells (`python3 -m tarfile` has no `-C`).
+- Use absolute paths in containers/scripts; a relative `cp` extracted the main checkout's stale `ci.yml` instead of the worktree's.
+
+### Test in conditions as bare as production
+- Validate bootstraps in a pristine container/uid, not a polluted one with tools already installed; a pre-populated env masks missing-tool failures.
+- Write test inputs via files/heredocs, not nested `printf` quoting that mangles programs/strings.
+
+### Adversarially review your own fix
+- After each fix, enumerate what it does NOT handle and test those cases before submitting; PR #37's pattern was fix → new edge found by reviewer (Go module fall-through accepting non-Go files; `GOWORK=<path>` vs only `=off`; Kotlin raw strings/string templates in comment strippers; Kotest semicolon imports; Spring context deps on abstract bases; `@Named` on injection points vs class headers).
+- Widen rather than narrow when uncertain: if tracing fails, run more tests, never fewer.
+
+### Shell/GitHub CLI hygiene
+- Write commit messages to a file (`git commit -F <file>`); inline double-quoted messages let zsh execute backticks and destroy code spans.
+- `gh pr comment --jq` is not a flag; use `gh api repos/.../issues/.../comments -X POST -f body='<text>'` (the plain comments endpoint 404s under some configs; the replies endpoint works). GitHub rejects the POST without a `body`.
+
+### API economy
+- Polling burns the shared-IP rate limit; `gh run watch` polls every 3 seconds by default, so pass a long `--interval` (for example 60), or use event listen or sparse checks instead of loops.

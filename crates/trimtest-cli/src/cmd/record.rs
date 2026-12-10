@@ -229,7 +229,8 @@ pub(crate) fn record_coverage(
                 continue;
             }
             let mut covered = parsed.with_context(|| format!("reading coverage for {test}"))?;
-            if sc.sources.get(*test).map(|src| a.spawns_processes(src)).unwrap_or(false) {
+            // The scan marks a test that spawns processes itself or through anything it imports.
+            if entry.edges.iter().any(|e| e == trimtest_core::adapter::ANY_SPEC) {
                 // Children are invisible to the measurement: depend on the whole project instead.
                 println!("  {test} starts other processes; recording it as depending on every project file");
                 covered.files = graph.keys().cloned().collect();
@@ -251,7 +252,14 @@ pub(crate) fn record_coverage(
                 while let Some(n) = stack.pop() {
                     if let Some(e) = graph.get(n) {
                         for d in &e.edges {
-                            if seen.insert(d.as_str()) {
+                            // The broad marker reaches every file, as the explicit edges to each file used to.
+                            if d == trimtest_core::adapter::ANY_SPEC {
+                                for f in graph.keys() {
+                                    if seen.insert(f.as_str()) {
+                                        stack.push(f.as_str());
+                                    }
+                                }
+                            } else if seen.insert(d.as_str()) {
                                 stack.push(d.as_str());
                             }
                         }

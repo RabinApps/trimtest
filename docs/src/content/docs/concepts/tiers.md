@@ -21,7 +21,8 @@ member added by an extension of a project class, struct, enum or actor is reache
 trimtest reads the syntax, not the compiler's types, so a common member name can link more files than the compiler
 would. It falls back to the whole module when names cannot carry the dependency: macro targets, C-family sources,
 `NSClassFromString`, `objc_getClass` and `NSSelectorFromString` with a computed name (a literal class name `Name` or `Module.Name` given to `NSClassFromString` or `objc_getClass` called by its bare name (`Foundation.NSClassFromString` is not), not a mangled `_Tt` one, in a file that parses, links the Swift files that declare or extend that class and every Objective-C file that implements a class; `NSSelectorFromString` always links everything), subscripts and operators added to types the project does not own, and a changed file
-that no test reaches by name. A file the grammar cannot read inside a function body is read as usual with those bodies taken as plain words, when that repair works; repair can fail (an unterminated string, or `#/` or `\/` anywhere in the file), and the file is then read word by word like any
+that no test reaches by name; a link made only because a test looks something up at run time does not count as a
+name. A file the grammar cannot read inside a function body is read as usual with those bodies taken as plain words, when that repair works; repair can fail (an unterminated string, or `#/` or `\/` anywhere in the file), and the file is then read word by word like any
 other file that does not parse; any
 other file that does not parse is read word by word. `trimtest explain --hubs` shows which
 changed files select the most tests and through what.
@@ -148,5 +149,6 @@ which would make recordings *less* safe, so they are deliberately not recorded.
 
 Tests that spawn child processes (Rust `Command::new`/`CARGO_BIN_EXE_*`, Python `subprocess`/`os.system`, JVM
 `ProcessBuilder`, Swift `Process()`/`Pipe()`) cannot be measured through their children. `record --coverage` records them as depending on
-every file of the project, so they run on any change. Node children inherit the V8 coverage environment, so Jest
+every file of the project, so they run on any change. That includes a test that spawns through a helper it imports,
+and it holds for a recording that lists fewer files (made by an earlier version). Node children inherit the V8 coverage environment, so Jest
 and Vitest are measured normally.

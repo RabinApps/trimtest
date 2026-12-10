@@ -2,7 +2,7 @@
 //! adapter's import resolution links them to the classes they use, but they are a separate kind: `gradle test` runs
 //! unit tests only. Static graph only (no recording); the manifest, resources, assets, native code and build files
 //! run everything.
-use crate::jvm::{is_android_test, test_marker_re, Jvm};
+use crate::jvm::{is_android_test, is_test_marker, Jvm};
 use std::collections::BTreeMap;
 use trimtest_core::adapter::under_root;
 use trimtest_core::{Adapter, Command, Extracted, Index, Unit};
@@ -31,7 +31,7 @@ impl Adapter for AndroidInstr {
     }
     fn extract(&self, rel: &str, src: &str) -> Extracted {
         let mut ex = self.jvm.extract(rel, src);
-        ex.is_test = under_root(&self.jvm.root, rel) && is_android_test(rel) && test_marker_re().is_match(src);
+        ex.is_test = under_root(&self.jvm.root, rel) && is_android_test(rel) && is_test_marker(src, rel.ends_with(".kt"));
         ex
     }
     fn units(&self, _rel: &str, _src: &str) -> Option<Vec<Unit>> {

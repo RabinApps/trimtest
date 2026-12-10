@@ -1,7 +1,7 @@
-use crate::jsconfig::WsPkg;
+use crate::jsconfig::{compile_js_regex, WsPkg, RE_PREFIX, UNREADABLE, UNREADABLE_TESTS};
 use crate::util::*;
 use std::path::{Path, PathBuf};
-use trimtest_core::adapter::{join, normalize, parent, under_root};
+use trimtest_core::adapter::{join, normalize, parent, strip_root, under_root};
 use trimtest_core::{hash_str, Adapter, Command, CoverageRun, Covered, EnvVars, Extracted, FuncNames, Index, Unit};
 use trimtest_graph::{js_imports, js_units, token_stream, Lang};
 
@@ -25,7 +25,10 @@ pub struct Js {
     pub flavor: Flavor,
     /// Directories (repo-relative) holding Playwright specs. Unit runners skip these.
     pub e2e_dirs: Vec<String>,
-    /// tsconfig `paths`: (prefix, replacement dirs) with the trailing `*` removed.
+    /// Path aliases (tsconfig `paths`, Vite `resolve.alias`, Jest `moduleNameMapper`/`modulePaths`), see
+    /// [`crate::jsconfig::bundler_aliases`]: (prefix, replacement dirs) with the trailing `*` removed. A
+    /// `re:` prefix is a regex and its targets expand `$n` captures; an [`UNREADABLE`] target marks an
+    /// alias that cannot be read.
     pub aliases: Vec<(String, Vec<String>)>,
     /// Both Jest and Vitest are configured here: each test file belongs to exactly one of them.
     pub peer_unit_runner: bool,
@@ -92,6 +95,41 @@ fn is_test_candidate(rel: &str, flavor: Flavor) -> bool {
     let suffix = n.contains(".test.") || n.contains(".spec.");
     // Jest also runs every file under __tests__; Vitest and Playwright only match by name.
     suffix || (flavor == Flavor::Jest && (rel.contains("/__tests__/") || rel.starts_with("__tests__/")))
+}
+
+/// Does a `test_globs` entry (a glob, or a `re:` regex from Jest `testRegex`) name this repo-relative path?
+/// Jest matches `testRegex` against the absolute path `abs` when it is known; the repo-relative path and `/` +
+/// it are tried too, so that a pattern which is only anchored one way still matches (never fewer runs).
+pub(crate) fn test_glob_matches(g: &str, rel: &str, abs: Option<&str>) -> bool {
+    match g.strip_prefix(RE_PREFIX) {
+        Some(src) => compile_js_regex(src).is_some_and(|re| re.is_match(rel) || re.is_match(&format!("/{rel}")) || abs.is_some_and(|a| re.is_match(a))),
+        None => trimtest_core::glob::matches(g, rel),
+    }
+}
+
+/// `$1` style captures of a Jest mapper target, expanded from the regex match.
+fn expand_captures(target: &str, caps: &regex::Captures) -> String {
+    static DOLLAR: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let dollar = DOLLAR.get_or_init(|| regex::Regex::new(r"\$(\d+)").unwrap());
+    dollar.replace_all(target, |c: &regex::Captures| caps.get(c[1].parse().unwrap_or(0)).map_or(String::new(), |m| m.as_str().to_string())).into_owned()
+}
+
+/// Does an alias that could not be read cover this import? Regex aliases match by their pattern; plain
+/// prefixes cover bare specifiers only. Synthetic specifiers (`trimtest:...`) are never covered.
+fn covered_by_unreadable_alias(aliases: &[(String, Vec<String>)], spec: &str) -> bool {
+    if spec.starts_with("trimtest:") {
+        return false;
+    }
+    let bare = !spec.starts_with('.') && !spec.starts_with('/');
+    aliases.iter().any(|(prefix, dirs)| {
+        if !dirs.iter().any(|d| d == UNREADABLE) {
+            return false;
+        }
+        match prefix.strip_prefix(RE_PREFIX) {
+            Some(src) => compile_js_regex(src).is_some_and(|re| re.is_match(spec)),
+            None => bare && spec.starts_with(prefix.as_str()),
+        }
+    })
 }
 
 /// Backslash-escape regex metacharacters.
@@ -345,8 +383,15 @@ impl Adapter for Js {
             Some(l) => js_imports(l, src),
             None => other_imports(rel, src),
         };
+        // A bare specifier that a configured alias could not be read for may resolve to any file.
+        if imports.iter().any(|spec| covered_by_unreadable_alias(&self.aliases, spec)) {
+            imports.push(ANY.to_string());
+        }
         // Tests belong to this project only; workspace siblings are sources here.
-        let by_name = || is_test_candidate(rel, self.flavor) || self.test_globs.iter().any(|g| trimtest_core::glob::matches(g, rel));
+        // The absolute path of the file (forward slashes); lossy for a non-UTF-8 directory name.
+        let abs = self.abs.join(strip_root(&self.root, rel)).to_string_lossy().replace('\\', "/");
+        let regex_names = || self.test_globs.iter().any(|g| test_glob_matches(g, rel, Some(&abs)));
+        let by_name = || is_test_candidate(rel, self.flavor) || regex_names();
         let candidate = under_root(&self.root, rel)
             && match (self.flavor, &self.peers.vitest) {
                 (Flavor::Vitest, Some(v)) => v.matches(rel),
@@ -357,8 +402,13 @@ impl Adapter for Js {
         let is_test = if let (Flavor::Playwright, Some(pw)) = (self.flavor, &self.peers.playwright) {
             under_root(&self.root, rel) && pw.matches(rel)
         } else if self.peers.any_new() {
-            // Another runner than Jest/Vitest/Playwright is configured here: one owner per source.
-            under_root(&self.root, rel) && crate::jsrunners::owner(&self.peers, &self.root, rel, src, self.in_e2e(rel), &self.test_globs) == Some(self.flavor)
+            // Another runner than Jest/Vitest/Playwright is configured here: one owner per source. The owner
+            // matches globs only, so a Jest `testRegex` match counts for Jest even when another runner's config
+            // owns the file too: Jest's command must still run it (over-counting only adds selection).
+            under_root(&self.root, rel) && {
+                let owner = crate::jsrunners::owner(&self.peers, &self.root, rel, src, self.in_e2e(rel), &self.test_globs);
+                owner == Some(self.flavor) || (self.flavor == Flavor::Jest && !self.in_e2e(rel) && regex_names())
+            }
         } else {
             match self.flavor {
                 Flavor::Playwright => candidate && self.in_e2e(rel),
@@ -385,9 +435,19 @@ impl Adapter for Js {
     }
     fn discovery_key(&self) -> String {
         // Everything outside a source file that decides how it is extracted.
-        format!("{:?}", (&self.peers, &self.test_globs, &self.e2e_dirs, &self.e2e_rules, &self.setup_files, self.peer_unit_runner))
+        // A `re:` test pattern is matched against the absolute path too, so a moved project changes the key. Plain
+        // globs do not depend on the location, and their key stays the same wherever the project is.
+        let abs = self.test_globs.iter().any(|g| g.starts_with(crate::jsconfig::RE_PREFIX)).then(|| self.abs.display().to_string());
+        format!("{:?}", (&self.peers, &self.test_globs, &self.e2e_dirs, &self.e2e_rules, &self.setup_files, self.peer_unit_runner, &self.aliases, abs))
     }
     fn run_all_reason(&self, total_tests: usize) -> Option<String> {
+        if self.test_globs.iter().any(|g| g == UNREADABLE_TESTS) {
+            match self.flavor {
+                Flavor::Jest => return Some("cannot read which tests the Jest config runs (testMatch or testRegex is computed)".to_string()),
+                Flavor::Vitest => return Some("cannot read which tests the Vitest config runs (testMatch or testRegex is computed)".to_string()),
+                _ => {}
+            }
+        }
         if self.flavor == Flavor::Vitest {
             return self.peers.vitest.as_ref().and_then(|v| v.unreadable.as_ref()).map(|c| format!("cannot read which tests {c} includes"));
         }
@@ -437,6 +497,18 @@ impl Adapter for Js {
         }
         // `?raw`, `?worker`, `?inline` query suffixes are bundler instructions, not part of the path.
         let spec = spec.split('?').next().unwrap_or(spec);
+        // Jest `moduleNameMapper` applies to every module name, relative ones included.
+        for (prefix, dirs) in &self.aliases {
+            let Some(src) = prefix.strip_prefix(RE_PREFIX) else { continue };
+            if dirs.iter().any(|d| d == UNREADABLE) {
+                continue;
+            }
+            if let Some(caps) = compile_js_regex(src).and_then(|re| re.captures(spec)) {
+                for d in dirs {
+                    Self::try_path(&expand_captures(d, &caps), idx, &mut out);
+                }
+            }
+        }
         if spec.starts_with('.') {
             Self::try_path(&join(parent(from), spec), idx, &mut out);
         } else {
@@ -446,8 +518,13 @@ impl Adapter for Js {
                 }
             }
             for (prefix, dirs) in &self.aliases {
+                if prefix.starts_with(RE_PREFIX) {
+                    continue;
+                }
                 if let Some(rest) = spec.strip_prefix(prefix.as_str()) {
-                    for d in dirs {
+                    // `@` and `@/` both name the directory: Vite's alias key has no trailing slash
+                    let rest = rest.trim_start_matches('/');
+                    for d in dirs.iter().filter(|d| *d != UNREADABLE) {
                         Self::try_path(&join(d, rest), idx, &mut out);
                     }
                 }
@@ -961,6 +1038,162 @@ mod tests {
             let plain = j.extract("test/a.test.js", "import { test } from 'node:test'\nimport '../x.js'\ntest('a', () => {})\n");
             assert!(!plain.imports.contains(&"trimtest:any".to_string()), "{f:?} plain test stays precise");
         }
+    }
+
+    #[test]
+    fn jest_test_regex_selects_unit_files() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("jest.config.js"), "module.exports = { testRegex: '\\\\.unit\\\\.js$' };").unwrap();
+        let rc = crate::jsconfig::runner_config(d.path(), "", &["jest.config.js".to_string()]);
+        let mut j = runner(Flavor::Jest, "", all_peers(&[Flavor::Jest]));
+        j.test_globs = rc.test_globs;
+        assert!(j.extract("src/foo.unit.js", "test('x', () => {});\n").is_test);
+        assert!(!j.extract("src/foo.js", "export const x = 1;\n").is_test);
+    }
+
+    #[test]
+    fn jest_test_regex_is_matched_against_the_absolute_path() {
+        // Jest tests `testRegex` against the absolute path, so a leading `/` anchor matches.
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("jest.config.js"), "module.exports = { testRegex: '/tests/.*\\\\.unit\\\\.js$' };").unwrap();
+        let rc = crate::jsconfig::runner_config(d.path(), "", &["jest.config.js".to_string()]);
+        let mut j = runner(Flavor::Jest, "", all_peers(&[Flavor::Jest]));
+        j.test_globs = rc.test_globs;
+        assert!(j.extract("tests/a.unit.js", "test('x', () => {});\n").is_test);
+    }
+
+    #[test]
+    fn jest_test_regex_counts_a_file_another_runners_config_owns() {
+        // Mocha's config names `tests/**/*.js` (so Mocha owns the file), and Jest's testRegex matches it too:
+        // Jest's command must still run it, or a change to it selects no Jest test.
+        let peers =
+            crate::jsrunners::Peers { flavors: vec![Flavor::Jest, Flavor::Mocha], globs: vec![(Flavor::Mocha, vec!["tests/**/*.js".into()])], wdio_conf: "wdio.conf.ts".into(), ..Default::default() };
+        let mut j = runner(Flavor::Jest, "", peers.clone());
+        j.test_globs = vec![format!("{RE_PREFIX}/tests/.*\\.unit\\.js$")];
+        let src = "test('x', () => {});\n";
+        assert_eq!(crate::jsrunners::owner(&j.peers, "", "tests/a.unit.js", src, false, &j.test_globs), Some(Flavor::Mocha));
+        assert!(j.extract("tests/a.unit.js", src).is_test, "Jest's testRegex names the file");
+    }
+
+    #[test]
+    fn test_regex_anchored_to_the_absolute_path_selects_the_file() {
+        // Jest matches `testRegex` against the absolute path: `^/.+/checks/` matches `/repo/checks/a.js` only.
+        let mut j = runner(Flavor::Jest, "", all_peers(&[Flavor::Jest]));
+        j.test_globs = vec![format!("{RE_PREFIX}^/.+/checks/.*\\.js$")];
+        assert!(j.extract("checks/a.js", "test('x', () => {});\n").is_test);
+    }
+
+    /// A `re:` test pattern matches the absolute path, so a moved project must not reuse extractions made where it
+    /// was. A project with only plain globs has no such dependence, and its key does not change when it moves.
+    #[test]
+    fn a_regex_test_pattern_keys_the_absolute_root() {
+        let mut j = runner(Flavor::Jest, "", all_peers(&[Flavor::Jest]));
+        j.test_globs = vec![format!("{RE_PREFIX}^/repo/tests/")];
+        let before = j.discovery_key();
+        j.abs = PathBuf::from("/elsewhere");
+        assert_ne!(before, j.discovery_key(), "a moved project with a regex pattern must rebuild its extractions");
+        let mut plain = runner(Flavor::Jest, "", all_peers(&[Flavor::Jest]));
+        plain.test_globs = vec!["tests/**/*.test.js".to_string()];
+        let here = plain.discovery_key();
+        plain.abs = PathBuf::from("/elsewhere");
+        assert_eq!(here, plain.discovery_key(), "plain globs do not depend on where the project lives");
+    }
+
+    #[test]
+    fn discovery_key_includes_the_aliases() {
+        // `extract` adds `ANY` for an import an unreadable alias may cover, so an alias change must drop cached extractions.
+        let mut j = runner(Flavor::Jest, "", all_peers(&[Flavor::Jest]));
+        let before = j.discovery_key();
+        j.aliases = vec![(String::new(), vec![UNREADABLE.to_string()])];
+        assert_ne!(before, j.discovery_key());
+    }
+
+    #[test]
+    fn unreadable_jest_mapper_keys_cover_relative_imports() {
+        // A computed `moduleNameMapper` key may map `./stub` to anything, so relative imports are covered too.
+        let (_d, aliases) = with_config(&[("jest.config.js", "module.exports = { moduleNameMapper: { [key]: '<rootDir>/src/actual.js' } };")]);
+        let mut j = runner(Flavor::Jest, "", all_peers(&[Flavor::Jest]));
+        j.aliases = aliases;
+        assert!(j.extract("a.test.js", "import './stub';\n").imports.contains(&ANY.to_string()));
+    }
+
+    #[test]
+    fn a_delegated_jest_config_covers_relative_imports() {
+        let (_d, aliases) = with_config(&[("jest.config.js", "module.exports = { ...require('./base.js'), testMatch: ['**/*.js'] };")]);
+        let mut j = runner(Flavor::Jest, "", all_peers(&[Flavor::Jest]));
+        j.aliases = aliases;
+        assert!(j.extract("a.test.js", "import './stub';\n").imports.contains(&ANY.to_string()));
+    }
+
+    #[test]
+    fn jest_regex_does_not_drop_a_file_mocha_selects_by_its_default_folder() {
+        // `test/a.unit.js` matches Jest's testRegex and sits in Mocha's default folder: both runs must select it.
+        let peers = all_peers(&[Flavor::Jest, Flavor::Mocha]);
+        let src = "test('x', () => {});\n";
+        let mut mocha = runner(Flavor::Mocha, "", peers.clone());
+        mocha.test_globs = vec![format!("{RE_PREFIX}\\.unit\\.js$")];
+        let mut jest = runner(Flavor::Jest, "", peers);
+        jest.test_globs = mocha.test_globs.clone();
+        assert!(mocha.extract("test/a.unit.js", src).is_test, "Mocha's default folder names the file");
+        assert!(jest.extract("test/a.unit.js", src).is_test, "Jest's testRegex names the file");
+    }
+
+    #[test]
+    fn vitest_config_with_computed_test_match_runs_the_full_suite() {
+        // Same marker as Jest's: the reader could not tell which files the config selects.
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("vitest.config.ts"), "export default { test: { testMatch: pick() } };\n").unwrap();
+        let rc = crate::jsconfig::runner_config(d.path(), "", &["vitest.config.ts".to_string()]);
+        let mut j = runner(Flavor::Vitest, "", all_peers(&[Flavor::Vitest]));
+        j.test_globs = rc.test_globs;
+        assert!(j.run_all_reason(3).is_some());
+    }
+
+    #[test]
+    fn computed_test_regex_runs_the_full_suite() {
+        let mut j = runner(Flavor::Jest, "", all_peers(&[Flavor::Jest]));
+        assert!(j.run_all_reason(3).is_none());
+        j.test_globs = vec![crate::jsconfig::UNREADABLE_TESTS.to_string()];
+        assert!(j.run_all_reason(3).is_some());
+    }
+
+    fn with_config(files: &[(&str, &str)]) -> (tempfile::TempDir, Vec<(String, Vec<String>)>) {
+        let d = tempfile::tempdir().unwrap();
+        for (name, text) in files {
+            std::fs::write(d.path().join(name), text).unwrap();
+        }
+        let aliases = crate::jsconfig::load_tsconfig(d.path(), "").aliases;
+        (d, aliases)
+    }
+
+    #[test]
+    fn vite_alias_resolves_bare_imports_to_files() {
+        let (_d, aliases) = with_config(&[("vite.config.ts", "export default { resolve: { alias: { '@': path.resolve(__dirname, './src') } } };\n")]);
+        let mut j = runner(Flavor::Vitest, "", all_peers(&[Flavor::Vitest]));
+        j.aliases = aliases;
+        let idx = Index { files: ["src/utils.ts", "a.test.ts"].iter().map(|s| s.to_string()).collect(), ..Default::default() };
+        assert_eq!(j.resolve("a.test.ts", "@/utils", &idx), v(&["src/utils.ts"]));
+    }
+
+    #[test]
+    fn jest_module_name_mapper_resolves_bare_imports_to_files() {
+        let (_d, aliases) = with_config(&[("jest.config.js", "module.exports = { moduleNameMapper: { '^@/(.*)$': '<rootDir>/src/$1' }, modulePaths: ['<rootDir>/lib'] };\n")]);
+        let mut j = runner(Flavor::Jest, "", all_peers(&[Flavor::Jest]));
+        j.aliases = aliases;
+        let idx = Index { files: ["src/utils.ts", "lib/helper.ts", "a.test.ts"].iter().map(|s| s.to_string()).collect(), ..Default::default() };
+        assert_eq!(j.resolve("a.test.ts", "@/utils", &idx), v(&["src/utils.ts"]));
+        assert_eq!(j.resolve("a.test.ts", "helper", &idx), v(&["lib/helper.ts"]));
+    }
+
+    #[test]
+    fn an_alias_map_that_cannot_be_read_depends_on_every_file_for_the_specifiers_it_might_cover() {
+        let (_d, aliases) = with_config(&[("vite.config.ts", "import { aliasMap } from './aliases';\nexport default { resolve: { alias: aliasMap } };\n")]);
+        let mut j = runner(Flavor::Vitest, "", all_peers(&[Flavor::Vitest]));
+        j.aliases = aliases;
+        let e = j.extract("a.test.ts", "import { x } from 'lodash';\nimport { y } from './b';\n");
+        assert!(e.imports.contains(&"trimtest:any".to_string()));
+        let e = j.extract("a.test.ts", "import { y } from './b';\n");
+        assert!(!e.imports.contains(&"trimtest:any".to_string()), "a relative import is not covered by a bare-specifier alias");
     }
 
     #[test]
