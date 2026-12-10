@@ -1249,6 +1249,22 @@ mod tests {
     }
 
     #[test]
+    fn regex_alias_flags_are_kept() {
+        let extract = |find: &str, spec: &str| {
+            let config = format!("export default {{ resolve: {{ alias: [{{ find: {find}, replacement: makeTarget() }}] }} }};\n");
+            let (_d, aliases) = with_config(&[("vite.config.ts", config.as_str())]);
+            let mut j = runner(Flavor::Vitest, "", all_peers(&[Flavor::Vitest]));
+            j.aliases = aliases;
+            j.extract("a.test.js", &format!("import '{spec}';\n")).imports.contains(&ANY.to_string())
+        };
+        assert!(extract(r"/^@lib\//i", "@lib/value"));
+        assert!(extract(r"/^@lib\//i", "@LIB/value"), "the `i` flag was dropped");
+        assert!(!extract(r"/^@lib\//", "@LIB/value"));
+        assert!(!extract(r"/^@lib\//g", "other"));
+        assert!(extract(r"/^@lib\//v", "other"), "an unsupported flag covers everything");
+    }
+
+    #[test]
     fn deno_import_map_entries_resolve_to_files() {
         let mut d = runner(Flavor::Deno, "", all_peers(&[Flavor::Deno]));
         d.exact_imports = vec![("lib".into(), "lib/mod.ts".into())];

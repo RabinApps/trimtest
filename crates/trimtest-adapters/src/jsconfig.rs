@@ -476,7 +476,7 @@ fn quoted(s: &str) -> Vec<String> {
 #[derive(Debug, Clone, PartialEq)]
 enum Lit {
     Str(String),
-    /// A regex literal `/.../flags`; only the source is kept.
+    /// A regex literal `/.../flags`: the source, behind the flags that change what it matches.
     Re(String),
     List(Vec<Lit>),
     /// `(key, value)`; `None` for a computed key or a spread, whose keys this reader cannot see.
@@ -610,10 +610,18 @@ impl<'a> Reader<'a> {
         }
         let src = self.s.get(start..self.i)?.to_string();
         self.i += 1;
-        while self.peek().is_some_and(|c| c.is_ascii_alphabetic()) {
+        // Flags that change what matches become inline flags. `g`, `d`, `y` and `u` do not narrow a match; any
+        // other flag is not understood, so the value is unreadable.
+        let mut flags = String::new();
+        while let Some(f) = self.peek().filter(|c| c.is_ascii_alphabetic()) {
+            match f {
+                b'i' | b'm' | b's' => flags.push(f as char),
+                b'g' | b'd' | b'y' | b'u' => {}
+                _ => return None,
+            }
             self.i += 1;
         }
-        Some(src)
+        Some(if flags.is_empty() { src } else { format!("(?{flags}){src}") })
     }
 
     /// Source text of an expression, up to a `,` or closing bracket at depth 0.
