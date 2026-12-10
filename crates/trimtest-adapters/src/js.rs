@@ -1236,6 +1236,19 @@ mod tests {
     }
 
     #[test]
+    fn absolute_vite_targets_are_read_from_the_checkout_root() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d.path().join("app/src")).unwrap();
+        let config = format!("export default {{ resolve: {{ alias: {{ '@': '{}/app/src', '~': '/src', '#': '/elsewhere/src' }} }} }};\n", d.path().display());
+        std::fs::write(d.path().join("app/vite.config.ts"), config).unwrap();
+        let aliases = crate::jsconfig::load_tsconfig(d.path(), "app").aliases;
+        let has = |k: &str, t: &str| aliases.contains(&(k.to_string(), vec![t.to_string()]));
+        assert!(has("@", "app/src"), "{aliases:?}");
+        assert!(has("~", "app/src"), "`/src` is read from the project root: {aliases:?}");
+        assert!(has("#", UNREADABLE), "a directory outside the checkout cannot be traced: {aliases:?}");
+    }
+
+    #[test]
     fn deno_import_map_entries_resolve_to_files() {
         let mut d = runner(Flavor::Deno, "", all_peers(&[Flavor::Deno]));
         d.exact_imports = vec![("lib".into(), "lib/mod.ts".into())];

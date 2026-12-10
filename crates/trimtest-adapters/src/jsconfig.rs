@@ -149,7 +149,7 @@ pub fn bundler_aliases(root: &Path, dir: &str) -> Vec<(String, Vec<String>)> {
         let Ok(text) = std::fs::read_to_string(abs.join(&n)) else { continue };
         if vite {
             out.extend(config_delegates(&text).then(unreadable_any));
-            out.extend(vite_aliases(&text, dir));
+            out.extend(vite_aliases(&text, root, dir));
         } else {
             // A delegated Jest config may supply `moduleNameMapper` entries this reader cannot see.
             out.extend(config_delegates(&text).then(unreadable_any));
@@ -187,14 +187,14 @@ fn config_delegates(text: &str) -> bool {
 }
 
 /// Vite `resolve.alias`: an object (`{ '@': dir }`) or a list of `{ find, replacement }`.
-fn vite_aliases(text: &str, dir: &str) -> Vec<(String, Vec<String>)> {
+fn vite_aliases(text: &str, root: &Path, dir: &str) -> Vec<(String, Vec<String>)> {
     let mut out = Vec::new();
     for v in key_values(text, "alias") {
         match v {
             Some(Lit::Map(entries)) => {
                 for (key, val) in entries {
                     match key {
-                        Some(k) => match vite_target(&val, dir) {
+                        Some(k) => match vite_target(&val, root, dir) {
                             Some(d) => out.push((k, vec![d])),
                             None => out.push((k, vec![UNREADABLE.to_string()])),
                         },
@@ -210,7 +210,7 @@ fn vite_aliases(text: &str, dir: &str) -> Vec<(String, Vec<String>)> {
                     };
                     let field = |name: &str| entries.iter().find(|(k, _)| k.as_deref() == Some(name)).map(|(_, v)| v.clone());
                     match (field("find"), field("replacement")) {
-                        (Some(Lit::Str(f)), Some(r)) => match vite_target(&r, dir) {
+                        (Some(Lit::Str(f)), Some(r)) => match vite_target(&r, root, dir) {
                             Some(d) => out.push((f, vec![d])),
                             None => out.push((f, vec![UNREADABLE.to_string()])),
                         },
@@ -227,7 +227,7 @@ fn vite_aliases(text: &str, dir: &str) -> Vec<(String, Vec<String>)> {
 }
 
 /// A Vite alias target: a string, or `path.resolve(__dirname, 'x')` / `fileURLToPath(new URL('x', import.meta.url))`.
-fn vite_target(v: &Lit, dir: &str) -> Option<String> {
+fn vite_target(v: &Lit, root: &Path, dir: &str) -> Option<String> {
     static DIRNAME: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     static URL: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     let lit = match v {
@@ -240,7 +240,25 @@ fn vite_target(v: &Lit, dir: &str) -> Option<String> {
         }
         _ => return None,
     };
-    let rel = lit.trim_start_matches("./").trim_start_matches('/');
+    if lit.starts_with('/') || Path::new(&lit).is_absolute() {
+        return absolute_target(&lit, root, dir);
+    }
+    normalize(&join(dir, lit.trim_start_matches("./")))
+}
+
+/// An absolute Vite target: a path into the checkout, or Vite's `/src`, read from the project root. `None` for
+/// anything else, which cannot be traced.
+fn absolute_target(lit: &str, root: &Path, dir: &str) -> Option<String> {
+    for base in std::iter::once(root.to_path_buf()).chain(std::fs::canonicalize(root)) {
+        if let Ok(rest) = Path::new(lit).strip_prefix(&base) {
+            return normalize(rest.to_str()?);
+        }
+    }
+    let rel = lit.trim_start_matches('/');
+    let first = rel.split('/').next().filter(|c| !c.is_empty())?;
+    if !root.join(dir).join(first).exists() {
+        return None;
+    }
     normalize(&join(dir, rel))
 }
 
