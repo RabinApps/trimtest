@@ -5,6 +5,11 @@ description: What changed in each trimtest release.
 
 ## Unreleased
 
+- trimtest is packaged for npm: `npx trimtest`, or `npm install --save-dev trimtest`. Linux uses new static musl
+  builds, which are also attached to the GitHub release.
+- `record --coverage`: an empty or truncated V8 coverage file (a Node process that died while writing it) no longer
+  stops the recording. That test is measured once more, and if the file is still incomplete it is left unrecorded
+  and keeps using the static graph.
 - Builds from `develop` report `0.1.6-dev`.
 - `--base`: a pull request merged before its CI job ran no longer selects 0 tests. When the base already contains both parents of the checked-out merge commit, the change is compared with `HEAD^1`, with a warning. When nothing differs because the base already contains a `HEAD` behind its tip, a warning says why. The GitHub Actions guide and example now pass `github.event.pull_request.base.sha` instead of `origin/<base>`. (issue #50)
 - `select`: a SwiftPM selection that covers at least 90% of a package with 20 or more tests, with no recorded test in it, prints a hint on stderr that `trimtest record --coverage` narrows it. Stdout is unchanged. Single large targets (one library holding most of the code) select most tests statically; recording with coverage selected 14 of 482 for a one-line edit that statically selected 476 (issue #34).
