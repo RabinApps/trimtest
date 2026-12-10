@@ -113,3 +113,33 @@ fn embedded_file_selects_the_test_that_imports_its_embedder() {
     write(d.path(), "assets/blob.bin", "y");
     assert_eq!(selected(&d), set(&["src/main.zig"]));
 }
+
+#[test]
+fn cinclude_header_in_a_configured_include_directory_selects_the_importing_test() {
+    let d = repo(&[
+        ("build.zig", "pub fn build(b: *std.Build) void { _ = b; }\n"),
+        ("include/shim.h", "int f(void);\n"),
+        ("src/s.zig", "const c = @cImport({ @cInclude(\"shim.h\"); });\npub fn s() i32 { return c.f(); }\n"),
+        ("src/t.zig", "const s = @import(\"s.zig\");\ntest \"t\" { _ = s.s(); }\n"),
+        ("src/c.zig", "pub fn c() i32 { return 3; }\ntest \"c\" { }\n"),
+    ]);
+    write(d.path(), "include/shim.h", "int f(void) { return 2; }\n");
+    assert_eq!(selected(&d), set(&["src/t.zig"]));
+}
+
+#[test]
+fn an_embedded_zig_file_reached_by_a_test_is_observed() {
+    // `template.zig` is both an owned change and a read target: reaching a test through the read traces it.
+    let d = repo(&[
+        ("build.zig", "pub fn build(b: *std.Build) void { _ = b; }\n"),
+        ("src/template.zig", "pub const a = 1;\n"),
+        ("src/lib.zig", "pub const text = @embedFile(\"template.zig\");\n"),
+        ("src/main.zig", "const lib = @import(\"lib.zig\");\ntest \"main\" { _ = lib.text; }\n"),
+        ("src/c.zig", "pub fn c() i32 { return 3; }\ntest \"c\" { }\n"),
+    ]);
+    write(d.path(), "src/template.zig", "pub const a = 2;\n");
+    let out = bin().arg("--root").arg(d.path()).args(["select", "--format", "json"]).output().unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["unobserved"], serde_json::json!([]), "{v}");
+    assert_eq!(selected(&d), set(&["src/main.zig"]));
+}

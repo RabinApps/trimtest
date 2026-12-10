@@ -787,6 +787,8 @@ impl<'a> Pass<'a> {
                 // change stays untraced and is reported as unobserved, so strict runs the full suite.
                 if reached_test {
                     handled.insert(v.clone());
+                    // An owned target is also a seed of its own, which may have listed it as unobserved.
+                    observed.insert(v.clone());
                 }
             }
             // A deleted file nothing is known to depend on can still break the build (a bench or
