@@ -10,8 +10,13 @@ mod unix {
     static CLEANUP: OnceLock<fn() -> i32> = OnceLock::new();
 
     extern "C" fn on_signal(signal: libc::c_int) {
-        RECEIVED.store(signal, Ordering::SeqCst);
-        trimtest_core::proc::begin_shutdown();
+        publish(signal, &RECEIVED, trimtest_core::proc::begin_shutdown);
+    }
+
+    fn publish(signal: libc::c_int, received: &AtomicI32, begin_shutdown: impl FnOnce()) {
+        // This order: the handler may run on any thread, and be overtaken by the watcher between the two.
+        begin_shutdown();
+        received.store(signal, Ordering::SeqCst);
     }
 
     fn handle(signal: libc::c_int) {
@@ -76,6 +81,21 @@ mod unix {
 
     pub(crate) fn received() -> bool {
         RECEIVED.load(Ordering::SeqCst) != 0
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        /// The watcher acts on `received`: a command started after its sweep must already be refused.
+        #[test]
+        fn shutdown_begins_before_the_signal_is_published() {
+            let received = AtomicI32::new(0);
+            let mut published_first = true;
+            publish(libc::SIGTERM, &received, || published_first = received.load(Ordering::SeqCst) != 0);
+            assert!(!published_first);
+            assert_eq!(received.load(Ordering::SeqCst), libc::SIGTERM);
+        }
     }
 }
 
