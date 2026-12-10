@@ -161,7 +161,7 @@ impl Adapter for Go {
         if all {
             argv.push("./...".into());
             // A go.work member is a nested module, which `./...` skips: name its packages as well.
-            argv.extend(member_patterns(&self.root, &self.work_dirs, go_work_active()));
+            argv.extend(member_patterns(&self.root, &self.work_dirs));
         } else {
             let dirs: BTreeSet<String> = rel_args(&self.root, tests)
                 .iter()
@@ -274,16 +274,8 @@ pub(crate) fn go_workspace() -> GoWorkspace {
     }
 }
 
-/// Whether `go` reads go.work: `GOWORK=off` disables it, and then a nested member is outside the main module.
-pub(crate) fn go_work_active() -> bool {
-    go_workspace().active()
-}
-
-/// `<member>/...` patterns for a full run, none when the workspace is not in effect.
-fn member_patterns(root: &str, dirs: &[String], workspace_active: bool) -> Vec<String> {
-    if !workspace_active {
-        return Vec::new();
-    }
+/// `<member>/...` patterns for a full run. `dirs` is empty when discovery found no workspace in effect.
+fn member_patterns(root: &str, dirs: &[String]) -> Vec<String> {
     dirs.iter().map(|d| format!("{}/...", pattern_from(root, d))).collect()
 }
 
@@ -365,7 +357,7 @@ mod tests {
 
     /// Resolve the imports of `test` against the Go adapter `detect` builds for `root`, indexing `files`.
     fn resolved_from(root: &std::path::Path, test: &str, files: &[&str]) -> Vec<String> {
-        let adapters = crate::detect(root, &trimtest_core::config::Config::default());
+        let adapters = crate::detect_with(root, &trimtest_core::config::Config::default(), &GoWorkspace::Auto);
         let go = adapters.iter().find(|a| a.name() == "go").expect("a root go adapter");
         let idx = Index { files: files.iter().map(|f| f.to_string()).collect(), ..Default::default() };
         let src = std::fs::read_to_string(root.join(test)).unwrap();
@@ -448,22 +440,11 @@ mod tests {
         write(d.path(), "components/service/go.mod", "module example.com/svc\n\ngo 1.22\n");
         write(d.path(), "components/service/svc.go", "package svc\n");
         write(d.path(), "app/app_test.go", "package app\n");
-        let adapters = crate::detect(d.path(), &trimtest_core::config::Config::default());
+        let adapters = crate::detect_with(d.path(), &trimtest_core::config::Config::default(), &GoWorkspace::Auto);
         let go = adapters.iter().find(|a| a.name() == "go").expect("a root go adapter");
         let argv = go.run_commands(&[], true).remove(0).argv;
         assert!(argv.contains(&"./...".to_string()), "{argv:?}");
         assert!(argv.contains(&"./components/service/...".to_string()), "a go.work member was left out of the full run: {argv:?}");
-    }
-
-    /// `GOWORK=off` ignores go.work, and a nested member is then outside the main module. Naming its packages in the
-    /// full run would fail a run that succeeds without them (CodeRabbit 4831818535).
-    #[test]
-    fn go_work_member_patterns_follow_the_effective_workspace() {
-        let dirs = vec!["components/service".to_string()];
-        assert!(member_patterns("/repo", &dirs, false).is_empty(), "workspace mode off must add no member patterns");
-        let on = member_patterns("/repo", &dirs, true);
-        assert_eq!(on.len(), 1, "{on:?}");
-        assert!(on[0].ends_with("components/service/..."), "{on:?}");
     }
 
     /// Where a module path is a prefix of another (`example.com/app` and `example.com/app/svc`), the longer one owns
