@@ -1088,31 +1088,38 @@ impl<'a> Pass<'a> {
 
     /// Why test `t` is linked to the changed file `c` by a source mention: the file name, its
     /// repo-relative path, a directory that contains it, or a glob that matches it.
-    /// `None` means no link.
-    fn specific_link(&self, t: &str, c: &str) -> Option<String> {
+    /// `None` means no link. The flag is false for a maybe: a glob that matches only if its `*`
+    /// crosses directories, which depends on the library that reads it.
+    fn specific_link(&self, t: &str, c: &str) -> Option<(String, bool)> {
         let base = c.rsplit('/').next().unwrap_or(c);
         let s = self.ch.scan.sources.get(t)?;
         // The file name (the original basename fallback).
         if s.contains(base) {
-            return Some(format!("mentions {base}"));
+            return Some((format!("mentions {base}"), true));
         }
         // The repo-relative path.
         if s.contains(c) {
-            return Some(format!("mentions {c}"));
+            return Some((format!("mentions {c}"), true));
         }
         // A directory that contains the file: the source names that directory with a trailing slash.
         for d in dir_prefixes(c) {
             if mentions_dir(s, &d) {
-                return Some(format!("mentions {d}/"));
+                return Some((format!("mentions {d}/"), true));
             }
         }
         // A glob in the test's source that matches the file.
+        let mut maybe = None;
         for g in glob_patterns_in(s) {
-            if [g.as_str(), anchored_glob(&g)].iter().any(|p| glob::matches(p, c) || glob::matches_segments(p, c)) {
-                return Some(format!("matches {g}"));
+            let patterns = [g.as_str(), anchored_glob(&g)];
+            // A pattern without `/` names files at any depth; one with `/` says where they are.
+            if patterns.iter().any(|p| if p.contains('/') { glob::matches_segments(p, c) } else { glob::matches(p, c) }) {
+                return Some((format!("matches {g}"), true));
+            }
+            if maybe.is_none() && patterns.iter().any(|p| glob::matches(p, c)) {
+                maybe = Some((format!("matches {g}"), false));
             }
         }
-        None
+        maybe
     }
 
     /// Changed files that are data to every adapter: nobody owns them, or only adapters that say
@@ -1138,10 +1145,13 @@ impl<'a> Pass<'a> {
             // Specific links: the test source names the file, its path, a containing directory,
             // or a glob that matches the file.
             for t in self.tests {
-                if let Some(reason) = self.specific_link(t, c) {
+                if let Some((reason, sure)) = self.specific_link(t, c) {
                     chosen.add(t, reason, 2, "rule");
                     chosen.note(t, c, None);
-                    mentioned.insert(c.clone());
+                    // A maybe runs the test without counting the file as traced.
+                    if sure {
+                        mentioned.insert(c.clone());
+                    }
                 }
             }
         }

@@ -283,3 +283,24 @@ fn a_leading_alternation_is_not_stripped_from_a_glob() {
     let v = select_json(&d);
     assert_eq!(selected(&v), set(&["t/test_real.py"]), "{v}");
 }
+
+/// `*` crosses directories in some libraries and not in others. Such a match selects the test, but
+/// it is only a maybe, so the directory fallback still applies and the file stays unobserved
+/// without one.
+#[test]
+fn a_glob_match_across_directories_does_not_replace_the_directory_fallback() {
+    let files = [("pyproject.toml", PYPROJECT), ("suites/test_g.py", "def test_g():\n    glob(\"t/*.json\")\n"), ("t/sub/payload.json", "{\"a\": 1}\n")];
+    let mut with_owner = files.to_vec();
+    with_owner.push(("t/sub/test_real.py", "def test_real():\n    pass\n"));
+    let d = repo(&with_owner);
+    write(d.path(), "t/sub/payload.json", "{\"a\": 2}\n");
+    let v = select_json(&d);
+    assert_eq!(selected(&v), set(&["suites/test_g.py", "t/sub/test_real.py"]), "{v}");
+    assert!(unobserved(&v).is_empty(), "{v}");
+
+    let d = repo(&files);
+    write(d.path(), "t/sub/payload.json", "{\"a\": 2}\n");
+    let v = select_json(&d);
+    assert_eq!(selected(&v), set(&["suites/test_g.py"]), "{v}");
+    assert_eq!(unobserved(&v), set(&["t/sub/payload.json"]), "{v}");
+}
