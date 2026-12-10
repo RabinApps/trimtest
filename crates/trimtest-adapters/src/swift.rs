@@ -484,14 +484,21 @@ impl Swift {
         *self.complete.get_or_init(|| !self.targets.is_empty() && self.targets.iter().all(|t| !t.open_deps && self.abs.join(&t.path).is_dir()))
     }
 
-    /// Files a literal runtime lookup of `name` may reach.
-    fn looked_up(&self, name: &str, idx: &Index) -> Vec<String> {
-        let mut out: BTreeSet<String> = [format!("n:{name}"), format!("rt:{name}"), format!("ext:{name}"), "rt:*".into()].iter().flat_map(|k| idx.provided(k)).collect();
+    /// Files that declare what a literal runtime lookup of `name` spells.
+    fn looked_up_by_name(&self, name: &str, idx: &Index) -> BTreeSet<String> {
+        let mut out: BTreeSet<String> = [format!("n:{name}"), format!("rt:{name}"), format!("ext:{name}")].iter().flat_map(|k| idx.provided(k)).collect();
         // A class renamed with `@objc(name)` is extended under its Swift name.
         let alias = format!("rtalias:{name}:");
         for key in idx.provides.range(alias.clone()..).take_while(|(k, _)| k.starts_with(&alias)).map(|(k, _)| k) {
             out.extend(idx.provided(&format!("ext:{}", &key[alias.len()..])));
         }
+        out
+    }
+
+    /// Files a literal runtime lookup of `name` may reach: also those whose class names no source file shows.
+    fn looked_up(&self, name: &str, idx: &Index) -> Vec<String> {
+        let mut out = self.looked_up_by_name(name, idx);
+        out.extend(idx.provided("rt:*"));
         for spelled in idx.provides.keys().filter_map(|k| k.strip_prefix("rtname:")) {
             if idx.provides.contains_key(&format!("macro:{spelled}")) {
                 out.extend(idx.provided(&format!("rtname:{spelled}")));
@@ -769,6 +776,12 @@ impl Adapter for Swift {
             out.extend(self.unnameable(from, idx));
         }
         out
+    }
+    fn resolve_named(&self, from: &str, spec: &str, idx: &Index) -> Vec<String> {
+        match spec.strip_prefix("rt:") {
+            Some(name) => self.looked_up_by_name(name, idx).into_iter().collect(),
+            None => self.resolve(from, spec, idx),
+        }
     }
     fn resolves_by_name(&self) -> bool {
         true

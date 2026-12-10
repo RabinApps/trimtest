@@ -454,6 +454,8 @@ struct Pass<'a> {
     rec_hit: BTreeSet<&'a str>,
     /// Module-level reverse graph (`Adapter::coarse_resolve`), built when a changed file needs it.
     coarse: std::cell::OnceCell<Option<HashMap<&'a str, Vec<&'a str>>>>,
+    /// See [`Pass::guesses`].
+    guesses: std::cell::OnceCell<HashMap<&'a str, BTreeSet<String>>>,
 }
 
 /// Stage 1: why this adapter must run everything, if it must.
@@ -541,7 +543,7 @@ impl<'a> Pass<'a> {
         // A recording is also stale when the coverage tool changed since it was made.
         let cur_tool = if rec.is_some() { a.tool_version(&ch.scan.root) } else { String::new() };
         let broad = broad_tests(graph, ch.old_map.and_then(|m| m.cache.get(&a.name())));
-        let mut pass = Pass { ch, a, graph, tests, rev, broad, rec, cur_tool, rec_hit: BTreeSet::new(), coarse: Default::default() };
+        let mut pass = Pass { ch, a, graph, tests, rev, broad, rec, cur_tool, rec_hit: BTreeSet::new(), coarse: Default::default(), guesses: Default::default() };
         if let Some(r) = rec {
             for (t, e) in r {
                 if pass.valid_rec(t).is_some() {
@@ -580,6 +582,49 @@ impl<'a> Pass<'a> {
                 Some(rev)
             })
             .as_ref()
+    }
+
+    /// For each file whose edges include guesses (a computed or literal runtime lookup), what it really names.
+    /// Current and recorded specs both count, as their edges do in `reverse_graph`.
+    fn guesses(&self) -> &HashMap<&'a str, BTreeSet<String>> {
+        self.guesses.get_or_init(|| {
+            let mut idx = Index::default();
+            for (p, e) in self.graph {
+                idx.files.insert(p.clone());
+                for sym in &e.ex.provides {
+                    idx.provides.entry(sym.clone()).or_default().push(p.clone());
+                }
+            }
+            let old_cache = self.ch.old_map.and_then(|m| m.cache.get(&self.a.name()));
+            let mut out = HashMap::new();
+            for (from, e) in self.graph {
+                let old = old_cache.and_then(|c| c.get(from));
+                let specs: Vec<&String> = e.ex.imports.iter().chain(old.into_iter().flat_map(|o| &o.ex.imports)).collect();
+                if specs.iter().any(|s| s.as_str() == crate::adapter::ANY_SPEC || s.starts_with("rt:")) {
+                    let named = specs.iter().filter(|s| s.as_str() != crate::adapter::ANY_SPEC).flat_map(|s| self.a.resolve_named(from, s, &idx)).collect();
+                    out.insert(from.as_str(), named);
+                }
+            }
+            out
+        })
+    }
+
+    /// Does a test reach `seed` through names alone, with no guessed edge on the way?
+    fn test_names(&self, seed: &str) -> bool {
+        let guesses = self.guesses();
+        let mut seen: BTreeSet<&str> = BTreeSet::from([seed]);
+        let mut queue: Vec<&str> = vec![seed];
+        while let Some(n) = queue.pop() {
+            if self.graph.get(n).is_some_and(|e| e.ex.is_test) {
+                return true;
+            }
+            for &imp in self.rev.get(n).into_iter().flatten() {
+                if guesses.get(imp).is_none_or(|named| named.contains(n)) && seen.insert(imp) {
+                    queue.push(imp);
+                }
+            }
+        }
+        false
     }
 
     /// Tests that reach `seed` module by module, for a file none reaches by name.
@@ -668,10 +713,10 @@ impl<'a> Pass<'a> {
             let mut queue: VecDeque<&str> = VecDeque::new();
             seen.insert(seed.as_str());
             queue.push_back(seed.as_str());
+            // Reached through the graph, whether or not a recording then rules that test out. Decided before the broad
+            // tests join: they are reached from every file, so they say nothing about who depends on this one.
             walk_importers(rev, &mut queue, &mut seen, &mut parent);
-            // Reached by name, whether or not a recording then rules that test out. Decided before the broad tests
-            // join: they are reached from every file, so they say nothing about who names this one.
-            let named = seen.iter().any(|r| graph.get(*r).is_some_and(|e| e.ex.is_test));
+            let linked = seen.iter().any(|r| graph.get(*r).is_some_and(|e| e.ex.is_test));
             // Every broad test imports every file, so each seed reaches all of them in one step.
             for &b in &self.broad {
                 if b != seed.as_str() && seen.insert(b) {
@@ -724,8 +769,12 @@ impl<'a> Pass<'a> {
                     chosen.note(r, via.as_deref().unwrap_or(seed), None);
                 }
             }
-            if via.is_none() && !named && !self.rec_hit.contains(seed.as_str()) && !tests.contains(&seed) {
-                reached_test |= self.coarse_reach(chosen, seed);
+            // The module fallback: for a file no test names. A guessed edge (a runtime lookup) is not a name.
+            if via.is_none() && !self.rec_hit.contains(seed.as_str()) && !tests.contains(&seed) && self.coarse_graph().is_some() && !self.test_names(seed) {
+                // It traces the change only when nothing else linked it: a file whose linked tests were all ruled
+                // out by recordings stays unobserved, so strict mode still runs everything.
+                let reached = self.coarse_reach(chosen, seed);
+                reached_test |= reached && !linked;
             }
             if via.is_none() {
                 if reached_test || self.rec_hit.contains(seed.as_str()) {

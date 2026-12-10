@@ -210,6 +210,11 @@ pub trait Adapter: Send + Sync {
     fn coarse_resolve(&self, _from: &str, _spec: &str, _idx: &Index) -> Option<Vec<String>> {
         None
     }
+    /// `resolve` without the targets that are only guesses (any file may declare this name). The module fallback
+    /// ([`Adapter::coarse_resolve`]) is skipped for a file some test names, and a guess does not name it.
+    fn resolve_named(&self, from: &str, spec: &str, idx: &Index) -> Vec<String> {
+        self.resolve(from, spec, idx)
+    }
     /// When every test is selected, is the bare command the same run (so no filters are needed)?
     fn full_selection_is_unfiltered(&self) -> bool {
         false

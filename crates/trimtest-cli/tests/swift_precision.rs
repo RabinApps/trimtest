@@ -119,6 +119,53 @@ fn a_spawning_test_does_not_replace_the_module_fallback() {
     assert_eq!(got, all);
 }
 
+const ORPHAN_EDIT: (&str, &str) = ("Sources/Lib/Orphan.swift", "public struct Orphan { public func x() -> Int { 2 } }\n");
+const DYNAMIC: (&str, &str) = ("Dyn", "let n = \"x\"; _ = NSClassFromString(n)");
+
+/// A computed lookup links its test to every file. That is a guess, not a name reference.
+#[test]
+fn a_dynamic_lookup_does_not_replace_the_module_fallback() {
+    let mut all: BTreeSet<String> = TESTS.iter().map(|(n, _)| n.to_string()).collect();
+    all.insert("Dyn".into());
+    assert_eq!(with_extra(&[], DYNAMIC, ORPHAN_EDIT), all);
+}
+
+/// A literal lookup may reach any Objective-C class (its name can come from a build setting). That is a guess too.
+#[test]
+fn a_literal_lookup_does_not_replace_the_module_fallback_for_objective_c() {
+    let d = tempfile::tempdir().unwrap();
+    let pkg = "// swift-tools-version:5.9\nimport PackageDescription\nlet package = Package(name: \"p\", targets: [\n  .target(name: \"Objc\"),\n  .target(name: \"App\", dependencies: [\"Objc\"]),\n  .testTarget(name: \"AppTests\", dependencies: [\"App\"]),\n  .testTarget(name: \"OtherTests\"),\n])\n";
+    let worker = "@implementation Worker\n- (int)run { return 1; }\n@end\n";
+    write(d.path(), "Package.swift", pkg);
+    write(d.path(), "Sources/Objc/Worker.m", worker);
+    write(d.path(), "Sources/App/App.swift", "import Objc\npublic struct Screen {}\n");
+    write(d.path(), "Tests/AppTests/AppTests.swift", "import XCTest\n@testable import App\nfinal class AppTests: XCTestCase { func testIt() {} }\n");
+    write(d.path(), "Tests/OtherTests/LookupTests.swift", "import XCTest\nfinal class LookupTests: XCTestCase { func testIt() { _ = NSClassFromString(\"Elsewhere\") } }\n");
+    trimtest(d.path(), &["record"]);
+    write(d.path(), "Sources/Objc/Worker.m", &worker.replace("return 1", "return 2"));
+    assert_eq!(selected(d.path(), &[]), set(&["Tests/AppTests/App", "Tests/OtherTests/Lookup"]));
+}
+
+/// The fallback adds tests; it must not turn a change that ran everything (recordings ruled out every linked
+/// test, so it is unobserved) into one that runs only the module's tests.
+#[test]
+fn the_module_fallback_does_not_stop_a_strict_full_run() {
+    let d = project();
+    write(d.path(), "trimtest.toml", "on_unobserved = \"full\"\n");
+    write(d.path(), "Package.swift", &PKG.replace("\n])", "\n  .testTarget(name: \"OtherTests\"),\n])"));
+    write(d.path(), "Tests/LibTests/DynTests.swift", &case(DYNAMIC.0, DYNAMIC.1));
+    write(d.path(), "Tests/OtherTests/ApartTests.swift", "import XCTest\nfinal class ApartTests: XCTestCase { func testIt() {} }\n");
+    trimtest(d.path(), &["record"]);
+    let p = d.path().join(".trimtest/map.json");
+    let mut map: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
+    let test = "Tests/LibTests/DynTests.swift";
+    let fp = map["cache"]["swiftpm"][test]["fp"].as_str().unwrap().to_string();
+    map["rec"] = serde_json::json!({ "swiftpm": { test: { "fp": fp, "files": [test] } } });
+    std::fs::write(&p, map.to_string()).unwrap();
+    write(d.path(), ORPHAN_EDIT.0, ORPHAN_EDIT.1);
+    assert!(selected(d.path(), &[]).contains("Tests/OtherTests/Apart"), "a test that names and imports nothing runs only in a full run");
+}
+
 #[test]
 fn unparsable_and_conditional_files_are_still_reached_by_name() {
     let broken = "public struct Placement {\n    public func run() -> Int { 2 }\n    ((\n}\n";
