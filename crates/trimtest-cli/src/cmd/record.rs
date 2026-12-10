@@ -218,7 +218,17 @@ pub(crate) fn record_coverage(
                 failed.push((*test).clone());
                 continue;
             }
-            let mut covered = (run.parse)().with_context(|| format!("reading coverage for {test}"))?;
+            let incomplete = |e: &anyhow::Error| e.is::<trimtest_adapters::IncompleteCoverage>();
+            let mut parsed = (run.parse)();
+            if parsed.as_ref().is_err_and(incomplete) && measure(&run)? == (true, false) {
+                parsed = (run.parse)();
+            }
+            // Still incomplete (or the second run did not pass): a partial report would record too few files.
+            if let Some(e) = parsed.as_ref().err().filter(|e| incomplete(e)) {
+                eprintln!("trimtest: warning: measuring {test}: {e}; it is not recorded and keeps using the static graph");
+                continue;
+            }
+            let mut covered = parsed.with_context(|| format!("reading coverage for {test}"))?;
             // The scan marks a test that spawns processes itself or through anything it imports.
             if entry.edges.iter().any(|e| e == trimtest_core::adapter::ANY_SPEC) {
                 // Children are invisible to the measurement: depend on the whole project instead.
