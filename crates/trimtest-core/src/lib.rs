@@ -9,6 +9,9 @@ pub mod rename;
 pub mod select;
 pub mod shard;
 
+#[cfg(test)]
+mod mock;
+
 pub use adapter::{executed_by_name, executed_units, Adapter, Command, CoverageRun, Covered, EnvVars, Extracted, FuncNames, Index, Unit, UnitKind};
 pub use map::Map;
 pub use select::{select, Selection, Tier};

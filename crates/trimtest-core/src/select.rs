@@ -107,20 +107,30 @@ fn snapshot_owner(path: &str) -> Option<String> {
 }
 
 /// Does the source name the directory `d` (with its trailing slash) as a path of its own?
-/// A directory path that is only the prefix of a longer path (the source has `d/x.json`) does
-/// not count: the source would have to say `d/` by itself.
+/// A directory path that is only part of a longer one does not count: neither the front of it
+/// (`d/x.json`, `d/*.json`) nor the end of it (`data/` for `a`, `x/d/` for `d`). Quotes, spaces
+/// and interpolation (`d/{n}`, `d/${n}`) and prefixes like `./` or `$ROOT/` still count.
 fn mentions_dir(s: &str, d: &str) -> bool {
-    let needle = format!("{d}/");
-    let mut from = 0;
-    while let Some(rel) = s[from..].find(&needle) {
-        let at = from + rel;
-        let after = s[at + needle.len()..].chars().next();
-        if after.is_none_or(|c| !c.is_alphanumeric() && c != '/') {
-            return true;
-        }
-        from = at + needle.len();
+    fn is_name(c: char) -> bool {
+        c.is_alphanumeric() || matches!(c, '_' | '-' | '.')
     }
-    false
+    let needle = format!("{d}/");
+    s.match_indices(&needle).any(|(at, _)| {
+        let mut after = s[at + needle.len()..].chars();
+        let continues = match after.next() {
+            Some('.') => after.next().is_some_and(char::is_alphanumeric),
+            Some(c) => c.is_alphanumeric() || matches!(c, '/' | '_' | '-' | '*' | '?'),
+            None => false,
+        };
+        if continues {
+            return false;
+        }
+        let before = &s[..at];
+        let Some(parent) = before.strip_suffix('/') else { return !before.ends_with(is_name) };
+        // An earlier segment that is a plain name makes this a different directory.
+        let head = parent.trim_end_matches(is_name);
+        matches!(&parent[head.len()..], "" | "." | "..") || head.ends_with('$')
+    })
 }
 
 /// Directory prefixes of a repo-relative path: "a/b/c.json" -> ["a", "a/b"].
@@ -156,55 +166,81 @@ fn shared_dir(t: &str, c: &str) -> Option<String> {
 fn parent_dir(rel: &str) -> Option<String> {
     let idx = rel.rfind('/')?;
     let dir = &rel[..idx];
-    if dir.is_empty() { None } else { Some(dir.to_string()) }
+    if dir.is_empty() {
+        None
+    } else {
+        Some(dir.to_string())
+    }
 }
 
-/// Glob patterns a source mentions: quoted strings (and bare path/glob tokens) that contain
-/// glob metacharacters. A pattern is only a candidate here; matching it against a path is up to
-/// the caller.
+/// Glob patterns a source mentions: quoted strings and bare path/glob tokens that contain glob
+/// metacharacters. A pattern is only a candidate here; matching it against a path is up to the
+/// caller. The two passes are independent, so an unpaired quote (`# Don't`, a Rust lifetime)
+/// cannot hide what follows it.
 fn glob_patterns_in(s: &str) -> Vec<String> {
     fn is_quote(c: char) -> bool {
-        c == '"' || c.to_string() == "'"
+        matches!(c, '"' | '\'' | '`')
     }
     fn is_delim(c: char) -> bool {
-        c.is_whitespace() || is_quote(c) || matches!(c, '(' | ')' | '[' | ']' | '{' | '}' | ',' | ';' | '=')
+        c.is_whitespace() || is_quote(c) || matches!(c, '(' | ')' | '[' | ']' | '{' | '}' | ',' | ';' | '=' | '|' | '<' | '>' | '&')
     }
-    let chars: Vec<char> = s.chars().collect();
+    /// A pattern made of wildcards and punctuation only (`*`, `**`, the `*/` closing a comment)
+    /// would match nearly every file.
+    fn has_literal(pattern: &str) -> bool {
+        let mut in_class = false;
+        pattern.chars().any(|c| {
+            match c {
+                '[' => in_class = true,
+                ']' => in_class = false,
+                _ => return !in_class && c.is_alphanumeric(),
+            }
+            false
+        })
+    }
     let mut out = Vec::new();
-    let mut i = 0;
-    while i < chars.len() {
-        if is_quote(chars[i]) {
-            let quote = chars[i];
-            let mut cur = String::new();
-            let mut j = i + 1;
-            while j < chars.len() && chars[j] != quote {
-                if chars[j] == '\\' && j + 1 < chars.len() {
-                    cur.push(chars[j]);
-                    cur.push(chars[j + 1]);
-                    j += 2;
-                    continue;
-                }
-                cur.push(chars[j]);
-                j += 1;
+    let mut seen = BTreeSet::new();
+    let mut push = |pattern: &str| {
+        if has_literal(pattern) && seen.insert(pattern.to_string()) {
+            out.push(pattern.to_string());
+        }
+    };
+    // Quoted strings, which may hold spaces, braces or brackets. Every quote is tried as an opening
+    // one and closes on the same line, so a stray quote cannot shift the pairing of the others.
+    for line in s.lines() {
+        for (i, quote) in line.char_indices().filter(|(_, c)| is_quote(*c)) {
+            let rest = &line[i + 1..];
+            let mut escaped = false;
+            let end = rest.find(|c| {
+                let close = c == quote && !escaped;
+                escaped = c == '\\' && !escaped;
+                close
+            });
+            if let Some(quoted) = end.map(|e| &rest[..e]).filter(|q| q.contains(['*', '?', '[', '{'])) {
+                push(quoted);
             }
-            if j < chars.len() && cur.contains(['*', '?', '[', '{']) {
-                out.push(cur);
-            }
-            i = j + 1;
-        } else if !is_delim(chars[i]) {
-            let start = i;
-            while i < chars.len() && !is_delim(chars[i]) {
-                i += 1;
-            }
-            let tok: String = chars[start..i].iter().collect();
-            if tok.contains(['*', '?', '[', '{']) {
-                out.push(tok);
-            }
-        } else {
-            i += 1;
+        }
+    }
+    // Bare tokens: only ones that look like a path or a file name (`2 * 3` is arithmetic).
+    for tok in s.split(is_delim) {
+        if tok.contains(['*', '?']) && tok.contains(['/', '.']) {
+            push(tok);
         }
     }
     out
+}
+
+/// `pattern` without leading parts that cannot be resolved from the source (`$ROOT/`, `../`, or
+/// the `/` left over from `base + "/t/*.json"`), as long as a directory name remains to anchor it.
+fn anchored_glob(pattern: &str) -> &str {
+    let mut rest = pattern;
+    while let Some((head, tail)) = rest.split_once('/') {
+        let unresolved = matches!(head, "" | "." | "..") || head.contains(['$', '}']);
+        if !unresolved || !tail.contains('/') {
+            break;
+        }
+        rest = tail;
+    }
+    rest
 }
 
 /// A fingerprint that can never equal an earlier one: unreadable files always count as changed.
@@ -1000,29 +1036,31 @@ impl<'a> Pass<'a> {
         }
         // A glob in the test's source that matches the file.
         for g in glob_patterns_in(s) {
-            if crate::glob::matches(&g, c) || crate::glob::matches_segments(&g, c) {
+            if [g.as_str(), anchored_glob(&g)].iter().any(|p| glob::matches(p, c) || glob::matches_segments(p, c)) {
                 return Some(format!("matches {g}"));
             }
         }
         None
     }
 
-    /// Stage 6. Non-code files (fixtures, snapshots, data): tests whose source mentions the file
-    /// name, its path, a directory that contains it, a glob that matches it, or that live in a
-    /// directory containing it. A file owned only by adapters that say it is also shared data
-    /// (`.sql`) counts as non-code here too.
-    fn non_code_files(&self, chosen: &mut Chosen, handled: &mut BTreeSet<String>) {
+    /// Changed files that are data to every adapter: nobody owns them, or only adapters that say
+    /// they are also shared data (`.sql`).
+    fn data_changes(&self) -> impl Iterator<Item = &'a String> + '_ {
         let (a, adapters) = (self.a, self.ch.adapters);
-        for c in self.ch.all_changed.iter().filter(|c| !a.owns(c) && adapters.iter().all(|x| !x.owns(c) || x.shares_data(c))) {
-            // Runs even when a read or mapping already handled `c`: a read link selects the readers it reaches, and
-            // the name fallback is a separate, additive way to find tests (never fewer tests).
+        self.ch.all_changed.iter().filter(move |c| !a.owns(c) && adapters.iter().all(|x| !x.owns(c) || x.shares_data(c)))
+    }
+
+    /// Stage 6. Non-code files (fixtures, snapshots, data): tests whose source mentions the file
+    /// name, its path, a directory that contains it or a glob that matches it. This runs whatever
+    /// else handled the file: one adapter's link must not hide another's.
+    fn non_code_files(&self, chosen: &mut Chosen, mentioned: &mut BTreeSet<String>) {
+        for c in self.data_changes() {
             let base = c.rsplit('/').next().unwrap_or(c);
-            let mut hit = false;
             if let Some(owner) = snapshot_owner(c) {
                 if self.tests.iter().any(|t| **t == owner) {
                     chosen.add(&owner, format!("snapshot {base} changed"), 2, "rule");
                     chosen.note(&owner, c, None);
-                    hit = true;
+                    mentioned.insert(c.clone());
                 }
             }
             // Specific links: the test source names the file, its path, a containing directory,
@@ -1031,25 +1069,27 @@ impl<'a> Pass<'a> {
                 if let Some(reason) = self.specific_link(t, c) {
                     chosen.add(t, reason, 2, "rule");
                     chosen.note(t, c, None);
-                    hit = true;
+                    mentioned.insert(c.clone());
                 }
-            }
-            // Directory ownership is a fallback: it applies only when nothing else has
-            // already handled `c` (a read, a mapping, a snapshot, or a specific mention), so
-            // a more specific match is not diluted by the directory rule.
-            if !hit && !handled.contains(c) {
-                for t in self.tests {
-                    if let Some(dir) = shared_dir(t, c) {
-                        chosen.add(t, format!("in {dir}/"), 2, "rule");
-                        chosen.note(t, c, None);
-                        hit = true;
-                    }
-                }
-            }
-            if hit {
-                handled.insert(c.clone());
             }
         }
+    }
+
+    /// Stage 6b. Directory ownership: tests that live in a directory containing the file. A
+    /// fallback, so it runs after every adapter and only for files nothing handled or mentioned.
+    /// Returns the files it linked.
+    fn directory_fallback(&self, chosen: &mut Chosen, linked: &BTreeSet<String>) -> Vec<String> {
+        let mut found = Vec::new();
+        for c in self.data_changes().filter(|c| !linked.contains(*c)) {
+            for t in self.tests {
+                if let Some(dir) = shared_dir(t, c) {
+                    chosen.add(t, format!("in {dir}/"), 2, "rule");
+                    chosen.note(t, c, None);
+                    found.push(c.clone());
+                }
+            }
+        }
+        found
     }
 }
 
@@ -1126,10 +1166,15 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
     let mut unobserved: BTreeSet<String> = BTreeSet::new();
     // Changed files some adapter's test does reach: the others tracking them does not make them unobserved.
     let mut observed: BTreeSet<String> = BTreeSet::new();
+    // Non-code files some adapter's test names.
+    let mut mentioned: BTreeSet<String> = BTreeSet::new();
+    let tests_by_adapter: Vec<Vec<&String>> = scan.graphs.iter().map(|g| g.iter().filter(|(_, e)| e.ex.is_test).map(|(p, _)| p).collect()).collect();
+    // Adapters that do not run everything, finished once every adapter has had its say.
+    let mut pending = Vec::new();
 
     for (ai, a) in adapters.iter().enumerate() {
         let graph = &scan.graphs[ai];
-        let tests: Vec<&String> = graph.iter().filter(|(_, e)| e.ex.is_test).map(|(p, _)| p).collect();
+        let tests = &tests_by_adapter[ai];
         let mut sel = AdapterSelection { adapter: a.name(), full: None, total_tests: tests.len(), selected: Vec::new() };
 
         if let Some(r) = full_run_reason(&ch, a.as_ref(), &force_full, &mut handled) {
@@ -1148,7 +1193,7 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
             continue;
         }
 
-        let mut pass = Pass::new(&ch, a.as_ref(), graph, &tests);
+        let mut pass = Pass::new(&ch, a.as_ref(), graph, tests);
         if let Some(base) = merge_base {
             pass.keep_users_of_removed_names(base);
         }
@@ -1157,14 +1202,7 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
         pass.narrow_by_recording(&mut chosen);
         pass.new_tests(&mut chosen);
         pass.user_mappings(&mut chosen, &mut handled);
-        pass.non_code_files(&mut chosen, &mut handled);
-
-        // 7. Failed last time.
-        for f in failed {
-            if graph.contains_key(f) {
-                chosen.add(f, "failed last run".to_string(), 0, "rule");
-            }
-        }
+        pass.non_code_files(&mut chosen, &mut mentioned);
 
         if let Some(r) = orphan_deleted {
             sel.selected = tests.iter().map(|t| SelectedTest::full(t, &r)).collect();
@@ -1172,11 +1210,31 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
             out.push(sel);
             continue;
         }
+        pending.push((out.len(), pass, chosen));
+        out.push(sel);
+    }
+
+    // A shared data file its owner tracked without reaching any test is not linked yet.
+    let untested = |c: &String| !observed.contains(c) && (unobserved.contains(c) || deleted.contains(c)) && adapters.iter().any(|a| a.owns(c));
+    let linked: BTreeSet<String> = handled.iter().filter(|c| !untested(c)).chain(&mentioned).cloned().collect();
+    handled.append(&mut mentioned);
+    for (at, pass, mut chosen) in pending {
+        let found = pass.directory_fallback(&mut chosen, &linked);
+        handled.extend(found.iter().cloned());
+        observed.extend(found);
+        let a = pass.a;
+
+        // 7. Failed last time.
+        for f in failed {
+            if pass.graph.contains_key(f) {
+                chosen.add(f, "failed last run".to_string(), 0, "rule");
+            }
+        }
+
         renames.annotate(&a.name(), &mut chosen.picked);
         let mut v: Vec<SelectedTest> = chosen.picked.into_values().collect();
         v.sort_by(|x, y| x.rank.cmp(&y.rank).then(x.test.cmp(&y.test)));
-        sel.selected = v;
-        out.push(sel);
+        out[at].selected = v;
     }
 
     unobserved.retain(|c| !observed.contains(c));
@@ -1376,6 +1434,7 @@ fn unit_decision(file: &str, old: &[Unit], new: &[Unit], exec: &[String], rec: &
 mod tests {
     use super::*;
     use crate::adapter::UnitKind;
+    use crate::mock::Mock;
     use crate::{Command, Extracted};
 
     fn func(key: &str, hash: &str) -> Unit {
@@ -1648,6 +1707,87 @@ mod tests {
     }
 
     #[test]
+    fn dir_prefixes_lists_only_directory_prefixes() {
+        assert_eq!(dir_prefixes("a/b/c.json"), vec!["a".to_string(), "a/b".to_string()]);
+        assert!(dir_prefixes("c.json").is_empty());
+        assert_eq!(dir_prefixes("a/b"), vec!["a".to_string()]);
+        assert!(dir_prefixes("a").is_empty());
+    }
+
+    #[test]
+    fn parent_dir_returns_the_directory_part() {
+        assert_eq!(parent_dir("a/b/c.py"), Some("a/b".to_string()));
+        assert_eq!(parent_dir("a/b"), Some("a".to_string()));
+        assert_eq!(parent_dir("c.py"), None);
+        assert_eq!(parent_dir("c"), None);
+    }
+
+    #[test]
+    fn shared_dir_returns_the_common_directory() {
+        assert_eq!(shared_dir("a/b/test.py", "a/b/c.json"), Some("a/b".to_string()));
+        assert_eq!(shared_dir("a/test.py", "a/b/c.json"), Some("a".to_string()));
+        assert_eq!(shared_dir("a/b/test.py", "a/c.json"), Some("a".to_string()));
+        assert_eq!(shared_dir("x/test.py", "a/b/c.json"), None);
+        assert_eq!(shared_dir("test.py", "a/b/c.json"), None);
+    }
+
+    #[test]
+    fn mentions_dir_requires_a_standalone_directory_path() {
+        // The source must name the directory with its trailing slash on its own.
+        assert!(mentions_dir("open('transcripts/')", "transcripts"));
+        assert!(mentions_dir("the transcripts/ dir", "transcripts"));
+        assert!(mentions_dir("see 'transcripts/' now", "transcripts"));
+        assert!(mentions_dir("transcripts/", "transcripts"));
+        // A longer path inside the directory is not a mention of the directory.
+        assert!(!mentions_dir("transcripts/a.json", "transcripts"), "a path mention is not a directory mention");
+        assert!(!mentions_dir("open('transcripts/a.json')", "transcripts"));
+        assert!(!mentions_dir("see transcripts/a.json", "transcripts"));
+        assert!(!mentions_dir("x/transcripts/a.json", "transcripts"));
+        assert!(!mentions_dir("transcripts", "transcripts"));
+        assert!(!mentions_dir("", "transcripts"));
+    }
+
+    #[test]
+    fn glob_patterns_in_collects_quoted_and_bare_glob_tokens() {
+        assert_eq!(glob_patterns_in("glob.glob('transcripts/*.json')"), vec!["transcripts/*.json".to_string()]);
+        assert_eq!(glob_patterns_in("read transcripts/*.json"), vec!["transcripts/*.json".to_string()]);
+        assert_eq!(glob_patterns_in("open('a.json')"), Vec::<String>::new());
+        assert_eq!(glob_patterns_in("plain words here"), Vec::<String>::new());
+        assert_eq!(glob_patterns_in("*.json"), vec!["*.json".to_string()]);
+        assert_eq!(glob_patterns_in("g('a/*.json') and h('b/*.txt')"), vec!["a/*.json".to_string(), "b/*.txt".to_string()]);
+    }
+
+    #[test]
+    fn glob_patterns_in_ignores_patterns_without_a_literal() {
+        for src in ["assert 2 * 3", "/* x */", "'*'", "\"**\"", "**", "[0-9]*", "def f(**kwargs)", "(char*) p"] {
+            assert_eq!(glob_patterns_in(src), Vec::<String>::new(), "{src}");
+        }
+        assert_eq!(glob_patterns_in("'dir/*'"), vec!["dir/*".to_string()]);
+    }
+
+    #[test]
+    fn glob_patterns_in_is_not_derailed_by_an_unpaired_apostrophe() {
+        let has = |src: &str, want: &str| assert!(glob_patterns_in(src).iter().any(|g| g == want), "{src}: {:?}", glob_patterns_in(src));
+        has("# Don't\nglob.glob(\"t/run-*.json\")", "t/run-*.json");
+        has("fn f<'a>() {}\nglob(\"t/run-*.json\")", "t/run-*.json");
+        has("x  # Don't: glob.glob(\"t/run-*.json\")", "t/run-*.json");
+        has("# Don't\nglob.glob(\"t/{a,b}.json\")", "t/{a,b}.json");
+        has("x  # Don't: glob.glob(\"t/{a,b}.json\")", "t/{a,b}.json");
+        has("# it's \"t/{a,b}.json\", isn't it", "t/{a,b}.json");
+        has("glob(\"my dir/*.json\")", "my dir/*.json");
+    }
+
+    #[test]
+    fn mentions_dir_rejects_longer_paths_and_names() {
+        for src in ["t/*.json", "t/?.json", "t/_one.json", "t/-x", "t/.env", "t/a", "data/t/", "xt/", "my-t/", "a_t/", ".t/", "../data/t/"] {
+            assert!(!mentions_dir(src, "t"), "{src}");
+        }
+        for src in ["t/", "'t/'", "t/ here", "see t/.", "f\"t/{n}\"", "`t/${n}`", "'t/%s'", "./t/", "../t/", "'/t/'", "$ROOT/t/", "${ROOT}/t/", "{root}/t/"] {
+            assert!(mentions_dir(src, "t"), "{src}");
+        }
+    }
+
+    #[test]
     fn dotnet_and_elixir_build_output_is_skipped_only_next_to_its_project_file() {
         let d = tempfile::tempdir().unwrap();
         let p = d.path();
@@ -1733,5 +1873,27 @@ mod tests {
         let sel = select(&sc, &adapters, &cfg_default(), &b, &[], None, Tier::Static).unwrap();
         assert!(sel.adapters[0].selected.is_empty(), "{:?}", sel.adapters[0].selected);
         assert_eq!(sel.unobserved, vec!["fixtures/user.json".to_string()]);
+    }
+
+    /// A source that names a path inside a directory (`transcripts/a.json`) does not mention the
+    /// directory `transcripts/`: a changed file under that directory is not linked by that source.
+    #[test]
+    fn a_source_path_mention_does_not_link_other_files_under_that_directory() {
+        // The source of a test names a path inside the directory, not the directory itself.
+        let test_entry = CacheEntry { fp: "test_a.py".to_string(), ex: Extracted { imports: vec![], provides: vec![], is_test: true, reads: vec![] }, edges: vec![], units: None };
+        let sc = Scan {
+            root: std::path::PathBuf::from("."),
+            snap: BTreeMap::from([("transcripts/a.json".to_string(), "{}".to_string()), ("transcripts/b.json".to_string(), "{}".to_string())]),
+            graphs: vec![BTreeMap::from([("test_a.py".to_string(), test_entry)])],
+            sources: BTreeMap::from([("test_a.py".to_string(), "open('transcripts/a.json')\n".to_string())]),
+            commit: String::new(),
+            ignored: BTreeMap::new(),
+            ignored_truncated: false,
+        };
+        let b = Baseline::Git { changed: vec!["transcripts/a.json".into(), "transcripts/b.json".into()], deleted: vec![], label: "t".into(), merge_base: "HEAD".into() };
+        let sel = select(&sc, &[Box::new(Mock)], &cfg_default(), &b, &[], None, Tier::Static).unwrap();
+        assert!(sel.unobserved.iter().any(|c| c == "transcripts/b.json"), "b.json must stay unobserved: {:?}", sel.unobserved);
+        assert!(!sel.unobserved.iter().any(|c| c == "transcripts/a.json"), "a.json must be linked by the source path mention: {:?}", sel.unobserved);
+        assert!(sel.adapters.iter().flat_map(|a| a.selected.iter()).any(|t| t.test == "test_a.py"), "the test naming a.json must be selected: {:?}", sel.adapters);
     }
 }

@@ -57,20 +57,14 @@ const PYPROJECT: &str = "[project]\nname='x'\n";
 
 /// The shared fixture set: two JSON files under `Tests/RelayContract/transcripts/`.
 fn transcripts() -> Vec<(&'static str, &'static str)> {
-    vec![
-        ("Tests/RelayContract/transcripts/01-run-lifecycle.json", "{\"a\": 1}\n"),
-        ("Tests/RelayContract/transcripts/02-declines.json", "{\"b\": 2}\n"),
-    ]
+    vec![("Tests/RelayContract/transcripts/01-run-lifecycle.json", "{\"a\": 1}\n"), ("Tests/RelayContract/transcripts/02-declines.json", "{\"b\": 2}\n")]
 }
 
 /// A fixture under `Tests/RelayContract/transcripts/` is read by directory: the test source names
 /// the directory, not the file name.
 #[test]
 fn directory_referenced_fixture_selects_its_test() {
-    let mut files = vec![
-        ("pyproject.toml", PYPROJECT),
-        ("suites/test_relay.py", "import os\n\ndef test_relay():\n    os.listdir(\"Tests/RelayContract/transcripts/\")\n"),
-    ];
+    let mut files = vec![("pyproject.toml", PYPROJECT), ("suites/test_relay.py", "import os\n\ndef test_relay():\n    os.listdir(\"Tests/RelayContract/transcripts/\")\n")];
     files.extend(transcripts());
     let d = repo(&files);
     write(d.path(), "Tests/RelayContract/transcripts/01-run-lifecycle.json", "{\"a\": 2}\n");
@@ -82,10 +76,7 @@ fn directory_referenced_fixture_selects_its_test() {
 /// A fixture is read by a glob: the test source has `transcripts/*.json`.
 #[test]
 fn glob_referenced_fixture_selects_its_test() {
-    let mut files = vec![
-        ("pyproject.toml", PYPROJECT),
-        ("suites/test_glob.py", "import glob\n\ndef test_glob():\n    glob.glob(\"Tests/RelayContract/transcripts/*.json\")\n"),
-    ];
+    let mut files = vec![("pyproject.toml", PYPROJECT), ("suites/test_glob.py", "import glob\n\ndef test_glob():\n    glob.glob(\"Tests/RelayContract/transcripts/*.json\")\n")];
     files.extend(transcripts());
     let d = repo(&files);
     write(d.path(), "Tests/RelayContract/transcripts/01-run-lifecycle.json", "{\"a\": 2}\n");
@@ -97,10 +88,7 @@ fn glob_referenced_fixture_selects_its_test() {
 /// A fixture is read through a built path: the test source joins a directory and a name.
 #[test]
 fn built_path_referenced_fixture_selects_its_test() {
-    let mut files = vec![
-        ("pyproject.toml", PYPROJECT),
-        ("suites/test_built.py", "def test_built(name):\n    open(\"Tests/RelayContract/transcripts/\" + name)\n"),
-    ];
+    let mut files = vec![("pyproject.toml", PYPROJECT), ("suites/test_built.py", "def test_built(name):\n    open(\"Tests/RelayContract/transcripts/\" + name)\n")];
     files.extend(transcripts());
     let d = repo(&files);
     write(d.path(), "Tests/RelayContract/transcripts/01-run-lifecycle.json", "{\"a\": 2}\n");
@@ -112,11 +100,7 @@ fn built_path_referenced_fixture_selects_its_test() {
 /// A fixture that no test references still lands in `unobserved`.
 #[test]
 fn unreferenced_fixture_stays_unobserved() {
-    let d = repo(&[
-        ("pyproject.toml", PYPROJECT),
-        ("suites/test_x.py", "def test_x():\n    pass\n"),
-        ("misc/unreferenced.json", "{\"c\": 3}\n"),
-    ]);
+    let d = repo(&[("pyproject.toml", PYPROJECT), ("suites/test_x.py", "def test_x():\n    pass\n"), ("misc/unreferenced.json", "{\"c\": 3}\n")]);
     write(d.path(), "misc/unreferenced.json", "{\"c\": 4}\n");
     let v = select_json(&d);
     assert_eq!(unobserved(&v), set(&["misc/unreferenced.json"]), "{v}");
@@ -126,13 +110,108 @@ fn unreferenced_fixture_stays_unobserved() {
 /// A changed file under a directory that holds test sources selects the tests in that directory.
 #[test]
 fn file_under_a_test_directory_selects_that_directories_tests() {
-    let d = repo(&[
-        ("pyproject.toml", PYPROJECT),
-        ("Tests/RelayContract/test_dir.py", "def test_dir():\n    pass\n"),
-        ("Tests/RelayContract/data/notes.json", "{\"n\": 1}\n"),
-    ]);
+    let d = repo(&[("pyproject.toml", PYPROJECT), ("Tests/RelayContract/test_dir.py", "def test_dir():\n    pass\n"), ("Tests/RelayContract/data/notes.json", "{\"n\": 1}\n")]);
     write(d.path(), "Tests/RelayContract/data/notes.json", "{\"n\": 2}\n");
     let v = select_json(&d);
     assert!(selected(&v).contains("Tests/RelayContract/test_dir.py"), "directory ownership must select the tests in that directory: {v}");
     assert!(!unobserved(&v).contains("Tests/RelayContract/data/notes.json"), "a linked fixture must not be unobserved: {v}");
+}
+
+/// One adapter's directory fallback must not hide another adapter's explicit reference.
+#[test]
+fn another_projects_reference_beats_the_directory_fallback() {
+    let d = repo(&[
+        ("a/pyproject.toml", PYPROJECT),
+        ("a/test_one.py", "def test_one():\n    pass\n"),
+        ("a/data/payload.json", "{\"a\": 1}\n"),
+        ("b/pyproject.toml", PYPROJECT),
+        ("b/test_two.py", "def test_two():\n    open(\"a/data/payload.json\")\n"),
+    ]);
+    write(d.path(), "a/data/payload.json", "{\"a\": 2}\n");
+    let v = select_json(&d);
+    assert_eq!(selected(&v), set(&["b/test_two.py"]), "{v}");
+    assert!(unobserved(&v).is_empty(), "{v}");
+}
+
+/// Every adapter that names the file is selected, not only the first one.
+#[test]
+fn every_project_that_names_a_file_is_selected() {
+    let d = repo(&[
+        ("a/pyproject.toml", PYPROJECT),
+        ("a/test_one.py", "def test_one():\n    open(\"a/data/payload.json\")\n"),
+        ("a/data/payload.json", "{\"a\": 1}\n"),
+        ("b/pyproject.toml", PYPROJECT),
+        ("b/test_two.py", "def test_two():\n    open(\"a/data/payload.json\")\n"),
+    ]);
+    write(d.path(), "a/data/payload.json", "{\"a\": 2}\n");
+    let v = select_json(&d);
+    assert_eq!(selected(&v), set(&["a/test_one.py", "b/test_two.py"]), "{v}");
+}
+
+/// Multiplication is not a glob: it must not link every file, which would also hide the
+/// directory fallback.
+#[test]
+fn multiplication_is_not_a_glob() {
+    let d = repo(&[
+        ("pyproject.toml", PYPROJECT),
+        ("suites/test_math.py", "def test_math():\n    assert 2 * 3\n"),
+        ("fixtures/test_real.py", "def test_real():\n    pass\n"),
+        ("fixtures/payload.json", "{\"a\": 1}\n"),
+    ]);
+    write(d.path(), "fixtures/payload.json", "{\"a\": 2}\n");
+    let v = select_json(&d);
+    assert_eq!(selected(&v), set(&["fixtures/test_real.py"]), "{v}");
+}
+
+/// A closing block comment is not a glob.
+#[test]
+fn comment_closer_is_not_a_glob() {
+    let d = repo(&[("pyproject.toml", PYPROJECT), ("suites/test_c.py", "def test_c():\n    pass  # */\n"), ("misc/deep/other.json", "{\"c\": 3}\n")]);
+    write(d.path(), "misc/deep/other.json", "{\"c\": 4}\n");
+    let v = select_json(&d);
+    assert!(selected(&v).is_empty(), "{v}");
+    assert_eq!(unobserved(&v), set(&["misc/deep/other.json"]), "{v}");
+}
+
+/// A glob or a longer name under `t/` is not a reference to all of `t/`.
+#[test]
+fn a_path_inside_a_directory_does_not_link_the_whole_directory() {
+    let d = repo(&[("pyproject.toml", PYPROJECT), ("suites/test_t.py", "def test_t():\n    glob(\"t/run-*.json\")\n    open(\"t/_one.json\")\n"), ("t/two.json", "{\"a\": 1}\n")]);
+    write(d.path(), "t/two.json", "{\"a\": 2}\n");
+    let v = select_json(&d);
+    assert!(selected(&v).is_empty(), "{v}");
+    assert_eq!(unobserved(&v), set(&["t/two.json"]), "{v}");
+}
+
+/// `data/` is not a mention of the directory `a`.
+#[test]
+fn a_directory_name_inside_a_longer_name_is_not_a_mention() {
+    let d = repo(&[("pyproject.toml", PYPROJECT), ("suites/test_d.py", "def test_d():\n    open('data/')\n"), ("a/x.json", "{\"a\": 1}\n")]);
+    write(d.path(), "a/x.json", "{\"a\": 2}\n");
+    let v = select_json(&d);
+    assert!(selected(&v).is_empty(), "{v}");
+    assert_eq!(unobserved(&v), set(&["a/x.json"]), "{v}");
+}
+
+/// Globs behind a prefix that cannot be resolved, or in a backtick string, still link.
+#[test]
+fn prefixed_and_backtick_globs_still_link() {
+    for src in ["$ROOT/t/*.json", "x = base + \"/t/*.json\"", "x = f\"{base}/t/*.json\"", "x = `t/*.json`", "cat t/*.json|wc"] {
+        let test = format!("def test_g():\n    pass\n# {src}\n");
+        let d = repo(&[("pyproject.toml", PYPROJECT), ("suites/test_g.py", &test), ("t/two.json", "{\"a\": 1}\n")]);
+        write(d.path(), "t/two.json", "{\"a\": 2}\n");
+        let v = select_json(&d);
+        assert_eq!(selected(&v), set(&["suites/test_g.py"]), "{src}: {v}");
+    }
+}
+
+/// A `.sql` file the SQL adapter tracks but none of its tests reaches is not linked by that alone:
+/// another project's directory fallback still applies.
+#[test]
+fn unreached_shared_data_file_still_gets_the_directory_fallback() {
+    let d = repo(&[("pyproject.toml", PYPROJECT), ("db/test_load.py", "def test_load():\n    pass\n"), ("db/seed.sql", "select 1;\n"), ("tests/other_test.sql", "select 3;\n")]);
+    write(d.path(), "db/seed.sql", "select 2;\n");
+    let v = select_json(&d);
+    assert!(selected(&v).contains("db/test_load.py"), "{v}");
+    assert!(!unobserved(&v).contains("db/seed.sql"), "{v}");
 }
