@@ -304,3 +304,43 @@ fn a_glob_match_across_directories_does_not_replace_the_directory_fallback() {
     assert_eq!(selected(&v), set(&["suites/test_g.py"]), "{v}");
     assert_eq!(unobserved(&v), set(&["t/sub/payload.json"]), "{v}");
 }
+
+/// Select after changing `changed`, with a reader test, and with or without a test that shares the
+/// file's directory.
+fn maybe_link(reader: &str, changed: &str) {
+    let src = format!("def test_g():\n    {reader}\n");
+    let owner = format!("{}/test_real.py", changed.rsplit_once('/').unwrap().0);
+    let files = [("pyproject.toml", PYPROJECT), ("suites/test_g.py", src.as_str()), (changed, "{\"a\": 1}\n")];
+    let mut with_owner = files.to_vec();
+    with_owner.push((owner.as_str(), "def test_real():\n    pass\n"));
+    let d = repo(&with_owner);
+    write(d.path(), changed, "{\"a\": 2}\n");
+    let v = select_json(&d);
+    assert_eq!(selected(&v), set(&["suites/test_g.py", owner.as_str()]), "{reader}: {v}");
+    let d = repo(&files);
+    write(d.path(), changed, "{\"a\": 2}\n");
+    let v = select_json(&d);
+    assert_eq!(selected(&v), set(&["suites/test_g.py"]), "{reader}: {v}");
+    assert_eq!(unobserved(&v), set(&[changed]), "{reader}: {v}");
+}
+
+/// `*.json` with no directory says nothing about which `.json` files are read.
+#[test]
+fn a_glob_without_a_directory_does_not_replace_the_directory_fallback() {
+    maybe_link("glob(os.path.join(tmp, \"*.json\"))", "fixtures/payload.json");
+}
+
+/// `data.json` contains `a.json` but is not a mention of it.
+#[test]
+fn a_name_inside_a_longer_name_does_not_replace_the_directory_fallback() {
+    maybe_link("open(\"data.json\")", "t/a.json");
+    maybe_link("open(\"t/a.jsonl\")", "t/a.json");
+}
+
+/// A group this scanner does not understand may be a glob, so it does not trace the directory.
+#[test]
+fn an_unrecognized_group_does_not_replace_the_directory_fallback() {
+    for pattern in ["t/{a,{b,c}}.json", "t/[._]x.json"] {
+        maybe_link(&format!("glob(\"{pattern}\")"), "t/z.json");
+    }
+}

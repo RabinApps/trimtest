@@ -162,15 +162,16 @@ fn bare_word(word: &str) -> &str {
 }
 
 /// Does the source name the directory `d` (with its trailing slash) as a path of its own?
+/// `Some(false)` is a maybe: a bracket or brace list follows that may be a glob this does not read.
 /// A directory path that is only part of a longer one does not count: neither the front of it
 /// (`d/x.json`, `d/*.json`, `d/[ab].json`, `d/{a,b}.json`) nor the end of it (`data/` for `a`, `x/d/` for `d`). Quotes, spaces
 /// and interpolation (`d/{n}`, `d/${n}`) and prefixes like `./` or `$ROOT/` still count.
-fn mentions_dir(s: &str, d: &str) -> bool {
+fn dir_mention(s: &str, d: &str) -> Option<bool> {
     fn is_name(c: char) -> bool {
         c.is_alphanumeric() || matches!(c, '_' | '-' | '.')
     }
     let needle = format!("{d}/");
-    s.match_indices(&needle).any(|(at, _)| {
+    let standalone = |at: usize| {
         let rest = &s[at + needle.len()..];
         let mut after = rest.chars();
         let continues = match after.next() {
@@ -186,6 +187,31 @@ fn mentions_dir(s: &str, d: &str) -> bool {
         // An earlier segment that is a plain name makes this a different directory.
         let head = parent.trim_end_matches(is_name);
         matches!(&parent[head.len()..], "" | "." | "..") || head.ends_with('$')
+    };
+    // The surest of all the mentions.
+    s.match_indices(&needle)
+        .filter(|(at, _)| standalone(*at))
+        .map(|(at, _)| {
+            let rest = &s[at + needle.len()..];
+            let list = rest.strip_prefix('{').and_then(|r| r.split_once('}')).is_some_and(|(body, _)| body.contains(','));
+            !(list || rest.starts_with('['))
+        })
+        .max()
+}
+
+/// Is `name` in `s` as a name of its own, not only inside a longer one (`a.json` in `data.json`)?
+fn stands_alone(s: &str, name: &str) -> bool {
+    fn is_name(c: char) -> bool {
+        c.is_alphanumeric() || matches!(c, '_' | '-')
+    }
+    s.match_indices(name).any(|(at, _)| {
+        let mut after = s[at + name.len()..].chars();
+        let longer_after = match after.next() {
+            Some('.') => after.next().is_some_and(char::is_alphanumeric),
+            Some(c) => is_name(c),
+            None => false,
+        };
+        !longer_after && !s[..at].ends_with(|c| is_name(c) || c == '.')
     })
 }
 
@@ -1086,36 +1112,40 @@ impl<'a> Pass<'a> {
         }
     }
 
-    /// Why test `t` is linked to the changed file `c` by a source mention: the file name, its
-    /// repo-relative path, a directory that contains it, or a glob that matches it.
-    /// `None` means no link. The flag is false for a maybe: a glob that matches only if its `*`
-    /// crosses directories, which depends on the library that reads it.
-    fn specific_link(&self, t: &str, c: &str) -> Option<(String, bool)> {
+    /// Why test `t`, with source `s` and the glob patterns in it, is linked to the changed file
+    /// `c` by a source mention: the file name or repo-relative path, a directory that contains it,
+    /// or a glob that matches it. `None` means no link. The flag is false for a maybe, which runs
+    /// the test without counting the file as traced: a name inside a longer one, a glob with no
+    /// directory, or one that matches only if its `*` crosses directories.
+    fn specific_link(s: &str, globs: &[String], c: &str) -> Option<(String, bool)> {
         let base = c.rsplit('/').next().unwrap_or(c);
-        let s = self.ch.scan.sources.get(t)?;
-        // The file name (the original basename fallback).
+        let mut maybe = None;
+        // The file name (the original basename fallback), which the repo-relative path ends in.
         if s.contains(base) {
-            return Some((format!("mentions {base}"), true));
-        }
-        // The repo-relative path.
-        if s.contains(c) {
-            return Some((format!("mentions {c}"), true));
+            let link = (format!("mentions {base}"), stands_alone(s, base));
+            if link.1 {
+                return Some(link);
+            }
+            maybe = Some(link);
         }
         // A directory that contains the file: the source names that directory with a trailing slash.
         for d in dir_prefixes(c) {
-            if mentions_dir(s, &d) {
-                return Some((format!("mentions {d}/"), true));
+            if let Some(sure) = dir_mention(s, &d) {
+                let link = (format!("mentions {d}/"), sure);
+                if sure {
+                    return Some(link);
+                }
+                maybe.get_or_insert(link);
             }
         }
         // A glob in the test's source that matches the file.
-        let mut maybe = None;
-        for g in glob_patterns_in(s) {
-            let patterns = [g.as_str(), anchored_glob(&g)];
-            // A pattern without `/` names files at any depth; one with `/` says where they are.
-            if patterns.iter().any(|p| if p.contains('/') { glob::matches_segments(p, c) } else { glob::matches(p, c) }) {
+        for g in globs {
+            let patterns = [g.as_str(), anchored_glob(g)];
+            // Only a pattern that says where the files are, and matches there, is sure.
+            if patterns.iter().any(|p| p.contains('/') && glob::matches_segments(p, c)) {
                 return Some((format!("matches {g}"), true));
             }
-            if maybe.is_none() && patterns.iter().any(|p| glob::matches(p, c)) {
+            if maybe.is_none() && patterns.iter().any(|p| glob::matches(p, c) || glob::matches_segments(p, c)) {
                 maybe = Some((format!("matches {g}"), false));
             }
         }
@@ -1133,7 +1163,13 @@ impl<'a> Pass<'a> {
     /// name, its path, a directory that contains it or a glob that matches it. This runs whatever
     /// else handled the file: one adapter's link must not hide another's.
     fn non_code_files(&self, chosen: &mut Chosen, mentioned: &mut BTreeSet<String>) {
-        for c in self.data_changes() {
+        let data: Vec<&String> = self.data_changes().collect();
+        if data.is_empty() {
+            return;
+        }
+        // Each source is scanned for globs once, however many files changed.
+        let sources: Vec<(&String, &str, Vec<String>)> = self.tests.iter().filter_map(|t| self.ch.scan.sources.get(*t).map(|s| (*t, s.as_str(), glob_patterns_in(s)))).collect();
+        for c in data {
             let base = c.rsplit('/').next().unwrap_or(c);
             if let Some(owner) = snapshot_owner(c) {
                 if self.tests.iter().any(|t| **t == owner) {
@@ -1144,8 +1180,8 @@ impl<'a> Pass<'a> {
             }
             // Specific links: the test source names the file, its path, a containing directory,
             // or a glob that matches the file.
-            for t in self.tests {
-                if let Some((reason, sure)) = self.specific_link(t, c) {
+            for (t, s, globs) in &sources {
+                if let Some((reason, sure)) = Self::specific_link(s, globs, c) {
                     chosen.add(t, reason, 2, "rule");
                     chosen.note(t, c, None);
                     // A maybe runs the test without counting the file as traced.
@@ -1520,6 +1556,10 @@ mod tests {
     use crate::adapter::UnitKind;
     use crate::mock::Mock;
     use crate::{Command, Extracted};
+
+    fn mentions_dir(s: &str, d: &str) -> bool {
+        dir_mention(s, d).is_some()
+    }
 
     fn func(key: &str, hash: &str) -> Unit {
         Unit { key: key.into(), kind: UnitKind::Func, hash: hash.into(), names: vec![], refs: vec![], lines: (1, 2) }
