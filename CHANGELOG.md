@@ -34,6 +34,7 @@
 - Recorded tier: a test that spawns a process through a helper it imports is recorded as depending on every file, and an earlier, narrower recording of a spawning test no longer rules it out.
 - Selection: a process-spawning test is recorded with one broad marker instead of an edge to every file, so maps stay small on large projects.
 - `trimtest.toml`: new `unobserved_exclude = [globs]`. Changed files matching it are acknowledged as not test input (agent skills, examples): they never appear in `unobserved`, so they no longer force a strict full run (`--strict` / `on_unobserved = "full"`) or exit 3 from `select --exit-code`, and deleting one no longer forces a full run. They stay listed in `changed`, and a test that reaches one still runs — unlike `ignore`, tracking is not turned off. (issue #43)
+- `select`: a non-code file that a test loads by directory (`transcripts/`), by a path built from a directory and a name, or by a glob (`transcripts/*.json`) is linked to that test; a changed file under a directory that holds test sources selects those tests unless a more specific match applies; a file that still matches nothing stays in `unobserved`. (issue #46)
 
 ## 0.1.5 - 2026-12-06
 

@@ -106,6 +106,107 @@ fn snapshot_owner(path: &str) -> Option<String> {
     Some(if base.is_empty() { name.to_string() } else { format!("{base}/{name}") })
 }
 
+/// Does the source name the directory `d` (with its trailing slash) as a path of its own?
+/// A directory path that is only the prefix of a longer path (the source has `d/x.json`) does
+/// not count: the source would have to say `d/` by itself.
+fn mentions_dir(s: &str, d: &str) -> bool {
+    let needle = format!("{d}/");
+    let mut from = 0;
+    while let Some(rel) = s[from..].find(&needle) {
+        let at = from + rel;
+        let after = s[at + needle.len()..].chars().next();
+        if after.is_none_or(|c| !c.is_alphanumeric() && c != '/') {
+            return true;
+        }
+        from = at + needle.len();
+    }
+    false
+}
+
+/// Directory prefixes of a repo-relative path: "a/b/c.json" -> ["a", "a/b"].
+fn dir_prefixes(c: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let parts: Vec<&str> = c.split('/').collect();
+    for (i, part) in parts.iter().enumerate() {
+        if i > 0 {
+            cur.push('/');
+        }
+        cur.push_str(part);
+        if i + 1 < parts.len() {
+            out.push(cur.clone());
+        }
+    }
+    out
+}
+
+/// The directory that contains both test `t` and the changed file `c`, if any.
+fn shared_dir(t: &str, c: &str) -> Option<String> {
+    let mut dir = parent_dir(t);
+    while let Some(d) = dir {
+        if c.starts_with(&format!("{d}/")) {
+            return Some(d);
+        }
+        dir = parent_dir(&d);
+    }
+    None
+}
+
+/// The directory part of a repo-relative path: "a/b/c.py" -> Some("a/b"); "c.py" -> None.
+fn parent_dir(rel: &str) -> Option<String> {
+    let idx = rel.rfind('/')?;
+    let dir = &rel[..idx];
+    if dir.is_empty() { None } else { Some(dir.to_string()) }
+}
+
+/// Glob patterns a source mentions: quoted strings (and bare path/glob tokens) that contain
+/// glob metacharacters. A pattern is only a candidate here; matching it against a path is up to
+/// the caller.
+fn glob_patterns_in(s: &str) -> Vec<String> {
+    fn is_quote(c: char) -> bool {
+        c == '"' || c.to_string() == "'"
+    }
+    fn is_delim(c: char) -> bool {
+        c.is_whitespace() || is_quote(c) || matches!(c, '(' | ')' | '[' | ']' | '{' | '}' | ',' | ';' | '=')
+    }
+    let chars: Vec<char> = s.chars().collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        if is_quote(chars[i]) {
+            let quote = chars[i];
+            let mut cur = String::new();
+            let mut j = i + 1;
+            while j < chars.len() && chars[j] != quote {
+                if chars[j] == '\\' && j + 1 < chars.len() {
+                    cur.push(chars[j]);
+                    cur.push(chars[j + 1]);
+                    j += 2;
+                    continue;
+                }
+                cur.push(chars[j]);
+                j += 1;
+            }
+            if j < chars.len() && cur.contains(['*', '?', '[', '{']) {
+                out.push(cur);
+            }
+            i = j + 1;
+        } else if !is_delim(chars[i]) {
+            let start = i;
+            while i < chars.len() && !is_delim(chars[i]) {
+                i += 1;
+            }
+            let tok: String = chars[start..i].iter().collect();
+            if tok.contains(['*', '?', '[', '{']) {
+                out.push(tok);
+            }
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
 /// A fingerprint that can never equal an earlier one: unreadable files always count as changed.
 fn unreadable_fp() -> String {
     format!("unreadable:{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0))
@@ -877,8 +978,39 @@ impl<'a> Pass<'a> {
         }
     }
 
-    /// Stage 6. Non-code files (fixtures, snapshots, data): tests whose source mentions the file name.
-    /// A file owned only by adapters that say it is also shared data (`.sql`) counts as non-code here too.
+    /// Why test `t` is linked to the changed file `c` by a source mention: the file name, its
+    /// repo-relative path, a directory that contains it, or a glob that matches it.
+    /// `None` means no link.
+    fn specific_link(&self, t: &str, c: &str) -> Option<String> {
+        let base = c.rsplit('/').next().unwrap_or(c);
+        let s = self.ch.scan.sources.get(t)?;
+        // The file name (the original basename fallback).
+        if s.contains(base) {
+            return Some(format!("mentions {base}"));
+        }
+        // The repo-relative path.
+        if s.contains(c) {
+            return Some(format!("mentions {c}"));
+        }
+        // A directory that contains the file: the source names that directory with a trailing slash.
+        for d in dir_prefixes(c) {
+            if mentions_dir(s, &d) {
+                return Some(format!("mentions {d}/"));
+            }
+        }
+        // A glob in the test's source that matches the file.
+        for g in glob_patterns_in(s) {
+            if crate::glob::matches(&g, c) || crate::glob::matches_segments(&g, c) {
+                return Some(format!("matches {g}"));
+            }
+        }
+        None
+    }
+
+    /// Stage 6. Non-code files (fixtures, snapshots, data): tests whose source mentions the file
+    /// name, its path, a directory that contains it, a glob that matches it, or that live in a
+    /// directory containing it. A file owned only by adapters that say it is also shared data
+    /// (`.sql`) counts as non-code here too.
     fn non_code_files(&self, chosen: &mut Chosen, handled: &mut BTreeSet<String>) {
         let (a, adapters) = (self.a, self.ch.adapters);
         for c in self.ch.all_changed.iter().filter(|c| !a.owns(c) && adapters.iter().all(|x| !x.owns(c) || x.shares_data(c))) {
@@ -893,11 +1025,25 @@ impl<'a> Pass<'a> {
                     hit = true;
                 }
             }
+            // Specific links: the test source names the file, its path, a containing directory,
+            // or a glob that matches the file.
             for t in self.tests {
-                if self.ch.scan.sources.get(*t).map(|s| s.contains(base)).unwrap_or(false) {
-                    chosen.add(t, format!("mentions {base}"), 2, "rule");
+                if let Some(reason) = self.specific_link(t, c) {
+                    chosen.add(t, reason, 2, "rule");
                     chosen.note(t, c, None);
                     hit = true;
+                }
+            }
+            // Directory ownership is a fallback: it applies only when nothing else has
+            // already handled `c` (a read, a mapping, a snapshot, or a specific mention), so
+            // a more specific match is not diluted by the directory rule.
+            if !hit && !handled.contains(c) {
+                for t in self.tests {
+                    if let Some(dir) = shared_dir(t, c) {
+                        chosen.add(t, format!("in {dir}/"), 2, "rule");
+                        chosen.note(t, c, None);
+                        hit = true;
+                    }
                 }
             }
             if hit {
