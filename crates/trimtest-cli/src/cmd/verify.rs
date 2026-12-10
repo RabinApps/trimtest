@@ -90,6 +90,28 @@ fn restore_after_signal() -> i32 {
     130
 }
 
+/// [`write_source`] for a change that a signal's cleanup has to be able to undo. Returns `false`, having
+/// written nothing, once `interrupted`. It holds the pending list, as the restore does, so a write either ends
+/// before the restore starts or sees the interruption.
+fn write_unless_interrupted(path: &Path, bytes: &[u8], interrupted: impl Fn() -> bool) -> std::io::Result<bool> {
+    let _restoring = pending();
+    if interrupted() {
+        return Ok(false);
+    }
+    write_source(path, bytes).map(|()| true)
+}
+
+/// Put a mutant, or the original it replaced, in place. After a signal nothing more is written: this thread
+/// waits for the signal's cleanup to end the process.
+fn write_mutation(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    if !write_unless_interrupted(path, bytes, crate::signals::received)? {
+        loop {
+            std::thread::park();
+        }
+    }
+    Ok(())
+}
+
 /// Python validates a cached `.pyc` by the source's mtime (whole seconds) and size, and a mutation such as
 /// `+` -> `-` keeps the size. Writing the mutant and then the original back within one second would let the
 /// mutant's bytecode be reused for the original, so each write to a `.py` file drops that module's caches.
@@ -577,11 +599,11 @@ fn verify(root: &Path, o: VerifyOpts, level: Level) -> Result<i32> {
         // Armed before the write: a signal between the two still finds the original to put back.
         arm(&path, Some(original.clone()));
         let mutant_bytes = mutant.clone().into_bytes();
-        let written = write_source(&path, mutant.as_bytes()).with_context(|| format!("cannot write {}", cand.file));
+        let written = write_mutation(&path, mutant.as_bytes()).with_context(|| format!("cannot write {}", cand.file));
         let judged = match written {
             Ok(()) => {
                 // The reference suite's verdict on the unmutated tree needs the original back for a while.
-                let swap = |mutated: bool| write_source(&path, if mutated { &mutant_bytes } else { &original }).with_context(|| format!("cannot write {}", cand.file));
+                let swap = |mutated: bool| write_mutation(&path, if mutated { &mutant_bytes } else { &original }).with_context(|| format!("cannot write {}", cand.file));
                 judge(root, base.clone(), tier, &scope, timeout, level, &failed_path, &mut clean_reference, &swap)
             }
             Err(e) => Err(e),
@@ -792,6 +814,26 @@ fn emit_json(json: bool, sel: &Selection, reports: &[Report], code: i32, names: 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_write_that_waits_out_the_restore_does_not_happen_after_it() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("m.js");
+        std::fs::write(&f, "a + b\n").unwrap();
+        let interrupted = std::sync::Arc::new(AtomicBool::new(false));
+        // The restore holds the pending list while it writes; the signal arrives while the writer waits.
+        let restoring = super::pending();
+        let writer = {
+            let (f, interrupted) = (f.clone(), interrupted.clone());
+            std::thread::spawn(move || super::write_unless_interrupted(&f, b"a - b\n", || interrupted.load(Ordering::SeqCst)).unwrap())
+        };
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        interrupted.store(true, Ordering::SeqCst);
+        drop(restoring);
+        assert!(!writer.join().unwrap(), "no write may start once cleanup has");
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "a + b\n");
+    }
+
     use super::*;
 
     fn reference(failed: &[&str], unrunnable: &[&str]) -> Reference {

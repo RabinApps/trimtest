@@ -8,8 +8,8 @@ use trimtest_core::proc::{kill_pid, pid_alive};
 
 const MATH: &str = "function add(a, b) { return a + b; }\nmodule.exports = { add };\n";
 
-/// Passes at once, unless `hang` exists: then it starts a grandchild, reports both process ids and waits.
-const FAKE_NODE: &str = "#!/bin/sh\n[ -e \"$FAKE_DIR/hang\" ] || exit 0\nsleep 600 &\necho \"$$ $!\" > \"$FAKE_DIR/pids.tmp\"\nmv \"$FAKE_DIR/pids.tmp\" \"$FAKE_DIR/pids\"\nwait\n";
+/// Passes at once, unless `hang` exists and `src/math.js` is not the copy in `unmutated` (if any): then it starts a grandchild, reports both process ids and waits.
+const FAKE_NODE: &str = "#!/bin/sh\n[ -e \"$FAKE_DIR/hang\" ] || exit 0\ncmp -s src/math.js \"$FAKE_DIR/unmutated\" && exit 0\nsleep 600 &\necho \"$$ $!\" > \"$FAKE_DIR/pids.tmp\"\nmv \"$FAKE_DIR/pids.tmp\" \"$FAKE_DIR/pids\"\nwait\n";
 
 struct Project {
     repo: tempfile::TempDir,
@@ -124,9 +124,12 @@ fn a_signal_to_verify_kills_the_runner_tree_and_restores_the_file() {
         let math = p.repo.path().join("src/math.js");
         let edited = "function add(a, b) { return a + b + 0; }\nmodule.exports = { add };\n";
         std::fs::write(&math, edited).unwrap();
+        // Let the run on the unmodified tree pass, so the signal arrives while a mutant is on disk.
+        std::fs::write(p.fake.path().join("unmutated"), edited).unwrap();
         p.hang();
         let mut child = p.trimtest(&["verify", "--mutations", "1"]).spawn().unwrap();
         let pids = p.runner_pids(&mut child);
+        assert_ne!(std::fs::read_to_string(&math).unwrap(), edited, "{flag}: a mutant is on disk");
         send(flag, &child);
         let status = child.wait().unwrap();
         assert_gone(&pids);

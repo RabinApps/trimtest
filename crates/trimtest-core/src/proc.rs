@@ -230,29 +230,34 @@ impl Group {
         self.child.stderr.take()
     }
 
+    /// Reaping frees the id for reuse, so it happens only while [`LIVE`] is held and the id leaves the list at
+    /// once: [`kill_all_groups`] can never signal a stranger.
     pub fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
-        let status = self.child.try_wait()?;
-        if status.is_some() {
-            self.reaped();
+        let mut running = live();
+        if SHUTTING_DOWN.load(Ordering::SeqCst) {
+            drop(running);
+            park_if_shutting_down();
+            running = live();
         }
-        Ok(status)
-    }
-
-    pub fn wait(&mut self) -> io::Result<ExitStatus> {
-        let status = self.child.wait()?;
-        self.reaped();
-        Ok(status)
-    }
-
-    /// The command has been waited on: its id may be reused, so forget it.
-    fn reaped(&mut self) {
-        if !std::mem::replace(&mut self.reaped, true) {
-            let mut running = live();
+        let status = self.child.try_wait()?;
+        if status.is_some() && !std::mem::replace(&mut self.reaped, true) {
             if let Some(i) = running.iter().position(|p| *p == self.child.id()) {
                 running.swap_remove(i);
             }
         }
-        park_if_shutting_down();
+        Ok(status)
+    }
+
+    /// Polls, because a blocking wait would have to hold [`LIVE`] for as long as the command runs.
+    pub fn wait(&mut self) -> io::Result<ExitStatus> {
+        // As `Child::wait` does: a command reading its stdin must see the end of it.
+        drop(self.child.stdin.take());
+        loop {
+            if let Some(status) = self.try_wait()? {
+                return Ok(status);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
     }
 
     /// Kill the child and every descendant, children first, then reap the child.
@@ -484,15 +489,37 @@ mod tests {
         assert_eq!(String::from_utf8_lossy(&o.stderr).trim(), "err");
     }
 
+    /// `kill_all_groups` signals the ids in `LIVE` while holding it, so none of them may be freed meanwhile.
+    #[cfg(unix)]
+    #[test]
+    fn a_command_is_not_reaped_while_the_running_list_is_held() {
+        let mut g = Group::spawn(&mut std::process::Command::new("true")).unwrap();
+        let pid = g.id().to_string();
+        let held = live();
+        let waiter = std::thread::spawn(move || g.wait().unwrap().success());
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        let state = std::process::Command::new("ps").args(["-o", "stat=", "-p", &pid]).output().unwrap();
+        drop(held);
+        assert!(waiter.join().unwrap());
+        assert!(String::from_utf8_lossy(&state.stdout).trim_start().starts_with('Z'), "the id was released while it could still be signalled");
+    }
+
     #[cfg(unix)]
     #[test]
     fn output_with_timeout_kills_a_hung_command() {
+        let dir = tempfile::tempdir().unwrap();
         let mut c = std::process::Command::new("sh");
-        c.args(["-c", "sleep 600 & wait"]);
+        c.args(["-c", "sleep 600 & echo $! > pid; wait"]).current_dir(dir.path());
         let started = std::time::Instant::now();
-        let e = output_with_timeout(&mut c, std::time::Duration::from_millis(500)).unwrap_err();
+        let e = output_with_timeout(&mut c, std::time::Duration::from_secs(2)).unwrap_err();
         assert_eq!(e.kind(), io::ErrorKind::TimedOut);
         assert!(started.elapsed() < std::time::Duration::from_secs(30));
+        let sleeper: u32 = std::fs::read_to_string(dir.path().join("pid")).unwrap().trim().parse().unwrap();
+        let alive = pid_alive(sleeper);
+        if alive {
+            kill_pid(sleeper);
+        }
+        assert!(!alive, "the grandchild outlived the timeout");
     }
 
     #[cfg(unix)]
