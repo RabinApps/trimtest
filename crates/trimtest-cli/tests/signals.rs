@@ -43,8 +43,19 @@ impl Project {
     }
 
     fn trimtest(&self, args: &[&str]) -> Command {
+        use std::os::unix::process::CommandExt;
         let mut c = self.command(env!("CARGO_BIN_EXE_trimtest"));
         c.arg("--root").arg(self.repo.path()).args(args);
+        // A CI runner or a background job may start us with these ignored, and trimtest leaves them so.
+        // SAFETY: `signal` is async-signal-safe.
+        unsafe {
+            c.pre_exec(|| {
+                for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
+                    libc::signal(signal, libc::SIG_DFL);
+                }
+                Ok(())
+            });
+        }
         c
     }
 
