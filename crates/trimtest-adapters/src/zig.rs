@@ -39,7 +39,36 @@ fn literal_read(path: &str, bases: &[&str]) -> Vec<String> {
     if found.is_empty() {
         vec!["**".into()]
     } else {
-        found
+        found.iter().map(|p| escape_glob(p)).collect()
+    }
+}
+
+/// `reads` entries are globs: a path must match itself, brackets and all.
+fn escape_glob(path: &str) -> String {
+    let mut out = String::new();
+    for c in path.chars() {
+        if matches!(c, '*' | '?' | '[' | ']' | '{' | '}') {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// A header named by `@cInclude`. The include directories come from build.zig, which is not read, so any file
+/// ending in the included path may be the one.
+fn include_read(path: &str) -> String {
+    if path.starts_with('/') || path.starts_with('\\') || path.as_bytes().get(1) == Some(&b':') {
+        return "**".into();
+    }
+    // Leading `./` and `../` are relative to a directory that is not known.
+    let mut tail = path;
+    while let Some(rest) = tail.strip_prefix("./").or_else(|| tail.strip_prefix("../")) {
+        tail = rest;
+    }
+    match normalize(tail) {
+        Some(p) if !p.is_empty() => format!("**/{}", escape_glob(&p)),
+        _ => "**".into(),
     }
 }
 
@@ -80,7 +109,7 @@ impl Adapter for Zig {
         imports.sort();
         imports.dedup();
         // Files read at build time without being imported. `@embedFile` paths are relative to the importing
-        // file; `@cInclude` headers are searched beside it and on the include path (the project root, in practice).
+        // file; `@cInclude` headers are searched beside it and on the include path.
         static CALL: OnceLock<Regex> = OnceLock::new();
         static LIT: OnceLock<Regex> = OnceLock::new();
         let call = re(&CALL, r#"@(embedFile|cInclude)\s*\("#);
@@ -95,10 +124,11 @@ impl Adapter for Zig {
                 reads.insert("**".into());
                 continue;
             };
-            // `@embedFile` paths are relative to the importer; `@cInclude` headers are also searched on the include
-            // path (the project root).
-            let bases = if &c[1] == "embedFile" { vec![parent(rel)] } else { vec![parent(rel), self.root.as_str()] };
-            reads.extend(literal_read(&l[1], &bases));
+            if &c[1] == "embedFile" {
+                reads.extend(literal_read(&l[1], &[parent(rel)]));
+            } else {
+                reads.insert(include_read(&l[1]));
+            }
         }
         // Data files named by `@import` are relative to the importer, like `@embedFile`.
         for spec in &data_imports {
@@ -184,7 +214,7 @@ mod tests {
     #[test]
     fn cinclude_literal_reads_the_header() {
         let e = zig().extract("src/b.zig", "const c = @cImport({\n    @cInclude(\"header.h\");\n});\n");
-        assert!(e.reads.contains(&"src/header.h".to_string()), "{:?}", e.reads);
+        assert!(e.reads.iter().any(|g| glob::matches(g, "src/header.h")), "{:?}", e.reads);
     }
 
     #[test]
@@ -219,5 +249,24 @@ mod tests {
         // `src/b.zig` + `/etc/x` must not become `src/etc/x`: the literal names a file outside the project tree.
         let e = zig().extract("src/b.zig", "const d = @embedFile(\"/etc/x\");\n");
         assert!(e.reads.iter().any(|g| glob::matches(g, "top.txt")), "an absolute path must widen: {:?}", e.reads);
+    }
+
+    #[test]
+    fn literal_paths_with_glob_characters_read_themselves() {
+        let e = zig().extract("src/b.zig", "const d = @embedFile(\"data[1].json\");\nconst e = @embedFile(\"{x}.txt\");\n");
+        for changed in ["src/data[1].json", "src/{x}.txt"] {
+            assert!(e.reads.iter().any(|g| glob::matches(g, changed)), "{changed} not covered by {:?}", e.reads);
+        }
+        assert!(!e.reads.iter().any(|g| glob::matches(g, "src/data1.json")), "{:?}", e.reads);
+    }
+
+    #[test]
+    fn cinclude_header_may_sit_in_any_include_directory() {
+        // build.zig's `addIncludePath` is not read, so any file ending in the included path may be the header.
+        let e = zig().extract("src/b.zig", "const c = @cImport({ @cInclude(\"shim.h\"); @cInclude(\"../ffi/api.h\"); });\n");
+        for changed in ["src/shim.h", "shim.h", "include/shim.h", "deps/x/include/shim.h", "vendor/ffi/api.h"] {
+            assert!(e.reads.iter().any(|g| glob::matches(g, changed)), "{changed} not covered by {:?}", e.reads);
+        }
+        assert!(!e.reads.iter().any(|g| glob::matches(g, "include/myshim.h")), "{:?}", e.reads);
     }
 }
