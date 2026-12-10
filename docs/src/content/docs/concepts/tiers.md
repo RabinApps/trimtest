@@ -148,5 +148,6 @@ which would make recordings *less* safe, so they are deliberately not recorded.
 
 Tests that spawn child processes (Rust `Command::new`/`CARGO_BIN_EXE_*`, Python `subprocess`/`os.system`, JVM
 `ProcessBuilder`, Swift `Process()`/`Pipe()`) cannot be measured through their children. `record --coverage` records them as depending on
-every file of the project, so they run on any change. Node children inherit the V8 coverage environment, so Jest
+every file of the project, so they run on any change. That includes a test that spawns through a helper it imports,
+and it holds for a recording that lists fewer files (made by an earlier version). Node children inherit the V8 coverage environment, so Jest
 and Vitest are measured normally.

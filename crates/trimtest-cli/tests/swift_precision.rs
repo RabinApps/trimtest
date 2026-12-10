@@ -109,6 +109,16 @@ fn a_source_no_test_names_falls_back_to_the_module() {
     assert_eq!(edited("Sources/Lib/Orphan.swift", "{ 1 }", "{ 2 }"), set(&all));
 }
 
+/// A spawning test is seeded into every changed file's walk. That is not a name reference, so it must not stop
+/// the module fallback from selecting the tests that import the module.
+#[test]
+fn a_spawning_test_does_not_replace_the_module_fallback() {
+    let got = with_extra(&[], ("Spawn", "_ = Process()"), ("Sources/Lib/Orphan.swift", "public struct Orphan { public func x() -> Int { 2 } }\n"));
+    let mut all: BTreeSet<String> = TESTS.iter().map(|(n, _)| n.to_string()).collect();
+    all.insert("Spawn".into());
+    assert_eq!(got, all);
+}
+
 #[test]
 fn unparsable_and_conditional_files_are_still_reached_by_name() {
     let broken = "public struct Placement {\n    public func run() -> Int { 2 }\n    ((\n}\n";

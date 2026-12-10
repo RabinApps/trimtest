@@ -22,6 +22,8 @@
 - Go: a `go.work` member is a nested module, so the full run also names its packages (`./components/service/...`), and the longest matching module path owns an import.
 - Java and Kotlin (Spring): a `@Named` on a field or parameter is an injection point and no longer declares a bean. Only a class-header `@Named` does.
 - Kotlin: a Kotest spec with the `constructor` keyword or a nested default in its primary constructor is still recognised.
+- Selection: a process-spawning test no longer counts as naming every changed file, so a SwiftPM source that no test names still falls back to the tests that import its module.
+- Recorded tier: a test that spawns a process through a helper it imports is recorded as depending on every file, and an earlier, narrower recording of a spawning test no longer rules it out.
 - Selection: a process-spawning test is recorded with one broad marker instead of an edge to every file, so maps stay small on large projects.
 - `trimtest.toml`: new `unobserved_exclude = [globs]`. Changed files matching it are acknowledged as not test input (agent skills, examples): they never appear in `unobserved`, so they no longer force a strict full run (`--strict` / `on_unobserved = "full"`) or exit 3 from `select --exit-code`, and deleting one no longer forces a full run. They stay listed in `changed`, and a test that reaches one still runs — unlike `ignore`, tracking is not turned off. (issue #43)
 

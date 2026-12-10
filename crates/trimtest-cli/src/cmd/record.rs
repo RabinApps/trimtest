@@ -219,7 +219,8 @@ pub(crate) fn record_coverage(
                 continue;
             }
             let mut covered = (run.parse)().with_context(|| format!("reading coverage for {test}"))?;
-            if sc.sources.get(*test).map(|src| a.spawns_processes(src)).unwrap_or(false) {
+            // The scan marks a test that spawns processes itself or through anything it imports.
+            if entry.edges.iter().any(|e| e == trimtest_core::adapter::ANY_SPEC) {
                 // Children are invisible to the measurement: depend on the whole project instead.
                 println!("  {test} starts other processes; recording it as depending on every project file");
                 covered.files = graph.keys().cloned().collect();

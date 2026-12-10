@@ -521,6 +521,18 @@ fn broad_tests<'a>(graph: &'a BTreeMap<String, CacheEntry>, old_cache: Option<&'
     out.into_iter().collect()
 }
 
+/// Add to `seen` every file that imports one in `queue`, directly or through others, noting how it got there.
+fn walk_importers<'a>(rev: &HashMap<&'a str, Vec<&'a str>>, queue: &mut VecDeque<&'a str>, seen: &mut BTreeSet<&'a str>, parent: &mut HashMap<&'a str, &'a str>) {
+    while let Some(n) = queue.pop_front() {
+        for &imp in rev.get(n).into_iter().flatten() {
+            if seen.insert(imp) {
+                parent.insert(imp, n);
+                queue.push_back(imp);
+            }
+        }
+    }
+}
+
 impl<'a> Pass<'a> {
     fn new(ch: &'a Change<'a>, a: &'a dyn Adapter, graph: &'a BTreeMap<String, CacheEntry>, tests: &'a [&'a String]) -> Pass<'a> {
         let rev = reverse_graph(graph, ch.old_map.and_then(|m| m.cache.get(&a.name())));
@@ -656,6 +668,10 @@ impl<'a> Pass<'a> {
             let mut queue: VecDeque<&str> = VecDeque::new();
             seen.insert(seed.as_str());
             queue.push_back(seed.as_str());
+            walk_importers(rev, &mut queue, &mut seen, &mut parent);
+            // Reached by name, whether or not a recording then rules that test out. Decided before the broad tests
+            // join: they are reached from every file, so they say nothing about who names this one.
+            let named = seen.iter().any(|r| graph.get(*r).is_some_and(|e| e.ex.is_test));
             // Every broad test imports every file, so each seed reaches all of them in one step.
             for &b in &self.broad {
                 if b != seed.as_str() && seen.insert(b) {
@@ -663,25 +679,14 @@ impl<'a> Pass<'a> {
                     queue.push_back(b);
                 }
             }
+            walk_importers(rev, &mut queue, &mut seen, &mut parent);
             let mut reached_test = false;
-            // Reached by name, whether or not a recording then rules that test out.
-            let mut named = false;
-            while let Some(n) = queue.pop_front() {
-                if let Some(importers) = rev.get(n) {
-                    for &imp in importers {
-                        if seen.insert(imp) {
-                            parent.insert(imp, n);
-                            queue.push_back(imp);
-                        }
-                    }
-                }
-            }
             for &r in &seen {
                 if !graph.get(r).map(|e| e.ex.is_test).unwrap_or(false) {
                     continue;
                 }
-                named = true;
-                if r != seed.as_str() {
+                // A recording cannot rule out a broad test: what its child processes ran was never measured.
+                if r != seed.as_str() && !self.broad.contains(&r) {
                     if let Some(e) = self.valid_rec(r) {
                         // Measured execution replaces the static guess for this test (see below). A changed data
                         // file is not code, so it never shows up in the recording: if the test ran the file that
