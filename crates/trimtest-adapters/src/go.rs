@@ -300,9 +300,51 @@ fn strip_go_comments(line: &str) -> String {
     BLOCK.get_or_init(|| Regex::new(r"/\*.*?\*/").unwrap()).replace_all(line, " ").trim().to_string()
 }
 
-/// A go.mod or go.work path token, with optional quotes removed.
+/// A go.mod or go.work path token. A double-quoted one is a Go string literal, whose escapes are decoded; a
+/// back-quoted or bare one is taken as written.
 fn go_token(t: &str) -> String {
-    t.trim().trim_matches('"').trim_matches('`').to_string()
+    let t = t.trim();
+    match t.strip_prefix('"').and_then(|r| r.strip_suffix('"')) {
+        Some(quoted) => go_unquote(quoted).unwrap_or_else(|| quoted.to_string()),
+        None => t.trim_matches('`').to_string(),
+    }
+}
+
+/// The escapes of a Go interpreted string literal. `None` for one Go itself rejects.
+fn go_unquote(s: &str) -> Option<String> {
+    let mut out = Vec::new();
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        let mut utf8 = [0; 4];
+        if c != '\\' {
+            out.extend_from_slice(c.encode_utf8(&mut utf8).as_bytes());
+            continue;
+        }
+        let e = chars.next()?;
+        let mut number = |first: Option<char>, len: usize, radix: u32| {
+            let digits: String = first.into_iter().chain(chars.by_ref().take(len)).collect();
+            u32::from_str_radix(&digits, radix).ok()
+        };
+        match e {
+            'a' => out.push(7),
+            'b' => out.push(8),
+            'f' => out.push(12),
+            'n' => out.push(b'\n'),
+            'r' => out.push(b'\r'),
+            't' => out.push(b'\t'),
+            'v' => out.push(11),
+            '\\' | '"' => out.push(e as u8),
+            // `\x` and octal name single bytes; `\u` and `\U` name code points.
+            'x' => out.push(u8::try_from(number(None, 2, 16)?).ok()?),
+            '0'..='7' => out.push(u8::try_from(number(Some(e), 2, 8)?).ok()?),
+            'u' | 'U' => {
+                let c = char::from_u32(number(None, if e == 'u' { 4 } else { 8 }, 16)?)?;
+                out.extend_from_slice(c.encode_utf8(&mut utf8).as_bytes());
+            }
+            _ => return None,
+        }
+    }
+    String::from_utf8(out).ok()
 }
 
 /// The module path on the `module` line of a go.mod. A trailing comment is not part of it.
@@ -604,6 +646,12 @@ mod tests {
     fn go_work_reads_single_line_and_block_uses() {
         let w = "go 1.22\n\nuse ./svc // x\nuse svc\nuse ../other\nuse (\n\t./a // a\n\tb\n\t\"c d\"\n)\nreplace x => ./y\n";
         assert_eq!(go_work_uses(w), vec!["./svc", "svc", "../other", "./a", "b", "c d"]);
+    }
+
+    #[test]
+    fn go_work_decodes_quoted_paths_and_keeps_bare_and_raw_ones() {
+        let w = "use (\n\t\"./s\\x76c\"\n\t\"a\\u0062\\U00000063\\144\"\n\t\"q\\\"\\\\r\"\n\t`raw\\x76`\n\tbare\\x76\n)\n";
+        assert_eq!(go_work_uses(w), vec!["./svc", "abcd", "q\"\\r", "raw\\x76", "bare\\x76"]);
     }
 
     #[test]
