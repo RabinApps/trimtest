@@ -163,12 +163,16 @@ pub struct PyTestFiles {
     pub globs: Vec<String>,
     /// Set when the config exists but `python_files` cannot be read: the suite then runs whole.
     pub unreadable: Option<String>,
+    /// Absolute path of the repo. pytest matches a pattern holding `/` against absolute paths.
+    pub base: String,
+    /// Repo-relative directories below the project whose own config may collect files the root command misses.
+    pub scopes: Vec<String>,
 }
 
 /// pytest's `python_files` decides which files are tests. The globs are read as added to the defaults
 /// (`test_*.py`, `*_test.py`), never instead of them: pytest collects a file named on its command line
 /// whatever the patterns say, so a default-named file stays a test. Extra names only over-select.
-fn is_test_name(rel: &str, globs: &[String]) -> bool {
+fn is_test_name(rel: &str, files: &PyTestFiles) -> bool {
     let n = file_name(rel);
     if !n.ends_with(".py") {
         return false;
@@ -176,7 +180,14 @@ fn is_test_name(rel: &str, globs: &[String]) -> bool {
     if n.starts_with("test_") || n.ends_with("_test.py") {
         return true;
     }
-    globs.iter().any(|g| trimtest_core::glob::matches(g, rel))
+    // Like pytest's `fnmatch_ex`: a pattern without a separator matches the name; one with a separator matches
+    // the absolute path, with `*/` put in front when it is relative.
+    let abs = format!("{}/{rel}", files.base.trim_end_matches('/'));
+    files.globs.iter().any(|g| match g.as_str() {
+        g if !g.contains('/') => trimtest_core::glob::matches(g, rel),
+        g if g.starts_with('/') => trimtest_core::glob::matches(g, &abs),
+        g => trimtest_core::glob::matches(&format!("*/{g}"), &abs),
+    })
 }
 
 /// Read `python_files` from the pytest config that pytest would use for `dir`: the nearest directory
@@ -200,17 +211,23 @@ pub(crate) fn pytest_test_files(root: &Path, dir: &str, markers: &Markers) -> Py
         at = parent(&at).to_string();
     };
     let used = chosen.as_ref().map(|(d, _)| d.clone());
+    let mut scopes = Vec::new();
     for (d, names) in markers.iter().filter(|(d, _)| under_root(dir, d) && Some(*d) != used.as_ref()) {
         if !names.iter().any(|n| PYTEST_CONFIG_NAMES.contains(&n.as_str())) {
             continue;
         }
         if let Some(other) = pytest_config_in(root, d) {
             if other.unreadable.is_some() || !other.globs.is_empty() {
-                return unreadable(&format!("{d}/"), "a pytest config below the test directory may set python_files");
+                scopes.push(d.clone());
             }
         }
     }
-    chosen.map(|(_, found)| found).unwrap_or_default()
+    if let Some(first) = scopes.first() {
+        let found = unreadable(&format!("{first}/"), "a pytest config below the test directory may set python_files");
+        return PyTestFiles { scopes, ..found };
+    }
+    let base = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf()).to_string_lossy().replace('\\', "/");
+    PyTestFiles { base, ..chosen.map(|(_, found)| found).unwrap_or_default() }
 }
 
 /// The files `pytest_config_in` reads.
@@ -221,7 +238,7 @@ fn file_at(root: &Path, dir: &str, name: &str) -> Option<String> {
 }
 
 fn unreadable(config: &str, why: &str) -> PyTestFiles {
-    PyTestFiles { globs: vec![], unreadable: Some(format!("cannot read python_files in {config}: {why}")) }
+    PyTestFiles { unreadable: Some(format!("cannot read python_files in {config}: {why}")), ..Default::default() }
 }
 
 /// The config pytest would use in `dir`, if there is one there.
@@ -251,9 +268,14 @@ fn pytest_config_in(root: &Path, dir: &str) -> Option<PyTestFiles> {
     None
 }
 
-/// `[section]` header names of an ini-style file.
+/// The name in a `[section]` header line. Like iniconfig, a comment may follow the header.
+fn section_header(line: &str) -> Option<&str> {
+    let line = line.split(['#', ';']).next().unwrap_or("").trim_end();
+    line.strip_prefix('[')?.strip_suffix(']').map(str::trim)
+}
+
 fn ini_has_section(text: &str, section: &str) -> bool {
-    text.lines().any(|l| !l.starts_with(char::is_whitespace) && l.trim().strip_prefix('[').and_then(|x| x.strip_suffix(']')).map(str::trim) == Some(section))
+    text.lines().any(|l| section_header(l) == Some(section))
 }
 
 /// The value of `key` in `[section]`, with its indented continuation lines joined. Err when it is set twice.
@@ -267,7 +289,7 @@ fn ini_value(text: &str, section: &str, key: &str) -> Result<Option<String>, &'s
         i += 1;
         let t = line.trim();
         if !line.starts_with(char::is_whitespace) && t.starts_with('[') {
-            in_section = t.strip_prefix('[').and_then(|x| x.strip_suffix(']')).map(str::trim) == Some(section);
+            in_section = section_header(t) == Some(section);
             continue;
         }
         if !in_section || line.starts_with(char::is_whitespace) || t.is_empty() || t.starts_with(['#', ';']) {
@@ -281,12 +303,19 @@ fn ini_value(text: &str, section: &str, key: &str) -> Result<Option<String>, &'s
             return Err("set twice");
         }
         let mut value = v.trim().to_string();
-        while i < lines.len() && lines[i].starts_with(char::is_whitespace) && !lines[i].trim().is_empty() {
-            value.push(' ');
-            value.push_str(lines[i].trim());
+        // iniconfig skips blank and comment lines, so they do not end a value.
+        while i < lines.len() {
+            let next = lines[i].trim();
+            if !next.is_empty() && !next.starts_with(['#', ';']) {
+                if !lines[i].starts_with(char::is_whitespace) {
+                    break;
+                }
+                value.push(' ');
+                value.push_str(next);
+            }
             i += 1;
         }
-        found = Some(value);
+        found = Some(value.trim().to_string());
     }
     Ok(found)
 }
@@ -334,7 +363,7 @@ fn globs(items: Vec<String>, config: &str) -> PyTestFiles {
     if items.is_empty() || !items.iter().all(plain) {
         return unreadable(config, "it is empty, is not a valid glob, or uses interpolation or quoting");
     }
-    PyTestFiles { globs: items, unreadable: None }
+    PyTestFiles { globs: items, ..Default::default() }
 }
 
 /// Does the source load a module or run code through an argument that is not a plain string literal?
@@ -362,7 +391,7 @@ impl Python {
     fn is_test_file(&self, rel: &str) -> bool {
         let n = file_name(rel);
         match self.runner {
-            PyRunner::Pytest => is_test_name(rel, &self.test_files.globs),
+            PyRunner::Pytest => is_test_name(rel, &self.test_files),
             // `discover`'s default pattern.
             PyRunner::Unittest | PyRunner::Nose2 => n.ends_with(".py") && n.starts_with("test"),
             PyRunner::Behave => n.ends_with(".feature"),
@@ -575,11 +604,13 @@ impl Adapter for Python {
     }
     fn discovery_key(&self) -> String {
         // The pytest config decides which files are tests, so it decides every extraction.
-        if self.test_files.globs.is_empty() && self.test_files.unreadable.is_none() {
-            String::new()
-        } else {
-            format!("{:?}", self.test_files)
+        let files = &self.test_files;
+        if files.globs.is_empty() && files.unreadable.is_none() {
+            return String::new();
         }
+        // Where the checkout sits matters only to a pattern holding `/`.
+        let base = if files.globs.iter().any(|g| g.contains('/')) { files.base.as_str() } else { "" };
+        format!("{:?} {:?} {base}", files.globs, files.unreadable)
     }
     fn run_all_reason(&self, _total_tests: usize) -> Option<String> {
         if matches!(self.runner, PyRunner::Pytest) {
@@ -735,7 +766,13 @@ impl Adapter for Python {
         if !all {
             argv.extend(tests.iter().map(|t| safe_arg(strip_root(&self.root, t))));
         }
-        vec![Command { cwd: self.root.clone(), argv }]
+        let command = |argv| Command { cwd: self.root.clone(), argv };
+        let mut out = vec![command(argv.clone())];
+        if all {
+            // The bare command reads only the root config: name each nested config's directory so pytest reads it too.
+            out.extend(self.test_files.scopes.iter().map(|d| command(argv.iter().cloned().chain([safe_arg(strip_root(&self.root, d))]).collect())));
+        }
+        out
     }
     fn spawns_processes(&self, src: &str) -> bool {
         static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
@@ -1480,5 +1517,57 @@ mod tests {
         assert!(files.unreadable.is_some(), "an invalid glob must not be read as a plain pattern");
         let py = Python { test_files: files, ..with_runner(PyRunner::Pytest) };
         assert!(py.run_all_reason(0).is_some());
+    }
+
+    #[test]
+    fn python_files_patterns_with_a_slash_match_like_pytest() {
+        // pytest puts `*/` in front of a relative pattern with a slash and matches the whole path with fnmatch.
+        let d = tempfile::tempdir().unwrap();
+        write(d.path(), "pytest.ini", "[pytest]\npython_files = sub/check_*.py */checks/*.py\n");
+        let py = Python { test_files: pytest_test_files(d.path(), "", &markers_of(d.path())), ..with_runner(PyRunner::Pytest) };
+        for rel in ["sub/check_a.py", "pkg/sub/check_other.py", "checks/a.py", "x/checks/deep/a.py"] {
+            assert!(py.extract(rel, "").is_test, "{rel} is collected by pytest");
+        }
+        assert!(!py.extract("pkg/xsub/check_other.py", "").is_test);
+        assert!(!py.extract("pkg/helpers.py", "").is_test);
+    }
+
+    #[test]
+    fn ini_section_headers_may_carry_comments() {
+        for (name, body) in [
+            ("pytest.ini", "[pytest] # note\npython_files = check_*.py\n"),
+            ("tox.ini", "[pytest] ; note\npython_files = check_*.py\n"),
+            ("setup.cfg", "[tool:pytest]  # note\npython_files = check_*.py\n"),
+        ] {
+            let d = tempfile::tempdir().unwrap();
+            write(d.path(), name, body);
+            assert_eq!(pytest_test_files(d.path(), "", &markers_of(d.path())).globs, ["check_*.py"], "{name}");
+        }
+    }
+
+    #[test]
+    fn ini_values_continue_across_blank_lines_and_comments() {
+        for body in [
+            "[pytest]\npython_files = test_*.py\n\n    check_*.py\n",
+            "[pytest]\npython_files = test_*.py\n# why\n    check_*.py\n",
+            "[pytest]\npython_files =\n    test_*.py\n    # why\n    check_*.py\n\naddopts = -q\n",
+        ] {
+            let d = tempfile::tempdir().unwrap();
+            write(d.path(), "pytest.ini", body);
+            let files = pytest_test_files(d.path(), "", &markers_of(d.path()));
+            assert_eq!(files.globs, ["test_*.py", "check_*.py"], "{body:?}");
+            assert_eq!(files.unreadable, None);
+        }
+    }
+
+    #[test]
+    fn a_widened_run_also_runs_each_nested_pytest_config_scope() {
+        // The bare root command uses the root config, so it can miss files only `tests/pytest.ini` collects.
+        let d = tempfile::tempdir().unwrap();
+        write(d.path(), "pytest.ini", "[pytest]\npython_files = root_*.py\n");
+        write(d.path(), "tests/pytest.ini", "[pytest]\npython_files = test_*.py\n");
+        let py = Python { test_files: pytest_test_files(d.path(), "", &markers_of(d.path())), ..with_runner(PyRunner::Pytest) };
+        let all: Vec<Vec<String>> = py.run_commands(&[], true).into_iter().map(|c| c.argv).collect();
+        assert_eq!(all, [vec!["python3", "-m", "pytest"], vec!["python3", "-m", "pytest", "tests"]]);
     }
 }
