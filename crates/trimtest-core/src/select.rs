@@ -209,13 +209,17 @@ fn glob_patterns_in(s: &str) -> Vec<String> {
     for line in s.lines() {
         for (i, quote) in line.char_indices().filter(|(_, c)| is_quote(*c)) {
             let rest = &line[i + 1..];
+            // An escaped quote (`"cmd \"t/*.json\""`) closes at the next quote, escaped or not. That
+            // keeps the scan linear: letting each one run on to an unescaped quote is quadratic.
+            let escaped_opener = line[..i].bytes().rev().take_while(|b| *b == b'\\').count() % 2 == 1;
             let mut escaped = false;
             let end = rest.find(|c| {
-                let close = c == quote && !escaped;
+                let close = c == quote && (escaped_opener || !escaped);
                 escaped = c == '\\' && !escaped;
                 close
             });
-            if let Some(quoted) = end.map(|e| &rest[..e]).filter(|q| q.contains(['*', '?', '[', '{'])) {
+            let quoted = end.map(|e| &rest[..e]).map(|q| if escaped_opener { q.trim_end_matches('\\') } else { q });
+            if let Some(quoted) = quoted.filter(|q| q.contains(['*', '?', '[', '{'])) {
                 push(quoted);
             }
         }
@@ -1787,6 +1791,15 @@ mod tests {
         for src in ["t/", "'t/'", "t/ here", "see t/.", "f\"t/{n}\"", "`t/${n}`", "'t/%s'", "./t/", "../t/", "'/t/'", "$ROOT/t/", "${ROOT}/t/", "{root}/t/"] {
             assert!(mentions_dir(src, "t"), "{src}");
         }
+    }
+
+    #[test]
+    fn glob_patterns_in_reads_a_long_run_of_escaped_quotes_in_linear_time() {
+        let src = format!("x = \"{}t/*.json\"", "\\\"".repeat(20_000));
+        let start = std::time::Instant::now();
+        let found = glob_patterns_in(&src);
+        assert!(start.elapsed() < std::time::Duration::from_secs(10), "{:?}", start.elapsed());
+        assert!(found.iter().any(|g| g == "t/*.json"), "{} patterns", found.len());
     }
 
     #[test]
