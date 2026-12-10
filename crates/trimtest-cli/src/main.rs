@@ -198,10 +198,14 @@ enum Cmd {
 
 fn main() {
     signals::install();
-    if let Err(e) = real_main() {
-        eprintln!("trimtest: {e:#}");
-        std::process::exit(2);
-    }
+    let code = match signals::unless_interrupted(real_main(), signals::received()) {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("trimtest: {e:#}");
+            2
+        }
+    };
+    signals::exit(code);
 }
 
 /// Output verbosity chosen on the command line.

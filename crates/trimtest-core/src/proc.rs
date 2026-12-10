@@ -354,18 +354,25 @@ pub fn pid_alive(pid: u32) -> bool {
     }
     #[cfg(not(windows))]
     {
-        let signalled = Command::new("kill").args(["-0", &pid.to_string()]).output().map(|o| o.status.success()).unwrap_or(false);
-        // `ps` that cannot be run tells us nothing: keep what `kill` said.
-        signalled && Command::new("ps").args(["-o", "stat=", "-p", &pid.to_string()]).output().map(|o| stat_is_running(&String::from_utf8_lossy(&o.stdout))).unwrap_or(true)
+        alive_by(pid, "ps")
     }
 }
 
-/// Whether `ps -o stat=` output describes a running process. A killed process nobody has reaped (no init in a
-/// container) is a zombie, and still takes a signal; one reaped since then is no longer listed at all.
+/// [`pid_alive`] with the program that reports a process's state named, so a test can give it one that fails.
 #[cfg(not(windows))]
-fn stat_is_running(stat: &str) -> bool {
-    let stat = stat.trim_start();
-    !stat.is_empty() && !stat.starts_with('Z')
+fn alive_by(pid: u32, ps: &str) -> bool {
+    let signals = || Command::new("kill").args(["-0", &pid.to_string()]).output().map(|o| o.status.success()).unwrap_or(false);
+    if !signals() {
+        return false;
+    }
+    let stat = Command::new(ps).args(["-o", "stat=", "-p", &pid.to_string()]).output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
+    // A killed process nobody has reaped (no init in a container) is a zombie, and still takes a signal. No state
+    // at all means it was reaped since, or `ps` failed: ask `kill` again.
+    if stat.is_empty() {
+        signals()
+    } else {
+        !stat.starts_with('Z')
+    }
 }
 
 /// Forcefully end a process by id (test cleanup).
@@ -499,13 +506,15 @@ mod tests {
         assert_eq!(String::from_utf8_lossy(&o.stderr).trim(), "err");
     }
 
-    /// A killed process can be reaped between `kill -0` and `ps`, which then lists nothing.
     #[cfg(unix)]
     #[test]
-    fn a_process_ps_no_longer_lists_is_not_running() {
-        assert!(!stat_is_running(""));
-        assert!(!stat_is_running("Z+\n"));
-        assert!(stat_is_running("S\n"));
+    fn a_live_process_stays_alive_when_ps_fails() {
+        let mut child = std::process::Command::new("sleep").arg("600").spawn().unwrap();
+        let alive = alive_by(child.id(), "false");
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(alive);
+        assert!(!alive_by(child.id(), "false"));
     }
 
     /// `kill_all_groups` signals the ids in `LIVE` while holding it, so none of them may be freed meanwhile.

@@ -99,6 +99,22 @@ mod unix {
     }
 }
 
+/// How every command ends the process: with `code`, unless a signal has arrived. Then the watcher ends it, with
+/// the exit status the signal promises.
+pub(crate) fn exit(code: i32) -> ! {
+    std::process::exit(unless_interrupted(code, received()))
+}
+
+/// `result`, unless a signal has arrived: then this thread waits for the watcher to end the process.
+pub(crate) fn unless_interrupted<T>(result: T, interrupted: bool) -> T {
+    if interrupted {
+        loop {
+            std::thread::park();
+        }
+    }
+    result
+}
+
 #[cfg(unix)]
 pub(crate) use unix::{exit_through, install, received};
 
@@ -111,4 +127,40 @@ pub(crate) fn exit_through(_cleanup: fn() -> i32) {}
 #[cfg(not(unix))]
 pub(crate) fn received() -> bool {
     false
+}
+
+#[cfg(test)]
+mod gate {
+    use super::unless_interrupted;
+
+    #[test]
+    fn a_signal_leaves_the_exit_to_the_watcher() {
+        assert_eq!(unless_interrupted(3, false), 3);
+        let waiting = std::thread::spawn(|| unless_interrupted(0, true));
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert!(!waiting.is_finished());
+    }
+}
+
+/// A command that ends the process itself would beat the watcher to it, and report success for a signal.
+#[cfg(test)]
+mod exit_paths {
+    #[test]
+    fn only_this_module_ends_the_process() {
+        let needle = ["process", "::exit("].concat();
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut dirs = vec![src];
+        let mut found = Vec::new();
+        while let Some(dir) = dirs.pop() {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    dirs.push(path);
+                } else if path.file_name().is_some_and(|n| n != "signals.rs") && std::fs::read_to_string(&path).unwrap().contains(&needle) {
+                    found.push(path);
+                }
+            }
+        }
+        assert!(found.is_empty(), "use signals::exit instead: {found:?}");
+    }
 }

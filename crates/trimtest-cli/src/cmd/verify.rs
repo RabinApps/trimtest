@@ -528,20 +528,10 @@ pub(crate) fn exit_code_for(verdicts: &[&str]) -> i32 {
     }
 }
 
-/// `result`, unless a signal has arrived: then this thread waits for the signal's cleanup to end the process,
-/// whose exit status is the one promised.
-fn unless_interrupted<T>(result: T, interrupted: bool) -> T {
-    if interrupted {
-        loop {
-            std::thread::park();
-        }
-    }
-    result
-}
-
 pub(crate) fn verify_cmd(root: &Path, o: VerifyOpts, level: Level) -> Result<()> {
-    let code = unless_interrupted(verify(root, o, level), crate::signals::received())?;
-    std::process::exit(code);
+    // An error leaves through `main`, which waits for a signal's cleanup before reporting it.
+    let code = verify(root, o, level)?;
+    crate::signals::exit(code);
 }
 
 fn verify(root: &Path, o: VerifyOpts, level: Level) -> Result<i32> {
@@ -825,15 +815,6 @@ fn emit_json(json: bool, sel: &Selection, reports: &[Report], code: i32, names: 
 
 #[cfg(test)]
 mod tests {
-    /// Returning after a signal would let `main` exit with 2 before the signal's cleanup exits with 130.
-    #[test]
-    fn an_interrupted_verify_leaves_the_exit_to_the_signal_cleanup() {
-        assert_eq!(super::unless_interrupted(1, false), 1);
-        let t = std::thread::spawn(|| super::unless_interrupted((), true));
-        std::thread::sleep(std::time::Duration::from_millis(300));
-        assert!(!t.is_finished(), "it must wait for the process to be ended");
-    }
-
     #[test]
     fn a_write_that_waits_out_the_restore_does_not_happen_after_it() {
         use std::sync::atomic::{AtomicBool, Ordering};
