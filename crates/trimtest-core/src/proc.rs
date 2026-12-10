@@ -184,6 +184,31 @@ pub fn kill_all_groups() {
     }
 }
 
+/// [`std::thread::spawn`] for a thread SIGINT, SIGTERM and SIGHUP are never delivered to. The command line's
+/// handlers then run only on the main thread, which is the one that exits: no handler can be left half way on
+/// another thread while the process ends with its own status.
+#[doc(hidden)]
+pub fn spawn_without_signals<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> std::thread::JoinHandle<T> {
+    // A new thread starts with its creator's mask, so block here and put the mask back afterwards: there is no
+    // moment at which the new thread could be signalled.
+    #[cfg(unix)]
+    // SAFETY: both sets are initialised before use, and the calls only read and write them.
+    unsafe {
+        let mut block: libc::sigset_t = std::mem::zeroed();
+        let mut old: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut block);
+        for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
+            libc::sigaddset(&mut block, signal);
+        }
+        libc::pthread_sigmask(libc::SIG_BLOCK, &block, &mut old);
+        let thread = std::thread::spawn(f);
+        libc::pthread_sigmask(libc::SIG_SETMASK, &old, std::ptr::null_mut());
+        thread
+    }
+    #[cfg(not(unix))]
+    std::thread::spawn(f)
+}
+
 /// A spawned command that can be killed together with everything it started.
 pub struct Group {
     child: Child,
@@ -300,7 +325,7 @@ pub fn output_with_timeout(cmd: &mut Command, timeout: std::time::Duration) -> i
     let mut g = Group::spawn(cmd)?;
     fn drain<R: Read + Send + 'static>(r: Option<R>) -> mpsc::Receiver<Vec<u8>> {
         let (tx, rx) = mpsc::channel();
-        std::thread::spawn(move || {
+        spawn_without_signals(move || {
             let mut buf = Vec::new();
             if let Some(mut r) = r {
                 let _ = r.read_to_end(&mut buf);
@@ -515,6 +540,22 @@ mod tests {
         child.wait().unwrap();
         assert!(alive);
         assert!(!alive_by(child.id(), "false"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_side_thread_never_receives_a_signal_to_end() {
+        fn blocked() -> [bool; 3] {
+            // SAFETY: a null new set only reads the current mask into `now`.
+            unsafe {
+                let mut now: libc::sigset_t = std::mem::zeroed();
+                libc::pthread_sigmask(libc::SIG_BLOCK, std::ptr::null(), &mut now);
+                [libc::SIGINT, libc::SIGTERM, libc::SIGHUP].map(|s| libc::sigismember(&now, s) == 1)
+            }
+        }
+        let before = blocked();
+        assert_eq!(spawn_without_signals(blocked).join().unwrap(), [true; 3]);
+        assert_eq!(blocked(), before, "the caller's own mask is put back");
     }
 
     /// `kill_all_groups` signals the ids in `LIVE` while holding it, so none of them may be freed meanwhile.

@@ -62,7 +62,7 @@ mod unix {
     fn watch() {
         static WATCHER: Once = Once::new();
         WATCHER.call_once(|| {
-            std::thread::spawn(|| loop {
+            trimtest_core::proc::spawn_without_signals(|| loop {
                 std::thread::sleep(std::time::Duration::from_millis(50));
                 let signal = RECEIVED.load(Ordering::SeqCst);
                 if signal <= 0 {
@@ -73,9 +73,14 @@ mod unix {
                     std::process::exit(cleanup());
                 }
                 // Die by the signal, as without a handler, so the caller can tell.
-                // SAFETY: restoring the default action and raising have no preconditions.
+                // SAFETY: restoring the default action, unblocking in this thread and raising have no preconditions;
+                // `set` is initialised before use.
                 unsafe {
                     libc::signal(signal, libc::SIG_DFL);
+                    let mut set: libc::sigset_t = std::mem::zeroed();
+                    libc::sigemptyset(&mut set);
+                    libc::sigaddset(&mut set, signal);
+                    libc::pthread_sigmask(libc::SIG_UNBLOCK, &set, std::ptr::null_mut());
                     libc::raise(signal);
                 }
                 std::process::exit(128 + signal);
@@ -126,6 +131,36 @@ mod unix {
             let name = "signals::unix::tests::a_signal_after_the_decision_to_exit_still_ends_the_process";
             let status = std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact", name]).env("TRIMTEST_EXIT_RACE", "1").output().unwrap().status;
             assert_eq!(status.signal(), Some(libc::SIGTERM), "{status}");
+        }
+
+        /// A handler on a second thread could be overtaken by the exit it has to stop. The cleanup runs on the
+        /// watcher, so it can report that thread's mask, in a process of its own.
+        #[test]
+        fn the_watcher_never_receives_a_signal_to_end() {
+            fn report() -> i32 {
+                // SAFETY: a null new set only reads the current mask into `now`.
+                unsafe {
+                    let mut now: libc::sigset_t = std::mem::zeroed();
+                    libc::pthread_sigmask(libc::SIG_BLOCK, std::ptr::null(), &mut now);
+                    let all = [libc::SIGINT, libc::SIGTERM, libc::SIGHUP].iter().all(|s| libc::sigismember(&now, *s) == 1);
+                    if all {
+                        42
+                    } else {
+                        43
+                    }
+                }
+            }
+            if std::env::var_os("TRIMTEST_WATCHER_MASK").is_some() {
+                exit_through(report);
+                // SAFETY: raising a signal this process handles.
+                unsafe { libc::raise(libc::SIGTERM) };
+                loop {
+                    std::thread::park();
+                }
+            }
+            let name = "signals::unix::tests::the_watcher_never_receives_a_signal_to_end";
+            let status = std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact", name]).env("TRIMTEST_WATCHER_MASK", "1").output().unwrap().status;
+            assert_eq!(status.code(), Some(42), "{status}");
         }
 
         /// The watcher acts on `received`: a command started after its sweep must already be refused.
