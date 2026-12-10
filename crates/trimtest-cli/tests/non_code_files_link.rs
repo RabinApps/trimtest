@@ -269,3 +269,17 @@ fn a_bare_class_or_brace_glob_links_what_it_matches() {
         }
     }
 }
+
+/// `{a,b}/` is an alternation, not an unresolved prefix: `{a,b}/t/*.json` does not read `t/`.
+#[test]
+fn a_leading_alternation_is_not_stripped_from_a_glob() {
+    let d = repo(&[
+        ("pyproject.toml", PYPROJECT),
+        ("suites/test_g.py", "def test_g():\n    pass\n# ls {a,b}/t/*.json\n"),
+        ("t/test_real.py", "def test_real():\n    pass\n"),
+        ("t/payload.json", "{\"a\": 1}\n"),
+    ]);
+    write(d.path(), "t/payload.json", "{\"a\": 2}\n");
+    let v = select_json(&d);
+    assert_eq!(selected(&v), set(&["t/test_real.py"]), "{v}");
+}

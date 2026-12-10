@@ -304,7 +304,9 @@ fn glob_patterns_in(s: &str) -> Vec<String> {
 fn anchored_glob(pattern: &str) -> &str {
     let mut rest = pattern;
     while let Some((head, tail)) = rest.split_once('/') {
-        let unresolved = matches!(head, "" | "." | "..") || head.contains(['$', '}']);
+        // `{a,b}/` also ends in `}`, but it says which directories are read.
+        let alternation = head.match_indices('{').any(|(at, _)| starts_glob_group(&head[at..]));
+        let unresolved = matches!(head, "" | "." | "..") || (head.contains(['$', '}']) && !alternation);
         if !unresolved || !tail.contains('/') {
             break;
         }
