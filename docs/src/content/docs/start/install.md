@@ -11,6 +11,10 @@ curl -fsSL https://raw.githubusercontent.com/RabinApps/trimtest/main/install.sh 
 # Windows (PowerShell): verifies the checksum, installs to %LOCALAPPDATA%\trimtest\bin
 irm https://raw.githubusercontent.com/RabinApps/trimtest/main/install.ps1 | iex
 
+# from npm (Linux, macOS and Windows, x86_64 and arm64): pin it in a JavaScript project, or run it with npx
+npm install --save-dev trimtest
+npx trimtest --version
+
 # from crates.io (needs a stable Rust toolchain)
 cargo install trimtest
 
@@ -50,5 +54,5 @@ trimtest drives your project's own runner and coverage tools; it installs none o
 | Go, Swift, Dart/Flutter, Zig | the language's own toolchain | no recorded tier |
 | SQL / PostgreSQL | `psql` (and `pg_prove` with pgTAP), plus a reachable database through the `PG*` variables | no recorded tier |
 
-Linux, macOS and Windows. On Windows use the PowerShell installer, `cargo binstall`, Scoop or winget; see the
+Linux, macOS and Windows. On Windows use the PowerShell installer, npm, `cargo binstall`, Scoop or winget; see the
 [Windows guide](/guides/windows/).
