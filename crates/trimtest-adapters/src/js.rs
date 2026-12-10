@@ -114,8 +114,8 @@ fn expand_captures(target: &str, caps: &regex::Captures) -> String {
     dollar.replace_all(target, |c: &regex::Captures| caps.get(c[1].parse().unwrap_or(0)).map_or(String::new(), |m| m.as_str().to_string())).into_owned()
 }
 
-/// Does an alias that could not be read cover this import? Regex aliases match by their pattern; plain
-/// prefixes cover bare specifiers only. Synthetic specifiers (`trimtest:...`) are never covered.
+/// Does an alias that could not be read cover this import? Regex aliases match by their pattern, a named
+/// prefix covers whatever starts with it, and the empty prefix covers bare specifiers only. Synthetic specifiers (`trimtest:...`) are never covered.
 fn covered_by_unreadable_alias(aliases: &[(String, Vec<String>)], spec: &str) -> bool {
     if spec.starts_with("trimtest:") {
         return false;
@@ -127,7 +127,7 @@ fn covered_by_unreadable_alias(aliases: &[(String, Vec<String>)], spec: &str) ->
         }
         match prefix.strip_prefix(RE_PREFIX) {
             Some(src) => compile_js_regex(src).is_some_and(|re| re.is_match(spec)),
-            None => bare && spec.starts_with(prefix.as_str()),
+            None => (bare || !prefix.is_empty()) && spec.starts_with(prefix.as_str()),
         }
     })
 }
@@ -1193,7 +1193,24 @@ mod tests {
         let e = j.extract("a.test.ts", "import { x } from 'lodash';\nimport { y } from './b';\n");
         assert!(e.imports.contains(&"trimtest:any".to_string()));
         let e = j.extract("a.test.ts", "import { y } from './b';\n");
-        assert!(!e.imports.contains(&"trimtest:any".to_string()), "a relative import is not covered by a bare-specifier alias");
+        assert!(e.imports.contains(&"trimtest:any".to_string()), "an unknown Vite alias may redirect a relative import too");
+    }
+
+    #[test]
+    fn an_unreadable_vite_alias_covers_relative_imports() {
+        // A Vite alias key may match a relative specifier, so `./stub` can be redirected by a map nobody can read.
+        for config in [
+            "import { aliasMap } from './aliases';\nexport default { resolve: { alias: aliasMap } };\n",
+            "export default mergeConfig(base, {});\n",
+            "export default { resolve: { alias: { [key]: 'src' } } };\n",
+            "export default { resolve: { alias: { './stub': pick() } } };\n",
+            "export default { resolve: { alias: [{ find: './stub', replacement: pick() }] } };\n",
+        ] {
+            let (_d, aliases) = with_config(&[("vite.config.ts", config)]);
+            let mut j = runner(Flavor::Vitest, "", all_peers(&[Flavor::Vitest]));
+            j.aliases = aliases;
+            assert!(j.extract("a.test.js", "import './stub';\n").imports.contains(&ANY.to_string()), "{config}");
+        }
     }
 
     #[test]

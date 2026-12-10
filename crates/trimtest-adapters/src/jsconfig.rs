@@ -148,11 +148,11 @@ pub fn bundler_aliases(root: &Path, dir: &str) -> Vec<(String, Vec<String>)> {
         }
         let Ok(text) = std::fs::read_to_string(abs.join(&n)) else { continue };
         if vite {
-            out.extend(config_delegates(&text).then(unreadable_everything));
+            out.extend(config_delegates(&text).then(unreadable_any));
             out.extend(vite_aliases(&text, dir));
         } else {
             // A delegated Jest config may supply `moduleNameMapper` entries this reader cannot see.
-            out.extend(config_delegates(&text).then(unreadable_mapper));
+            out.extend(config_delegates(&text).then(unreadable_any));
             out.extend(jest_aliases(&text, dir));
         }
     }
@@ -166,13 +166,14 @@ pub fn bundler_aliases(root: &Path, dir: &str) -> Vec<(String, Vec<String>)> {
     out
 }
 
-fn unreadable_everything() -> (String, Vec<String>) {
+/// Something that decides where bare specifiers are looked up cannot be read.
+fn unreadable_bare() -> (String, Vec<String>) {
     (String::new(), vec![UNREADABLE.to_string()])
 }
 
-/// An unreadable Jest `moduleNameMapper`: it may map any module name, relative ones included (a plain
-/// empty prefix would cover bare specifiers only).
-fn unreadable_mapper() -> (String, Vec<String>) {
+/// An unreadable alias map (Vite `resolve.alias`, Jest `moduleNameMapper`): it may map any module name,
+/// relative ones included (a plain empty prefix would cover bare specifiers only).
+fn unreadable_any() -> (String, Vec<String>) {
     (format!("{RE_PREFIX}.*"), vec![UNREADABLE.to_string()])
 }
 
@@ -197,14 +198,14 @@ fn vite_aliases(text: &str, dir: &str) -> Vec<(String, Vec<String>)> {
                             Some(d) => out.push((k, vec![d])),
                             None => out.push((k, vec![UNREADABLE.to_string()])),
                         },
-                        None => out.push(unreadable_everything()),
+                        None => out.push(unreadable_any()),
                     }
                 }
             }
             Some(Lit::List(items)) => {
                 for item in items {
                     let Lit::Map(entries) = item else {
-                        out.push(unreadable_everything());
+                        out.push(unreadable_any());
                         continue;
                     };
                     let field = |name: &str| entries.iter().find(|(k, _)| k.as_deref() == Some(name)).map(|(_, v)| v.clone());
@@ -215,11 +216,11 @@ fn vite_aliases(text: &str, dir: &str) -> Vec<(String, Vec<String>)> {
                         },
                         // A pattern: only the specifiers it matches may be covered.
                         (Some(Lit::Re(src)), Some(_)) => out.push(re_entry(&src, vec![UNREADABLE.to_string()])),
-                        _ => out.push(unreadable_everything()),
+                        _ => out.push(unreadable_any()),
                     }
                 }
             }
-            _ => out.push(unreadable_everything()),
+            _ => out.push(unreadable_any()),
         }
     }
     out
@@ -248,12 +249,12 @@ fn jest_aliases(text: &str, dir: &str) -> Vec<(String, Vec<String>)> {
     let mut out = Vec::new();
     for v in key_values(text, "moduleNameMapper") {
         let Some(Lit::Map(entries)) = v else {
-            out.push(unreadable_mapper());
+            out.push(unreadable_any());
             continue;
         };
         for (key, val) in entries {
             let Some(k) = key else {
-                out.push(unreadable_mapper());
+                out.push(unreadable_any());
                 continue;
             };
             let targets = match val {
@@ -270,14 +271,14 @@ fn jest_aliases(text: &str, dir: &str) -> Vec<(String, Vec<String>)> {
     for v in key_values(text, "modulePaths") {
         match strings(v) {
             Some(paths) => out.extend(paths.iter().map(|p| (String::new(), vec![jest_target(p, dir)]))),
-            None => out.push(unreadable_everything()),
+            None => out.push(unreadable_bare()),
         }
     }
     for v in key_values(text, "moduleDirectories") {
         // `node_modules` is the default; any other directory name is searched for at every level.
         match strings(v) {
             Some(dirs) if dirs.iter().all(|d| d == "node_modules") => {}
-            _ => out.push(unreadable_everything()),
+            _ => out.push(unreadable_bare()),
         }
     }
     out
@@ -860,11 +861,11 @@ mod tests {
             ("vite.base.ts", "export default { resolve: { alias: { '@': path.resolve(__dirname, './src') } } }\n"),
         ]);
         let t = load_tsconfig(d.path(), "");
-        assert!(t.aliases.contains(&(String::new(), vec![UNREADABLE.to_string()])), "{:?}", t.aliases);
+        assert!(t.aliases.contains(&("re:.*".to_string(), vec![UNREADABLE.to_string()])), "{:?}", t.aliases);
         // a spread of a base object is the same delegation
         let d = project(&[("vite.config.ts", "export default { ...base, plugins: [] }\n")]);
         let t = load_tsconfig(d.path(), "");
-        assert!(t.aliases.contains(&(String::new(), vec![UNREADABLE.to_string()])), "{:?}", t.aliases);
+        assert!(t.aliases.contains(&("re:.*".to_string(), vec![UNREADABLE.to_string()])), "{:?}", t.aliases);
     }
 
     #[test]
@@ -872,7 +873,7 @@ mod tests {
         // imported from elsewhere: any bare specifier may be covered
         let d = project(&[("vite.config.ts", "import { aliasMap } from './aliases'\nexport default { resolve: { alias: aliasMap } }\n")]);
         let t = load_tsconfig(d.path(), "");
-        assert!(t.aliases.contains(&(String::new(), vec![UNREADABLE.to_string()])), "{:?}", t.aliases);
+        assert!(t.aliases.contains(&("re:.*".to_string(), vec![UNREADABLE.to_string()])), "{:?}", t.aliases);
         // a computed target: only the specifiers under its prefix
         let d = project(&[("vite.config.ts", "export default { resolve: { alias: { '@': makeDir() } } }\n")]);
         let t = load_tsconfig(d.path(), "");
