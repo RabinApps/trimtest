@@ -69,8 +69,8 @@ trimtest select                # which tests that change reaches, and why
 trimtest run                   # run just those
 ```
 
-In CI use `trimtest run --base origin/main`, which needs no recording, and keep a scheduled
-`trimtest run --full` as the safety net. A complete workflow is in
+In a pull request job use `trimtest run --base <base commit of the run>`, which needs no recording, and keep a
+scheduled `trimtest run --full` as the safety net. A complete workflow is in
 [examples/github-actions.yml](examples/github-actions.yml) and the
 [GitHub Actions guide](https://trimtest.dev/guides/github-actions/).
 

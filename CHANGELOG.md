@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Builds from `develop` report `0.1.6-dev`.
+- `--base`: a pull request merged before its CI job ran no longer selects 0 tests. When the base already contains both parents of the checked-out merge commit, the change is compared with `HEAD^1`, with a warning. When nothing differs because the base already contains a `HEAD` behind its tip, a warning says why. The GitHub Actions guide and example now pass `github.event.pull_request.base.sha` instead of `origin/<base>`. (issue #50)
 - `select`: a SwiftPM selection that covers at least 90% of a package with 20 or more tests, with no recorded test in it, prints a hint on stderr that `trimtest record --coverage` narrows it. Stdout is unchanged. Single large targets (one library holding most of the code) select most tests statically; recording with coverage selected 14 of 482 for a one-line edit that statically selected 476 (issue #34).
 - `trimtest.toml`: new `unobserved_exclude = [globs]`. Changed files matching it are acknowledged as not test input (agent skills, examples): they never appear in `unobserved`, so they no longer force a strict full run (`--strict` / `on_unobserved = "full"`) or exit 3 from `select --exit-code`, and deleting one no longer forces a full run. They stay listed in `changed`, and a test that reaches one still runs — unlike `ignore`, tracking is not turned off. (issue #43)
 
