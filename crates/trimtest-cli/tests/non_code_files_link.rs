@@ -344,3 +344,17 @@ fn an_unrecognized_group_does_not_replace_the_directory_fallback() {
         maybe_link(&format!("glob(\"{pattern}\")"), "t/z.json");
     }
 }
+
+/// `{a,b}/t/` names `a/t/` and `b/t/`: it does not trace the root `t/`.
+#[test]
+fn a_directory_behind_a_glob_prefix_does_not_replace_the_directory_fallback() {
+    for prefix in ["{a,b}", "[ab]", "*"] {
+        maybe_link(&format!("glob(\"{prefix}/t/\")"), "t/z.json");
+    }
+}
+
+/// Alternatives that hold paths are a glob too, not a mention of all of `t/`.
+#[test]
+fn alternatives_with_paths_do_not_trace_the_whole_directory() {
+    maybe_link("glob(\"t/{a/sub,b/sub}/*.json\")", "t/c.json");
+}

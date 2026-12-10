@@ -162,7 +162,8 @@ fn bare_word(word: &str) -> &str {
 }
 
 /// Does the source name the directory `d` (with its trailing slash) as a path of its own?
-/// `Some(false)` is a maybe: a bracket or brace list follows that may be a glob this does not read.
+/// `Some(false)` is a maybe: a bracket or brace list follows that may be a glob this does not read,
+/// or a glob comes before it.
 /// A directory path that is only part of a longer one does not count: neither the front of it
 /// (`d/x.json`, `d/*.json`, `d/[ab].json`, `d/{a,b}.json`) nor the end of it (`data/` for `a`, `x/d/` for `d`). Quotes, spaces
 /// and interpolation (`d/{n}`, `d/${n}`) and prefixes like `./` or `$ROOT/` still count.
@@ -194,7 +195,12 @@ fn dir_mention(s: &str, d: &str) -> Option<bool> {
         .map(|(at, _)| {
             let rest = &s[at + needle.len()..];
             let list = rest.strip_prefix('{').and_then(|r| r.split_once('}')).is_some_and(|(body, _)| body.contains(','));
-            !(list || rest.starts_with('['))
+            // A glob in front (`{a,b}/t/`, `*/t/`) says the directory is somewhere below others.
+            let below_glob = s[..at].strip_suffix('/').is_some_and(|parent| {
+                let group = parent.ends_with('}') && parent.rfind('{').is_some_and(|open| parent[open..].contains(','));
+                group || parent.ends_with([']', '*', '?'])
+            });
+            !(list || rest.starts_with('[') || below_glob)
         })
         .max()
 }
