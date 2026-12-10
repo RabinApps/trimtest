@@ -12,7 +12,7 @@ curl -fsSL https://raw.githubusercontent.com/RabinApps/trimtest/main/install.sh 
 irm https://raw.githubusercontent.com/RabinApps/trimtest/main/install.ps1 | iex
 
 # from npm (Linux, macOS and Windows, x86_64 and arm64): pin it in a JavaScript project, or run it with npx
-npm install --save-dev trimtest
+npm install --save-dev --save-exact trimtest
 npx trimtest --version
 
 # from crates.io (needs a stable Rust toolchain)
@@ -40,6 +40,9 @@ Check it worked:
 ```bash
 trimtest --version
 ```
+
+Installed with npm, trimtest is not on your shell's `PATH`: run it as `npx trimtest`, here and wherever these docs say
+`trimtest`.
 
 ## Requirements per language
 

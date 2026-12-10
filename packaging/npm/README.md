@@ -1,9 +1,11 @@
 # trimtest
 
-Run only the tests a change can reach, across languages. When it cannot trace a change, it runs everything.
+Run only the tests a change can reach, across languages. When it cannot trace a change, it runs everything. A
+changed file that no test is known to reach is different: by default it is listed in a warning and selects no tests.
+Set `on_unobserved = "full"` in `trimtest.toml`, or pass `--strict`, to run everything for it.
 
 ```bash
-npm install --save-dev trimtest   # pins the version for the project
+npm install --save-dev --save-exact trimtest   # pins the version for the project
 npx trimtest init
 npx trimtest record --coverage    # run the suite once and learn what each test executes
 npx trimtest run                  # run just the tests your change reaches

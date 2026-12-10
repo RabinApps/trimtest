@@ -46,7 +46,7 @@ curl -fsSL https://raw.githubusercontent.com/RabinApps/trimtest/main/install.sh 
 irm https://raw.githubusercontent.com/RabinApps/trimtest/main/install.ps1 | iex
 
 # from npm: add it to a JavaScript project, or run it once with `npx trimtest`
-npm install --save-dev trimtest
+npm install --save-dev --save-exact trimtest
 
 # from crates.io (needs a stable Rust toolchain)
 cargo install trimtest
@@ -62,6 +62,8 @@ Linux, macOS and Windows (see the [Windows guide](https://trimtest.dev/guides/wi
 coverage tools and installs none of them: see [what each language needs](https://trimtest.dev/start/install/#requirements-per-language).
 
 ## Quick start
+
+If you installed with npm, write `npx trimtest` wherever this says `trimtest`.
 
 ```bash
 cd your-repo
