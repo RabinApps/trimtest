@@ -993,7 +993,17 @@ pub fn git_changes(root: &Path, base: &str) -> Result<Baseline<'static>> {
     }
     // Run inside `root` with `--relative` so every path is relative to `root` (not the repo top);
     // changes outside `root` are left out on purpose: they cannot be tests or sources of this project.
-    let from = git(&["merge-base", base, "HEAD"]).map(|b| text(b).trim().to_string()).unwrap_or_else(|_| base.to_string());
+    let contains = |rev: &str| git(&["merge-base", "--is-ancestor", rev, base]).is_ok();
+    // A CI checkout of `refs/pull/N/merge` (parents: base, PR head) whose PR was merged before the job ran:
+    // `base` has both parents, and the merge-base can be the PR head itself, hiding the whole change.
+    // Merging `base` into a branch does not match: the branch parent is not in `base`.
+    let merged = contains("HEAD^1") && contains("HEAD^2") && !contains("HEAD");
+    let from = if merged {
+        eprintln!("trimtest: warning: `{base}` already contains both parents of this merge commit (merged since the run started?); comparing with HEAD^1");
+        text(git(&["rev-parse", "HEAD^1"])?).trim().to_string()
+    } else {
+        git(&["merge-base", base, "HEAD"]).map(|b| text(b).trim().to_string()).unwrap_or_else(|_| base.to_string())
+    };
     let mut changed = BTreeSet::new();
     let mut deleted = BTreeSet::new();
     let diff = text(git(&["diff", "--relative", "--name-status", "-z", "--no-renames", &from])?);
@@ -1007,6 +1017,12 @@ pub fn git_changes(root: &Path, base: &str) -> Result<Baseline<'static>> {
     }
     for p in text(git(&["ls-files", "-z", "--others", "--exclude-standard"])?).split('\0').filter(|t| !t.is_empty()) {
         changed.insert(p.to_string());
+    }
+    // Nothing differs and HEAD is behind `base`: a new branch, or a checkout of a PR head that has been merged.
+    // History cannot tell the two apart, so say why the selection is empty.
+    let rev = |r: &str| git(&["rev-parse", &format!("{r}^{{commit}}")]).ok();
+    if changed.iter().all(|c| c.starts_with(".trimtest/")) && deleted.is_empty() && contains("HEAD") && rev("HEAD") != rev(base) {
+        eprintln!("trimtest: warning: `{base}` already contains HEAD, so there is nothing to compare; in a pull request job pass the base commit the run started from");
     }
     Ok(Baseline::Git { changed: changed.into_iter().collect(), deleted: deleted.into_iter().collect(), label: format!("git {}", short(&from)), merge_base: from })
 }

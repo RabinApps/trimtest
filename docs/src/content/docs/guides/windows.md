@@ -72,7 +72,7 @@ jobs:
       - name: Install trimtest
         run: irm https://raw.githubusercontent.com/RabinApps/trimtest/main/install.ps1 | iex
       # ...your toolchain setup here...
-      - run: trimtest run --base origin/${{ github.base_ref }} --timeout 900
+      - run: trimtest run --base ${{ github.event.pull_request.base.sha }} --timeout 900
 ```
 
 `install.ps1` adds trimtest to the PATH of the current step, so later lines in the same step can call it; use
