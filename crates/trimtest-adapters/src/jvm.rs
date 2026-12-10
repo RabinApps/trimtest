@@ -282,14 +282,16 @@ pub(crate) struct TestRef {
     pub classes: Vec<String>,
 }
 
-/// Spring bean names in a source file, as `(declared, referenced)`.
+/// Spring specs a source file declares and uses, as `(provides, uses)`, each already carrying its kind: `bean:<name>`
+/// for a bean name, `qual:<name>` for a qualifier.
 ///
-/// Declared: a `@Service`/`@Component`/`@Repository`/`@Controller`/`@Named` class, named by its literal argument
-/// or, with none, by its decapitalised class name; a `@Bean` method, named by its literal argument or else by the
-/// method name. Referenced: a literal name in `@Qualifier` or `@Resource` (both inject by bean name), and in `@Named`
-/// (which also injects). Declaring a name that a file does not own only adds candidates, so it is always safe; a
-/// missing declaration is what would hide a link, so every declaration form above is read. A bean declared only in
-/// XML is in no Java file, so its name has no declaration and a reference to it widens (see `resolve`).
+/// Provides: a `@Service`/`@Component`/`@Repository`/`@Controller`/`@Named` class, named by its literal argument or,
+/// with none, by its decapitalised class name; a `@Bean` method, named by its literal argument or else by the method
+/// name; a `@Qualifier` on a class header or a bean method. Uses: a literal name in `@Resource` or `@Named` (both
+/// inject by bean name), and a `@Qualifier` (which matches a qualifier, and a bean name as Spring's fallback).
+/// Declaring a candidate a file does not own only adds files, so it is always safe; a missing declaration is what
+/// would hide a link. A bean whose qualifier is declared only in XML is in no Java file, so a `qual:` use with no
+/// source declaration widens (see `resolve`).
 /// Which part of a string literal `strip_jvm_comments` keeps.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Literals {
@@ -495,7 +497,9 @@ fn spring_bean_names(src: &str, kotlin: bool) -> (Vec<String>, Vec<String>) {
     let annot = ANNOT.get_or_init(|| Regex::new(r"^\s*@[\w.]+(?:\s*\([^)]*\))?").unwrap());
     let call = CALL.get_or_init(|| Regex::new(r"\b([A-Za-z_]\w*)\s*\(").unwrap());
     let mut declared = Vec::new();
+    let mut declared_qual = Vec::new();
     let mut referenced = Vec::new();
+    let mut referenced_qual = Vec::new();
     for c in named.captures_iter(src) {
         if !c.get(0).is_some_and(|m| is_code(m.start())) {
             continue;
@@ -503,15 +507,17 @@ fn spring_bean_names(src: &str, kotlin: bool) -> (Vec<String>, Vec<String>) {
         let name = c[2].to_string();
         match &c[1] {
             // Spring also matches a qualifier on the bean's own class (`@Component @Qualifier("fast")`), so the
-            // class is a candidate for that name even when its bean name differs. Declaring it only adds a file.
+            // class is a candidate for that qualifier even when its bean name differs. Declaring it only adds a
+            // file. A qualifier is not a bean name, so it carries its own `qual:` kind.
             "Qualifier" => {
                 let m = c.get(0).map_or(0..0, |m| m.range());
                 let rest = &src[m.end..];
-                // A qualifier on a bean method (`@Bean @Qualifier("fast")`) names that bean, like one on its class.
+                // A qualifier on a bean method (`@Bean @Qualifier("fast")`) names that bean's qualifier, like one
+                // on its class. One on an injection point, field or parameter declares nothing.
                 if class_header.is_match(rest) || shares_a_bean_method(src, code.as_bytes(), m.start) {
-                    declared.push(name.clone());
+                    declared_qual.push(name.clone());
                 }
-                referenced.push(name);
+                referenced_qual.push(name);
             }
             "Resource" => referenced.push(name),
             // `@Named` injects by name wherever it sits. It declares a bean only on a class header.
@@ -552,7 +558,19 @@ fn spring_bean_names(src: &str, kotlin: bool) -> (Vec<String>, Vec<String>) {
     }
     declared.sort();
     declared.dedup();
-    (declared, referenced)
+    declared_qual.sort();
+    declared_qual.dedup();
+    referenced.sort();
+    referenced.dedup();
+    referenced_qual.sort();
+    referenced_qual.dedup();
+    let mut provides: Vec<String> = declared.into_iter().map(|n| format!("bean:{n}")).collect();
+    provides.extend(declared_qual.into_iter().map(|n| format!("qual:{n}")));
+    provides.sort();
+    let mut uses: Vec<String> = referenced.into_iter().map(|n| format!("bean:{n}")).collect();
+    uses.extend(referenced_qual.into_iter().map(|n| format!("qual:{n}")));
+    uses.sort();
+    (provides, uses)
 }
 
 /// Does the annotation that starts at `start` share a stack with a `@Bean`? A qualifier on a bean method names that
@@ -776,10 +794,10 @@ impl Adapter for Jvm {
         if is_kt {
             imports.push(format!("kt-top:{package}"));
         }
-        // Spring beans: a qualifier's name links to the file that declares a bean of that name (see `resolve`).
+        // Spring specs already carry their kind (`bean:` or `qual:`); see `resolve` for how each one links.
         let (declared, referenced) = spring_bean_names(src, is_kt);
-        provides.extend(declared.into_iter().map(|b| format!("bean:{b}")));
-        imports.extend(referenced.into_iter().map(|b| format!("bean:{b}")));
+        provides.extend(declared);
+        imports.extend(referenced);
         imports.sort();
         imports.dedup();
         let is_test = test_path_re().is_match(rel) && !is_android_test(rel) && is_test_marker(src, is_kt);
@@ -840,6 +858,18 @@ impl Adapter for Jvm {
             }
         } else if spec.starts_with("kt-top:") {
             out.extend(idx.provided(spec));
+        } else if let Some(name) = spec.strip_prefix("qual:") {
+            // A qualifier is not a bean name: Spring also matches qualifiers the source cannot show
+            // (`<qualifier value="fast"/>` in XML), so a bean that merely holds this name cannot answer for every
+            // candidate. Without a source declaration of the qualifier, widen to every file.
+            let hit = idx.provided(spec);
+            if hit.is_empty() {
+                out.extend(idx.files.iter().cloned());
+            } else {
+                out.extend(hit);
+                // Spring falls back to the bean name when a bean carries no qualifier metadata.
+                out.extend(idx.provided(&format!("bean:{name}")));
+            }
         } else if spec.starts_with("bean:") {
             // A name no project file declares (an XML bean, say) cannot be traced: widen to every file.
             let hit = idx.provided(spec);
@@ -1417,9 +1447,9 @@ mod tests {
         let cache = "package p\n\n@Component(\"fast\")\nclass Cache\n";
         let caller = "package p\n\nclass Caller {\n  @Autowired @Qualifier(\"fast\") lateinit var sender: Sender\n}\n";
         let (fast_p, cache_p, caller_p) = ("src/main/kotlin/p/FastSender.kt", "src/main/kotlin/p/Cache.kt", "src/main/kotlin/p/Caller.kt");
-        assert!(j.extract(fast_p, fast).provides.contains(&"bean:fast".to_string()));
+        assert!(j.extract(fast_p, fast).provides.contains(&"qual:fast".to_string()));
         let idx = spring_index(&j, &[(fast_p, fast), (cache_p, cache), (caller_p, caller)]);
-        let got = j.resolve(caller_p, "bean:fast", &idx);
+        let got = j.resolve(caller_p, "qual:fast", &idx);
         assert!(got.contains(&fast_p.to_string()) && got.contains(&cache_p.to_string()), "only some candidates were found: {got:?}");
     }
 
@@ -1432,7 +1462,7 @@ mod tests {
         let before = "package p\n\n@Configuration\nclass Cfg {\n  @Qualifier(\"fast\")\n  @Bean\n  fun fastSender(): Sender = FastSender()\n}\n";
         for src in [after, before] {
             let provides = j.extract("src/main/kotlin/p/Cfg.kt", src).provides;
-            assert!(provides.contains(&"bean:fast".to_string()), "{src}\n{provides:?}");
+            assert!(provides.contains(&"qual:fast".to_string()), "{src}\n{provides:?}");
         }
     }
 
@@ -1445,7 +1475,7 @@ mod tests {
         let parameter = "package p\n\n@Configuration\nclass Cfg {\n  @Bean\n  fun sender(@Qualifier(\"fast\") kind: String): Sender = sender()\n}\n";
         for src in [field, parameter] {
             let provides = j.extract("src/main/kotlin/p/Cfg.kt", src).provides;
-            assert!(!provides.contains(&"bean:fast".to_string()), "{src}\n{provides:?}");
+            assert!(!provides.contains(&"qual:fast".to_string()), "{src}\n{provides:?}");
         }
     }
 
@@ -1461,19 +1491,44 @@ mod tests {
         idx
     }
 
-    /// `@Qualifier("mailer")` names a Spring bean. It must link to the class declared `@Service("mailer")`
-    /// and to no other bean's file.
+    /// A qualifier is not a bean name. Spring also matches a qualifier declared outside the source
+    /// (`<qualifier value="fast"/>` in XML), so an unrelated indexed bean merely named `fast` cannot answer
+    /// `@Qualifier("fast")`: the reference widens instead (CodeRabbit 4862795347).
     #[test]
-    fn a_qualifier_string_links_to_the_bean_that_declares_that_name() {
+    fn an_unrelated_bean_named_like_a_qualifier_does_not_answer_it() {
+        let j = jvm();
+        let caller = "package p\n\nclass Caller {\n  @Autowired @Qualifier(\"fast\") lateinit var sender: Sender\n}\n";
+        let unrelated = "package p\n\n@Component(\"fast\")\nclass Cache\n";
+        // The bean the XML names: nothing in source declares its qualifier.
+        let xml_only = "package p\n\nclass FastSender : Sender\n";
+        let caller_p = "src/main/kotlin/p/Caller.kt";
+        let cache_p = "src/main/kotlin/p/Cache.kt";
+        let fast_p = "src/main/kotlin/p/FastSender.kt";
+        let imports = j.extract(caller_p, caller).imports;
+        assert!(imports.contains(&"qual:fast".to_string()), "the qualifier was recorded as a bean name: {imports:?}");
+        let idx = spring_index(&j, &[(caller_p, caller), (cache_p, unrelated), (fast_p, xml_only)]);
+        let mut got = j.resolve(caller_p, "qual:fast", &idx);
+        got.sort();
+        let mut all = vec![cache_p.to_string(), caller_p.to_string(), fast_p.to_string()];
+        all.sort();
+        assert_eq!(got, all, "an unrelated bean named `fast` answered the qualifier");
+    }
+
+    /// A bean merely named `mailer` is not evidence that the qualifier `mailer` has no other owner: one declared in
+    /// XML could share it. The precise case needs a qualifier declared in the source.
+    #[test]
+    fn a_qualifier_with_only_a_matching_bean_name_widens_to_every_file() {
         let j = jvm();
         let decl = "package p;\n@Service(\"mailer\")\npublic class Mailer {}\n";
         let user = "package p;\nclass Caller {\n  @Autowired @Qualifier(\"mailer\") Mailer m;\n}\n";
         let other = "package p;\n@Service(\"billing\")\npublic class Billing {}\n";
         let (mailer, caller, billing) = ("src/main/java/p/Mailer.java", "src/main/java/p/Caller.java", "src/main/java/p/Billing.java");
-        assert!(j.extract(mailer, decl).provides.contains(&"bean:mailer".to_string()));
-        assert!(j.extract(caller, user).imports.contains(&"bean:mailer".to_string()));
+        assert!(j.extract(caller, user).imports.contains(&"qual:mailer".to_string()));
+        assert!(!j.extract(caller, user).provides.contains(&"qual:mailer".to_string()));
         let idx = spring_index(&j, &[(mailer, decl), (caller, user), (billing, other)]);
-        assert_eq!(j.resolve(caller, "bean:mailer", &idx), vec![mailer.to_string()]);
+        let mut got = j.resolve(caller, "qual:mailer", &idx);
+        got.sort();
+        assert_eq!(got, vec![billing.to_string(), caller.to_string(), mailer.to_string()]);
     }
 
     /// A qualifier naming a bean that no project file declares (an XML bean, say) cannot be traced, so it
@@ -1484,9 +1539,9 @@ mod tests {
         let user = "package p;\nclass Caller {\n  @Qualifier(\"ghost\") Mailer m;\n}\n";
         let other = "package p;\nclass Other {}\n";
         let (caller, other_path) = ("src/main/java/p/Caller.java", "src/main/java/p/Other.java");
-        assert!(j.extract(caller, user).imports.contains(&"bean:ghost".to_string()));
+        assert!(j.extract(caller, user).imports.contains(&"qual:ghost".to_string()));
         let idx = spring_index(&j, &[(caller, user), (other_path, other)]);
-        let mut got = j.resolve(caller, "bean:ghost", &idx);
+        let mut got = j.resolve(caller, "qual:ghost", &idx);
         got.sort();
         assert_eq!(got, vec![caller.to_string(), other_path.to_string()]);
     }
@@ -1561,8 +1616,7 @@ mod tests {
         assert!(e.imports.contains(&any), "the context dependency was dropped with the base: {:?}", e.imports);
     }
 
-    /// `@Resource(name = "mailer")` injects by bean name, the same as `@Qualifier("mailer")`, so it must link to the
-    /// file declaring that bean.
+    /// `@Resource(name = "mailer")` injects by bean name, so it must link to the file declaring that bean.
     #[test]
     fn a_resource_name_links_to_the_bean_that_declares_that_name() {
         let j = jvm();
@@ -1585,7 +1639,7 @@ mod tests {
         let other = "package p;\nclass Other {}\n";
         let (caller, other_path) = ("src/main/java/p/Caller.java", "src/main/java/p/Other.java");
         let idx = spring_index(&j, &[(caller, user), (other_path, other)]);
-        let mut got = j.resolve(caller, "bean:mailer", &idx);
+        let mut got = j.resolve(caller, "qual:mailer", &idx);
         got.sort();
         assert_eq!(got, vec![caller.to_string(), other_path.to_string()]);
         // A commented-out declaration is not a declaration: it must not stop the widening above.
@@ -1595,7 +1649,7 @@ mod tests {
         assert!(!provides.contains(&"bean:mailer".to_string()), "{provides:?}");
         assert!(!provides.contains(&"bean:billing".to_string()), "{provides:?}");
         let idx = spring_index(&j, &[(caller, user), (commented_path, commented), (other_path, other)]);
-        let mut got = j.resolve(caller, "bean:mailer", &idx);
+        let mut got = j.resolve(caller, "qual:mailer", &idx);
         got.sort();
         assert_eq!(got, vec![caller.to_string(), commented_path.to_string(), other_path.to_string()]);
         // Kotlin raw strings process no escapes, so a `\"` before the closing delimiter does not hide it:
@@ -1614,10 +1668,10 @@ mod tests {
         let user = "package p\n\nval label = \"${\"/*\"}\"\n\nclass Caller {\n  @Autowired @Qualifier(\"mailer\") lateinit var sender: Sender\n}\n";
         let caller = "src/main/kotlin/p/Caller.kt";
         let imports = j.extract(caller, user).imports;
-        assert!(imports.contains(&"bean:mailer".to_string()), "the qualifier below the template was blanked: {imports:?}");
+        assert!(imports.contains(&"qual:mailer".to_string()), "the qualifier below the template was blanked: {imports:?}");
         // An ordinary string holding the same marker is a control: it behaved already.
         let plain = "package p\n\nval label = \"/*\"\n\nclass Caller {\n  @Autowired @Qualifier(\"mailer\") lateinit var sender: Sender\n}\n";
-        assert!(j.extract(caller, plain).imports.contains(&"bean:mailer".to_string()));
+        assert!(j.extract(caller, plain).imports.contains(&"qual:mailer".to_string()));
     }
 
     /// A Kotlin raw string that ends with more than three quotes: the extra quotes are its contents.
@@ -1645,12 +1699,12 @@ mod tests {
         let src = "package p\n\nval label = $$\"\"\"${/*\"\"\"\n\nclass Caller {\n  @Autowired @Qualifier(\"mailer\") lateinit var sender: Sender\n}\n";
         let caller = "src/main/kotlin/p/Caller.kt";
         let imports = j.extract(caller, src).imports;
-        assert!(imports.contains(&"bean:mailer".to_string()), "the qualifier below a $$ string was lost: {imports:?}");
+        assert!(imports.contains(&"qual:mailer".to_string()), "the qualifier below a $$ string was lost: {imports:?}");
         // The `$${...}` form is still an interpolation: its comment marker is inside a nested string, so it
         // must not blank the code below either.
         let tpl = "package p\n\nval label = $$\"\"\"a $${\"/*\"} b\"\"\"\n\nclass Caller {\n  @Autowired @Qualifier(\"mailer\") lateinit var sender: Sender\n}\n";
         let imports = j.extract(caller, tpl).imports;
-        assert!(imports.contains(&"bean:mailer".to_string()), "the qualifier below a multi-dollar interpolation was lost: {imports:?}");
+        assert!(imports.contains(&"qual:mailer".to_string()), "the qualifier below a multi-dollar interpolation was lost: {imports:?}");
     }
 
     /// In a single-line `$$"..."` string, `${` is literal text. The real qualifier after the string must still
@@ -1668,7 +1722,7 @@ class Caller {
 "#;
         let caller = "src/main/kotlin/p/Caller.kt";
         let imports = j.extract(caller, src).imports;
-        assert!(imports.contains(&"bean:mailer".to_string()), "the qualifier below a single-line $$ string was lost: {imports:?}");
+        assert!(imports.contains(&"qual:mailer".to_string()), "the qualifier below a single-line $$ string was lost: {imports:?}");
     }
 
     /// `@Named` on a field or parameter is an injection point, not a bean declaration. Only a `@Named` on a class
