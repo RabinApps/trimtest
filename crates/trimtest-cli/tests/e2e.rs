@@ -904,3 +904,48 @@ fn playwright_scripts_that_cannot_be_traced_make_the_spec_depend_on_everything()
     write(d.path(), "public/unused.js", "window.unused = 2;\n");
     assert_eq!(selected(&d), set(&["e2e/c.spec.ts"]), "an untraceable bundle ran, so any project file may be part of it");
 }
+
+// ---- A node process that dies mid-write leaves an incomplete V8 coverage file (seen with Jest on Windows) ----
+
+/// A stand-in for `npx jest <spec>`: writes the V8 coverage of a run that executed `src/a.js`. `flaky.test.js`
+/// also leaves an empty coverage file the first time it runs, `broken.test.js` every time.
+const FAKE_JEST: &str = r#"
+const fs = require('fs'), path = require('path'), { pathToFileURL } = require('url');
+const dir = process.env.NODE_V8_COVERAGE;
+const spec = process.argv[process.argv.length - 1].replace(/\\/g, '');
+fs.mkdirSync(dir, { recursive: true });
+const ran = (p) => ({ url: pathToFileURL(path.join(process.cwd(), p)).href, functions: [{ functionName: 'f', ranges: [{ count: 1 }] }] });
+const test = spec.slice(spec.indexOf('src'));
+fs.writeFileSync(path.join(dir, 'coverage-1-0-0.json'), JSON.stringify({ result: [ran('src/a.js'), ran(test)] }));
+const first = !fs.existsSync('.trimtest/flaky-ran');
+if (spec.includes('broken') || (spec.includes('flaky') && first)) fs.writeFileSync(path.join(dir, 'coverage-2-0-0.json'), '');
+if (spec.includes('flaky')) fs.writeFileSync('.trimtest/flaky-ran', '');
+"#;
+
+#[test]
+fn incomplete_v8_coverage_is_measured_again_and_never_recorded() {
+    if Command::new("node").arg("--version").output().map(|o| !o.status.success()).unwrap_or(true) {
+        common::skip_or_fail("node", "node is not installed");
+        return;
+    }
+    let d = tempfile::tempdir().unwrap();
+    let test = "const { f } = require('./a');\ntest('t', () => f());\n";
+    for (p, c) in [
+        ("package.json", r#"{"devDependencies":{"jest":"29"}}"#),
+        ("trimtest.toml", "[runner]\njest = \"node fake-jest.js\"\n"),
+        ("fake-jest.js", FAKE_JEST),
+        ("src/a.js", "exports.f = function f() {};\n"),
+        ("src/broken.test.js", test),
+        ("src/flaky.test.js", test),
+    ] {
+        write(d.path(), p, c);
+    }
+    let o = bin().arg("--root").arg(d.path()).args(["record", "--coverage"]).output().unwrap();
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(o.status.success(), "record failed: {}{err}", String::from_utf8_lossy(&o.stdout));
+    let map: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(d.path().join(".trimtest/map.json")).unwrap()).unwrap();
+    // Dropping only the bad file would record too few dependencies, so a still incomplete measurement is discarded.
+    assert!(map["rec"]["jest"].get("src/broken.test.js").is_none(), "{map}");
+    assert!(map["rec"]["jest"].get("src/flaky.test.js").is_some(), "{map}\n{err}");
+    assert!(err.contains("src/broken.test.js") && err.contains("static graph"), "{err}");
+}

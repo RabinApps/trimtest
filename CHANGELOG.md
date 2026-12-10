@@ -4,6 +4,9 @@
 
 - trimtest is packaged for npm: `npx trimtest`, or `npm install --save-dev trimtest`. Linux uses new static musl
   builds, which are also attached to the GitHub release.
+- `record --coverage`: an empty or truncated V8 coverage file (a Node process that died while writing it) no longer
+  stops the recording. That test is measured once more, and if the file is still incomplete it is left unrecorded
+  and keeps using the static graph.
 - Builds from `develop` report `0.1.6-dev`.
 - `select`: a SwiftPM selection that covers at least 90% of a package with 20 or more tests, with no recorded test in it, prints a hint on stderr that `trimtest record --coverage` narrows it. Stdout is unchanged. Single large targets (one library holding most of the code) select most tests statically; recording with coverage selected 14 of 482 for a one-line edit that statically selected 476 (issue #34).
 - `trimtest.toml`: new `unobserved_exclude = [globs]`. Changed files matching it are acknowledged as not test input (agent skills, examples): they never appear in `unobserved`, so they no longer force a strict full run (`--strict` / `on_unobserved = "full"`) or exit 3 from `select --exit-code`, and deleting one no longer forces a full run. They stay listed in `changed`, and a test that reaches one still runs — unlike `ignore`, tracking is not turned off. (issue #43)
