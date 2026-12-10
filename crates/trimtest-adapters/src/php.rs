@@ -285,6 +285,35 @@ impl TestRules {
     }
 }
 
+/// Replaces XML's predefined and numeric character references, as PHPUnit's DOM parser does. `None` for any
+/// other reference: its value is not known here.
+fn decode_xml(s: &str) -> Option<String> {
+    let mut out = String::new();
+    let mut rest = s;
+    while let Some((before, after)) = rest.split_once('&') {
+        out.push_str(before);
+        let (name, tail) = after.split_once(';')?;
+        out.push(match name {
+            "amp" => '&',
+            "lt" => '<',
+            "gt" => '>',
+            "quot" => '"',
+            "apos" => '\'',
+            _ => {
+                let n = name.strip_prefix('#')?;
+                let code = match n.strip_prefix('x') {
+                    Some(hex) => u32::from_str_radix(hex, 16),
+                    None => n.parse(),
+                };
+                char::from_u32(code.ok()?)?
+            }
+        });
+        rest = tail;
+    }
+    out.push_str(rest);
+    Some(out)
+}
+
 /// Reads the `<testsuite>` blocks of each phpunit XML file in `abs`. Only testsuites name tests: `<source>` and
 /// coverage directories are not run. Anything it cannot read in a testsuite (a `%`/`$` parameter, an unquoted or
 /// odd `suffix`, an element it does not match) marks the rules unreadable.
@@ -314,8 +343,8 @@ fn read_rules(abs: &Path, root: &str) -> TestRules {
             let mut seen = 0;
             for e in elem.captures_iter(body) {
                 seen += 1;
-                let text = e[3].trim();
-                let path = if dynamic(text) { None } else { normalize(&join(root, text)) };
+                let text = decode_xml(e[3].trim());
+                let path = text.filter(|t| !dynamic(t)).and_then(|t| normalize(&join(root, &t)));
                 let Some(path) = path else {
                     rules.unreadable = true;
                     continue;
@@ -328,10 +357,9 @@ fn read_rules(abs: &Path, root: &str) -> TestRules {
                 match suffix.captures(attrs) {
                     Some(v) => {
                         let value = v.get(1).or(v.get(2)).map_or("", |m| m.as_str());
-                        if dynamic(value) {
-                            rules.unreadable = true;
-                        } else {
-                            rules.suffixes.push((path, value.to_string()));
+                        match decode_xml(value).filter(|v| !dynamic(v)) {
+                            Some(value) => rules.suffixes.push((path, value)),
+                            None => rules.unreadable = true,
                         }
                     }
                     None if attrs.contains("suffix") => rules.unreadable = true,
@@ -793,6 +821,10 @@ impl Adapter for Php {
         // The phpunit XML rules decide which files are tests, so they decide every extraction.
         let r = self.rules();
         format!("{:?}", (&r.suffixes, &r.files, r.unreadable, self.framework))
+    }
+    fn run_all_reason(&self, _total_tests: usize) -> Option<String> {
+        // Also lets the bare suite run when no test was discovered.
+        self.rules().unreadable.then(|| "the test suites in the phpunit XML cannot be read".to_string())
     }
     fn extract(&self, rel: &str, src: &str) -> Extracted {
         extract_php(rel, src, &self.rules(), self.framework)
@@ -1280,5 +1312,19 @@ mod tests {
         let p = php(false);
         assert!(p.spawns_processes("<?php shell_exec('ls');") && p.spawns_processes("<?php $x = new Process(['ls']);") && p.spawns_processes("<?php `ls`;"));
         assert!(!p.spawns_processes("<?php $this->assertSame(1, 1); // exec is a word"));
+    }
+
+    #[test]
+    fn phpunit_xml_references_are_decoded() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("phpunit.xml"), "<phpunit><testsuites><testsuite name=\"a\"><file>tests/A&#67;heck.php</file><file>tests/B&#x43;heck.php</file><directory suffix=\"&amp;Spec.php\">spec&amp;s</directory></testsuite></testsuites></phpunit>").unwrap();
+        let rules = read_rules(d.path(), "");
+        assert!(!rules.unreadable);
+        assert!(rules.named("tests/ACheck.php"));
+        assert!(rules.named("tests/BCheck.php"));
+        assert!(rules.named("spec&s/a&Spec.php"));
+        // An entity this does not know cannot be resolved to a path.
+        std::fs::write(d.path().join("phpunit.xml"), "<phpunit><testsuites><testsuite name=\"a\"><file>tests/&custom;.php</file></testsuite></testsuites></phpunit>").unwrap();
+        assert!(read_rules(d.path(), "").unreadable);
     }
 }

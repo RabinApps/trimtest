@@ -462,3 +462,17 @@ fn php_recorded_coverage_keeps_everything_when_the_test_starts_another_program()
     write(r, "src/Other.php", "<?php\nnamespace App;\nclass Other { const X = 1; }\n");
     assert!(recorded_selection(r, &path).contains("tests/ShellTest.php"), "a child program is invisible: the test depends on every file");
 }
+
+#[test]
+fn php_unreadable_suite_runs_even_when_no_test_is_discovered() {
+    let d = repo(&[
+        ("composer.json", "{}\n"),
+        ("phpunit.xml", "<phpunit><testsuites><testsuite name=\"a\"><directory suffix=\"Check.php\"><![CDATA[tests]]></directory></testsuite></testsuites></phpunit>\n"),
+        ("src/A.php", "<?php\nclass A { public function v() { return 1; } }\n"),
+        ("tests/ACheck.php", "<?php\nclass ACheck extends \\PHPUnit\\Framework\\TestCase { public function testV() {} }\n"),
+    ]);
+    write(d.path(), "src/A.php", "<?php\nclass A { public function v() { return 2; } }\n");
+    let out = bin().arg("--root").arg(d.path()).args(["run", "--dry-run"]).output().unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.lines().any(|l| l.starts_with("$ ") && l.ends_with("phpunit")), "the bare suite must run: {stdout}{}", String::from_utf8_lossy(&out.stderr));
+}
