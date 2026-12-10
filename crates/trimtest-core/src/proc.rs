@@ -355,9 +355,17 @@ pub fn pid_alive(pid: u32) -> bool {
     #[cfg(not(windows))]
     {
         let signalled = Command::new("kill").args(["-0", &pid.to_string()]).output().map(|o| o.status.success()).unwrap_or(false);
-        // A killed process nobody has reaped (no init in a container) is a zombie, and still takes a signal.
-        signalled && !Command::new("ps").args(["-o", "stat=", "-p", &pid.to_string()]).output().map(|o| String::from_utf8_lossy(&o.stdout).trim_start().starts_with('Z')).unwrap_or(false)
+        // `ps` that cannot be run tells us nothing: keep what `kill` said.
+        signalled && Command::new("ps").args(["-o", "stat=", "-p", &pid.to_string()]).output().map(|o| stat_is_running(&String::from_utf8_lossy(&o.stdout))).unwrap_or(true)
     }
+}
+
+/// Whether `ps -o stat=` output describes a running process. A killed process nobody has reaped (no init in a
+/// container) is a zombie, and still takes a signal; one reaped since then is no longer listed at all.
+#[cfg(not(windows))]
+fn stat_is_running(stat: &str) -> bool {
+    let stat = stat.trim_start();
+    !stat.is_empty() && !stat.starts_with('Z')
 }
 
 /// Forcefully end a process by id (test cleanup).
@@ -491,6 +499,15 @@ mod tests {
         assert_eq!(String::from_utf8_lossy(&o.stderr).trim(), "err");
     }
 
+    /// A killed process can be reaped between `kill -0` and `ps`, which then lists nothing.
+    #[cfg(unix)]
+    #[test]
+    fn a_process_ps_no_longer_lists_is_not_running() {
+        assert!(!stat_is_running(""));
+        assert!(!stat_is_running("Z+\n"));
+        assert!(stat_is_running("S\n"));
+    }
+
     /// `kill_all_groups` signals the ids in `LIVE` while holding it, so none of them may be freed meanwhile.
     #[cfg(unix)]
     #[test]
@@ -533,11 +550,19 @@ mod tests {
         assert_eq!(e.kind(), io::ErrorKind::TimedOut);
         assert!(started.elapsed() < std::time::Duration::from_secs(30));
         let sleeper: u32 = std::fs::read_to_string(dir.path().join("pid")).unwrap().trim().parse().unwrap();
+        // `kill -9` returns before its target has finished exiting, and the grandchild is not ours to wait on.
+        let killed = std::time::Instant::now();
+        while pid_alive(sleeper) && killed.elapsed() < std::time::Duration::from_secs(5) {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
         let alive = pid_alive(sleeper);
+        // For the failure message: its parent and state tell an escaped process from a slow exit.
+        let ps = std::process::Command::new("ps").args(["-o", "pid=,ppid=,stat=", "-p", &sleeper.to_string()]).output().unwrap();
+        let state = String::from_utf8_lossy(&ps.stdout).trim().to_string();
         if alive {
             kill_pid(sleeper);
         }
-        assert!(!alive, "the grandchild outlived the timeout");
+        assert!(!alive, "the grandchild outlived the timeout: {state}");
     }
 
     #[cfg(unix)]
