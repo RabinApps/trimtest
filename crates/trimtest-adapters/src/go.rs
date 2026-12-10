@@ -157,26 +157,28 @@ impl Adapter for Go {
         ["go.mod", "go.sum", "go.work", "go.work.sum", "vendor/modules.txt"].iter().map(|s| s.to_string()).collect()
     }
     fn run_commands(&self, tests: &[String], all: bool) -> Vec<Command> {
-        let mut argv: Vec<String> = vec!["go".into(), "test".into()];
-        if all {
-            argv.push("./...".into());
-            // A go.work member is a nested module, which `./...` skips: name its packages as well.
-            argv.extend(member_patterns(&self.root, &self.work_dirs));
+        let go_test = |cwd: String, args: Vec<String>| Command { cwd, argv: ["go".to_string(), "test".to_string()].into_iter().chain(args).collect() };
+        // `...` is a wildcard anywhere in a package pattern, so a directory named with it cannot be written as one:
+        // it is tested from inside itself.
+        let (own_dirs, dirs): (BTreeSet<String>, BTreeSet<String>) = if all {
+            self.work_dirs.iter().cloned().partition(|d| pattern_from(&self.root, d).contains("..."))
         } else {
-            let dirs: BTreeSet<String> = rel_args(&self.root, tests)
-                .iter()
-                .map(|t| {
-                    let d = parent(t);
-                    if d.is_empty() {
-                        ".".to_string()
-                    } else {
-                        format!("./{d}")
-                    }
-                })
-                .collect();
-            argv.extend(dirs);
+            rel_args(&self.root, tests).iter().map(|t| parent(t).to_string()).partition(|d| d.contains("..."))
+        };
+        let (args, inside) = if all {
+            // A go.work member is a nested module, which `./...` skips: name its packages as well.
+            let dirs: Vec<String> = dirs.into_iter().collect();
+            (std::iter::once("./...".to_string()).chain(member_patterns(&self.root, &dirs)).collect(), "./...")
+        } else {
+            (dirs.iter().map(|d| if d.is_empty() { ".".to_string() } else { format!("./{d}") }).collect::<Vec<_>>(), ".")
+        };
+        let mut out = Vec::new();
+        if !args.is_empty() {
+            out.push(go_test(self.root.clone(), args));
         }
-        vec![Command { cwd: self.root.clone(), argv }]
+        // `work_dirs` are repo-relative already; test directories are relative to the adapter root.
+        out.extend(own_dirs.into_iter().map(|d| go_test(if all || self.root.is_empty() { d } else { join(&self.root, &d) }, vec![inside.to_string()])));
+        out
     }
     fn units(&self, rel: &str, src: &str) -> Option<Vec<Unit>> {
         if ext(rel) != "go" {
@@ -564,6 +566,21 @@ mod tests {
         let go = adapters.iter().find(|a| a.name() == "go").unwrap();
         let argv = go.run_commands(&[], true).remove(0).argv;
         assert_eq!(argv, vec!["go".to_string(), "test".to_string(), "./...".to_string(), "./svc/...".to_string()], "relative members resolve against the workspace file: {argv:?}");
+    }
+
+    /// `...` is a wildcard in a Go package pattern, even inside a directory name: `./svc...v1/...` matches no package
+    /// in the member's module, so such a directory is tested from inside itself.
+    #[test]
+    fn a_directory_with_three_dots_is_tested_from_inside_itself() {
+        let go = Go { root: String::new(), module: "example.com/app".into(), local_modules: vec![], work_dirs: vec!["svc...v1".into(), "lib".into()] };
+        let shown = |c: Vec<Command>| c.into_iter().map(|c| (c.cwd, c.argv.join(" "))).collect::<Vec<_>>();
+        let own = |cwd: &str, argv: &str| (cwd.to_string(), argv.to_string());
+        assert_eq!(shown(go.run_commands(&[], true)), vec![own("", "go test ./... ./lib/..."), own("svc...v1", "go test ./...")]);
+        let tests = ["a_test.go".to_string(), "svc...v1/sub/b_test.go".to_string()];
+        assert_eq!(shown(go.run_commands(&tests, false)), vec![own("", "go test ."), own("svc...v1/sub", "go test .")]);
+        assert_eq!(shown(go.run_commands(&tests[1..], false)), vec![own("svc...v1/sub", "go test .")]);
+        let nested = Go { root: "app".into(), ..go };
+        assert_eq!(shown(nested.run_commands(&["app/x...y/c_test.go".to_string()], false)), vec![own("app/x...y", "go test .")]);
     }
 
     #[test]
