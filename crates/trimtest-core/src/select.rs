@@ -106,9 +106,18 @@ fn snapshot_owner(path: &str) -> Option<String> {
     Some(if base.is_empty() { name.to_string() } else { format!("{base}/{name}") })
 }
 
+/// Does `s` start with a brace alternation (`{a,b}`) or a character class (`[ab]`)? An
+/// interpolation (`{name}`, `${n}`) or a list of patterns (`[a/*.py, b/*.py]`) is neither.
+fn starts_glob_group(s: &str) -> bool {
+    if let Some(body) = s.strip_prefix('{').and_then(|r| r.split_once('}')).map(|(b, _)| b) {
+        return body.contains(',') && body.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | ',' | '*' | '?'));
+    }
+    s.strip_prefix('[').and_then(|r| r.split_once(']')).is_some_and(|(body, _)| !body.is_empty() && !body.contains(|c: char| c.is_whitespace() || matches!(c, '/' | '*' | '?' | '.' | ',')))
+}
+
 /// Does the source name the directory `d` (with its trailing slash) as a path of its own?
 /// A directory path that is only part of a longer one does not count: neither the front of it
-/// (`d/x.json`, `d/*.json`) nor the end of it (`data/` for `a`, `x/d/` for `d`). Quotes, spaces
+/// (`d/x.json`, `d/*.json`, `d/[ab].json`, `d/{a,b}.json`) nor the end of it (`data/` for `a`, `x/d/` for `d`). Quotes, spaces
 /// and interpolation (`d/{n}`, `d/${n}`) and prefixes like `./` or `$ROOT/` still count.
 fn mentions_dir(s: &str, d: &str) -> bool {
     fn is_name(c: char) -> bool {
@@ -116,13 +125,14 @@ fn mentions_dir(s: &str, d: &str) -> bool {
     }
     let needle = format!("{d}/");
     s.match_indices(&needle).any(|(at, _)| {
-        let mut after = s[at + needle.len()..].chars();
+        let rest = &s[at + needle.len()..];
+        let mut after = rest.chars();
         let continues = match after.next() {
             Some('.') => after.next().is_some_and(char::is_alphanumeric),
             Some(c) => c.is_alphanumeric() || matches!(c, '/' | '_' | '-' | '*' | '?'),
             None => false,
         };
-        if continues {
+        if continues || starts_glob_group(rest) {
             return false;
         }
         let before = &s[..at];
@@ -225,9 +235,19 @@ fn glob_patterns_in(s: &str) -> Vec<String> {
         }
     }
     // Bare tokens: only ones that look like a path or a file name (`2 * 3` is arithmetic).
-    for tok in s.split(is_delim) {
-        if tok.contains(['*', '?']) && tok.contains(['/', '.']) {
-            push(tok);
+    let is_path_glob = |t: &str| t.contains(['*', '?']) && t.contains(['/', '.']);
+    for word in s.split(|c| is_delim(c) && !matches!(c, '[' | ']' | '{' | '}' | ',')) {
+        // A word holding `{a,b}` or `[ab]` is one pattern: its pieces (`*.json` out of
+        // `t/{a,b}*.json`) would match files the pattern does not.
+        let word_end = word.trim_end_matches(',');
+        if is_path_glob(word_end) && word_end.match_indices(['{', '[']).any(|(at, _)| starts_glob_group(&word_end[at..])) {
+            push(word_end);
+            continue;
+        }
+        for tok in word.split(is_delim) {
+            if is_path_glob(tok) {
+                push(tok);
+            }
         }
     }
     out
@@ -1791,6 +1811,17 @@ mod tests {
         for src in ["t/", "'t/'", "t/ here", "see t/.", "f\"t/{n}\"", "`t/${n}`", "'t/%s'", "./t/", "../t/", "'/t/'", "$ROOT/t/", "${ROOT}/t/", "{root}/t/"] {
             assert!(mentions_dir(src, "t"), "{src}");
         }
+    }
+
+    #[test]
+    fn glob_patterns_in_keeps_a_grouped_pattern_whole() {
+        for pattern in ["t/{a,b}*.json", "t/[ab]*.json", "t/{*.json,*.yml}"] {
+            for src in [format!("glob(\"{pattern}\")"), format!("ls {pattern}")] {
+                assert_eq!(glob_patterns_in(&src), vec![pattern.to_string()], "{src}");
+            }
+        }
+        // A bracketed list of patterns is not a character class.
+        assert_eq!(glob_patterns_in("x [a/*.py, b/*.py]"), vec!["a/*.py".to_string(), "b/*.py".to_string()]);
     }
 
     #[test]

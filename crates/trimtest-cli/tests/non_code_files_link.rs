@@ -216,6 +216,33 @@ fn unreached_shared_data_file_still_gets_the_directory_fallback() {
     assert!(!unobserved(&v).contains("db/seed.sql"), "{v}");
 }
 
+/// A character class or brace alternation under `t/` is a glob, not a reference to all of `t/`.
+#[test]
+fn a_class_or_brace_glob_does_not_link_the_whole_directory() {
+    for pattern in ["t/[ab].json", "t/{a,b}.json"] {
+        let test = format!("def test_glob():\n    glob(\"{pattern}\")\n");
+        let d = repo(&[("pyproject.toml", PYPROJECT), ("suites/test_glob.py", &test), ("t/test_real.py", "def test_real():\n    pass\n"), ("t/c.json", "{\"a\": 1}\n")]);
+        write(d.path(), "t/c.json", "{\"a\": 2}\n");
+        let v = select_json(&d);
+        assert_eq!(selected(&v), set(&["t/test_real.py"]), "{pattern}: {v}");
+    }
+}
+
+/// A quoted glob is one pattern: its `*.json` tail must not match files elsewhere and so hide the
+/// directory fallback.
+#[test]
+fn a_fragment_of_a_quoted_glob_is_not_a_pattern() {
+    let d = repo(&[
+        ("pyproject.toml", PYPROJECT),
+        ("suites/test_glob.py", "def test_glob():\n    glob(\"t/{a,b}*.json\")\n"),
+        ("cases/test_real.py", "def test_real():\n    pass\n"),
+        ("cases/foo.json", "{\"a\": 1}\n"),
+    ]);
+    write(d.path(), "cases/foo.json", "{\"a\": 2}\n");
+    let v = select_json(&d);
+    assert_eq!(selected(&v), set(&["cases/test_real.py"]), "{v}");
+}
+
 /// A shared `.sql` file that a test selects by naming its directory is traced, not unobserved.
 #[test]
 fn a_mentioned_shared_data_file_is_not_unobserved() {
