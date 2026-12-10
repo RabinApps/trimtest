@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Python: a `python_files` pattern holding `/` is matched as pytest matches it, an ini section header may carry a comment, and a value continues across blank and comment lines. A full run widened by a nested pytest config also runs `pytest <dir>` for that config's directory.
+- PHP: XML character references in phpunit `<directory>` and `<file>` entries are decoded, and an unreadable suite runs even when no test is discovered.
+- Zig: `@cInclude("x.h")` links every file whose path ends in `x.h`, since include directories are not read from `build.zig`, and `[`, `{`, `*` or `?` in an embedded path are taken literally.
+- Selection: a changed file reached by a test through a file that reads it is no longer also listed in `unobserved`.
 - trimtest is packaged for npm: `npx trimtest`, or `npm install --save-dev trimtest`. Linux uses new static musl
   builds, which are also attached to the GitHub release.
 - `record --coverage`: an empty or truncated V8 coverage file (a Node process that died while writing it) no longer
@@ -21,7 +25,7 @@
 - PHP: phpunit `<directory suffix>` and `<file>` entries name the test files, an unreadable suite widens, and any runtime Composer dependency counts as a framework. `bootstrap` is read with either quote style.
 - Elixir: `apply/3`, `Kernel.apply` and `function_exported?` widen to every file, and `alias __MODULE__.Sub` resolves to the enclosing module's child.
 - .NET: `Activator.CreateInstance("Ns.Type")` and `Type.GetType` widen to every file.
-- Java and Kotlin (Spring): a `@Qualifier`, `@Named`, `@Resource(name=...)` or `@Bean` name selects every file the adapter owns. XML can declare the same qualifier or bean name on another bean, and no Java or Kotlin file declares that one, so no source declaration settles the link. A `@SpringBootTest` or test slice such as `@WebMvcTest` or `@DataJpaTest` depends on every non-test file the adapter owns; it adds no edge to another test file.
+- Java and Kotlin (Spring): a reference to a bean or qualifier by name (`@Qualifier` or `@Named` at an injection point, `@Resource(name=...)`) selects every file the adapter owns. A declaration such as `@Bean("ledger")` only provides the name. XML can declare the same qualifier or bean name on another bean, and no Java or Kotlin file declares that one, so no source declaration settles the link. A `@SpringBootTest` or test slice such as `@WebMvcTest` or `@DataJpaTest` depends on every non-test file the adapter owns; it adds no edge to another test file.
 - Zig: an `@import` of a non-`.zig` file such as `config.zon` is read as a data file, as `@embedFile` is.
 - Go: an absolute `use` path in `go.work` inside the repository is read as repository-relative. One outside it widens every unmatched import to every file.
 - `verify`: Ruby runs get an empty bootsnap cache before every command, so a stale compiled file cannot make a mutation look caught or survived.
