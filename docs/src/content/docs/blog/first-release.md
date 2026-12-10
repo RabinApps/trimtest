@@ -61,7 +61,7 @@ trimtest select          # the tests that change can reach, and why
 trimtest run             # run just those with the native runner
 ```
 
-In a pull request, `trimtest run --base origin/main` needs no recorded map. Keep a scheduled full run as a safety net: a
+In a pull request, `trimtest run --base <base commit>` needs no recorded map. Keep a scheduled full run as a safety net: a
 green subset is not a green suite. The [quick start](/start/quick-start/) and the
 [GitHub Actions guide](/guides/github-actions/) have the details.
 

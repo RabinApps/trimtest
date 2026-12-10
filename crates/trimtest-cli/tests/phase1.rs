@@ -240,6 +240,82 @@ fn recordings_from_another_commit_are_not_trusted_with_base() {
     assert_eq!(select_args(p, &["--base", &c2]), set(&["tests/test_a.py"]));
 }
 
+/// A repo on `main` with a `feature` branch editing `pkg/a.py`, and `main` one commit further on.
+fn diverged() -> TempDir {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path();
+    write(p, "pyproject.toml", "[project]\nname='x'\n");
+    write(p, "pkg/__init__.py", "");
+    write(p, "pkg/a.py", "def a():\n    return 1\n");
+    write(p, "pkg/b.py", "def b():\n    return 1\n");
+    write(p, "tests/test_a.py", "from pkg.a import a\n\ndef test_a():\n    assert a()\n");
+    write(p, "tests/test_b.py", "from pkg.b import b\n\ndef test_b():\n    assert b()\n");
+    git(p, &["init", "-q"]);
+    git(p, &["symbolic-ref", "HEAD", "refs/heads/main"]);
+    git(p, &["add", "-A"]);
+    git(p, &["commit", "-qm", "init"]);
+    git(p, &["checkout", "-qb", "feature"]);
+    write(p, "pkg/a.py", "def a():\n    return 2\n");
+    git(p, &["commit", "-qam", "feature"]);
+    git(p, &["checkout", "-q", "main"]);
+    write(p, "README.md", "x\n");
+    git(p, &["add", "-A"]);
+    // Dated before the PR head, so that with two merge-bases git reports the PR head (as in a real run).
+    let o = Command::new("git").args(["-c", "user.email=a@b.c", "-c", "user.name=t", "-c", "commit.gpgsign=false", "commit", "-qm", "main moves on"]).env("GIT_COMMITTER_DATE", "2000-01-01T00:00:00Z").current_dir(p).output().unwrap();
+    assert!(o.status.success());
+    d
+}
+
+#[test]
+fn a_pr_merged_before_the_job_ran_still_selects_its_tests() {
+    // The base takes the PR with a merge commit of its own, or by fast-forwarding to a branch that has it.
+    for fast_forward in [false, true] {
+        let d = diverged();
+        let p = d.path();
+        // The CI checkout: refs/pull/N/merge, parents (base, PR head).
+        git(p, &["checkout", "-q", "--detach", "main"]);
+        git(p, &["merge", "-q", "--no-ff", "-m", "ci merge", "feature"]);
+        let ci = head(p);
+        if fast_forward {
+            git(p, &["branch", "-qf", "release", "main"]);
+            git(p, &["checkout", "-q", "feature"]);
+            git(p, &["merge", "-q", "--no-ff", "-m", "update feature", "release"]);
+            git(p, &["branch", "-qf", "main", "feature"]);
+        } else {
+            git(p, &["checkout", "-q", "main"]);
+            git(p, &["merge", "-q", "--no-ff", "-m", "merge the PR", "feature"]);
+        }
+        git(p, &["checkout", "-q", "--detach", &ci]);
+        assert_eq!(select_args(p, &["--base", "main"]), set(&["tests/test_a.py"]), "fast_forward={fast_forward}");
+    }
+}
+
+#[test]
+fn checking_out_an_already_merged_pr_head_says_why_nothing_is_selected() {
+    let d = diverged();
+    let p = d.path();
+    git(p, &["checkout", "-q", "main"]);
+    git(p, &["merge", "-q", "--no-ff", "-m", "merge the PR", "feature"]);
+    git(p, &["checkout", "-q", "feature"]);
+    // trimtest's own untracked state (a restored map, an earlier run) must not hide the warning.
+    write(p, ".trimtest/last-selection.json", "{}");
+    let out = bin().arg("--root").arg(p).args(["select", "--paths", "--base", "main"]).output().unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("already contains HEAD"), "{err}");
+}
+
+#[test]
+fn merging_the_base_into_a_branch_still_selects_only_the_branch_changes() {
+    let d = diverged();
+    let p = d.path();
+    git(p, &["checkout", "-q", "main"]);
+    write(p, "pkg/b.py", "def b():\n    return 2\n");
+    git(p, &["commit", "-qam", "main edits b"]);
+    git(p, &["checkout", "-q", "feature"]);
+    git(p, &["merge", "-q", "--no-ff", "-m", "update feature", "main"]);
+    assert_eq!(select_args(p, &["--base", "main"]), set(&["tests/test_a.py"]));
+}
+
 #[test]
 fn bad_config_is_reported_with_its_file_name() {
     let d = tempfile::tempdir().unwrap();

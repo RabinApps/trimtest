@@ -18,8 +18,9 @@ what the exit codes mean, and how to fall back to the full suite.
 
 ## The rules
 
-1. **Select, then run.** After a change, `trimtest run` runs only the tests the change can reach. In a pull request
-   or a fresh clone use `trimtest run --base origin/<base-branch>`; it needs no recorded map.
+1. **Select, then run.** After a change, `trimtest run` runs only the tests the change can reach. On a branch
+   or a fresh clone use `trimtest run --base origin/<base-branch>`; it needs no recorded map. In a pull request job pass
+   the base commit the run started from, not the branch, which may already contain the merged change.
 2. **Read the exit code** ([reference](/reference/exit-codes/)):
    - `0` passed (or nothing was selected): proceed.
    - `1` a test failed: fix it, then run again. Failed tests always run first next time.
