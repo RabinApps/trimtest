@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.7 - 2026-12-10
 
 - Unix: a SIGINT, SIGTERM or SIGHUP sent to `trimtest` alone no longer leaves the test runners it started running. Their process trees are killed before `trimtest` exits; `verify` still restores the files and exits 130 (now on SIGHUP too). A signal that is ignored when `trimtest` starts, as under `nohup`, stays ignored (`verify` still catches SIGINT and SIGTERM).
 - trimtest is packaged for npm: `npx trimtest`, or `npm install --save-dev trimtest`. Linux uses new static musl
@@ -8,9 +8,7 @@
 - `record --coverage`: an empty or truncated V8 coverage file (a Node process that died while writing it) no longer
   stops the recording. That test is measured once more, and if the file is still incomplete it is left unrecorded
   and keeps using the static graph.
-- Builds from `develop` report `0.1.6-dev`.
 - `--base`: a pull request merged before its CI job ran no longer selects 0 tests. When the base already contains both parents of the checked-out merge commit, the change is compared with `HEAD^1`, with a warning. When nothing differs because the base already contains a `HEAD` behind its tip, a warning says why. The GitHub Actions guide and example now pass `github.event.pull_request.base.sha` instead of `origin/<base>`. (issue #50)
-- `select`: a SwiftPM selection that covers at least 90% of a package with 20 or more tests, with no recorded test in it, prints a hint on stderr that `trimtest record --coverage` narrows it. Stdout is unchanged. Single large targets (one library holding most of the code) select most tests statically; recording with coverage selected 14 of 482 for a one-line edit that statically selected 476 (issue #34).
 - Go: a `// comment` after `module` in `go.mod` no longer breaks import edges, and a `go.work` `use` line with a trailing comment, or a bare `use svc`, is read.
 - Python: `importlib.import_module("name")`, `__import__("name")` and similar literal loads link to that module, and widen to every Python file when the module cannot be found. pytest `python_files` is read from `pytest.ini`, `.pytest.ini`, `tox.ini`, `setup.cfg` and `pyproject.toml`, and a config that cannot be read runs the whole suite.
 - JavaScript: Jest `testRegex` is read, a computed `testMatch` or `testRegex` runs the full suite, and Vite `resolve.alias`, Jest `moduleNameMapper` and `modulePaths` are followed. An alias map that cannot be read widens selection for the specifiers it might cover.
@@ -35,6 +33,10 @@
 - Selection: a process-spawning test is recorded with one broad marker instead of an edge to every file, so maps stay small on large projects.
 - `trimtest.toml`: new `unobserved_exclude = [globs]`. Changed files matching it are acknowledged as not test input (agent skills, examples): they never appear in `unobserved`, so they no longer force a strict full run (`--strict` / `on_unobserved = "full"`) or exit 3 from `select --exit-code`, and deleting one no longer forces a full run. They stay listed in `changed`, and a test that reaches one still runs — unlike `ignore`, tracking is not turned off. (issue #43)
 - `select`: a non-code file that a test loads by directory (`transcripts/`), by a path built from a directory and a name, or by a glob (`transcripts/*.json`) is linked to that test; a changed file under a directory that holds test sources selects those tests unless a more specific match applies; a file that still matches nothing stays in `unobserved`. A match that may be chance (a name inside a longer one, a glob with no directory such as `*.json`, or a directory or glob behind a prefix such as `{root}/` or `../`) runs the test but leaves the directory fallback and `unobserved` in place. Links are collected across all projects, so one project's directory fallback never hides another's reference. Patterns made only of wildcards and punctuation, where letters and digits inside `[...]` do not count (`*`, `*/`, `[0-9]*`), are not read as globs, and an unquoted one needs a `/` or `.`. (issue #46)
+
+## 0.1.6 - 2026-12-06
+
+- `select`: a SwiftPM selection that covers at least 90% of a package with 20 or more tests, with no recorded test in it, prints a hint on stderr that `trimtest record --coverage` narrows it. Stdout is unchanged. Single large targets (one library holding most of the code) select most tests statically; recording with coverage selected 14 of 482 for a one-line edit that statically selected 476 (issue #34).
 
 ## 0.1.5 - 2026-12-06
 
