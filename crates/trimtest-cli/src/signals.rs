@@ -6,17 +6,40 @@ mod unix {
     use std::sync::atomic::{AtomicI32, Ordering};
     use std::sync::{Once, OnceLock};
 
+    /// 0, the signal that arrived, or [`EXITING`]: one value, so a signal and a normal exit cannot both win.
     static RECEIVED: AtomicI32 = AtomicI32::new(0);
+    const EXITING: i32 = -1;
     static CLEANUP: OnceLock<fn() -> i32> = OnceLock::new();
 
     extern "C" fn on_signal(signal: libc::c_int) {
-        publish(signal, &RECEIVED, trimtest_core::proc::begin_shutdown);
+        if !publish(signal, &RECEIVED, trimtest_core::proc::begin_shutdown) {
+            // The process is already exiting and nothing will act on a record: let the signal end it.
+            // SAFETY: both calls are async-signal-safe.
+            unsafe {
+                libc::signal(signal, libc::SIG_DFL);
+                libc::raise(signal);
+            }
+        }
     }
 
-    fn publish(signal: libc::c_int, received: &AtomicI32, begin_shutdown: impl FnOnce()) {
+    /// False if a normal exit was decided first.
+    fn publish(signal: libc::c_int, received: &AtomicI32, begin_shutdown: impl FnOnce()) -> bool {
         // This order: the handler may run on any thread, and be overtaken by the watcher between the two.
         begin_shutdown();
-        received.store(signal, Ordering::SeqCst);
+        // A loop rather than `fetch_update`, which newer toolchains deprecate and the minimum one cannot replace.
+        let mut now = received.load(Ordering::SeqCst);
+        while now != EXITING {
+            match received.compare_exchange(now, signal, Ordering::SeqCst, Ordering::SeqCst) {
+                Ok(_) => return true,
+                Err(changed) => now = changed,
+            }
+        }
+        false
+    }
+
+    /// Claim the end of the process for a normal exit; false if a signal has arrived.
+    pub(crate) fn claim_exit() -> bool {
+        matches!(RECEIVED.compare_exchange(0, EXITING, Ordering::SeqCst, Ordering::SeqCst), Ok(_) | Err(EXITING))
     }
 
     fn handle(signal: libc::c_int) {
@@ -42,7 +65,7 @@ mod unix {
             std::thread::spawn(|| loop {
                 std::thread::sleep(std::time::Duration::from_millis(50));
                 let signal = RECEIVED.load(Ordering::SeqCst);
-                if signal == 0 {
+                if signal <= 0 {
                     continue;
                 }
                 trimtest_core::proc::kill_all_groups();
@@ -80,19 +103,37 @@ mod unix {
     }
 
     pub(crate) fn received() -> bool {
-        RECEIVED.load(Ordering::SeqCst) != 0
+        RECEIVED.load(Ordering::SeqCst) > 0
     }
 
     #[cfg(test)]
     mod tests {
         use super::*;
 
+        /// Runs again in a process of its own, which sends itself SIGTERM once it has decided to exit.
+        #[test]
+        fn a_signal_after_the_decision_to_exit_still_ends_the_process() {
+            use std::os::unix::process::ExitStatusExt;
+            if std::env::var_os("TRIMTEST_EXIT_RACE").is_some() {
+                // SAFETY: SIG_DFL is a valid disposition; the caller of the tests may have ignored SIGTERM.
+                unsafe { libc::signal(libc::SIGTERM, libc::SIG_DFL) };
+                install();
+                // SAFETY: raising a signal this process handles.
+                crate::signals::exit_after(0, || unsafe {
+                    libc::raise(libc::SIGTERM);
+                });
+            }
+            let name = "signals::unix::tests::a_signal_after_the_decision_to_exit_still_ends_the_process";
+            let status = std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact", name]).env("TRIMTEST_EXIT_RACE", "1").output().unwrap().status;
+            assert_eq!(status.signal(), Some(libc::SIGTERM), "{status}");
+        }
+
         /// The watcher acts on `received`: a command started after its sweep must already be refused.
         #[test]
         fn shutdown_begins_before_the_signal_is_published() {
             let received = AtomicI32::new(0);
             let mut published_first = true;
-            publish(libc::SIGTERM, &received, || published_first = received.load(Ordering::SeqCst) != 0);
+            assert!(publish(libc::SIGTERM, &received, || published_first = received.load(Ordering::SeqCst) != 0));
             assert!(!published_first);
             assert_eq!(received.load(Ordering::SeqCst), libc::SIGTERM);
         }
@@ -102,7 +143,14 @@ mod unix {
 /// How every command ends the process: with `code`, unless a signal has arrived. Then the watcher ends it, with
 /// the exit status the signal promises.
 pub(crate) fn exit(code: i32) -> ! {
-    std::process::exit(unless_interrupted(code, received()))
+    exit_after(code, || {})
+}
+
+/// [`exit`], with a step between deciding to exit and exiting, so a test can send a signal there.
+fn exit_after(code: i32, between: impl FnOnce()) -> ! {
+    let code = unless_interrupted(code, !claim_exit());
+    between();
+    std::process::exit(code)
 }
 
 /// `result`, unless a signal has arrived: then this thread waits for the watcher to end the process.
@@ -116,6 +164,8 @@ pub(crate) fn unless_interrupted<T>(result: T, interrupted: bool) -> T {
 }
 
 #[cfg(unix)]
+use unix::claim_exit;
+#[cfg(unix)]
 pub(crate) use unix::{exit_through, install, received};
 
 #[cfg(not(unix))]
@@ -127,6 +177,11 @@ pub(crate) fn exit_through(_cleanup: fn() -> i32) {}
 #[cfg(not(unix))]
 pub(crate) fn received() -> bool {
     false
+}
+
+#[cfg(not(unix))]
+fn claim_exit() -> bool {
+    true
 }
 
 #[cfg(test)]
