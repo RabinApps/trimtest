@@ -271,6 +271,8 @@ impl Group {
         }
         #[cfg(not(windows))]
         {
+            // One traversal at a time: `kill_all_groups` holds this too.
+            let _traversing = live();
             kill_tree_unix(self.child.id());
         }
         let _ = self.wait();
@@ -502,6 +504,22 @@ mod tests {
         drop(held);
         assert!(waiter.join().unwrap());
         assert!(String::from_utf8_lossy(&state.stdout).trim_start().starts_with('Z'), "the id was released while it could still be signalled");
+    }
+
+    /// Two traversals of one tree at once could signal a descendant's id after the other had freed it.
+    #[cfg(unix)]
+    #[test]
+    fn a_tree_is_not_killed_while_the_running_list_is_held() {
+        let mut g = Group::spawn(std::process::Command::new("sleep").arg("600")).unwrap();
+        let pid = g.id();
+        let held = live();
+        let killer = std::thread::spawn(move || g.kill_tree());
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        let alive = pid_alive(pid);
+        drop(held);
+        killer.join().unwrap();
+        assert!(alive, "the traversal did not wait its turn");
+        assert!(!pid_alive(pid));
     }
 
     #[cfg(unix)]
