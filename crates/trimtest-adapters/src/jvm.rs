@@ -290,8 +290,8 @@ pub(crate) struct TestRef {
 /// name; a `@Qualifier` on a class header or a bean method. Uses: a literal name in `@Resource` or `@Named` (both
 /// inject by bean name), and a `@Qualifier` (which matches a qualifier, and a bean name as Spring's fallback).
 /// Declaring a candidate a file does not own only adds files, so it is always safe; a missing declaration is what
-/// would hide a link. A bean whose qualifier is declared only in XML is in no Java file, so a `qual:` use with no
-/// source declaration widens (see `resolve`).
+/// would hide a link. A bean whose qualifier is declared only in XML is in no Java file, and an XML qualifier can
+/// share a name with a source declaration, so every `qual:` use widens (see `resolve`).
 /// Which part of a string literal `strip_jvm_comments` keeps.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Literals {
@@ -858,18 +858,12 @@ impl Adapter for Jvm {
             }
         } else if spec.starts_with("kt-top:") {
             out.extend(idx.provided(spec));
-        } else if let Some(name) = spec.strip_prefix("qual:") {
-            // A qualifier is not a bean name: Spring also matches qualifiers the source cannot show
-            // (`<qualifier value="fast"/>` in XML), so a bean that merely holds this name cannot answer for every
-            // candidate. Without a source declaration of the qualifier, widen to every file.
-            let hit = idx.provided(spec);
-            if hit.is_empty() {
-                out.extend(idx.files.iter().cloned());
-            } else {
-                out.extend(hit);
-                // Spring falls back to the bean name when a bean carries no qualifier metadata.
-                out.extend(idx.provided(&format!("bean:{name}")));
-            }
+        } else if spec.starts_with("qual:") {
+            // A qualifier is not a bean name. Spring also matches qualifiers the source cannot show
+            // (`<qualifier value="fast"/>` in XML), and an XML qualifier can sit on a bean beside a source
+            // declaration of the same qualifier, so no source hit (or same-name bean) settles it: widen to
+            // every file.
+            out.extend(idx.files.iter().cloned());
         } else if spec.starts_with("bean:") {
             // A name no project file declares (an XML bean, say) cannot be traced: widen to every file.
             let hit = idx.provided(spec);
@@ -1529,6 +1523,27 @@ mod tests {
         let mut got = j.resolve(caller, "qual:mailer", &idx);
         got.sort();
         assert_eq!(got, vec![billing.to_string(), caller.to_string(), mailer.to_string()]);
+    }
+
+    /// A source declaration of the qualifier does not settle it either: an XML `<qualifier>` can put the same
+    /// qualifier on another bean, and no Java or Kotlin file declares that one. The reference must widen, or a
+    /// change to the XML bean's file is missed.
+    #[test]
+    fn a_source_qualifier_with_an_xml_bean_sharing_it_widens_to_every_file() {
+        let j = jvm();
+        // The source declaration: `@Component @Qualifier("fast")` on this class.
+        let fast = "package p\n\n@Component\n@Qualifier(\"fast\")\nclass FastSender : Sender\n";
+        let caller = "package p\n\nclass Caller {\n  @Autowired @Qualifier(\"fast\") lateinit var sender: Sender\n}\n";
+        // The bean XML names and qualifies; nothing in source declares its qualifier.
+        let xml_only = "package p\n\nclass XmlSender : Sender\n";
+        let (fast_p, caller_p, xml_p) = ("src/main/kotlin/p/FastSender.kt", "src/main/kotlin/p/Caller.kt", "src/main/kotlin/p/XmlSender.kt");
+        assert!(j.extract(fast_p, fast).provides.contains(&"qual:fast".to_string()));
+        let idx = spring_index(&j, &[(fast_p, fast), (caller_p, caller), (xml_p, xml_only)]);
+        let mut got = j.resolve(caller_p, "qual:fast", &idx);
+        got.sort();
+        let mut all = vec![caller_p.to_string(), fast_p.to_string(), xml_p.to_string()];
+        all.sort();
+        assert_eq!(got, all, "a source qualifier answered for an XML bean that shares it");
     }
 
     /// A qualifier naming a bean that no project file declares (an XML bean, say) cannot be traced, so it
