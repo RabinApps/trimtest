@@ -532,14 +532,7 @@ impl<'a> Reader<'a> {
                 return Some(out);
             }
             if c == b'\\' {
-                let ch = self.s.get(self.i + 1..)?.chars().next()?;
-                out.push(match ch {
-                    'n' => '\n',
-                    't' => '\t',
-                    'r' => '\r',
-                    other => other,
-                });
-                self.i += 1 + ch.len_utf8();
+                self.escape(&mut out)?;
                 continue;
             }
             if q == b'`' && c == b'$' && self.b.get(self.i + 1) == Some(&b'{') {
@@ -549,6 +542,50 @@ impl<'a> Reader<'a> {
             out.push(ch);
             self.i += ch.len_utf8();
         }
+    }
+
+    /// Decode the JS escape at the cursor into `out`. `None` for one this reader does not decode (legacy octal,
+    /// a lone surrogate or a surrogate pair): the value is then unreadable.
+    fn escape(&mut self, out: &mut String) -> Option<()> {
+        let ch = self.s.get(self.i + 1..)?.chars().next()?;
+        self.i += 1 + ch.len_utf8();
+        let decoded = match ch {
+            'n' => '\n',
+            't' => '\t',
+            'r' => '\r',
+            'b' => '\u{8}',
+            'f' => '\u{c}',
+            'v' => '\u{b}',
+            '0' if !self.peek().is_some_and(|c| c.is_ascii_digit()) => '\0',
+            '0'..='9' => return None,
+            'x' => self.hex(2)?,
+            'u' if self.peek() == Some(b'{') => {
+                let len = self.s.get(self.i + 1..)?.find('}')?;
+                self.i += 1;
+                let c = self.hex(len)?;
+                self.i += 1;
+                c
+            }
+            'u' => self.hex(4)?,
+            // A backslash before a line break continues the string.
+            '\r' => {
+                if self.peek() == Some(b'\n') {
+                    self.i += 1;
+                }
+                return Some(());
+            }
+            '\n' | '\u{2028}' | '\u{2029}' => return Some(()),
+            other => other,
+        };
+        out.push(decoded);
+        Some(())
+    }
+
+    /// The character named by the next `len` hexadecimal digits.
+    fn hex(&mut self, len: usize) -> Option<char> {
+        let digits = self.s.get(self.i..self.i + len).filter(|d| d.bytes().all(|b| b.is_ascii_hexdigit()))?;
+        self.i += len;
+        char::from_u32(u32::from_str_radix(digits, 16).ok()?)
     }
 
     fn regex(&mut self) -> Option<String> {
@@ -809,6 +846,18 @@ mod tests {
         let d = project(&[("jest.config.js", "module.exports = { testRegex: \"\\\\.unit\\\\.js$\" };")]);
         let c = runner_config(d.path(), "", &["jest.config.js".to_string()]);
         assert_eq!(c.test_globs, vec!["re:\\.unit\\.js$"]);
+    }
+
+    #[test]
+    fn string_escapes_are_decoded_or_the_value_is_unreadable() {
+        let read = |js: &str| Reader::at(js, 0).string();
+        assert_eq!(read(r"'checks/\u0061\x62\u{63}[.]js$'").as_deref(), Some("checks/abc[.]js$"));
+        assert_eq!(read("'a\\\nb\\\r\nc\\/\\0\\'\\d'").as_deref(), Some("abc/\0'd"));
+        for js in [r"'\u61'", r"'\x6'", r"'\u{110000}'", r"'\uD83D\uDE00'", r"'\101'", r"'\01'", r"'\8'"] {
+            assert_eq!(read(js), None, "{js}");
+        }
+        let d = project(&[("jest.config.js", r"module.exports = { testRegex: 'checks/\u0061[.]js$' };")]);
+        assert_eq!(runner_config(d.path(), "", &["jest.config.js".to_string()]).test_globs, vec!["re:checks/a[.]js$"]);
     }
 
     #[test]
