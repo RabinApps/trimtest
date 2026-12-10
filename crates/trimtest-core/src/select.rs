@@ -1217,6 +1217,8 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
     // A shared data file its owner tracked without reaching any test is not linked yet.
     let untested = |c: &String| !observed.contains(c) && (unobserved.contains(c) || deleted.contains(c)) && adapters.iter().any(|a| a.owns(c));
     let linked: BTreeSet<String> = handled.iter().filter(|c| !untested(c)).chain(&mentioned).cloned().collect();
+    // A file some test names is traced, even when its owner (`.sql`) reached no test from it.
+    observed.extend(mentioned.iter().cloned());
     handled.append(&mut mentioned);
     for (at, pass, mut chosen) in pending {
         let found = pass.directory_fallback(&mut chosen, &linked);

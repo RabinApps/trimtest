@@ -215,3 +215,13 @@ fn unreached_shared_data_file_still_gets_the_directory_fallback() {
     assert!(selected(&v).contains("db/test_load.py"), "{v}");
     assert!(!unobserved(&v).contains("db/seed.sql"), "{v}");
 }
+
+/// A shared `.sql` file that a test selects by naming its directory is traced, not unobserved.
+#[test]
+fn a_mentioned_shared_data_file_is_not_unobserved() {
+    let d = repo(&[("pyproject.toml", PYPROJECT), ("suites/test_seed.py", "def test_seed():\n    load(\"db/\")\n"), ("db/seed.sql", "select 1;\n"), ("tests/other_test.sql", "select 3;\n")]);
+    write(d.path(), "db/seed.sql", "select 2;\n");
+    let v = select_json(&d);
+    assert!(selected(&v).contains("suites/test_seed.py"), "{v}");
+    assert!(!unobserved(&v).contains("db/seed.sql"), "{v}");
+}
