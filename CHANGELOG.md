@@ -15,7 +15,7 @@
 - PHP: phpunit `<directory suffix>` and `<file>` entries name the test files, an unreadable suite widens, and any runtime Composer dependency counts as a framework. `bootstrap` is read with either quote style.
 - Elixir: `apply/3`, `Kernel.apply` and `function_exported?` widen to every file, and `alias __MODULE__.Sub` resolves to the enclosing module's child.
 - .NET: `Activator.CreateInstance("Ns.Type")` and `Type.GetType` widen to every file.
-- Java and Kotlin (Spring): a `@Qualifier`, `@Named`, `@Resource(name=...)` or `@Bean` name links to the class that declares that bean, and widens when no declaration is found. A `@SpringBootTest` or test slice such as `@WebMvcTest` or `@DataJpaTest` depends on every non-test file the adapter owns; it adds no edge to another test file. A bean declared in both Java and XML links only to the Java declaration.
+- Java and Kotlin (Spring): a `@Qualifier`, `@Named`, `@Resource(name=...)` or `@Bean` name selects every file the adapter owns. XML can declare the same qualifier or bean name on another bean, and no Java or Kotlin file declares that one, so no source declaration settles the link. A `@SpringBootTest` or test slice such as `@WebMvcTest` or `@DataJpaTest` depends on every non-test file the adapter owns; it adds no edge to another test file.
 - Zig: an `@import` of a non-`.zig` file such as `config.zon` is read as a data file, as `@embedFile` is.
 - Go: an absolute `use` path in `go.work` inside the repository is read as repository-relative. One outside it widens every unmatched import to every file.
 - `verify`: Ruby runs get an empty bootsnap cache before every command, so a stale compiled file cannot make a mutation look caught or survived.
