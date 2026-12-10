@@ -40,6 +40,18 @@ impl Adapter for AndroidInstr {
     fn resolve(&self, from: &str, spec: &str, idx: &Index) -> Vec<String> {
         self.jvm.resolve(from, spec, idx)
     }
+    fn discovery_key(&self) -> String {
+        self.jvm.discovery_key()
+    }
+    fn is_guess(&self, spec: &str) -> bool {
+        self.jvm.is_guess(spec)
+    }
+    fn guesses_observe(&self) -> bool {
+        self.jvm.guesses_observe()
+    }
+    fn resolve_named(&self, from: &str, spec: &str, idx: &Index) -> Vec<String> {
+        self.jvm.resolve_named(from, spec, idx)
+    }
     fn full_run_triggers(&self) -> Vec<String> {
         let mut t = self.jvm.full_run_triggers();
         // What gets installed on the device besides code: manifest, resources, assets, native libraries, shrinker rules.

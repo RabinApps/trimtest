@@ -44,7 +44,7 @@ const KOTLIN_STYLE: Style = Style {
     line_comment: "//",
     block_comments: true,
     nested_blocks: true,
-    backtick_strings: false,
+    backtick_strings: true,
     triple_quotes: true,
     rust_raw: false,
     zig_multiline: false,
@@ -82,6 +82,7 @@ pub struct Jvm {
 /// Surefire fails a run whose `-Dtest` matches nothing, which is what stops a vacuous pass. A reactor build
 /// (`-pl x -am`, or a root with `<modules>`) builds modules that have no such test, so only there is it relaxed.
 const LENIENT_MATCH: &str = "-Dsurefire.failIfNoSpecifiedTests=false";
+const EXTRACTION_REVISION: &str = "jvm-extract:2";
 const JACOCO_VERSION: &str = "0.8.12";
 /// Gradle's daemon watches the file system to skip rescanning, and that watcher misses an edit made
 /// shortly after a build (about 1 in 3 fresh projects on macOS): `compileJava` is then UP-TO-DATE, the
@@ -116,8 +117,8 @@ pub(crate) fn is_android_test(rel: &str) -> bool {
     rel.starts_with("src/androidTest/") || rel.contains("/src/androidTest/")
 }
 
-/// A test method or class marker (JUnit 4/5, JUnit 3), or a Kotest spec: a Kotlin class or object whose
-/// supertype is one of Kotest's spec base classes (`class UserSpec : FunSpec({ ... })`). The header is matched
+/// A test method or class marker (JUnit 4/5, JUnit 3), or the header of a Kotlin class or object up to the colon
+/// before its supertypes. A header is a Kotest spec when a supertype is one of Kotest's spec base classes (`class UserSpec : FunSpec({ ... })`). The header is matched
 /// the primary constructor (`constructor` keyword optional; parameters may span lines and hold two levels of parentheses) is skipped, so a
 /// parameter typed with a spec name (`class Fixture(val t: FunSpec)`) is not taken for the superclass colon.
 pub(crate) fn test_marker_re() -> &'static Regex {
@@ -126,10 +127,56 @@ pub(crate) fn test_marker_re() -> &'static Regex {
         Regex::new(concat!(
             r"@(?:\w+\.)*(?:Test|ParameterizedTest|RepeatedTest|TestFactory)\b",
             r"|extends\s+TestCase",
-            r"|(?P<spec>\b(?:class|object)\s+\w+\s*(?:<[^{;()]*>)?\s*(?:constructor\s*)?(?:\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\))?\s*:\s*(?:(?P<q>[\w.]+)\.)?(?P<spec_name>[A-Za-z_]\w*)\b)",
+            r"|(?P<spec>\b(?:class|object)\s+\w+\s*(?:<[^{;()]*>)?\s*(?:constructor\s*)?(?:\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\))?\s*:)",
         ))
         .unwrap()
     })
+}
+
+/// The supertypes in `list`, the code that follows a class header's colon, as `(qualifier, name)`. Only the commas
+/// between supertypes separate them: constructor and type arguments, lambdas and `by` delegates are skipped. The
+/// list ends at the class body, or where nothing continues it.
+fn supertypes(list: &str) -> Vec<(Option<&str>, &str)> {
+    static NAME: OnceLock<Regex> = OnceLock::new();
+    let name = NAME.get_or_init(|| Regex::new(r"^\s*(?:@[\w.]+(?:\([^()]*\))?\s*)*(?:(?P<q>[\w.]+)\.)?(?P<name>[A-Za-z_]\w*)").unwrap());
+    let mut out = Vec::new();
+    let mut rest = list;
+    while let Some(c) = name.captures(rest) {
+        out.push((c.name("q").map(|m| m.as_str()), c.name("name").map_or("", |m| m.as_str())));
+        rest = &rest[c.get(0).map_or(rest.len(), |m| m.end())..];
+        let Some(comma) = next_supertype_comma(rest) else { break };
+        rest = &rest[comma + 1..];
+    }
+    out
+}
+
+/// The offset of the comma that ends the supertype `rest` starts in, if another supertype follows.
+fn next_supertype_comma(rest: &str) -> Option<usize> {
+    let mut depth = 0usize;
+    // The last thing read outside brackets, and whether it was a `by` delegate (its expression may hold anything).
+    let mut delegated = false;
+    let b = rest.as_bytes();
+    for (i, &c) in b.iter().enumerate() {
+        match c {
+            b'(' | b'<' | b'[' => depth += 1,
+            // The `>` of a function type's `->` closes nothing.
+            b'>' if i > 0 && b[i - 1] == b'-' => {}
+            b')' | b'>' | b']' | b'}' if depth > 0 => depth -= 1,
+            // A lambda inside arguments or a delegate; outside both it opens the class body.
+            b'{' if depth > 0 => depth += 1,
+            b'{' => return None,
+            b',' if depth == 0 => return Some(i),
+            b'\n' if depth == 0 && !delegated => {
+                let next = rest[i..].trim_start();
+                if !next.starts_with([',', '(', '<', '.']) && !next.starts_with("by ") {
+                    return None;
+                }
+            }
+            b'b' if depth == 0 && rest[i..].starts_with("by") && i > 0 && b[i - 1].is_ascii_whitespace() => delegated = true,
+            _ => {}
+        }
+    }
+    None
 }
 
 /// Is `name` one of the Kotest spec base classes `test_marker_re` recognises?
@@ -149,7 +196,7 @@ pub(crate) fn is_test_marker(src: &str, kotlin: bool) -> bool {
     let src = code.as_str();
     // An import may follow the package clause's semicolon on the same line (`package p; import ...`).
     let imports_kotest = KOTEST_IMPORT.get_or_init(|| Regex::new(r"(?m)(?:^|;)\s*import\s+io\.kotest\.").unwrap()).is_match(src);
-    let alias = KOTEST_ALIAS.get_or_init(|| Regex::new(r"(?m)^\s*import\s+(io\.kotest\.[\w.]+)\s+as\s+(\w+)").unwrap());
+    let alias = KOTEST_ALIAS.get_or_init(|| Regex::new(r"(?m)(?:^|;)\s*import\s+(io\.kotest\.[\w.]+)\s+as\s+(\w+)").unwrap());
     let aliases: Vec<&str> = alias
         .captures_iter(src)
         .filter(|c| {
@@ -160,15 +207,12 @@ pub(crate) fn is_test_marker(src: &str, kotlin: bool) -> bool {
         })
         .filter_map(|c| c.get(2).map(|m| m.as_str()))
         .collect();
-    test_marker_re().captures_iter(src).any(|c| match c.name("spec") {
-        None => true,
-        Some(_) => match c.name("q") {
-            Some(q) => q.as_str().starts_with("io.kotest."),
-            None => {
-                let name = c.name("spec_name").map_or("", |m| m.as_str());
-                aliases.contains(&name) || (imports_kotest && is_kotest_spec_name(name))
-            }
-        },
+    test_marker_re().captures_iter(src).any(|c| {
+        let Some(header) = c.name("spec") else { return true };
+        supertypes(&src[header.end()..]).into_iter().any(|(q, name)| match q {
+            Some(q) => q.starts_with("io.kotest.") && is_kotest_spec_name(name),
+            None => aliases.contains(&name) || (imports_kotest && is_kotest_spec_name(name)),
+        })
     })
 }
 
@@ -247,7 +291,7 @@ impl Jvm {
         let from_path = path.rsplit_once('.')?.0.replace('/', ".");
         let src = std::fs::read_to_string(self.abs.join(r)).unwrap_or_default();
         let pkg = PKG.get_or_init(|| Regex::new(r"(?m)^\s*package\s+([\w.]+)").unwrap());
-        let cls = CLS.get_or_init(|| Regex::new(r"(?m)^(?:(?:public|internal|final|abstract|open|private|sealed|data|static)\s+)*(?:class|object)\s+([A-Z]\w*)").unwrap());
+        let cls = CLS.get_or_init(|| Regex::new(r"(?m)^(?:(?:public|internal|final|abstract|open|private|sealed|data|static)\s+)*(?:class|object)\s+([A-Za-z_]\w*)").unwrap());
         let package = pkg.captures(&src).map(|c| c[1].to_string()).unwrap_or_default();
         let mut classes: Vec<String> = cls.captures_iter(&src).map(|c| if package.is_empty() { c[1].to_string() } else { format!("{package}.{}", &c[1]) }).collect();
         if classes.is_empty() {
@@ -321,6 +365,8 @@ fn strip_jvm_comments(src: &str, kotlin: bool, literals: Literals) -> String {
                 out.extend_from_slice(&lit);
             }
             i = j;
+        } else if kotlin && b[i] == b'`' {
+            i = copy_backticked(b, i, &mut out);
         } else if b[i..].starts_with(b"//") {
             let j = b[i..].iter().position(|&c| c == b'\n').map(|e| i + e).unwrap_or(n);
             blank_range(&mut out, b, i, j);
@@ -347,6 +393,14 @@ fn strip_jvm_comments(src: &str, kotlin: bool, literals: Literals) -> String {
         }
     }
     String::from_utf8(out).unwrap_or_default()
+}
+
+/// Append the Kotlin backticked name at `i` as one token and return the index just past it, so a quote or comment
+/// marker inside the name is not read as one. A backtick with no partner on its line is copied alone.
+fn copy_backticked(b: &[u8], i: usize, out: &mut Vec<u8>) -> usize {
+    let end = b[i + 1..].iter().position(|&c| c == b'`' || c == b'\n').filter(|&e| b[i + 1 + e] == b'`').map_or(i + 1, |e| i + e + 2);
+    out.extend_from_slice(&b[i..end]);
+    end
 }
 
 fn blank_range(out: &mut Vec<u8>, b: &[u8], from: usize, to: usize) {
@@ -431,6 +485,8 @@ fn scan_jvm_template(b: &[u8], i: usize, dollars: usize, out: &mut Vec<u8>) -> u
     while i < n {
         if b[i] == b'"' || b[i] == b'\'' {
             i = scan_jvm_quoted(b, i, true, out);
+        } else if b[i] == b'`' {
+            i = copy_backticked(b, i, out);
         } else if b[i..].starts_with(b"//") {
             let j = b[i..].iter().position(|&c| c == b'\n').map(|e| i + e).unwrap_or(n);
             blank_range(out, b, i, j);
@@ -745,6 +801,31 @@ impl Adapter for Jvm {
     fn root(&self) -> &str {
         &self.root
     }
+    /// Bump when `extract` starts to read the same source differently: a map keeps extractions across builds of one
+    /// version, and an old `is_test = false` would keep a spec out of every selection.
+    fn discovery_key(&self) -> String {
+        EXTRACTION_REVISION.to_string()
+    }
+    /// A `bean:`/`qual:` name or a context annotation links every file without naming any, so it selects tests but
+    /// does not show that a changed file is covered (`--strict`).
+    fn guesses_observe(&self) -> bool {
+        false
+    }
+    fn is_guess(&self, spec: &str) -> bool {
+        spec == trimtest_core::adapter::ANY_SPEC || spec.starts_with("bean:") || spec.starts_with("qual:")
+    }
+    /// What a spec names in source, without the widening: a bean or qualifier some file declares.
+    fn resolve_named(&self, from: &str, spec: &str, idx: &Index) -> Vec<String> {
+        if let Some(name) = spec.strip_prefix("qual:") {
+            let mut out = idx.provided(spec);
+            out.extend(idx.provided(&format!("bean:{name}")));
+            out
+        } else if spec.starts_with("bean:") {
+            idx.provided(spec)
+        } else {
+            self.resolve(from, spec, idx)
+        }
+    }
     fn owns(&self, rel: &str) -> bool {
         matches!(ext(rel), "java" | "kt") && under_root(&self.root, rel)
     }
@@ -818,7 +899,7 @@ impl Adapter for Jvm {
             ))
             .unwrap()
         });
-        if spring_context_test.is_match(src) {
+        if spring_context_test.is_match(&strip_jvm_comments(src, is_kt, Literals::Blank)) {
             imports.push(trimtest_core::adapter::ANY_SPEC.to_string());
         }
         Extracted { imports, provides, is_test, reads: vec![] }
@@ -1293,6 +1374,74 @@ mod tests {
     fn a_spaced_named_class_header_declares_its_bean() {
         let decl = "package p;\n@Named(\"mailer\" )\npublic class Mailer {}\n";
         assert!(jvm().extract("src/main/java/p/Mailer.java", decl).provides.contains(&"bean:mailer".to_string()));
+    }
+
+    /// Kotest's base class need not be the first supertype (CodeRabbit 4876019189).
+    #[test]
+    fn a_kotest_spec_after_another_supertype_is_a_test() {
+        for header in [
+            "class UserSpec : Marker, FunSpec({ })",
+            "class UserSpec : Marker<Map<String, () -> Unit>>,\n    FunSpec({ })",
+            "class UserSpec : Base(1, f(2)), Marker, FunSpec({ })",
+            "class UserSpec : Marker by Impl(a, b), FunSpec({ })",
+        ] {
+            let src = format!("package p\n\nimport io.kotest.core.spec.style.FunSpec\n\n{header}\n");
+            assert!(is_test_marker(&src, true), "{header}");
+        }
+        // A spec name inside a constructor argument or a type argument is not a supertype.
+        for header in ["class A : Base(x, FunSpec()), Marker", "class A : Base<Int, FunSpec>()", "class A : Marker {\n    val a = f(1, FunSpec())\n}"] {
+            let src = format!("package p\n\nimport io.kotest.core.spec.style.FunSpec\n\n{header}\n");
+            assert!(!is_test_marker(&src, true), "{header}");
+        }
+    }
+
+    /// The runner filter names the discovered class, whatever its first letter (CodeRabbit 4876019189).
+    #[test]
+    fn a_lowercase_spec_class_is_named_in_the_runner_filter() {
+        let dir = tempfile::tempdir().unwrap();
+        let rel = "src/test/kotlin/p/Specs.kt";
+        std::fs::create_dir_all(dir.path().join("src/test/kotlin/p")).unwrap();
+        std::fs::write(dir.path().join(rel), "package p\n\nimport io.kotest.core.spec.style.FunSpec\n\nclass userSpec : FunSpec({ })\n").unwrap();
+        let j = Jvm { abs: dir.path().to_path_buf(), ..jvm() };
+        assert_eq!(j.test_ref(rel).unwrap().classes, vec!["p.userSpec".to_string()]);
+    }
+
+    /// An import alias counts after a semicolon too (CodeRabbit 4876019204).
+    #[test]
+    fn a_kotest_alias_after_a_semicolon_is_a_test() {
+        for sep in ["; ", "\n"] {
+            let src = format!("package p{sep}import io.kotest.core.spec.style.FunSpec as Spec\n\nclass UserSpec : Spec({{ }})\n");
+            assert!(is_test_marker(&src, true), "{src}");
+        }
+    }
+
+    /// Only a spec base class marks a test, even under `io.kotest` (CodeRabbit 4876019223).
+    #[test]
+    fn a_qualified_kotest_type_that_is_not_a_spec_is_not_a_test() {
+        let src = "package p\n\nabstract class Fixture : io.kotest.matchers.Matcher<String>\n";
+        assert!(!is_test_marker(src, true), "{src}");
+    }
+
+    /// A quote inside a backticked Kotlin name does not open a character literal (CodeRabbit 4876019239).
+    #[test]
+    fn a_quote_in_a_backticked_name_hides_nothing_below() {
+        let src = "package p\n\nclass ATest {\n    private fun `can't`() {}\n\n    @Test\n    fun a() {}\n}\n";
+        assert!(is_test_marker(src, true), "{src}");
+        let template = "val s = \"${`can't`()}\"\n@Test\nfun a() {}\n";
+        assert!(is_test_marker(template, true), "{template}");
+        // The fingerprint must still see an edit inside a string that follows.
+        let before = "fun `can't`() {}\nval c = 'x'\nval u = \"it's//a\"\n";
+        let after = before.replace("//a", "//b");
+        assert_ne!(jvm().fingerprint("A.kt", before), jvm().fingerprint("A.kt", &after));
+    }
+
+    /// A context annotation in a comment or a string loads no context (CodeRabbit 4876019301).
+    #[test]
+    fn a_commented_or_quoted_spring_boot_test_adds_no_wildcard() {
+        for src in ["// @SpringBootTest\nclass Helper {}\n", "/* @WebMvcTest */\nclass Helper {}\n", "class Helper { String s = \"@SpringBootTest\"; }\n"] {
+            let ex = jvm().extract("src/test/java/p/Helper.java", src);
+            assert!(!ex.imports.contains(&trimtest_core::adapter::ANY_SPEC.to_string()), "{src}");
+        }
     }
 
     /// A plain Kotlin class, even one in a test source set, is not a test: no spec base, no annotation.

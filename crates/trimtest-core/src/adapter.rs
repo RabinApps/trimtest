@@ -215,6 +215,15 @@ pub trait Adapter: Send + Sync {
     fn resolve_named(&self, from: &str, spec: &str, idx: &Index) -> Vec<String> {
         self.resolve(from, spec, idx)
     }
+    /// May `resolve` return targets for `spec` that are only guesses? Then `resolve_named` says what it really names.
+    fn is_guess(&self, spec: &str) -> bool {
+        spec == ANY_SPEC || spec.starts_with("rt:")
+    }
+    /// Does reaching a test through a guessed edge show that a changed file is covered? When not, the guess still
+    /// selects the test, but the file stays unobserved unless a test names it, so strict mode runs everything.
+    fn guesses_observe(&self) -> bool {
+        true
+    }
     /// When every test is selected, is the bare command the same run (so no filters are needed)?
     fn full_selection_is_unfiltered(&self) -> bool {
         false

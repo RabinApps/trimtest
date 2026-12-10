@@ -600,7 +600,7 @@ impl<'a> Pass<'a> {
             for (from, e) in self.graph {
                 let old = old_cache.and_then(|c| c.get(from));
                 let specs: Vec<&String> = e.ex.imports.iter().chain(old.into_iter().flat_map(|o| &o.ex.imports)).collect();
-                if specs.iter().any(|s| s.as_str() == crate::adapter::ANY_SPEC || s.starts_with("rt:")) {
+                if specs.iter().any(|s| self.a.is_guess(s)) {
                     let named = specs.iter().filter(|s| s.as_str() != crate::adapter::ANY_SPEC).flat_map(|s| self.a.resolve_named(from, s, &idx)).collect();
                     out.insert(from.as_str(), named);
                 }
@@ -777,7 +777,8 @@ impl<'a> Pass<'a> {
                 reached_test |= reached && !linked;
             }
             if via.is_none() {
-                if reached_test || self.rec_hit.contains(seed.as_str()) {
+                let covered = reached_test && (a.guesses_observe() || self.test_names(seed));
+                if covered || self.rec_hit.contains(seed.as_str()) {
                     observed.insert(seed.clone());
                 } else if !deleted.contains(seed) {
                     unobserved.insert(seed.clone());

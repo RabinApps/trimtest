@@ -107,11 +107,21 @@ fn kotest_recording_with_real_gradle_selects_the_spec_and_the_run_fails() {
     };
     let o = run(&["record", "--coverage"]);
     assert!(o.status.success(), "{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+    // Static selection alone links the spec to User.kt, so check that JaCoCo's result was kept.
+    let map: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(d.path().join(".trimtest/map.json")).unwrap()).unwrap();
+    let files = &map["rec"]["gradle"]["src/test/kotlin/com/acme/UserSpec.kt"]["files"];
+    assert!(files.as_array().is_some_and(|f| f.iter().any(|p| p == "src/main/kotlin/com/acme/User.kt")), "the recording covers User.kt: {}", map["rec"]);
     // Gradle keys its file cache on size and mtime, so give the edit a distinct mtime.
     std::thread::sleep(Duration::from_secs(2));
     write(d.path(), "src/main/kotlin/com/acme/User.kt", &USER_KT.replace("\"hi $name\"", "\"bye $name\""));
     assert_eq!(selected(d.path()), set(&["src/test/kotlin/com/acme/UserSpec.kt"]), "the spec executed greet");
+    // The recording's report must not stand in for the run's.
+    let report = d.path().join("build/test-results/test/TEST-com.acme.UserSpec.xml");
+    std::fs::remove_file(&report).expect("the recording wrote a report");
     assert_eq!(run(&["run"]).status.code(), Some(1), "the selected Kotest spec fails the run");
+    let xml = std::fs::read_to_string(&report).expect("the run wrote a report for UserSpec");
+    let case = xml.split("<testcase ").find(|c| c.starts_with("name=\"greets\"")).unwrap_or_else(|| panic!("greets did not run: {xml}"));
+    assert!(case.split("</testcase>").next().unwrap().contains("<failure"), "greets did not fail: {xml}");
 }
 
 /// The spec file itself is edited: it is a test only if trimtest reads the Kotest base class, so it must be selected.
@@ -121,4 +131,17 @@ fn kotest_spec_is_selected_when_the_spec_file_itself_changes() {
     assert_eq!(selected(d.path()), set(&[]), "unchanged tree selects nothing");
     write(d.path(), "src/test/kotlin/com/acme/UserSpec.kt", &SPEC_KT.replace("\"greets\"", "\"greets the user\""));
     assert_eq!(selected(d.path()), set(&["src/test/kotlin/com/acme/UserSpec.kt"]), "an edited Kotest spec is itself a selected test");
+}
+
+/// A map written by a build whose classifier did not know the spec must not keep that verdict (CodeRabbit 4876019265).
+#[test]
+fn extractions_from_before_the_classifier_change_are_recomputed() {
+    let d = repo(&[("build.gradle.kts", "plugins { kotlin(\"jvm\") }\n"), ("src/main/kotlin/com/acme/User.kt", USER_KT), ("src/test/kotlin/com/acme/UserSpec.kt", SPEC_KT)]);
+    let path = d.path().join(".trimtest/map.json");
+    let mut map: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    map["cache"]["gradle"]["src/test/kotlin/com/acme/UserSpec.kt"]["ex"]["is_test"] = false.into();
+    map["discovery"] = serde_json::json!({});
+    std::fs::write(&path, map.to_string()).unwrap();
+    write(d.path(), "src/main/kotlin/com/acme/User.kt", &USER_KT.replace("\"hi $name\"", "\"hello $name\""));
+    assert_eq!(selected(d.path()), set(&["src/test/kotlin/com/acme/UserSpec.kt"]));
 }
