@@ -261,7 +261,12 @@ fn diverged() -> TempDir {
     write(p, "README.md", "x\n");
     git(p, &["add", "-A"]);
     // Dated before the PR head, so that with two merge-bases git reports the PR head (as in a real run).
-    let o = Command::new("git").args(["-c", "user.email=a@b.c", "-c", "user.name=t", "-c", "commit.gpgsign=false", "commit", "-qm", "main moves on"]).env("GIT_COMMITTER_DATE", "2000-01-01T00:00:00Z").current_dir(p).output().unwrap();
+    let o = Command::new("git")
+        .args(["-c", "user.email=a@b.c", "-c", "user.name=t", "-c", "commit.gpgsign=false", "commit", "-qm", "main moves on"])
+        .env("GIT_COMMITTER_DATE", "2000-01-01T00:00:00Z")
+        .current_dir(p)
+        .output()
+        .unwrap();
     assert!(o.status.success());
     d
 }
