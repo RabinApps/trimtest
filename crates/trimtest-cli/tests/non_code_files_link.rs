@@ -358,3 +358,11 @@ fn a_directory_behind_a_glob_prefix_does_not_replace_the_directory_fallback() {
 fn alternatives_with_paths_do_not_trace_the_whole_directory() {
     maybe_link("glob(\"t/{a/sub,b/sub}/*.json\")", "t/c.json");
 }
+
+/// `{ROOT}/` may point anywhere: what follows it is not surely the `t/` of this repository.
+#[test]
+fn a_match_behind_an_unknown_prefix_does_not_replace_the_directory_fallback() {
+    for reader in ["glob(f\"{ROOT}/t/*.json\")", "glob(base + \"/t/*.json\")", "run(\"$ROOT/t/\")", "listdir(f\"{ROOT}/t/\")", "listdir(\"../t/\")"] {
+        maybe_link(reader, "t/payload.json");
+    }
+}
