@@ -290,8 +290,8 @@ pub(crate) struct TestRef {
 /// name; a `@Qualifier` on a class header or a bean method. Uses: a literal name in `@Resource` or `@Named` (both
 /// inject by bean name), and a `@Qualifier` (which matches a qualifier, and a bean name as Spring's fallback).
 /// Declaring a candidate a file does not own only adds files, so it is always safe; a missing declaration is what
-/// would hide a link. A bean whose qualifier is declared only in XML is in no Java file, and an XML qualifier can
-/// share a name with a source declaration, so every `qual:` use widens (see `resolve`).
+/// would hide a link. A bean whose qualifier or name is declared only in XML is in no Java file, and XML can share
+/// that name with a source declaration on another bean, so every `qual:` and `bean:` use widens (see `resolve`).
 /// Which part of a string literal `strip_jvm_comments` keeps.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Literals {
@@ -865,13 +865,9 @@ impl Adapter for Jvm {
             // every file.
             out.extend(idx.files.iter().cloned());
         } else if spec.starts_with("bean:") {
-            // A name no project file declares (an XML bean, say) cannot be traced: widen to every file.
-            let hit = idx.provided(spec);
-            if hit.is_empty() {
-                out.extend(idx.files.iter().cloned());
-            } else {
-                out.extend(hit);
-            }
+            // A bean name is not settled by a source declaration either: XML can declare another bean with the
+            // same `id`, and no Java or Kotlin file declares that one. Like `qual:`, widen to every file.
+            out.extend(idx.files.iter().cloned());
         } else if let Some(rest) = spec.strip_prefix("refs:") {
             if let Some((pkg, names)) = rest.split_once(':') {
                 for n in names.split(',') {
@@ -1631,7 +1627,29 @@ mod tests {
         assert!(e.imports.contains(&any), "the context dependency was dropped with the base: {:?}", e.imports);
     }
 
-    /// `@Resource(name = "mailer")` injects by bean name, so it must link to the file declaring that bean.
+    /// A source declaration of a bean name does not settle a `bean:` spec either: XML can declare another bean
+    /// with the same `id`, and no Java or Kotlin file declares that one. The reference must widen.
+    #[test]
+    fn a_source_bean_name_with_an_xml_bean_sharing_it_widens_to_every_file() {
+        let j = jvm();
+        // The source declaration: `@Service("mailer")` on this class.
+        let decl = "package p;\n@Service(\"mailer\")\npublic class Mailer {}\n";
+        let user = "package p;\nclass Caller {\n  @Resource(name = \"mailer\") Mailer m;\n}\n";
+        // The bean XML names with the same id; nothing in source declares it.
+        let xml_only = "package p;\npublic class XmlMailer {}\n";
+        let (mailer, caller, xml_p) = ("src/main/java/p/Mailer.java", "src/main/java/p/Caller.java", "src/main/java/p/XmlMailer.java");
+        assert!(j.extract(mailer, decl).provides.contains(&"bean:mailer".to_string()));
+        assert!(j.extract(caller, user).imports.contains(&"bean:mailer".to_string()));
+        let idx = spring_index(&j, &[(mailer, decl), (caller, user), (xml_p, xml_only)]);
+        let mut got = j.resolve(caller, "bean:mailer", &idx);
+        got.sort();
+        let mut all = vec![caller.to_string(), mailer.to_string(), xml_p.to_string()];
+        all.sort();
+        assert_eq!(got, all, "a source bean name answered for an XML bean that shares it");
+    }
+
+    /// `@Resource(name = "mailer")` injects by bean name. It records a `bean:` spec and links to the file that
+    /// declares that name, but `resolve` widens: XML can declare another bean with the same id.
     #[test]
     fn a_resource_name_links_to_the_bean_that_declares_that_name() {
         let j = jvm();
@@ -1640,8 +1658,11 @@ mod tests {
         let other = "package p;\n@Service(\"billing\")\npublic class Billing {}\n";
         let (mailer, caller, billing) = ("src/main/java/p/Mailer.java", "src/main/java/p/Caller.java", "src/main/java/p/Billing.java");
         assert!(j.extract(caller, user).imports.contains(&"bean:mailer".to_string()));
+        assert!(j.extract(mailer, decl).provides.contains(&"bean:mailer".to_string()));
         let idx = spring_index(&j, &[(mailer, decl), (caller, user), (billing, other)]);
-        assert_eq!(j.resolve(caller, "bean:mailer", &idx), vec![mailer.to_string()]);
+        let mut got = j.resolve(caller, "bean:mailer", &idx);
+        got.sort();
+        assert_eq!(got, vec![billing.to_string(), caller.to_string(), mailer.to_string()]);
     }
 
     /// A bean declared only in XML (`<bean id="mailer" class="...">` under `src/main/resources`) is in no Java
