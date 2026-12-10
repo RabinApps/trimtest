@@ -28,8 +28,9 @@ try {
 
 const child = spawn(binary, process.argv.slice(2), { stdio: "inherit" });
 
-// Stay alive until the binary has finished, and pass on a signal sent to this process alone (a CI job being
-// cancelled), so the test runners are not orphaned. On Windows the console delivers Ctrl-C to the binary too,
+// Stay alive until the binary has finished, and pass on a signal sent to this process alone, so that it acts as it
+// would have on the binary run directly (`verify` restores the files it mutated). That does not reach the runners
+// the binary started: only a signal to the whole process group, as from Ctrl-C, does. On Windows the console delivers Ctrl-C to the binary too,
 // and `kill` would end it without letting it clean up, so the signal is only ignored here.
 const handlers = ["SIGINT", "SIGTERM", "SIGHUP"].map((signal) => {
   const handler = () => {
