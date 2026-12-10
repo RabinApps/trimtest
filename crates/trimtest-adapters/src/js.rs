@@ -511,6 +511,16 @@ impl Adapter for Js {
         }
         if spec.starts_with('.') {
             Self::try_path(&join(parent(from), spec), idx, &mut out);
+            // A Vite string alias may name a relative specifier: its key matches exactly or up to a `/`.
+            for (prefix, dirs) in &self.aliases {
+                if prefix.is_empty() || prefix.starts_with(RE_PREFIX) {
+                    continue;
+                }
+                let Some(rest) = spec.strip_prefix(prefix.as_str()).filter(|r| r.is_empty() || r.starts_with('/') || prefix.ends_with('/')) else { continue };
+                for d in dirs.iter().filter(|d| *d != UNREADABLE) {
+                    Self::try_path(&join(d, rest.trim_start_matches('/')), idx, &mut out);
+                }
+            }
         } else {
             for (name, target) in &self.exact_imports {
                 if spec == name {
@@ -1211,6 +1221,18 @@ mod tests {
             j.aliases = aliases;
             assert!(j.extract("a.test.js", "import './stub';\n").imports.contains(&ANY.to_string()), "{config}");
         }
+    }
+
+    #[test]
+    fn vite_string_aliases_apply_to_relative_imports() {
+        let (_d, aliases) = with_config(&[("vite.config.ts", "export default { resolve: { alias: { './stub': path.resolve(__dirname, 'src/actual.js'), '.': 'other' } } };\n")]);
+        let mut j = runner(Flavor::Vitest, "", all_peers(&[Flavor::Vitest]));
+        j.aliases = aliases;
+        let idx = Index { files: ["src/actual.js", "test/stub.js", "other/b.js", "otherb.js", "other./b.js"].iter().map(|s| s.to_string()).collect(), ..Default::default() };
+        assert_eq!(j.resolve("test/a.test.js", "./stub", &idx), v(&["other/b.js", "src/actual.js", "test/stub.js"]).into_iter().filter(|f| f != "other/b.js").collect::<Vec<_>>());
+        // Vite matches a string key exactly or up to a `/`: `.` covers `./b`, not `..`.
+        assert_eq!(j.resolve("test/a.test.js", "./b", &idx), v(&["other/b.js"]));
+        assert!(j.resolve("test/a.test.js", "../b", &idx).is_empty());
     }
 
     #[test]
