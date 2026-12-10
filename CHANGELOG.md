@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Go: a directory whose name contains `...` (including a `go.work` member) is tested from inside itself, since Go read the name as a wildcard and ran nothing there. Escapes in quoted `go.work` and `go.mod` paths are decoded.
+- JavaScript: Vite aliases apply to relative imports too, and an alias map that cannot be read covers them. Absolute alias targets are resolved against the checkout, regex alias flags such as `i` are honoured, and string escapes in config values are decoded.
+- Kotlin: Kotest specs are recognised when the spec base class follows another supertype or is imported under an alias after a semicolon, spec classes with lowercase names run by their own name, a non-spec `io.kotest` supertype no longer marks a test, and a quote in a backticked name no longer hides later annotations or string edits.
+- Java and Kotlin: `@SpringBootTest` and test-slice annotations in comments or strings are ignored, and cached results from an earlier build's test detection are recomputed.
+- Java and Kotlin (Spring): a link that is only a guess (bean or qualifier widening, context tests) still selects tests, but no longer stops `--strict` from running everything for a changed file that no test names.
 - Python: a `python_files` pattern holding `/` is matched as pytest matches it, an ini section header may carry a comment, and a value continues across blank and comment lines. A full run widened by a nested pytest config also runs `pytest <dir>` for that config's directory.
 - PHP: XML character references in phpunit `<directory>` and `<file>` entries are decoded, and an unreadable suite runs even when no test is discovered.
 - Zig: `@cInclude("x.h")` links every file whose path ends in `x.h`, since include directories are not read from `build.zig`, and `[`, `{`, `*` or `?` in an embedded path are taken literally.
@@ -21,7 +26,8 @@
 - Kotlin: Kotest specs (`FunSpec`, `StringSpec`, `DescribeSpec`, `WordSpec`, `FreeSpec`, `BehaviorSpec` and others) are recognised as test files.
 - A static selection now selects a test that spawns a process running a changed file, or that imports a file which spawns one, as recorded selection already did. The link covers the files the test's own adapter owns, so a Jest test that spawns a Python script does not answer a change to that script.
 - Jest: a `testRegex` file is Jest's test even when a Mocha, Cypress, Wdio, NodeTest, Bun or Deno config also names it, so a change it covers runs it.
-- Dart and Maestro: a fixture or flow path with interpolation (`'test/fixtures/$name.json'`, `flows/${LANG}.yaml`) links the literal directory before the first `$`, and widens to every file when there is none.
+- Dart: a fixture path with interpolation (`'test/fixtures/$name.json'`) depends on every file, since the value may point outside the literal directory.
+- Maestro: a flow path with interpolation (`flows/${LANG}.yaml`) links the literal directory before the first `$`, and widens to every file when there is none.
 - PHP: phpunit `<directory suffix>` and `<file>` entries name the test files, an unreadable suite widens, and any runtime Composer dependency counts as a framework. `bootstrap` is read with either quote style.
 - Elixir: `apply/3`, `Kernel.apply` and `function_exported?` widen to every file, and `alias __MODULE__.Sub` resolves to the enclosing module's child.
 - .NET: `Activator.CreateInstance("Ns.Type")` and `Type.GetType` widen to every file.
