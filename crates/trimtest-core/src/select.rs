@@ -109,10 +109,56 @@ fn snapshot_owner(path: &str) -> Option<String> {
 /// Does `s` start with a brace alternation (`{a,b}`) or a character class (`[ab]`)? An
 /// interpolation (`{name}`, `${n}`) or a list of patterns (`[a/*.py, b/*.py]`) is neither.
 fn starts_glob_group(s: &str) -> bool {
-    if let Some(body) = s.strip_prefix('{').and_then(|r| r.split_once('}')).map(|(b, _)| b) {
-        return body.contains(',') && body.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | ',' | '*' | '?'));
+    // Each scan stops at the first character a group cannot hold, another opener included, so
+    // trying every opener of a long run of them stays linear.
+    let mut chars = s.chars();
+    match chars.next() {
+        Some('{') => {
+            let mut comma = false;
+            for c in chars {
+                match c {
+                    '}' => return comma,
+                    ',' => comma = true,
+                    c if c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | '*' | '?') => {}
+                    _ => return false,
+                }
+            }
+            false
+        }
+        Some('[') => {
+            let mut empty = true;
+            for c in chars {
+                match c {
+                    ']' => return !empty,
+                    c if c.is_whitespace() || matches!(c, '[' | '/' | '*' | '?' | '.' | ',') => return false,
+                    _ => empty = false,
+                }
+            }
+            false
+        }
+        _ => false,
     }
-    s.strip_prefix('[').and_then(|r| r.split_once(']')).is_some_and(|(body, _)| !body.is_empty() && !body.contains(|c: char| c.is_whitespace() || matches!(c, '/' | '*' | '?' | '.' | ',')))
+}
+
+/// An unquoted word without the list syntax around it: `%w[t/[ab].json]` and `[t/[ab].json,`
+/// both hold the pattern `t/[ab].json`.
+fn bare_word(word: &str) -> &str {
+    let mut w = ["%w", "%W"].iter().find_map(|p| word.strip_prefix(p)).unwrap_or(word);
+    while w.starts_with(['[', '{', ',']) && !starts_glob_group(w) {
+        w = &w[1..];
+    }
+    let opened = w.matches(['[', '{']).count();
+    let mut unmatched = w.matches([']', '}']).count().saturating_sub(opened);
+    loop {
+        if let Some(rest) = w.strip_suffix(',') {
+            w = rest;
+        } else if let Some(rest) = w.strip_suffix([']', '}']).filter(|_| unmatched > 0) {
+            w = rest;
+            unmatched -= 1;
+        } else {
+            return w;
+        }
+    }
 }
 
 /// Does the source name the directory `d` (with its trailing slash) as a path of its own?
@@ -235,17 +281,17 @@ fn glob_patterns_in(s: &str) -> Vec<String> {
         }
     }
     // Bare tokens: only ones that look like a path or a file name (`2 * 3` is arithmetic).
-    let is_path_glob = |t: &str| t.contains(['*', '?']) && t.contains(['/', '.']);
+    let is_path = |t: &str| t.contains(['/', '.']);
     for word in s.split(|c| is_delim(c) && !matches!(c, '[' | ']' | '{' | '}' | ',')) {
-        // A word holding `{a,b}` or `[ab]` is one pattern: its pieces (`*.json` out of
-        // `t/{a,b}*.json`) would match files the pattern does not.
-        let word_end = word.trim_end_matches(',');
-        if is_path_glob(word_end) && word_end.match_indices(['{', '[']).any(|(at, _)| starts_glob_group(&word_end[at..])) {
-            push(word_end);
+        // A word holding `{a,b}` or `[ab]` is one pattern, with or without `*`: its pieces
+        // (`*.json` out of `t/{a,b}*.json`) would match files the pattern does not.
+        let whole = bare_word(word);
+        if is_path(whole) && whole.match_indices(['{', '[']).any(|(at, _)| starts_glob_group(&whole[at..])) {
+            push(whole);
             continue;
         }
         for tok in word.split(is_delim) {
-            if is_path_glob(tok) {
+            if tok.contains(['*', '?']) && is_path(tok) {
                 push(tok);
             }
         }
@@ -1831,6 +1877,16 @@ mod tests {
         let found = glob_patterns_in(&src);
         assert!(start.elapsed() < std::time::Duration::from_secs(10), "{:?}", start.elapsed());
         assert!(found.iter().any(|g| g == "t/*.json"), "{} patterns", found.len());
+    }
+
+    #[test]
+    fn glob_patterns_in_reads_a_long_run_of_open_brackets_in_linear_time() {
+        for open in ["[", "{"] {
+            let src = format!("# {}*.json", open.repeat(1_000_000));
+            let start = std::time::Instant::now();
+            glob_patterns_in(&src);
+            assert!(start.elapsed() < std::time::Duration::from_secs(10), "{open}: {:?}", start.elapsed());
+        }
     }
 
     #[test]

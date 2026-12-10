@@ -252,3 +252,20 @@ fn a_mentioned_shared_data_file_is_not_unobserved() {
     assert!(selected(&v).contains("suites/test_seed.py"), "{v}");
     assert!(!unobserved(&v).contains("db/seed.sql"), "{v}");
 }
+
+/// A class or brace glob with no `*` or `?`, written without quotes, still links the files it
+/// matches and no others.
+#[test]
+fn a_bare_class_or_brace_glob_links_what_it_matches() {
+    for src in ["Dir.glob(%w(t/[ab].json))", "Dir.glob(%w[t/[ab].json])", "ls t/{a,b}.json"] {
+        let test = format!("def test_g():\n    pass\n# {src}\n");
+        let files =
+            [("pyproject.toml", PYPROJECT), ("suites/test_g.py", test.as_str()), ("t/test_real.py", "def test_real():\n    pass\n"), ("t/a.json", "{\"a\": 1}\n"), ("t/c.json", "{\"c\": 1}\n")];
+        for (changed, expected) in [("t/a.json", "suites/test_g.py"), ("t/c.json", "t/test_real.py")] {
+            let d = repo(&files);
+            write(d.path(), changed, "{\"z\": 2}\n");
+            let v = select_json(&d);
+            assert_eq!(selected(&v), set(&[expected]), "{src}, {changed}: {v}");
+        }
+    }
+}
