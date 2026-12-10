@@ -27,6 +27,11 @@ A changed file that nothing is known to depend on is reported as `unobserved`. B
 nothing by itself, so it can under-select: `select --json` reports it as `uncertain`, and `select --exit-code`
 exits `3` when nothing else is selected.
 
+Files you know are not test input (agent skills, examples, ...) can be acknowledged with
+`unobserved_exclude = [globs]` in `trimtest.toml`: matching changes are never reported as `unobserved` — no
+warning, no strict full run, no exit 3 — but stay listed in `changed`, and a test reaching one still runs. See
+[the config reference](/reference/config/).
+
 ## Why it is built this way
 
 A missed failure costs far more than a slightly larger test run. Every rule above favours running more. The

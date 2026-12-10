@@ -32,7 +32,7 @@ jobs:
 
       - name: Affected tests (pull request)
         if: github.event_name == 'pull_request'
-        run: trimtest run --base origin/${{ github.base_ref }} --timeout 900
+        run: trimtest run --base ${{ github.event.pull_request.base.sha }} --timeout 900
 
       - name: Full run (main and nightly)
         if: github.event_name != 'pull_request'
@@ -41,7 +41,10 @@ jobs:
 
 ## Notes
 
-- **`fetch-depth: 0`** is required: `--base origin/<branch>` compares against git, so the base commit must exist.
+- **`fetch-depth: 0`** is required: `--base` compares against git, so the base commit must exist.
+- **Compare with the commit the run started from** (`github.event.pull_request.base.sha`), not
+  `origin/${{ github.base_ref }}`. That branch moves: if the pull request merges while the job is queued, it already
+  contains the change and there is nothing left to compare.
 - **`--base` needs no recorded map**, so a plain pull-request run has nothing to cache. Recordings from
   `record --coverage` are tied to the commit they were made at and are ignored (with a warning) against another
   `--base`. To reuse a recorded map (the default `select`/`run` baseline, or coverage recordings) across runs, see
@@ -78,7 +81,7 @@ Run `select` first and gate later jobs on its output:
         with: { fetch-depth: 0 }
       - run: curl -fsSL https://raw.githubusercontent.com/RabinApps/trimtest/main/install.sh | sh
       - id: sel
-        run: ~/.local/bin/trimtest select --base origin/${{ github.base_ref }} --format github
+        run: ~/.local/bin/trimtest select --base ${{ github.event.pull_request.base.sha }} --format github
   test:
     needs: select
     if: needs.select.outputs.any == 'true'
