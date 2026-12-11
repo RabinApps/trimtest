@@ -1,6 +1,6 @@
 ---
 title: Changelog
-description: What changed in each trimtest release.
+description: "trimtest release notes: new language and runner support, selection and soundness fixes, and changes to CI behaviour in each version."
 ---
 
 ## 0.1.7 - 2026-12-10
@@ -32,7 +32,7 @@ description: What changed in each trimtest release.
 - Kotlin: a Kotest spec with the `constructor` keyword or a nested default in its primary constructor is still recognised.
 - SwiftPM: a test linked to a file only by a runtime lookup (`NSClassFromString(n)`, or a literal lookup that may be any Objective-C class) no longer counts as naming it, so the module fallback still selects the tests that import the module.
 - Selection: a process-spawning test no longer counts as naming every changed file, so a SwiftPM source that no test names still falls back to the tests that import its module.
-- Recorded tier: a test that spawns a process through a helper it imports is recorded as depending on every file, and an earlier, narrower recording of a spawning test no longer rules it out.
+- Recorded tier: a test is recorded as depending on every file when its own file starts processes or it ran code that does, including through a helper. Code it imports but never ran, comments and Python docstrings do not count. A recording made by an earlier version no longer rules out a test that can reach spawning code until it is measured again; the next `record --coverage` does that.
 - Selection: a process-spawning test is recorded with one broad marker instead of an edge to every file, so maps stay small on large projects.
 - `trimtest.toml`: new `unobserved_exclude = [globs]`. Changed files matching it are acknowledged as not test input (agent skills, examples): they never appear in `unobserved`, so they no longer force a strict full run (`--strict` / `on_unobserved = "full"`) or exit 3 from `select --exit-code`, and deleting one no longer forces a full run. They stay listed in `changed`, and a test that reaches one still runs — unlike `ignore`, tracking is not turned off. (issue #43)
 - `select`: a non-code file that a test loads by directory (`transcripts/`), by a path built from a directory and a name, or by a glob (`transcripts/*.json`) is linked to that test; a changed file under a directory that holds test sources selects those tests unless a more specific match applies; a file that still matches nothing stays in `unobserved`. A match that may be chance (a name inside a longer one, a glob with no directory such as `*.json`, or a directory or glob behind a prefix such as `{root}/` or `../`) runs the test but leaves the directory fallback and `unobserved` in place. Links are collected across all projects, so one project's directory fallback never hides another's reference. Patterns made only of wildcards and punctuation, where letters and digits inside `[...]` do not count (`*`, `*/`, `[0-9]*`), are not read as globs, and an unquoted one needs a `/` or `.`. (issue #46)

@@ -972,8 +972,9 @@ impl<'a> Pass<'a> {
                 if !graph.get(r).map(|e| e.ex.is_test).unwrap_or(false) {
                     continue;
                 }
-                // A recording cannot rule out a broad test: what its child processes ran was never measured.
-                if r != seed.as_str() && !self.broad.contains(&r) {
+                // A recording rules out a broad test only if it checked what ran for code that starts processes:
+                // what child processes run is never measured.
+                if r != seed.as_str() && (!self.broad.contains(&r) || self.valid_rec(r).is_some_and(|e| e.spawn_checked)) {
                     if let Some(e) = self.valid_rec(r) {
                         // Measured execution replaces the static guess for this test (see below). A changed data
                         // file is not code, so it never shows up in the recording: if the test ran the file that
@@ -1574,7 +1575,14 @@ mod tests {
     }
 
     fn rec(exec: &[&str]) -> RecEntry {
-        RecEntry { fp: "x".into(), files: vec!["m.py".into()], exec: BTreeMap::from([("m.py".to_string(), exec.iter().map(|s| s.to_string()).collect())]), tool: String::new(), dur: None }
+        RecEntry {
+            spawn_checked: false,
+            fp: "x".into(),
+            files: vec!["m.py".into()],
+            exec: BTreeMap::from([("m.py".to_string(), exec.iter().map(|s| s.to_string()).collect())]),
+            tool: String::new(),
+            dur: None,
+        }
     }
 
     #[test]

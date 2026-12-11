@@ -145,7 +145,9 @@ pub(crate) fn reuse_recordings(snap: &std::collections::BTreeMap<String, String>
         for (test, e) in recs {
             let unchanged_test = graph.get(test).map(|g| g.ex.is_test && g.fp == e.fp).unwrap_or(false) && (e.tool.is_empty() || e.tool == tool);
             let unchanged_deps = e.files.iter().all(|f| snap.contains_key(f) && snap.get(f) == sc.snap.get(f));
-            if unchanged_test && unchanged_deps {
+            // A narrow recording made before this check cannot be trusted for a test that reaches spawning code.
+            let checked = e.spawn_checked || !graph.get(test).is_some_and(|g| g.edges.iter().any(|d| d == trimtest_core::adapter::ANY_SPEC));
+            if unchanged_test && unchanged_deps && checked {
                 out.entry(a.name()).or_default().insert(test.clone(), e.clone());
             }
         }
@@ -229,14 +231,6 @@ pub(crate) fn record_coverage(
                 continue;
             }
             let mut covered = parsed.with_context(|| format!("reading coverage for {test}"))?;
-            // The scan marks a test that spawns processes itself or through anything it imports.
-            if entry.edges.iter().any(|e| e == trimtest_core::adapter::ANY_SPEC) {
-                // Children are invisible to the measurement: depend on the whole project instead.
-                println!("  {test} starts other processes; recording it as depending on every project file");
-                covered.files = graph.keys().cloned().collect();
-                covered.lines.clear();
-                covered.funcs.clear();
-            }
             let mut files = covered.files;
             // Opaque files (constants, inline code, test helpers) can't be proven by coverage, so
             // keep the ones the test statically depends on. A measurement that can only add to the
@@ -283,6 +277,21 @@ pub(crate) fn record_coverage(
                     }
                 }
             }
+            // Children are invisible to the measurement: a test that ran code which starts processes depends on
+            // the whole project. Only what ran counts, not everything the test imports.
+            let spawns = |f: &str| {
+                let Some(src) = sc.sources.get(f) else { return false };
+                let mut code = a.runnable_source(src);
+                if let (Some(units), Some(ran)) = (graph.get(f).and_then(|g| g.units.as_ref()), exec.get(f)) {
+                    code = trimtest_core::without_unexecuted(&code, units, ran);
+                }
+                a.spawns_processes(&code)
+            };
+            if sc.sources.get(*test).is_some_and(|src| a.spawns_processes(src)) || files.iter().any(|f| spawns(f)) {
+                println!("  {test} starts other processes; recording it as depending on every project file");
+                files = graph.keys().cloned().collect();
+                exec.clear();
+            }
             if files.is_empty() {
                 eprintln!("  warning: no executed files recorded for {test}; it keeps using the static graph");
                 continue;
@@ -291,7 +300,9 @@ pub(crate) fn record_coverage(
                 eprintln!("  warning: the measurement of {test} does not include the test file itself (it did not run under coverage); it keeps using the static graph");
                 continue;
             }
-            out.entry(a.name()).or_default().insert((*test).clone(), RecEntry { fp: entry.fp.clone(), files: files.into_iter().collect(), exec, tool: tool.clone(), dur: Some(dur_ms) });
+            out.entry(a.name())
+                .or_default()
+                .insert((*test).clone(), RecEntry { spawn_checked: true, fp: entry.fp.clone(), files: files.into_iter().collect(), exec, tool: tool.clone(), dur: Some(dur_ms) });
             checkpoint(&out);
         }
         if !supported && !tests.is_empty() {
