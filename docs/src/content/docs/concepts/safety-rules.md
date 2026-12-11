@@ -20,6 +20,14 @@ A project with no tests runs nothing.
 - New tests and tests that failed last time always run, ahead of the rest.
 - When a run is narrowed (`--project`, `--shard`) the failures from the parts you did not run are kept for next time.
 
+## Fixtures and other non-code files
+
+A data file is linked to a test that names it, that loads its directory (`transcripts/`), that builds its path from a
+directory and a name, or that matches it with a glob (`transcripts/*.json`). A changed file under a directory that
+holds test sources selects those tests unless a more specific match applies. A match that may be chance (a name inside
+a longer one, a glob with no directory such as `*.json`, or a path behind a prefix such as `{root}/` or `../`) runs the
+test, but does not count as tracing the file.
+
 ## Unobserved changes
 
 A changed file that nothing is known to depend on is reported as `unobserved`. By default that is a warning; set

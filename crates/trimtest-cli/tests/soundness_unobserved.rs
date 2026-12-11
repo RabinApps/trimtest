@@ -173,6 +173,33 @@ fn recorded_python_test_using_a_spawning_helper_is_selected_when_the_script_chan
     assert!(selected(&v).contains("tests/test_uses_helper.py"), "{v}");
 }
 
+/// A library that can start a process in one function, and only mentions processes elsewhere.
+const LIBRARY_SPAWN: &[(&str, &str)] = &[
+    ("pyproject.toml", "[project]\nname='x'\n"),
+    ("scripts/tool.py", "print('v1')\n"),
+    ("lib.py", "def add(a, b):\n    \"\"\"Not a subprocess.\"\"\"\n    return a + b  # nor os.system(this)\n\n\nclass Runner:\n    \"\"\"Works like subprocess.\"\"\"\n\n    def run(self):\n        import subprocess, sys\n\n        subprocess.run([sys.executable, 'scripts/tool.py'], check=True)\n"),
+    ("tests/conftest.py", "import pathlib, sys\nsys.path.insert(0, str(pathlib.Path(__file__).parent.parent))\n"),
+    ("tests/test_add.py", "from lib import add\n\ndef test_add():\n    assert add(1, 2) == 3\n"),
+    ("tests/test_run.py", "from lib import Runner\n\ndef test_run():\n    Runner().run()\n"),
+];
+
+/// Recorded tier: only a test that ran code which starts a process depends on every file. Importing a library that
+/// could start one, or that mentions processes in comments and docstrings, must not.
+#[test]
+fn a_recording_is_widened_only_when_the_test_ran_code_that_spawns() {
+    let ok = trimtest_core::proc::command(&["python3".to_string(), "-c".to_string(), "import pytest, coverage".to_string()], Path::new(".")).output().is_ok_and(|o| o.status.success());
+    if !ok {
+        common::skip_or_fail("python", "python3 with pytest and coverage not available");
+        return;
+    }
+    let d = repo(LIBRARY_SPAWN);
+    let out = bin().arg("--root").arg(d.path()).args(["record", "--coverage"]).output().unwrap();
+    assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    write(d.path(), "scripts/tool.py", "print('v2')\n");
+    let v = select_json(&d);
+    assert_eq!(selected(&v), set(&["tests/test_run.py"]), "{v}");
+}
+
 /// A map written before recordings were widened holds a narrow one. It must not rule the spawning test out.
 #[test]
 fn a_narrow_recording_does_not_exclude_a_test_that_spawns_through_a_helper() {

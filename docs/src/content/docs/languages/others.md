@@ -1,6 +1,9 @@
 ---
 title: Go, Swift, Dart and Zig
 description: How trimtest selects tests for Go, SwiftPM, Dart/Flutter, Zig, Ruby, PHP, .NET, Bun and Deno projects.
+head:
+  - tag: title
+    content: "Affected tests for Go, Swift, Dart and Zig | trimtest"
 ---
 
 The static tier selects tests here from the import graph, and the [safety rules](/concepts/safety-rules/) still

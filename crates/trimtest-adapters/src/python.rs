@@ -737,6 +737,9 @@ impl Adapter for Python {
         }
         vec![Command { cwd: self.root.clone(), argv }]
     }
+    fn runnable_source(&self, src: &str) -> String {
+        trimtest_graph::python_without_prose(src)
+    }
     fn spawns_processes(&self, src: &str) -> bool {
         static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
         crate::util::re(&RE, r"\bsubprocess\b|\bos\.(?:system|popen|exec\w*|spawn\w*|fork|forkpty)\(|\bmultiprocessing\b|\bpexpect\b|\basyncio\.create_subprocess_\w+|\bcreate_subprocess_(?:exec|shell)\b|\bProcessPoolExecutor\b|\bimport\s+pty\b|\bpty\.(?:spawn|fork)\b|\bconcurrent\.futures\b.*Process").is_match(src)

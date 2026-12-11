@@ -31,6 +31,10 @@ pub struct RecEntry {
     /// file -> keys of function units that ran (only for files measured with line data).
     #[serde(default)]
     pub exec: BTreeMap<String, Vec<String>>,
+    /// `files` already holds every project file if the run executed code that starts processes. A recording without
+    /// this cannot rule out a test that reaches such code.
+    #[serde(default)]
+    pub spawn_checked: bool,
     /// Coverage tool version the recording was made with (empty = not recorded).
     #[serde(default)]
     pub tool: String,
