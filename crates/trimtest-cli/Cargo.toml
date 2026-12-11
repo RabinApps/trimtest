@@ -38,6 +38,15 @@ pkg-url = "{ repo }/releases/download/v{ version }/trimtest-{ target }.{ archive
 pkg-fmt = "tgz"
 bin-dir = "trimtest-{ target }/{ bin }{ binary-ext }"
 
+# glibc Linux takes the static build too: the glibc one needs the glibc of the machine that built it, or newer.
+[package.metadata.binstall.overrides.x86_64-unknown-linux-gnu]
+pkg-url = "{ repo }/releases/download/v{ version }/trimtest-x86_64-unknown-linux-musl.{ archive-format }"
+bin-dir = "trimtest-x86_64-unknown-linux-musl/{ bin }{ binary-ext }"
+
+[package.metadata.binstall.overrides.aarch64-unknown-linux-gnu]
+pkg-url = "{ repo }/releases/download/v{ version }/trimtest-aarch64-unknown-linux-musl.{ archive-format }"
+bin-dir = "trimtest-aarch64-unknown-linux-musl/{ bin }{ binary-ext }"
+
 [package.metadata.binstall.overrides.x86_64-pc-windows-msvc]
 pkg-fmt = "zip"
 
