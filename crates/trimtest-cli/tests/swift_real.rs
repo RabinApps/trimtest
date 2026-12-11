@@ -14,6 +14,15 @@ fn write(dir: &Path, rel: &str, content: &str) {
     std::fs::write(p, content).unwrap();
 }
 
+/// Write `content`, then give the file the next whole second of `clock`. SwiftPM's build keys a source on its
+/// whole-second mtime, so a mutant and the original written back within one second look the same to it, and the
+/// original would still build as the mutant.
+fn stamp(dir: &Path, rel: &str, content: &str, clock: &mut std::time::SystemTime) {
+    write(dir, rel, content);
+    *clock += std::time::Duration::from_secs(1);
+    std::fs::File::options().write(true).open(dir.join(rel)).unwrap().set_modified(*clock).unwrap();
+}
+
 fn path_env() -> std::ffi::OsString {
     let mut dirs: Vec<std::path::PathBuf> = std::env::var_os("TRIMTEST_SWIFT_BIN").map(std::path::PathBuf::from).into_iter().collect();
     dirs.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()));
@@ -109,6 +118,7 @@ fn swift_name_edges_miss_no_failing_test() {
         ("Sources/Lib/Int+Describable.swift", "\"n\"", "\"m\""),
         ("Sources/Lib/Operators.swift", "a + b", "a - b"),
     ];
+    let mut clock = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
     for (path, from, to) in mutations {
         let original = swift_fixture::BASE.iter().find(|(p, _)| *p == path).unwrap().1;
         // `cents` becomes computed, so the memberwise initializer `Cart` uses goes away with it.
@@ -116,13 +126,13 @@ fn swift_name_edges_miss_no_failing_test() {
         if path.ends_with("Shared.swift") {
             mutated = "public struct Money { public var cents: Int { 9 }\n    public init(cents: Int) {} }\n".to_string();
         }
-        write(root, path, &mutated);
+        stamp(root, path, &mutated, &mut clock);
         let selected = selected(root);
         let failed = failing();
         assert!(!failed.is_empty(), "{path}: the mutation must be observable");
         assert!(failed.is_subset(&selected), "{path}: failed {failed:?} but selected {selected:?}");
         assert!(selected.len() < swift_fixture::TESTS.len(), "{path}: {selected:?}");
-        write(root, path, original);
+        stamp(root, path, original, &mut clock);
     }
 }
 

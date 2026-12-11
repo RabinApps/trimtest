@@ -732,8 +732,12 @@ impl Swift {
         let clean = build.clone();
         // With several test targets there can be a bundle each, and `swift test` writes a report about only one of
         // them. Its merged profile covers them all, so export every bundle from it.
-        let several = cfg!(target_os = "macos") && self.targets.iter().filter(|t| t.test).map(|t| &t.name).collect::<BTreeSet<_>>().len() > 1;
+        let test_targets: BTreeSet<String> = self.targets.iter().filter(|t| t.test).map(|t| t.name.clone()).collect();
+        let several = cfg!(target_os = "macos") && test_targets.len() > 1;
         let binaries: Vec<PathBuf> = if several { self.built_bundles(&proj).map(|bin| bundle_binaries(bin)).unwrap_or_default() } else { Vec::new() };
+        // Linux: SwiftPM 6.4 builds one `<target>.so` per test target next to the codecov directory, and its report
+        // describes only one of them. Every target's library is exported from the same merged profile instead.
+        let split = !cfg!(target_os = "macos") && test_targets.len() > 1;
         Some(CoverageRun {
             // Profiles of earlier runs would be merged into this one.
             before: Box::new(move || {
@@ -745,6 +749,7 @@ impl Swift {
             parse: Box::new(move || {
                 let mut cov = Covered::default();
                 let mut found = false;
+                let mut missing_library = false;
                 for d in codecov_dirs(&build) {
                     for e in std::fs::read_dir(&d)?.flatten() {
                         let p = e.path();
@@ -755,7 +760,10 @@ impl Swift {
                     }
                     let profile = d.join("default.profdata");
                     if profile.is_file() {
-                        for binary in &binaries {
+                        let libraries = if split { test_libraries(&d, &test_targets) } else { Vec::new() };
+                        // Some targets' libraries are there and some are not: a layout this code does not know.
+                        missing_library |= !libraries.is_empty() && libraries.len() < test_targets.len();
+                        for binary in binaries.iter().chain(&libraries) {
                             add_covered(&mut cov, &root, &export(&profile, binary)?)?;
                         }
                     }
@@ -763,7 +771,7 @@ impl Swift {
                 anyhow::ensure!(found, "swift test produced no coverage report");
                 // Bundles we cannot find: what the one report leaves out is unknown.
                 // That holds even more when the report does not include the test file.
-                cov.unmapped = several && binaries.is_empty();
+                cov.unmapped = (several && binaries.is_empty()) || missing_library;
                 Ok(cov)
             }),
         })
@@ -970,9 +978,23 @@ fn bundle_binaries(bin: &Path) -> Vec<PathBuf> {
 
 /// llvm-cov's JSON report of one binary under a merged profile.
 fn export(profile: &Path, binary: &Path) -> anyhow::Result<String> {
-    let out = std::process::Command::new("xcrun").args(["llvm-cov", "export", "-instr-profile"]).arg(profile).arg(binary).output()?;
+    // macOS ships llvm-cov behind `xcrun`; a Linux Swift toolchain puts its own llvm-cov on PATH.
+    let mut cov = if cfg!(target_os = "macos") {
+        let mut c = std::process::Command::new("xcrun");
+        c.arg("llvm-cov");
+        c
+    } else {
+        std::process::Command::new("llvm-cov")
+    };
+    let out = cov.args(["export", "-instr-profile"]).arg(profile).arg(binary).output()?;
     anyhow::ensure!(out.status.success(), "llvm-cov could not export {}: {}", binary.display(), String::from_utf8_lossy(&out.stderr));
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// The `<target>.so` library of each test target that SwiftPM built beside a `codecov` directory.
+fn test_libraries(codecov: &Path, targets: &BTreeSet<String>) -> Vec<PathBuf> {
+    let Some(dir) = codecov.parent() else { return Vec::new() };
+    targets.iter().map(|t| dir.join(format!("{t}.so"))).filter(|p| p.is_file()).collect()
 }
 
 /// Every `codecov` directory under SwiftPM's build directory (its location depends on the build system in use).
