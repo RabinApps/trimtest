@@ -205,6 +205,14 @@ Options:
       --retries <N>
           Re-run a failing test unit alone up to this many times; one that then passes is reported as FLAKY and counts as passed, one that fails every attempt is a real failure. Overrides `[flaky] retries`; 0 = off
 
+      --jobs <N>
+          Run up to N independent test batches at once (default 1: one at a time, as before). Each batch's output is held and printed in the usual order, and the selection and exit code do not change. Runners that share one build directory may still wait for each other
+          
+          [default: 1]
+
+      --junit <PATH>
+          Write a JUnit XML report of the run to this path: one testsuite per adapter, one testcase per selected test (a failure carries the exit status and the end of the output), for CI dashboards
+
       --tier <TIER>
           Possible values:
           - auto:   Use recorded coverage where a valid recording exists, else the static graph

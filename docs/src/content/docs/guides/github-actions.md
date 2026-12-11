@@ -57,6 +57,42 @@ jobs:
 - To split a large suite across jobs see [Sharding](/guides/sharding/), and for what the exit codes mean see
   [Exit codes](/reference/exit-codes/).
 
+## Publishing test results
+
+`trimtest run --junit` writes a JUnit XML report (see [JSON and machine-readable output](/reference/json-output/#run---junit)).
+Write it under `$RUNNER_TEMP`, not the checkout, for the same reason as the JSON reports below. Upload it even when
+tests fail, so the failing run still shows its report:
+
+```yaml
+      - name: Affected tests (pull request)
+        if: github.event_name == 'pull_request'
+        run: trimtest run --base ${{ github.event.pull_request.base.sha }} --timeout 900 --junit "$RUNNER_TEMP/trimtest-junit.xml"
+
+      - name: Publish test results
+        if: always()
+        uses: dorny/test-reporter@v1
+        with:
+          name: trimtest
+          path: ${{ runner.temp }}/trimtest-junit.xml
+          reporter: java-junit
+
+      - name: Keep the JUnit file
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: trimtest-junit
+          path: ${{ runner.temp }}/trimtest-junit.xml
+          if-no-files-found: ignore
+```
+
+GitHub does not read JUnit by itself: the `dorny/test-reporter` step turns it into a check, and the uploaded artifact
+keeps the file for other tools. Any JUnit reader works in its place (GitLab, Jenkins and Launchable all take this
+format directly).
+
+`--jobs N` runs up to N independent test batches at once. Output and the result stay the same as a run with
+`--jobs 1`, but runners that share one build directory (such as a Cargo target directory) may wait for each other,
+so measure before raising it on a shared runner.
+
 ## Pinning
 
 `TRIMTEST_VERSION` pins only the binary. Fetch the script from the same tag to pin both:
