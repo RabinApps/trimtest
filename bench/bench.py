@@ -249,6 +249,12 @@ def kill_tree(pid):
         pass
 
 
+def fails(rc):
+    """Did a subset run see a test fail? Exit 3 is "selection uncertain" (a changed file no test is known to reach)
+    with no failing test, so it is not a catch: counting it as one would hide a miss. 2 is a tool error, kept as before."""
+    return rc not in (0, 3)
+
+
 def run(cmd, cwd, env, timeout=900, check=False):
     t = time.time()
     # Own process group: a mutant can send a test into an infinite loop, and killing only the direct
@@ -700,8 +706,8 @@ def main():
                 stats["inconclusive"] = stats.get("inconclusive", 0) + 1
             elif rc_full != 0:
                 stats["caught_full"] += 1
-                verdict = "caught" if rc_sub != 0 else "MISS"
-                if rc_sub == 0 and n_sel:
+                verdict = "caught" if fails(rc_sub) else "MISS"
+                if not fails(rc_sub) and n_sel:
                     # Re-run the fault and the subset once more: a result that flips is an unstable
                     # run (caches, flaky test), not a selection miss.
                     f.write_text("\n".join(lines) + trailing)
@@ -709,11 +715,11 @@ def main():
                     rc_retry, _, _ = xrun(tt("run", "--tier", a.tier), repo, env, timeout=1800)
                     (repo / ".trimtest" / "lastfailed.json").unlink(missing_ok=True)
                     subprocess.run(["git", "checkout", "-q", "--", rel], cwd=repo)
-                    if rc_retry != 0:
+                    if fails(rc_retry):
                         verdict = "UNSTABLE"
                         stats.setdefault("unstable", []).append(dict(file=rel, line=i + 1, after=lines[i].strip()))
                         stats["caught_full"] -= 0
-                if rc_sub == 0 and verdict == "MISS":
+                if not fails(rc_sub) and verdict == "MISS":
                     stats["misses"].append(dict(file=rel, line=i + 1, before=original.strip(), after=lines[i].strip(), selected=n_sel, selected_tests=[t["test"] for x in s["adapters"] for t in x["selected"]], full_tail=out_full[-1500:], sub_tail=out_sub[-1500:]))
             else:
                 stats["survived"] += 1
@@ -746,7 +752,7 @@ def main():
                     restore()
                 st = stats.setdefault("structural", dict(total=0, caught=0, survived=0, misses=[]))
                 st["total"] += 1
-                if rc_full != 0 and rc_sub == 0:
+                if rc_full != 0 and not fails(rc_sub):
                     verdict = "MISS"
                     st["misses"].append(dict(kind=kind, fault=desc, selected=n_sel, selected_tests=selected_tests, full_tail=out_full[-800:]))
                 elif rc_full != 0:

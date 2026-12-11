@@ -217,7 +217,7 @@ Options:
           Write a JUnit XML report of the run to this path: one testsuite per adapter, one testcase per selected test (a failure carries the exit status and the end of the output), for CI dashboards
 
       --reuse-results
-          Skip a test unit that already passed under the same recorded inputs (its test file, every file it executed, and its runner command), reporting it as cached. Failures are never skipped. Also set by `[cache] reuse_results` in trimtest.toml. Has no effect with --full, --dry-run or --tier static
+          Skip a test unit that already passed under the same recorded inputs (its test file, every file it executed, and its runner command), and was selected only by that recording. A test also picked by a `[map]` rule, a directory or name rule, or a static edge always runs. Reported as cached. Failures are never skipped. Also set by `[cache] reuse_results` in trimtest.toml. Has no effect with --full, --dry-run or --tier static
 
       --budget <DURATION>
           OPT-IN AND UNSOUND: run the best-ranked selected tests that fit this recorded time (`10m`, `90s`, or a bare number of seconds) and drop the rest. Dropped tests are not run; the run prints NOT SOUND (and writes it to the JUnit report) and never exits 0 because of them. Rank 0 and unskippable tests always run. Needs recorded durations (`record --coverage`)

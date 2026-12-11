@@ -229,6 +229,7 @@ mod tests {
                         rank: *rank,
                         reasons: vec![reason.to_string()],
                         tier: "static".into(),
+                        recorded_only: false,
                         files: Vec::new(),
                         units: Vec::new(),
                     })

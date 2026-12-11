@@ -127,7 +127,8 @@ runner command. Passes are kept in `.trimtest/results.json` (at most 5000 entrie
 
 The safety rules:
 
-- Only recorded-tier selections are keyed: a unit with no recording, a recording made by another coverage tool version, a
+- Only a test selected by its own recording is keyed: a test that a `[map]` rule, a directory or name rule, or a static
+  edge also picked always runs, because its selection depends on files outside its recorded closure. A unit with no recording, a recording made by another coverage tool version, a
   recording that did not check for spawned processes, or one that may have missed build-output files always runs.
 - Any unknown input runs the unit: a changed, deleted, renamed or unreadable file in its closure changes or voids the key.
 - Failures are never stored and never skipped. A unit that failed in the last run always runs, and a failing batch

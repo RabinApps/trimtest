@@ -163,7 +163,7 @@ pub(crate) fn uncertainty(adapters: &[Box<dyn Adapter>], sel: &Selection) -> Vec
             out.push(format!("{} selected test(s) cannot be run by {}: {}", missing.len(), a.name(), missing.join(", ")));
         }
     }
-    if !sel.unobserved.is_empty() && sel.adapters.iter().all(|a| a.full.is_none()) {
+    if !sel.unobserved.is_empty() && !sel.adapters.iter().all(|a| a.full.is_some()) {
         out.push(format!("{} changed file(s) are not known to affect any test: {}", sel.unobserved.len(), sel.unobserved.join(", ")));
     }
     out
@@ -197,7 +197,7 @@ mod tests {
     use trimtest_core::select::{AdapterSelection, SelectedTest};
 
     fn pick(test: &str, tier: &str) -> SelectedTest {
-        SelectedTest { test: test.into(), reason: "x".into(), rank: 2, reasons: vec![], tier: tier.into(), files: vec![], units: vec![] }
+        SelectedTest { test: test.into(), reason: "x".into(), rank: 2, reasons: vec![], tier: tier.into(), recorded_only: tier == "recorded", files: vec![], units: vec![] }
     }
 
     fn sel(adapter: &str, total: usize, picks: Vec<SelectedTest>, full: Option<&str>) -> Selection {

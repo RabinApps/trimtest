@@ -159,7 +159,8 @@ enum Cmd {
         #[arg(long, value_name = "PATH")]
         junit: Option<std::path::PathBuf>,
         /// Skip a test unit that already passed under the same recorded inputs (its test file, every file it
-        /// executed, and its runner command), reporting it as cached. Failures are never skipped. Also set by
+        /// executed, and its runner command), and was selected only by that recording. A test also picked by a
+        /// `[map]` rule, a directory or name rule, or a static edge always runs. Reported as cached. Failures are never skipped. Also set by
         /// `[cache] reuse_results` in trimtest.toml. Has no effect with --full, --dry-run or --tier static.
         #[arg(long)]
         reuse_results: bool,

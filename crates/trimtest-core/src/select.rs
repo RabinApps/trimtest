@@ -589,6 +589,10 @@ pub struct SelectedTest {
     /// name match, previous failure) or `full` (everything runs).
     #[serde(default)]
     pub tier: String,
+    /// True only when every reason this test was picked is a recording (`recorded` tier). Result reuse may skip such
+    /// a test, because its recorded closure is all the selection depends on. Not serialized.
+    #[serde(skip)]
+    pub recorded_only: bool,
     /// Changed files that pulled this test in (empty for `full`, failed-last-run).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<String>,
@@ -634,7 +638,7 @@ pub enum Tier {
 impl SelectedTest {
     /// A test picked because the whole adapter runs (`tier` is `full`).
     fn full(test: &str, reason: &str) -> SelectedTest {
-        SelectedTest { test: test.to_string(), reason: reason.to_string(), rank: 2, reasons: vec![reason.to_string()], tier: "full".into(), files: Vec::new(), units: Vec::new() }
+        SelectedTest { test: test.to_string(), reason: reason.to_string(), rank: 2, reasons: vec![reason.to_string()], tier: "full".into(), recorded_only: false, files: Vec::new(), units: Vec::new() }
     }
 }
 
@@ -649,15 +653,19 @@ impl Chosen<'_> {
         if !self.graph.get(t).map(|e| e.ex.is_test).unwrap_or(false) {
             return;
         }
+        // A pick that only forces a run (failed last run, unskippable) does not depend on any file outside the test's
+        // own recording, so it does not stop a recorded pass from being reused.
+        let neutral = tier == "recorded" || reason == "failed last run" || reason == UNSKIPPABLE_REASON;
         self.picked
             .entry(t.to_string())
             .and_modify(|s| {
                 s.rank = s.rank.min(rank);
+                s.recorded_only &= neutral;
                 if !s.reasons.contains(&reason) {
                     s.reasons.push(reason.clone());
                 }
             })
-            .or_insert(SelectedTest { test: t.to_string(), reason: reason.clone(), rank, reasons: vec![reason], tier: tier.to_string(), files: Vec::new(), units: Vec::new() });
+            .or_insert(SelectedTest { test: t.to_string(), reason: reason.clone(), rank, reasons: vec![reason], tier: tier.to_string(), recorded_only: neutral, files: Vec::new(), units: Vec::new() });
     }
 
     /// Record the changed file (and unit) behind the pick just made for `t`.
@@ -1124,7 +1132,7 @@ impl<'a> Pass<'a> {
     }
 
     /// Stage 5. User-declared path mappings (E2E suites with no import link to app code).
-    fn user_mappings(&self, chosen: &mut Chosen, handled: &mut BTreeSet<String>) {
+    fn user_mappings(&self, chosen: &mut Chosen, handled: &mut BTreeSet<String>, observed: &mut BTreeSet<String>) {
         for c in self.ch.all_changed {
             for (pat, targets) in &self.ch.cfg.map {
                 if glob::matches(pat, c) {
@@ -1133,6 +1141,8 @@ impl<'a> Pass<'a> {
                         if targets.iter().any(|g| glob::matches(g, t)) {
                             chosen.add(t, format!("mapped from {c} via [{pat}]"), 2, "rule");
                             chosen.note(t, c, None);
+                            // A mapped change that selects a test is reached: it is not unobserved.
+                            observed.insert(c.clone());
                         }
                     }
                 }
@@ -1358,7 +1368,7 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
         let orphan_deleted = pass.reach(&mut chosen, &mut handled, &mut observed, &mut unobserved);
         pass.narrow_by_recording(&mut chosen);
         pass.new_tests(&mut chosen);
-        pass.user_mappings(&mut chosen, &mut handled);
+        pass.user_mappings(&mut chosen, &mut handled, &mut observed);
         pass.non_code_files(&mut chosen, &mut mentioned);
 
         if let Some(r) = orphan_deleted {

@@ -167,3 +167,34 @@ fn off_by_default_and_on_with_the_config_table() {
     assert_eq!(o.status.code(), Some(0), "{}", out(&o));
     assert_eq!(runs(s.path()), 1, "trimtest.toml [cache] reuse_results enables it");
 }
+
+/// A test selected through a `[map]` rule does not execute the mapped file, so its recorded closure says nothing
+/// about it. Reuse must not skip it: the key of the test's own closure is the same before and after the mapped
+/// file changes, and a skip there would hide a selection that is correct.
+#[test]
+fn a_unit_selected_by_a_map_rule_is_never_skipped() {
+    if !node_ok() {
+        return;
+    }
+    let state = tempfile::tempdir().unwrap();
+    let d = tempfile::tempdir().unwrap();
+    write(d.path(), "package.json", PKG);
+    write(d.path(), "src/math.js", MATH);
+    write(d.path(), "lib/other.js", "module.exports = 1;\n");
+    write(d.path(), "test/a.test.js", &counting_test(state.path()));
+    write(d.path(), "trimtest.toml", "[map]\n\"lib/**\" = [\"test/a.test.js\"]\n");
+    let o = tm(d.path(), &["record", "--coverage"]);
+    assert!(o.status.success(), "{}", out(&o));
+    let _ = std::fs::remove_file(state.path().join("a"));
+
+    write(d.path(), "lib/other.js", "module.exports = 2;\n");
+    let o = tm(d.path(), &["run", "--reuse-results"]);
+    assert_eq!(o.status.code(), Some(0), "{}", out(&o));
+    assert_eq!(runs(state.path()), 1, "the map rule selects the test on the first change\n{}", out(&o));
+
+    write(d.path(), "lib/other.js", "module.exports = 3;\n");
+    let o = tm(d.path(), &["run", "--reuse-results"]);
+    assert_eq!(o.status.code(), Some(0), "{}", out(&o));
+    assert_eq!(runs(state.path()), 2, "the mapped file changed again: the test must run\n{}", out(&o));
+    assert!(!out(&o).contains("cached (same inputs"), "{}", out(&o));
+}

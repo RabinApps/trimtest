@@ -68,7 +68,7 @@ mod tests {
     }
 
     fn picked(test: &str) -> SelectedTest {
-        SelectedTest { test: test.into(), reason: "changed".into(), rank: 1, reasons: vec![], tier: "static".into(), files: vec![], units: vec![] }
+        SelectedTest { test: test.into(), reason: "changed".into(), rank: 1, reasons: vec![], tier: "static".into(), recorded_only: false, files: vec![], units: vec![] }
     }
 
     fn selection(adapter: &str, total: usize, selected: &[&str]) -> Selection {

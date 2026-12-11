@@ -6,7 +6,7 @@
       "properties": {
         "reuse_results": {
           "default": false,
-          "description": "Skip a test unit that already passed under the same inputs (its test file, every file it executed and every\nfile the static graph reaches from them, and its runner command). Failures are never remembered or skipped,\nand an unknown input always runs. `run --reuse-results` also enables it. Never applies to `--full`.",
+          "description": "Skip a test unit that already passed under the same inputs (its test file, every file it executed and every\nfile the static graph reaches from them, and its runner command). Only a test selected by its own recording is\nskipped; one also picked by a `[map]` rule, a directory or name rule or a static edge always runs. Failures are\nnever remembered or skipped, and an unknown input always runs. `run --reuse-results` also enables it. Never applies to `--full`.",
           "type": "boolean"
         }
       },

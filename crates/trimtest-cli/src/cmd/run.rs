@@ -74,7 +74,9 @@ fn plan_reuse(root: &Path, adapters: &[Box<dyn Adapter>], sel: &Selection, base_
         let tests: Vec<String> = s.selected.iter().map(|t| t.test.clone()).collect();
         let missing = a.unrunnable(&tests);
         for t in &s.selected {
-            if missing.contains(&t.test) {
+            // A unit picked by a rule or a static edge depends on files its own recording does not name (a `[map]`
+            // entry, a directory or a name match). Its key would not cover that, so it is never keyed or skipped.
+            if !t.recorded_only || missing.contains(&t.test) {
                 continue;
             }
             let Some(rec) = recs.get(&t.test) else { continue };
@@ -224,7 +226,9 @@ pub(crate) fn run_cmd(root: &Path, o: RunCmdOpts, level: Level) -> Result<()> {
     if let Some(r) = reuse {
         remember(root, r, &tally, &scan.commit);
     }
-    crate::signals::exit(budget_exit(tally.code, dropped));
+    // A dry run ran nothing, so there is no pass to doubt.
+    let unobserved = !dry_run && !sel.unobserved.is_empty() && !sel.adapters.iter().all(|a| a.full.is_some());
+    crate::signals::exit(uncertain_exit(budget_exit(tally.code, dropped), unobserved));
 }
 
 /// Everything `run_selection` needs.
@@ -760,6 +764,16 @@ pub(crate) fn budget_lines(plan: &BudgetPlan, label: &str) -> Vec<String> {
     lines
 }
 
+/// A passing run that left a changed file no test is known to reach is uncertain, not clean: 3, as
+/// `select --exit-code` reports. A failure keeps its 1, and the other codes are unchanged.
+pub(crate) fn uncertain_exit(code: i32, unobserved: bool) -> i32 {
+    if code == 0 && unobserved {
+        3
+    } else {
+        code
+    }
+}
+
 /// The exit code of a budgeted run: what the tests that ran produced, but never 0 when tests were dropped (3 means
 /// uncertain, which is what dropping is).
 pub(crate) fn budget_exit(code: i32, dropped: usize) -> i32 {
@@ -776,7 +790,7 @@ mod budget_tests {
     use trimtest_core::select::{AdapterSelection, SelectedTest};
 
     fn t(test: &str, rank: u8) -> SelectedTest {
-        SelectedTest { test: test.into(), reason: "x".into(), rank, reasons: vec![], tier: "recorded".into(), files: vec![], units: vec![] }
+        SelectedTest { test: test.into(), reason: "x".into(), rank, reasons: vec![], tier: "recorded".into(), recorded_only: true, files: vec![], units: vec![] }
     }
 
     fn sel(adapters: Vec<(&str, Vec<SelectedTest>)>) -> Selection {
@@ -853,6 +867,10 @@ mod budget_tests {
         assert_eq!(budget_exit(1, 3), 1, "a failure among the tests that ran still fails");
         assert_eq!(budget_exit(0, 0), 0);
         assert_eq!(budget_exit(3, 0), 3);
+        assert_eq!(uncertain_exit(0, true), 3, "a clean pass with an unobserved change is uncertain");
+        assert_eq!(uncertain_exit(1, true), 1, "a failure outranks uncertainty");
+        assert_eq!(uncertain_exit(0, false), 0);
+        assert_eq!(uncertain_exit(3, true), 3);
     }
 
     #[test]

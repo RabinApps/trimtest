@@ -160,8 +160,9 @@ pub struct Flaky {
 #[serde(deny_unknown_fields)]
 pub struct CacheCfg {
     /// Skip a test unit that already passed under the same inputs (its test file, every file it executed and every
-    /// file the static graph reaches from them, and its runner command). Failures are never remembered or skipped,
-    /// and an unknown input always runs. `run --reuse-results` also enables it. Never applies to `--full`.
+    /// file the static graph reaches from them, and its runner command). Only a test selected by its own recording is
+    /// skipped; one also picked by a `[map]` rule, a directory or name rule or a static edge always runs. Failures are
+    /// never remembered or skipped, and an unknown input always runs. `run --reuse-results` also enables it. Never applies to `--full`.
     #[serde(default)]
     pub reuse_results: bool,
 }
