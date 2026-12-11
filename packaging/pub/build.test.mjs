@@ -48,6 +48,23 @@ test("writes the package with the version and the checksum of each archive", () 
   for (const file of ["bin/trimtest.dart", "README.md", "LICENSE"]) assert.ok(existsSync(path.join(dir, "out", file)), file);
 });
 
+// Where the package page sends people: the repository, the issues, the site and the ways to sponsor, with SupDesk named.
+test("the package points to the repository, the issues, the site and sponsorship", () => {
+  const dir = release();
+  assert.equal(run(dir, "--allow-missing").status, 0);
+  const pubspec = read(dir, "pubspec.yaml");
+  assert.match(pubspec, /^homepage: https:\/\/trimtest\.dev$/m);
+  assert.match(pubspec, /^documentation: https:\/\/trimtest\.dev$/m);
+  assert.match(pubspec, /^repository: https:\/\/github\.com\/RabinApps\/trimtest$/m);
+  assert.match(pubspec, /^issue_tracker: https:\/\/github\.com\/RabinApps\/trimtest\/issues$/m);
+  assert.match(pubspec, /^funding:\n  - https:\/\/github\.com\/sponsors\/RabinApps\n  - https:\/\/trimtest\.dev\/project\/support\/$/m);
+  const readme = read(dir, "README.md");
+  for (const link of ["https://trimtest.dev", "https://github.com/RabinApps/trimtest", "https://github.com/RabinApps/trimtest/issues", "https://trimtest.dev/project/support/"]) {
+    assert.ok(readme.includes(link), `README lacks ${link}`);
+  }
+  assert.match(readme, /Sponsored by \[SupDesk\]\(https:\/\/supdesk\.app\)/);
+});
+
 test("a release missing an archive is not packaged", () => {
   const dir = release();
   const r = run(dir);

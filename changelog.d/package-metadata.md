@@ -1,0 +1,1 @@
+- Packages: every package page now links to the repository, the issue tracker, https://trimtest.dev and the ways to support the project, and names SupDesk as the sponsor. This covers the npm packages (`bugs`, `funding`, README), the PyPI project URLs, the pub.dev pubspec (`documentation`, `funding`), the winget manifest and the Go launcher.

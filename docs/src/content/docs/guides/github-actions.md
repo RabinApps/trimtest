@@ -132,6 +132,23 @@ echo "$HOME/.local/bin" >> "$GITHUB_PATH"   # the installer does this unless the
 Keep reports such as `select --json > select.json` out of the checkout (`$RUNNER_TEMP`). trimtest ignores the file
 its own output is redirected into, but a file left by an earlier step counts as a changed file.
 
+## Installing with your language's package manager
+
+The script above works in any job. A job can also take trimtest from the package manager its project already uses,
+so a lockfile or manifest pins the version and nothing is fetched from a script:
+
+| Project | Add it once | In the job |
+|---|---|---|
+| Python | `uv add --dev trimtest` | `uv run trimtest run --base ...` |
+| JavaScript | `npm install --save-dev --save-exact @trimtest/cli` | `npx trimtest run --base ...` |
+| Go | `go get -tool github.com/RabinApps/trimtest/cmd/trimtest@v0.1.8` | `go tool trimtest run --base ...` |
+| Dart and Flutter | `dart pub add --dev trimtest` | `dart run trimtest run --base ...` |
+| Any runner with Homebrew | none | `brew install rabinapps/tap/trimtest` |
+
+`go get -tool` needs Go 1.24 or newer; with an older Go, run `go install github.com/RabinApps/trimtest/cmd/trimtest@v0.1.8`
+in the job. The Go and Dart launchers download the binary on the first run, so the job needs network access then. See
+[Install](/start/install/) for every channel.
+
 ## Skipping the job when nothing is affected
 
 Run `select` first and gate later jobs on its output:
