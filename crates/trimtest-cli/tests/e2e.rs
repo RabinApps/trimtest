@@ -364,6 +364,31 @@ fn rust_recording_with_real_llvm_cov() {
     assert_eq!(rd.sel(), set(&["tests/spawns.rs", "tests/uses_a.rs"]));
 }
 
+/// A comment or docstring that mentions `subprocess` starts no process, so the recording stays narrow.
+#[test]
+fn python_recording_ignores_subprocess_in_comments() {
+    let ok = |m: &str| trimtest_core::proc::command(&["python3".to_string(), "-c".to_string(), format!("import {m}")], std::path::Path::new(".")).output().map(|o| o.status.success()).unwrap_or(false);
+    if !ok("pytest") || !ok("coverage") {
+        common::skip_or_fail("python", "python3 with pytest and coverage not available");
+        return;
+    }
+    let d = tempfile::tempdir().unwrap();
+    for (p, c) in [
+        ("pyproject.toml", "[project]\nname='x'\n"),
+        ("pkg/__init__.py", ""),
+        ("pkg/util.py", "def f():\n    return 1\n"),
+        ("pkg/other.py", "def g():\n    return 2\n"),
+        ("tests/test_f.py", "from pkg.util import f\n\n# Unlike subprocess.run, this runs in process.\ndef test_f():\n    \"\"\"No subprocess.Popen here.\"\"\"\n    assert f() == 1\n"),
+    ] {
+        write(d.path(), p, c);
+    }
+    let out = bin().arg("--root").arg(d.path()).args(["record", "--coverage"]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(!String::from_utf8_lossy(&out.stdout).contains("starts other processes"), "{}", String::from_utf8_lossy(&out.stdout));
+    write(d.path(), "pkg/other.py", "def g():\n    return 3\n");
+    assert_eq!(selected(&d), set(&[]));
+}
+
 const LIB_RS: &str = "pub const LIMIT: i32 = 5;\n\npub fn used(x: i32) -> i32 {\n    x + LIMIT\n}\n\npub fn unused(x: i32) -> i32 {\n    x * 2\n}\n\npub struct Svc {\n    pub calls: i32,\n}\n\nimpl Svc {\n    pub fn run(&mut self) -> i32 {\n        self.calls += 1;\n        self.calls\n    }\n\n    pub fn stop(&self) -> i32 {\n        2\n    }\n}\n";
 
 #[test]
