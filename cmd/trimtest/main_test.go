@@ -377,9 +377,12 @@ func TestPackageMetadataPointsHome(t *testing.T) {
 			}
 		}
 	}
-	need("Cargo.toml", `repository = "`+repo+`"`, `homepage = "`+site+`"`, `documentation = "`+site+`"`)
-	for _, crate := range []string{"core", "graph", "adapters", "cli"} {
-		need("crates/trimtest-"+crate+"/Cargo.toml", "documentation.workspace = true")
+	need("Cargo.toml", `repository = "`+repo+`"`, `homepage = "`+site+`"`)
+	// Cargo warns that a homepage equal to `documentation` is redundant, so only the homepage is set.
+	for _, file := range []string{"Cargo.toml", "crates/trimtest-core/Cargo.toml", "crates/trimtest-graph/Cargo.toml", "crates/trimtest-adapters/Cargo.toml", "crates/trimtest-cli/Cargo.toml"} {
+		if strings.Contains(repoFile(t, file), "documentation") {
+			t.Errorf("%s sets documentation, which cargo calls redundant with homepage", file)
+		}
 	}
 	need("README.md", site, repo, issues, support, "[SupDesk](https://supdesk.app)")
 	need("packaging/winget/RabinApps.trimtest.yaml", "PackageUrl: "+site, "PublisherSupportUrl: "+issues, "DocumentUrl: "+site, "SupDesk (https://supdesk.app)")
