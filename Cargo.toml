@@ -14,7 +14,6 @@ rust-version = "1.90"
 license = "Apache-2.0"
 repository = "https://github.com/RabinApps/trimtest"
 homepage = "https://trimtest.dev"
-documentation = "https://trimtest.dev"
 readme = "README.md"
 keywords = ["testing", "test-selection", "ci", "monorepo", "affected-tests"]
 categories = ["development-tools", "development-tools::testing", "command-line-utilities"]
