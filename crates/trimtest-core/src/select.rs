@@ -72,31 +72,51 @@ pub fn skip_entry(e: &ignore::DirEntry) -> bool {
     e.file_type().map(|t| t.is_dir()).unwrap_or(false) && is_skipped_dir(e.path())
 }
 
-/// Inert = documentation or media that no test can depend on. Anything under a test-data style
-/// directory is never inert (image fixtures, golden files, snapshot text).
-fn is_inert(path: &str) -> bool {
-    let ext = path.rsplit('.').next().unwrap_or("");
-    if !INERT_EXT.contains(&ext) {
-        return false;
-    }
-    !path.split('/').any(|c| matches!(c.to_ascii_lowercase().as_str(), "test" | "tests" | "testdata" | "fixtures" | "__fixtures__" | "__snapshots__" | "snapshots" | "goldens" | "golden" | "spec"))
+/// The extension of a file name, lowercased. A name with no dot (`README`), or a leading dot only
+/// (`.gitignore`), has none.
+fn file_ext(base: &str) -> Option<String> {
+    base.rfind('.').filter(|&i| i > 0).map(|i| base[i + 1..].to_ascii_lowercase())
 }
 
-/// Plainly documentation: an inert file that is a conventional top-level doc (`README.md`,
-/// `CHANGELOG.md`, `LICENSE`), or a markup document (`.md`, `.rst`) under a `docs`/`doc`
-/// directory. These are the only inert changes that stay silent. Any other inert file, including a data or
-/// text file under `docs/`, is reported as unobserved, because a test may load it through a path it computes.
+/// A conventional top-level document name (`README`, `LICENSE.md`, `CHANGELOG-2024.txt`): the name before
+/// any extension, uppercased, is one of these, and is followed by nothing, a dot, or a `-`, `_` separator.
+fn is_doc_name(base: &str) -> bool {
+    let name = base.to_ascii_uppercase();
+    ["README", "CHANGELOG", "CHANGES", "HISTORY", "LICENSE", "LICENCE", "NOTICE", "AUTHORS", "CONTRIBUTING", "CODE_OF_CONDUCT", "SECURITY"]
+        .iter()
+        .any(|n| name.strip_prefix(n).is_some_and(|rest| rest.is_empty() || rest.starts_with('.') || rest.starts_with('-') || rest.starts_with('_')))
+}
+
+/// Inert = documentation or media that no test can depend on. A file is inert when its extension is
+/// in `INERT_EXT`, or when it has no extension and is a conventional document name (`README`, `LICENSE`).
+/// Anything under a test-data style directory is never inert (image fixtures, golden files, snapshot text).
+fn is_inert(path: &str) -> bool {
+    let base = path.rsplit('/').next().unwrap_or("");
+    let inert = match file_ext(base) {
+        Some(ext) => INERT_EXT.contains(&ext.as_str()),
+        None => is_doc_name(base),
+    };
+    inert
+        && !path
+            .split('/')
+            .any(|c| matches!(c.to_ascii_lowercase().as_str(), "test" | "tests" | "testdata" | "fixtures" | "__fixtures__" | "__snapshots__" | "snapshots" | "goldens" | "golden" | "spec"))
+}
+
+/// Plainly documentation: an inert file that is a conventional document name (`README`, `CHANGELOG.md`,
+/// `LICENSE`) anywhere in the tree, or a markup document (`.md`, `.rst`) under a `docs`/`doc` directory.
+/// These are the only inert changes that stay silent. Any other inert file, including a data or text file
+/// under `docs/`, is reported as unobserved, because a test may load it through a path it computes.
 fn is_doc_noise(path: &str) -> bool {
     if !is_inert(path) {
         return false;
     }
     let mut parts: Vec<&str> = path.split('/').collect();
-    let name = parts.pop().unwrap_or("").to_ascii_uppercase();
-    let doc_name = ["README", "CHANGELOG", "CHANGES", "HISTORY", "LICENSE", "LICENCE", "NOTICE", "AUTHORS", "CONTRIBUTING", "CODE_OF_CONDUCT", "SECURITY"]
-        .iter()
-        .any(|n| name.strip_prefix(n).is_some_and(|rest| rest.is_empty() || rest.starts_with('.') || rest.starts_with('-') || rest.starts_with('_')));
-    let markup = path.rsplit('.').next().is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "md" | "rst"));
-    doc_name || (markup && parts.iter().any(|c| matches!(c.to_ascii_lowercase().as_str(), "docs" | "doc")))
+    let base = parts.pop().unwrap_or("");
+    if is_doc_name(base) {
+        return true;
+    }
+    let markup = matches!(file_ext(base).as_deref(), Some("md" | "rst"));
+    markup && parts.iter().any(|c| matches!(c.to_ascii_lowercase().as_str(), "docs" | "doc"))
 }
 
 /// `__snapshots__/Foo.test.ts.snap` belongs to the test `Foo.test.ts` next to that directory.
@@ -1897,6 +1917,14 @@ mod tests {
         assert!(!is_doc_noise("docs/rates.txt"), "a data file under docs/ can be read by a test");
         assert!(!is_doc_noise("docs/data/vat.json"), "a data file under docs/ can be read by a test");
         assert!(is_doc_noise("doc/intro.rst"));
+        // Extensionless top-level documents, and uppercase extensions, are documentation too.
+        assert!(is_doc_noise("README"), "an extensionless README is documentation");
+        assert!(is_doc_noise("LICENSE"));
+        assert!(is_doc_noise("CHANGELOG"));
+        assert!(is_doc_noise("pkg/README"));
+        assert!(is_doc_noise("README.MD"), "a markup extension in any case is documentation");
+        assert!(is_doc_noise("docs/GUIDE.MD"));
+        assert!(!is_doc_noise("CONTRIBUTING.py"), "a documentation name with a code extension is not documentation");
         let sc = Scan {
             root: std::path::PathBuf::from("."),
             snap: BTreeMap::from([("src/logo.png".into(), "1".into()), ("README.md".into(), "1".into())]),

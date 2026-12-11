@@ -40,7 +40,8 @@ A changed file that nothing is known to depend on is reported as `unobserved`. B
 `on_unobserved = "full"` (or pass `--strict`) to run everything instead. Under the default, such a change selects
 nothing by itself, so it can under-select: `select --json` reports it as `uncertain`, `select --exit-code`
 exits `3` when nothing else is selected, and a passing `run` exits `3` too, so a CI job does not go green on a change it
-could not trace. The selected tests still run.
+could not trace. The selected tests still run. `run --dry-run` exits `0` in that case, because nothing runs, so there is
+no pass to doubt.
 
 Files you know are not test input (agent skills, examples, ...) can be acknowledged with
 `unobserved_exclude = [globs]` in `trimtest.toml`: matching changes are never reported as `unobserved` — no

@@ -130,3 +130,20 @@ fn a_mapped_file_that_selects_a_test_is_not_unobserved() {
     let unobserved: Vec<&str> = v["unobserved"].as_array().unwrap().iter().filter_map(|s| s.as_str()).collect();
     assert!(!unobserved.contains(&"lib/other.js"), "the mapped file reaches test/a.test.js, so it is not unobserved: {v}");
 }
+
+/// A top-level document with no extension (`README`, `LICENSE`) is documentation, so editing it is silent and a
+/// passing run does not exit 3.
+#[test]
+fn an_extensionless_top_level_doc_does_not_make_a_passing_run_uncertain() {
+    let d = tempfile::tempdir().unwrap();
+    write(d.path(), "pyproject.toml", "[project]\nname='x'\n");
+    write(d.path(), "tests/__init__.py", "");
+    write(d.path(), "tests/test_plain.py", "import unittest\n\nclass T(unittest.TestCase):\n    def test_plain(self):\n        self.assertTrue(True)\n");
+    write(d.path(), "README", "old\n");
+    let out = bin().arg("--root").arg(d.path()).arg("record").output().unwrap();
+    assert!(out.status.success(), "record failed: {}", String::from_utf8_lossy(&out.stderr));
+    write(d.path(), "README", "new\n");
+    let out = run(&d, &[]);
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert_eq!(out.status.code(), Some(0), "a README edit is documentation, not an untraced change\n{text}");
+}
