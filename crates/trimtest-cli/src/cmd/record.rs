@@ -287,7 +287,7 @@ pub(crate) fn record_coverage(
                 }
                 a.spawns_processes(&code)
             };
-            if sc.sources.get(*test).is_some_and(|src| a.spawns_processes(src)) || files.iter().any(|f| spawns(f)) {
+            if sc.sources.get(*test).is_some_and(|src| a.spawns_processes(&a.runnable_source(src))) || files.iter().any(|f| spawns(f)) {
                 println!("  {test} starts other processes; recording it as depending on every project file");
                 files = graph.keys().cloned().collect();
                 exec.clear();
