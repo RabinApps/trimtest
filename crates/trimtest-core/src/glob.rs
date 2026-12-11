@@ -28,6 +28,7 @@ pub fn validate(pattern: &str) -> Result<(), String> {
 
 thread_local! {
     static CACHE: RefCell<HashMap<String, Option<(GlobMatcher, bool)>>> = RefCell::new(HashMap::new());
+    static SEGMENTS: RefCell<HashMap<String, Option<GlobMatcher>>> = RefCell::new(HashMap::new());
 }
 
 /// Does `path` match `pattern`? A pattern that does not compile matches nothing. That is the safe
@@ -53,7 +54,12 @@ pub fn matches(pattern: &str, path: &str) -> bool {
 /// Like [`matches`], but as JavaScript runners read globs: `*` stays inside one directory. For patterns whose
 /// match means "leave this file out", where matching too much would skip a test.
 pub fn matches_segments(pattern: &str, path: &str) -> bool {
-    GlobBuilder::new(pattern.trim_start_matches("./")).literal_separator(true).backslash_escape(true).build().map(|g| g.compile_matcher().is_match(path)).unwrap_or(false)
+    SEGMENTS.with(|c| {
+        let mut c = c.borrow_mut();
+        let entry =
+            c.entry(pattern.to_string()).or_insert_with(|| GlobBuilder::new(pattern.trim_start_matches("./")).literal_separator(true).backslash_escape(true).build().map(|g| g.compile_matcher()).ok());
+        entry.as_ref().is_some_and(|m| m.is_match(path))
+    })
 }
 
 /// Like [`matches`] for patterns whose match means "run more tests" (full-run triggers): a pattern
@@ -65,6 +71,15 @@ pub fn matches_trigger(pattern: &str, path: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn repeated_segment_matches_compile_the_pattern_once() {
+        let start = std::time::Instant::now();
+        for _ in 0..100_000 {
+            assert!(matches_segments("fixtures/**/*.{json,yaml}", "fixtures/a/b.json"));
+        }
+        assert!(start.elapsed() < std::time::Duration::from_secs(5), "{:?}", start.elapsed());
+    }
 
     #[test]
     fn basics() {

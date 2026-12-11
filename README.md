@@ -1,13 +1,18 @@
 # trimtest
 
-Run only the tests a change can reach, across languages. A Rust CLI inspired by
-[Ar9av/testscope](https://github.com/Ar9av/testscope) (Python/pytest only), generalized to a
-language-agnostic core plus per-ecosystem adapters. When it cannot trace a change, it runs everything.
+Run only the tests affected by your code changes. trimtest is an open-source test impact analysis CLI for Python,
+JavaScript/TypeScript, Rust, Go, Java/Kotlin, Swift, Dart, Ruby and more, for local runs and CI. When it cannot
+trace a change, it runs everything.
 
 **Documentation: <https://trimtest.dev>** · for AI agents: [`/llms.txt`](https://trimtest.dev/llms.txt)
 
 **Sponsored by [SupDesk](https://supdesk.app)**, the feedback and support console for solo founders, devs and small teams.
 Want to become a sponsor? [See how](https://trimtest.dev/project/support/#become-a-sponsor).
+
+It is a Rust CLI inspired by [Ar9av/testscope](https://github.com/Ar9av/testscope) (Python/pytest only), with a
+language-agnostic core and one adapter per ecosystem. See how it compares with
+[pytest-testmon](https://trimtest.dev/compare/pytest/), [Jest and Vitest](https://trimtest.dev/compare/jest-vitest/) and
+[Nx and Turborepo](https://trimtest.dev/compare/monorepo-tools/).
 
 | Ecosystem | Runners | Graph source | Maturity |
 |---|---|---|---|
@@ -45,6 +50,9 @@ curl -fsSL https://raw.githubusercontent.com/RabinApps/trimtest/main/install.sh 
 # Windows (PowerShell), x86_64 and arm64: verifies the checksum, installs to %LOCALAPPDATA%\trimtest\bin
 irm https://raw.githubusercontent.com/RabinApps/trimtest/main/install.ps1 | iex
 
+# from npm: add it to a JavaScript project, or run it once with `npx trimtest`
+npm install --save-dev --save-exact trimtest
+
 # from crates.io (needs a stable Rust toolchain)
 cargo install trimtest
 
@@ -53,12 +61,14 @@ cargo install --git https://github.com/RabinApps/trimtest trimtest
 cargo install --path crates/trimtest-cli
 ```
 
-In CI, pin the script and the binary: `curl -fsSL https://raw.githubusercontent.com/RabinApps/trimtest/v0.1.6/install.sh | TRIMTEST_VERSION=v0.1.6 sh`
+In CI, pin the script and the binary: `curl -fsSL https://raw.githubusercontent.com/RabinApps/trimtest/v0.1.7/install.sh | TRIMTEST_VERSION=v0.1.7 sh`
 
 Linux, macOS and Windows (see the [Windows guide](https://trimtest.dev/guides/windows/)). trimtest drives your project's own runner and
 coverage tools and installs none of them: see [what each language needs](https://trimtest.dev/start/install/#requirements-per-language).
 
 ## Quick start
+
+If you installed with npm, write `npx trimtest` wherever this says `trimtest`.
 
 ```bash
 cd your-repo
@@ -69,8 +79,8 @@ trimtest select                # which tests that change reaches, and why
 trimtest run                   # run just those
 ```
 
-In CI use `trimtest run --base origin/main`, which needs no recording, and keep a scheduled
-`trimtest run --full` as the safety net. A complete workflow is in
+In a pull request job use `trimtest run --base <base commit of the run>`, which needs no recording, and keep a
+scheduled `trimtest run --full` as the safety net. A complete workflow is in
 [examples/github-actions.yml](examples/github-actions.yml) and the
 [GitHub Actions guide](https://trimtest.dev/guides/github-actions/).
 

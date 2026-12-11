@@ -12,7 +12,7 @@ no misses observed (`bench/RESULTS.md` in the repository). WSL also works and be
 ```powershell
 # prebuilt binary: verifies the checksum, installs to %LOCALAPPDATA%\trimtest\bin and adds it to your PATH
 irm https://raw.githubusercontent.com/RabinApps/trimtest/main/install.ps1 | iex
-#   $env:TRIMTEST_VERSION = "v0.1.0" pins a release; $env:TRIMTEST_INSTALL_DIR changes the target
+#   $env:TRIMTEST_VERSION = "v0.1.7" pins a release; $env:TRIMTEST_INSTALL_DIR changes the target
 
 cargo install trimtest                 # from crates.io (needs the Rust toolchain and MSVC build tools)
 cargo binstall trimtest                # prebuilt, if you use cargo-binstall
@@ -72,7 +72,7 @@ jobs:
       - name: Install trimtest
         run: irm https://raw.githubusercontent.com/RabinApps/trimtest/main/install.ps1 | iex
       # ...your toolchain setup here...
-      - run: trimtest run --base origin/${{ github.base_ref }} --timeout 900
+      - run: trimtest run --base ${{ github.event.pull_request.base.sha }} --timeout 900
 ```
 
 `install.ps1` adds trimtest to the PATH of the current step, so later lines in the same step can call it; use

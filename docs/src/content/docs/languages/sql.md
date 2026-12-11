@@ -1,6 +1,9 @@
 ---
 title: SQL and PostgreSQL
 description: How trimtest selects pgTAP and plain psql test scripts for SQL and PostgreSQL projects.
+head:
+  - tag: title
+    content: "Run only affected pgTAP and SQL tests | trimtest"
 ---
 
 trimtest runs SQL tests in two forms and selects them from the static graph only (no recorded tier). The

@@ -319,7 +319,14 @@ mod tests {
     fn apply_renames_cache_recordings_and_snapshot() {
         use crate::map::RecEntry;
         let old_g = graph(&[("lib.py", entry("L", &[], false)), ("t.py", entry("T", &["lib.py"], true))]);
-        let rec = RecEntry { fp: "T".into(), files: vec!["lib.py".into(), "t.py".into()], exec: BTreeMap::from([("lib.py".to_string(), vec!["f".to_string()])]), tool: String::new(), dur: None };
+        let rec = RecEntry {
+            spawn_checked: false,
+            fp: "T".into(),
+            files: vec!["lib.py".into(), "t.py".into()],
+            exec: BTreeMap::from([("lib.py".to_string(), vec!["f".to_string()])]),
+            tool: String::new(),
+            dur: None,
+        };
         let map = Map {
             discovery: Default::default(),
             version: crate::map::MAP_VERSION,

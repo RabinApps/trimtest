@@ -1,6 +1,9 @@
 ---
 title: Monorepos
 description: How trimtest finds projects in a monorepo, how nested projects and workspace members work, and how to override detection.
+head:
+  - tag: title
+    content: "Monorepo test selection | trimtest"
 ---
 
 trimtest walks the repository for project markers (a `pyproject.toml`, `package.json`, `Cargo.toml`, `go.mod`,

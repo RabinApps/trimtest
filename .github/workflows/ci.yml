@@ -114,6 +114,22 @@ jobs:
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
 
+  # The npm package's launcher and builder (packaging/npm). Windows is a separate path in the launcher.
+  npm-package:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    # The macOS leg runs on the kinhin-xcode Mac; fork pull requests use GitHub-hosted macOS (see the note at the top).
+    runs-on: ${{ matrix.os == 'macos-latest' && !(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'kinhin-xcode' || matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 20
+      - run: node --test packaging/npm/*.test.mjs
+        shell: bash
+
   # The e2e tests that drive real coverage tools skip themselves when a tool is missing, so install
   # the ones that are cheap and run them here where they can actually fail.
   real-tools:

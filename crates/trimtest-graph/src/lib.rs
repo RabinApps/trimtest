@@ -78,6 +78,27 @@ impl Lang {
 /// (this crate does not depend on core). Emitted when the extraction cannot be trusted to be complete.
 pub const ANY_SPEC: &str = "trimtest:any";
 
+/// Python source with comments and docstrings (any string standing as a statement of its own) overwritten by
+/// spaces, so line numbers stay. Returned unchanged when it cannot be parsed.
+pub fn python_without_prose(src: &str) -> String {
+    let Some(tree) = parse(Lang::Python, src) else { return src.to_string() };
+    let mut bytes = src.as_bytes().to_vec();
+    let mut stack = vec![tree.root_node()];
+    while let Some(n) = stack.pop() {
+        let string = |s: tree_sitter::Node| s.kind() == "string" && !(0..s.named_child_count()).any(|i| s.named_child(i as _).is_some_and(|c| c.kind() == "interpolation"));
+        let prose = n.kind() == "comment"
+            || string(n) && n.parent().is_some_and(|p| matches!(p.kind(), "block" | "module"))
+            || n.kind() == "expression_statement" && n.named_child_count() == 1 && n.named_child(0).is_some_and(string);
+        if prose {
+            bytes[n.byte_range()].iter_mut().filter(|b| **b != b'\n').for_each(|b| *b = b' ');
+            continue;
+        }
+        let mut cursor = n.walk();
+        stack.extend(n.children(&mut cursor));
+    }
+    String::from_utf8(bytes).unwrap_or_else(|_| src.to_string())
+}
+
 fn parse(lang: Lang, src: &str) -> Option<Tree> {
     let mut parser = Parser::new();
     parser.set_language(&lang.language()).ok()?;
@@ -205,5 +226,18 @@ fn walk(node: Node, f: &mut dyn FnMut(Node)) {
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
         walk(child, f);
+    }
+}
+
+#[cfg(test)]
+mod prose_tests {
+    use super::python_without_prose;
+
+    #[test]
+    fn comments_and_docstrings_are_blanked_and_code_is_kept() {
+        let src = "\"\"\"subprocess\nmore\"\"\"\nclass A:\n    \"\"\"subprocess\"\"\"\n    def f(self):\n        \'subprocess\'\n        run(\"\"\"\nsubprocess\"\"\")  # subprocess\n";
+        let out = python_without_prose(src);
+        assert_eq!(out.lines().count(), src.lines().count());
+        assert_eq!(out.matches("subprocess").count(), 1, "only the argument is code: {out}");
     }
 }

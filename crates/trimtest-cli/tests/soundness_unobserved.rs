@@ -2,6 +2,8 @@
 //! A test that starts a process can run any project file, so a static selection must not miss it
 //! just because no import links them. And a changed file no test reaches is reported as unobserved;
 //! under the default `warn` only the listing happens, while `on_unobserved = "full"` runs everything.
+mod common;
+
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::process::Command;
@@ -140,6 +142,76 @@ fn python_test_using_a_spawning_helper_is_selected_when_the_script_changes() {
     write(d.path(), "scripts/tool.py", "print('v2')\n");
     let v = select_json(&d);
     assert!(selected(&v).contains("tests/test_uses_helper.py"), "a test that reaches a spawning helper must run when the script it starts changes: {v}");
+}
+
+/// A test whose spawn sits in an imported helper, and the script that helper starts.
+const HELPER_SPAWN: &[(&str, &str)] = &[
+    ("pyproject.toml", "[project]\nname='x'\n"),
+    ("scripts/tool.py", "print('v1')\n"),
+    ("tests/helpers.py", "import subprocess, sys\n\ndef run_tool():\n    subprocess.run([sys.executable, 'scripts/tool.py'], check=True)\n"),
+    ("tests/test_uses_helper.py", "from helpers import run_tool\n\ndef test_uses_helper():\n    run_tool()\n"),
+    ("tests/test_plain.py", "def test_plain():\n    assert True\n"),
+];
+
+/// Recorded tier: coverage cannot see inside the child process, so a test that spawns through a helper must be
+/// recorded as depending on every file. Needs python3 with pytest and coverage; skipped otherwise.
+#[test]
+fn recorded_python_test_using_a_spawning_helper_is_selected_when_the_script_changes() {
+    let ok = trimtest_core::proc::command(&["python3".to_string(), "-c".to_string(), "import pytest, coverage".to_string()], Path::new(".")).output().is_ok_and(|o| o.status.success());
+    if !ok {
+        common::skip_or_fail("python", "python3 with pytest and coverage not available");
+        return;
+    }
+    let d = repo(HELPER_SPAWN);
+    let out = bin().arg("--root").arg(d.path()).args(["record", "--coverage"]).output().unwrap();
+    assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    let map: serde_json::Value = serde_json::from_slice(&std::fs::read(d.path().join(".trimtest/map.json")).unwrap()).unwrap();
+    let files = map["rec"]["pytest"]["tests/test_uses_helper.py"]["files"].to_string();
+    assert!(files.contains("scripts/tool.py"), "the recording must be widened to every file: {files}");
+    write(d.path(), "scripts/tool.py", "print('v2')\n");
+    let v = select_json(&d);
+    assert!(selected(&v).contains("tests/test_uses_helper.py"), "{v}");
+}
+
+/// A library that can start a process in one function, and only mentions processes elsewhere.
+const LIBRARY_SPAWN: &[(&str, &str)] = &[
+    ("pyproject.toml", "[project]\nname='x'\n"),
+    ("scripts/tool.py", "print('v1')\n"),
+    ("lib.py", "def add(a, b):\n    \"\"\"Not a subprocess.\"\"\"\n    return a + b  # nor os.system(this)\n\n\nclass Runner:\n    \"\"\"Works like subprocess.\"\"\"\n\n    def run(self):\n        import subprocess, sys\n\n        subprocess.run([sys.executable, 'scripts/tool.py'], check=True)\n"),
+    ("tests/conftest.py", "import pathlib, sys\nsys.path.insert(0, str(pathlib.Path(__file__).parent.parent))\n"),
+    ("tests/test_add.py", "from lib import add\n\ndef test_add():\n    assert add(1, 2) == 3\n"),
+    ("tests/test_run.py", "from lib import Runner\n\ndef test_run():\n    Runner().run()\n"),
+];
+
+/// Recorded tier: only a test that ran code which starts a process depends on every file. Importing a library that
+/// could start one, or that mentions processes in comments and docstrings, must not.
+#[test]
+fn a_recording_is_widened_only_when_the_test_ran_code_that_spawns() {
+    let ok = trimtest_core::proc::command(&["python3".to_string(), "-c".to_string(), "import pytest, coverage".to_string()], Path::new(".")).output().is_ok_and(|o| o.status.success());
+    if !ok {
+        common::skip_or_fail("python", "python3 with pytest and coverage not available");
+        return;
+    }
+    let d = repo(LIBRARY_SPAWN);
+    let out = bin().arg("--root").arg(d.path()).args(["record", "--coverage"]).output().unwrap();
+    assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    write(d.path(), "scripts/tool.py", "print('v2')\n");
+    let v = select_json(&d);
+    assert_eq!(selected(&v), set(&["tests/test_run.py"]), "{v}");
+}
+
+/// A map written before recordings were widened holds a narrow one. It must not rule the spawning test out.
+#[test]
+fn a_narrow_recording_does_not_exclude_a_test_that_spawns_through_a_helper() {
+    let d = repo(HELPER_SPAWN);
+    let p = d.path().join(".trimtest/map.json");
+    let mut map: serde_json::Value = serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
+    let fp = map["cache"]["pytest"]["tests/test_uses_helper.py"]["fp"].as_str().unwrap().to_string();
+    map["rec"] = serde_json::json!({ "pytest": { "tests/test_uses_helper.py": { "fp": fp, "files": ["tests/helpers.py", "tests/test_uses_helper.py"] } } });
+    std::fs::write(&p, map.to_string()).unwrap();
+    write(d.path(), "scripts/tool.py", "print('v2')\n");
+    let v = select_json(&d);
+    assert!(selected(&v).contains("tests/test_uses_helper.py"), "a narrow recording cannot rule out a spawning test: {v}");
 }
 
 /// A spawning test depends on every file, which the map records as one broad marker. Naming each file instead would

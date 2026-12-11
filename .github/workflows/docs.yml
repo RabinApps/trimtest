@@ -27,7 +27,10 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
+      # The full history, so each page's "Last updated" date is its own last commit.
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
       - uses: dtolnay/rust-toolchain@stable
       # The CLI reference and the JSON Schema are generated from the real binary.
       - run: cargo build --release --locked -p trimtest
@@ -64,7 +67,7 @@ jobs:
           name: docs-site
           path: docs/dist
           if-no-files-found: error
-      - uses: actions/upload-pages-artifact@v4
+      - uses: actions/upload-pages-artifact@v5
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         with:
           path: docs/dist
@@ -82,4 +85,4 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5

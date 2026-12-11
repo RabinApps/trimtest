@@ -1,6 +1,9 @@
 ---
 title: Java and Kotlin
 description: How trimtest runs Gradle and Maven tests, records coverage with JaCoCo, and which files stay attached.
+head:
+  - tag: title
+    content: "Run only affected Gradle and Maven tests | trimtest"
 ---
 
 | | |

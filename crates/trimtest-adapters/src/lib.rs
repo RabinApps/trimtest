@@ -1,6 +1,7 @@
 //! Per-ecosystem adapters and project detection.
 mod android_instr;
 mod cov;
+pub use cov::IncompleteCoverage;
 mod dart;
 mod detox;
 mod dotnet;

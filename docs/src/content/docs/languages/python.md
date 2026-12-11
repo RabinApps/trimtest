@@ -1,6 +1,9 @@
 ---
 title: Python (pytest)
 description: How trimtest selects pytest tests, records coverage with coverage.py, and what it needs.
+head:
+  - tag: title
+    content: "Run only affected pytest tests | trimtest"
 ---
 
 | | |

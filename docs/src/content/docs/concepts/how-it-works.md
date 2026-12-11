@@ -1,6 +1,9 @@
 ---
 title: How it works
 description: How trimtest fingerprints files, builds a reverse dependency graph and selects the tests a change reaches.
+head:
+  - tag: title
+    content: "How trimtest selects affected tests"
 ---
 
 1. **`trimtest record`** snapshots every file by a *semantic fingerprint* (the token stream without comments and
@@ -34,7 +37,8 @@ measurement), `rule` (configuration) or `full` (the whole suite was selected). S
 
 ## Non-code files
 
-Fixtures and data files select tests whose source mentions the file name.
+Fixtures and data files select the tests that name them, load their directory or match them with a glob. See
+[fixtures and other non-code files](/concepts/safety-rules/#fixtures-and-other-non-code-files).
 
 ## Renamed and moved files
 

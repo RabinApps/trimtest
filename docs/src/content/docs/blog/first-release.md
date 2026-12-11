@@ -1,6 +1,6 @@
 ---
 title: "trimtest 0.1: run only the tests a change can reach"
-description: The first release of trimtest, a Rust CLI that selects the tests a code change can reach, across Python, JS/TS, Rust, Go, Dart, Java/Kotlin, Swift and more. What it does, how to install it, how far to trust it, and what is still early.
+description: "trimtest 0.1, a Rust CLI that runs only the tests a code change can reach: what it does, how to install it, how far to trust it and what is early."
 template: splash
 lastUpdated: 2026-12-02
 prev: false
@@ -61,7 +61,7 @@ trimtest select          # the tests that change can reach, and why
 trimtest run             # run just those with the native runner
 ```
 
-In a pull request, `trimtest run --base origin/main` needs no recorded map. Keep a scheduled full run as a safety net: a
+In a pull request, `trimtest run --base <base commit>` needs no recorded map. Keep a scheduled full run as a safety net: a
 green subset is not a green suite. The [quick start](/start/quick-start/) and the
 [GitHub Actions guide](/guides/github-actions/) have the details.
 

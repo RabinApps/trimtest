@@ -1,28 +1,42 @@
 # Changelog
 
-## 0.1.6 - 2026-12-06
+## 0.1.7 - 2026-12-10
 
-- `select`: a SwiftPM selection that covers at least 90% of a package with 20 or more tests, with no recorded test in it, prints a hint on stderr that `trimtest record --coverage` narrows it. Stdout is unchanged. Single large targets (one library holding most of the code) select most tests statically; recording with coverage selected 14 of 482 for a one-line edit that statically selected 476 (issue #34).
+- Unix: a SIGINT, SIGTERM or SIGHUP sent to `trimtest` alone no longer leaves the test runners it started running. Their process trees are killed before `trimtest` exits; `verify` still restores the files and exits 130 (now on SIGHUP too). A signal that is ignored when `trimtest` starts, as under `nohup`, stays ignored (`verify` still catches SIGINT and SIGTERM).
+- trimtest is packaged for npm: `npx trimtest`, or `npm install --save-dev trimtest`. Linux uses new static musl
+  builds, which are also attached to the GitHub release.
+- `record --coverage`: an empty or truncated V8 coverage file (a Node process that died while writing it) no longer
+  stops the recording. That test is measured once more, and if the file is still incomplete it is left unrecorded
+  and keeps using the static graph.
+- `--base`: a pull request merged before its CI job ran no longer selects 0 tests. When the base already contains both parents of the checked-out merge commit, the change is compared with `HEAD^1`, with a warning. When nothing differs because the base already contains a `HEAD` behind its tip, a warning says why. The GitHub Actions guide and example now pass `github.event.pull_request.base.sha` instead of `origin/<base>`. (issue #50)
 - Go: a `// comment` after `module` in `go.mod` no longer breaks import edges, and a `go.work` `use` line with a trailing comment, or a bare `use svc`, is read.
 - Python: `importlib.import_module("name")`, `__import__("name")` and similar literal loads link to that module, and widen to every Python file when the module cannot be found. pytest `python_files` is read from `pytest.ini`, `.pytest.ini`, `tox.ini`, `setup.cfg` and `pyproject.toml`, and a config that cannot be read runs the whole suite.
 - JavaScript: Jest `testRegex` is read, a computed `testMatch` or `testRegex` runs the full suite, and Vite `resolve.alias`, Jest `moduleNameMapper` and `modulePaths` are followed. An alias map that cannot be read widens selection for the specifiers it might cover.
 - Zig: `@embedFile("path")` and `@cInclude("header.h")` link the file to the embedding source, and a computed path widens selection.
 - Kotlin: Kotest specs (`FunSpec`, `StringSpec`, `DescribeSpec`, `WordSpec`, `FreeSpec`, `BehaviorSpec` and others) are recognised as test files.
-- A static selection now selects a test that spawns a process running a changed file, or that imports a file which spawns one, as recorded selection already did.
+- A static selection now selects a test that spawns a process running a changed file, or that imports a file which spawns one, as recorded selection already did. The link covers the files the test's own adapter owns, so a Jest test that spawns a Python script does not answer a change to that script.
 - Jest: a `testRegex` file is Jest's test even when a Mocha, Cypress, Wdio, NodeTest, Bun or Deno config also names it, so a change it covers runs it.
 - Dart and Maestro: a fixture or flow path with interpolation (`'test/fixtures/$name.json'`, `flows/${LANG}.yaml`) links the literal directory before the first `$`, and widens to every file when there is none.
 - PHP: phpunit `<directory suffix>` and `<file>` entries name the test files, an unreadable suite widens, and any runtime Composer dependency counts as a framework. `bootstrap` is read with either quote style.
 - Elixir: `apply/3`, `Kernel.apply` and `function_exported?` widen to every file, and `alias __MODULE__.Sub` resolves to the enclosing module's child.
 - .NET: `Activator.CreateInstance("Ns.Type")` and `Type.GetType` widen to every file.
-- Java and Kotlin (Spring): a `@Qualifier`, `@Named`, `@Resource(name=...)` or `@Bean` name links to the class that declares that bean, and widens when no declaration is found. A `@SpringBootTest` or test slice such as `@WebMvcTest` or `@DataJpaTest` depends on every file. A bean declared in both Java and XML links only to the Java declaration.
+- Java and Kotlin (Spring): a `@Qualifier`, `@Named`, `@Resource(name=...)` or `@Bean` name selects every file the adapter owns. XML can declare the same qualifier or bean name on another bean, and no Java or Kotlin file declares that one, so no source declaration settles the link. A `@SpringBootTest` or test slice such as `@WebMvcTest` or `@DataJpaTest` depends on every non-test file the adapter owns; it adds no edge to another test file.
 - Zig: an `@import` of a non-`.zig` file such as `config.zon` is read as a data file, as `@embedFile` is.
 - Go: an absolute `use` path in `go.work` inside the repository is read as repository-relative. One outside it widens every unmatched import to every file.
 - `verify`: Ruby runs get an empty bootsnap cache before every command, so a stale compiled file cannot make a mutation look caught or survived.
 - Go: a `go.work` member is a nested module, so the full run also names its packages (`./components/service/...`), and the longest matching module path owns an import.
 - Java and Kotlin (Spring): a `@Named` on a field or parameter is an injection point and no longer declares a bean. Only a class-header `@Named` does.
 - Kotlin: a Kotest spec with the `constructor` keyword or a nested default in its primary constructor is still recognised.
+- SwiftPM: a test linked to a file only by a runtime lookup (`NSClassFromString(n)`, or a literal lookup that may be any Objective-C class) no longer counts as naming it, so the module fallback still selects the tests that import the module.
+- Selection: a process-spawning test no longer counts as naming every changed file, so a SwiftPM source that no test names still falls back to the tests that import its module.
+- Recorded tier: a test is recorded as depending on every file when its own file starts processes or it ran code that does, including through a helper. Code it imports but never ran, comments and Python docstrings do not count. A recording made by an earlier version no longer rules out a test that can reach spawning code until it is measured again; the next `record --coverage` does that.
 - Selection: a process-spawning test is recorded with one broad marker instead of an edge to every file, so maps stay small on large projects.
 - `trimtest.toml`: new `unobserved_exclude = [globs]`. Changed files matching it are acknowledged as not test input (agent skills, examples): they never appear in `unobserved`, so they no longer force a strict full run (`--strict` / `on_unobserved = "full"`) or exit 3 from `select --exit-code`, and deleting one no longer forces a full run. They stay listed in `changed`, and a test that reaches one still runs — unlike `ignore`, tracking is not turned off. (issue #43)
+- `select`: a non-code file that a test loads by directory (`transcripts/`), by a path built from a directory and a name, or by a glob (`transcripts/*.json`) is linked to that test; a changed file under a directory that holds test sources selects those tests unless a more specific match applies; a file that still matches nothing stays in `unobserved`. A match that may be chance (a name inside a longer one, a glob with no directory such as `*.json`, or a directory or glob behind a prefix such as `{root}/` or `../`) runs the test but leaves the directory fallback and `unobserved` in place. Links are collected across all projects, so one project's directory fallback never hides another's reference. Patterns made only of wildcards and punctuation, where letters and digits inside `[...]` do not count (`*`, `*/`, `[0-9]*`), are not read as globs, and an unquoted one needs a `/` or `.`. (issue #46)
+
+## 0.1.6 - 2026-12-06
+
+- `select`: a SwiftPM selection that covers at least 90% of a package with 20 or more tests, with no recorded test in it, prints a hint on stderr that `trimtest record --coverage` narrows it. Stdout is unchanged. Single large targets (one library holding most of the code) select most tests statically; recording with coverage selected 14 of 482 for a one-line edit that statically selected 476 (issue #34).
 
 ## 0.1.5 - 2026-12-06
 

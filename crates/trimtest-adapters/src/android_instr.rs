@@ -31,7 +31,7 @@ impl Adapter for AndroidInstr {
     }
     fn extract(&self, rel: &str, src: &str) -> Extracted {
         let mut ex = self.jvm.extract(rel, src);
-        ex.is_test = under_root(&self.jvm.root, rel) && is_android_test(rel) && is_test_marker(src);
+        ex.is_test = under_root(&self.jvm.root, rel) && is_android_test(rel) && is_test_marker(src, rel.ends_with(".kt"));
         ex
     }
     fn units(&self, _rel: &str, _src: &str) -> Option<Vec<Unit>> {

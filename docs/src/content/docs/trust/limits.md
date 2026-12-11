@@ -17,7 +17,7 @@ If a changed file is one that no test is known to reach, `trimtest select` and `
 `unobserved` and, unless you pass `--strict` or set `on_unobserved = "full"`, only print a warning: those tests are
 not added and no full run is triggered. That is the default because most such files (docs, scripts, examples) are
 genuinely untested, but it means an edit to a file linked to tests only in a way trimtest cannot see (reflection,
-generated code, a file read by name) will not be caught by the selection. In CI, use `--strict` so an unobserved change
+generated code, a file whose name is computed at run time) will not be caught by the selection. In CI, use `--strict` so an unobserved change
 runs everything. See [safety rules](/concepts/safety-rules/#unobserved-changes).
 
 If a path is genuinely never test input (agent skill definitions, examples), `unobserved_exclude = [globs]`
