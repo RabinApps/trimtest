@@ -168,3 +168,21 @@ fn a_narrowed_run_with_a_full_project_still_exits_3_for_an_untraced_change() {
     let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     assert_eq!(out.status.code(), Some(3), "a narrowed run must not hide an untraced change outside its projects\n{text}");
 }
+
+/// A file the project ignores (a test runner's result cache) is not test input, so changing it is not an untraced change
+/// and a passing run exits 0. The ignore rule is recorded before the baseline, as in a real project.
+#[test]
+fn a_gitignored_file_is_not_an_untraced_change() {
+    let d = tempfile::tempdir().unwrap();
+    write(d.path(), "pyproject.toml", "[project]\nname='x'\n");
+    write(d.path(), ".gitignore", ".cache-test\n");
+    write(d.path(), "tests/__init__.py", "");
+    write(d.path(), "tests/test_plain.py", "import unittest\n\nclass T(unittest.TestCase):\n    def test_plain(self):\n        self.assertTrue(True)\n");
+    write(d.path(), ".cache-test", "old\n");
+    let out = bin().arg("--root").arg(d.path()).arg("record").output().unwrap();
+    assert!(out.status.success(), "record failed: {}", String::from_utf8_lossy(&out.stderr));
+    write(d.path(), ".cache-test", "new\n");
+    let out = run(&d, &[]);
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert_eq!(out.status.code(), Some(0), "an ignored file is not an untraced change\n{text}");
+}
