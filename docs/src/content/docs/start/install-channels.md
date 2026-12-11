@@ -4,8 +4,9 @@ description: What each way of installing trimtest puts on your machine, how the 
 ---
 
 Every channel ends up running the same Rust program. They differ in what the `trimtest` command is, how the binary
-reaches you and what else has to be installed. No channel downloads anything the first time `trimtest` runs, except
-`npx`, which fetches the package when it is not already there.
+reaches you and what else has to be installed. Most channels download nothing when `trimtest` first runs. The exceptions are
+`npx`, which fetches the package when it is not already there, and the Go and Dart launchers, which download the binary
+on their first run, so installing them is not enough for a machine that is offline.
 
 | Channel | `trimtest` is | The binary | Needed to run it | Pin a version with |
 |---|---|---|---|---|

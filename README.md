@@ -80,7 +80,9 @@ coverage tools and installs none of them: see [what each language needs](https:/
 
 ## Quick start
 
-If you installed with npm, write `npx trimtest` wherever this says `trimtest`.
+If you installed into a project with npm, write `npx trimtest` wherever this says `trimtest`; with uv, `uv run trimtest`; with
+Dart, `dart run trimtest`; with `go get -tool`, `go tool trimtest`. (`pip` into an activated environment, Homebrew, `go install`
+and `dart pub global activate` put `trimtest` itself on your `PATH`, if its directory is on it.)
 
 ```bash
 cd your-repo
