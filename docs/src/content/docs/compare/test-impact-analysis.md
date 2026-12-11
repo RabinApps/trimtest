@@ -32,6 +32,17 @@ trimtest run --base "$BASE_SHA"   # the commit your change started from; needs n
 
 See the [GitHub Actions guide](/guides/github-actions/).
 
+## Hosted CI features
+
+Harness and CircleCI both offer selection inside their CI products. Harness Test Intelligence builds a call graph from
+earlier test runs, and selects the tests linked to the changed classes and methods. Its docs say a change to a build
+file such as `build.gradle` can select every test, and that it applies to unit tests only. CircleCI Test Impact Analysis
+records per-file coverage on the default branch and selects tests on feature branches. Its docs say to run the
+`doctor` command locally before you enable it. Both are hosted. Checked on 2026-12-11 against the
+[Harness](https://developer.harness.io/continuous-integration/use-harness-ci/use-harness-ci/run-tests/ti-overview) and
+[CircleCI](https://circleci.com/docs/guides/test/set-up-test-impact-analysis) documentation. Harness's accuracy and
+time-saving claims are not verified here, so they are left out.
+
 ## Related tools
 
 - [pytest-testmon and pytest-impacted](/compare/pytest/)

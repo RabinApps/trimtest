@@ -9,7 +9,10 @@ Before planning any task, run through the "Hard-won lessons" checklist below.
 
 - `cargo test --workspace` and `cargo clippy --workspace` must be clean.
 - Every fix needs a regression test, written to fail first.
-- Soundness comes first: when trimtest cannot trace a change it must run more, never fewer, tests.
+- Soundness comes first: a change trimtest traces always selects at least the tests that reach it. A changed file
+  no test is known to reach is reported as unobserved: by default (`on_unobserved = "warn"` in `trimtest.toml`) it
+  only warns and the selected tests run; under `--strict` or `on_unobserved = "full"` the whole suite runs. The
+  default stays `warn` on purpose, so a PR does not run files trimtest does not care about.
   `python3 bench/bench.py <repo> [--coverage]` checks for misses; the target is zero.
 - The docs CLI page is generated from the binary. After changing a flag or its help text run
   `cd docs && npm run gen:cli` and commit the result.
@@ -41,7 +44,7 @@ Distilled from PR #37's repeated review/CI cycles. Apply to any task.
 
 ### Adversarially review your own fix
 - After each fix, enumerate what it does NOT handle and test those cases before submitting; PR #37's pattern was fix → new edge found by reviewer (Go module fall-through accepting non-Go files; `GOWORK=<path>` vs only `=off`; Kotlin raw strings/string templates in comment strippers; Kotest semicolon imports; Spring context deps on abstract bases; `@Named` on injection points vs class headers).
-- Widen rather than narrow when uncertain: if tracing fails, run more tests, never fewer.
+- Widen rather than narrow when uncertain: if tracing a traced change fails, run more tests, never fewer. An untraced changed file follows `on_unobserved` (see "Before you finish").
 
 ### Shell/GitHub CLI hygiene
 - Write commit messages to a file (`git commit -F <file>`); inline double-quoted messages let zsh execute backticks and destroy code spans.

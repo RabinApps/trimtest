@@ -18,6 +18,11 @@ description: "trimtest release notes: new language and runner support, selection
 - `record --coverage`: a Python test whose own file only mentions `subprocess` in a comment or docstring is no longer recorded as depending on every project file.
 - `trimtest run --junit <path>` writes a JUnit XML report: one testsuite per adapter, one testcase per selected test, with the exit status and the end of the output on a failure. See the GitHub Actions guide for publishing it.
 - `trimtest run --jobs N` runs up to N independent test batches at once (default 1, unchanged). Output and the selection and exit code match a run with `--jobs 1`.
+- `select --estimate` prints the estimated share of recorded test time the selection saves. It needs durations from `record --coverage`; without them it says so.
+- `trimtest.toml`: `unskippable = [globs]` always runs the matching test files, reported with the reason `unskippable`. `run_full_on_default_branch = true` makes a run on the default branch select the whole suite. A pull request label that forces a full run (`trimtest-full`) is described in the GitHub Actions guide.
+- `[cache] reuse_results = true` (or `trimtest run --reuse-results`) opt-in: skips a test unit that already passed under the same recorded inputs. Failures are never skipped. Never used with `--full`, `--dry-run` or `--tier static`.
+- `trimtest explain <test> --graph dot|mermaid|html` draws the changed files and edges that selected the test. Capped at 200 nodes.
+- `trimtest run --budget <duration>` (opt-in, unsound; `10m`, `90s` or seconds) runs the best-ranked selected tests that fit the recorded time and drops the rest. The run prints `NOT SOUND` and exits 3 when it drops tests (a failure still exits 1). Under CI (`CI=true`) it is refused unless `--budget-ack` is given. Needs recorded durations.
 
 ## 0.1.7 - 2026-12-10
 
