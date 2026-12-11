@@ -387,6 +387,15 @@ jobs:
         if: runner.environment == 'github-hosted'
         with:
           php-version: "8.3"
+      # `kinhin` may be a Mac whose image predates php. Homebrew refuses to run twice at once, so retry.
+      - name: Install php on a self-hosted Mac that lacks it
+        if: runner.environment == 'self-hosted' && runner.os == 'macOS'
+        run: |
+          for _ in 1 2 3 4 5 6 7 8 9 10; do
+            command -v php && exit 0
+            HOMEBREW_NO_AUTO_UPDATE=1 brew install php || sleep 30
+          done
+          command -v php
       - name: Download PHPUnit (the test wraps the phar as vendor/bin/phpunit)
         run: |
           curl -fsSL -o "$RUNNER_TEMP/phpunit.phar" https://phar.phpunit.de/phpunit-11.phar
@@ -431,6 +440,15 @@ jobs:
         with:
           otp-version: "27"
           elixir-version: "1.17"
+      # `kinhin` may be a Mac whose image predates elixir. Homebrew refuses to run twice at once, so retry.
+      - name: Install elixir on a self-hosted Mac that lacks it
+        if: runner.environment == 'self-hosted' && runner.os == 'macOS'
+        run: |
+          for _ in 1 2 3 4 5 6 7 8 9 10; do
+            command -v mix && exit 0
+            HOMEBREW_NO_AUTO_UPDATE=1 brew install elixir || sleep 30
+          done
+          command -v mix
       - run: cargo test -p trimtest --locked --test dotnet_elixir -- mix_real_tool --nocapture
         env:
           TRIMTEST_REQUIRE_TOOLS: mix
