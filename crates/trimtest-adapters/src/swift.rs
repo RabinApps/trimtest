@@ -977,6 +977,27 @@ fn bundle_binaries(bin: &Path) -> Vec<PathBuf> {
     std::fs::read_dir(bin).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "xctest")).filter_map(|p| bundle_binary(&p)).collect()
 }
 
+fn llvm_cov_name() -> &'static str {
+    if cfg!(windows) {
+        "llvm-cov.exe"
+    } else {
+        "llvm-cov"
+    }
+}
+
+/// The llvm-cov that goes with a Swift toolchain: the one beside its `swift` (following symlinks), since the report
+/// format changes between LLVM versions. Otherwise whatever `llvm-cov` is on PATH.
+fn llvm_cov() -> PathBuf {
+    let swift = if cfg!(windows) { "swift.exe" } else { "swift" };
+    let beside = std::env::var_os("PATH").iter().flat_map(std::env::split_paths).map(|dir| dir.join(swift)).filter(|s| s.is_file()).find_map(|s| llvm_cov_beside(&s));
+    beside.unwrap_or_else(|| PathBuf::from(llvm_cov_name()))
+}
+
+fn llvm_cov_beside(swift: &Path) -> Option<PathBuf> {
+    let candidate = swift.canonicalize().ok()?.parent()?.join(llvm_cov_name());
+    candidate.is_file().then_some(candidate)
+}
+
 /// llvm-cov's JSON report of one binary under a merged profile.
 fn export(profile: &Path, binary: &Path) -> anyhow::Result<String> {
     // macOS ships llvm-cov behind `xcrun`; a Linux Swift toolchain puts its own llvm-cov on PATH.
@@ -985,9 +1006,9 @@ fn export(profile: &Path, binary: &Path) -> anyhow::Result<String> {
         c.arg("llvm-cov");
         c
     } else {
-        std::process::Command::new("llvm-cov")
+        std::process::Command::new(llvm_cov())
     };
-    let out = cov.args(["export", "-instr-profile"]).arg(profile).arg(binary).output()?;
+    let out = cov.args(["export", "-instr-profile"]).arg(profile).arg(binary).output().map_err(|e| anyhow::anyhow!("could not run llvm-cov: {e}"))?;
     anyhow::ensure!(out.status.success(), "llvm-cov could not export {}: {}", binary.display(), String::from_utf8_lossy(&out.stderr));
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
@@ -1024,6 +1045,20 @@ fn codecov_dirs(build: &Path) -> Vec<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A toolchain's llvm-cov is found beside its swift even when that directory is not on PATH.
+    #[test]
+    fn llvm_cov_comes_from_the_swift_toolchain_beside_swift() {
+        let dir = tempfile::tempdir().unwrap();
+        let (bin, other) = (dir.path().join("bin"), dir.path().join("other"));
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(bin.join("swift"), "").unwrap();
+        std::fs::write(bin.join(llvm_cov_name()), "").unwrap();
+        std::fs::write(other.join("swift"), "").unwrap();
+        assert_eq!(llvm_cov_beside(&bin.join("swift")), Some(bin.join(llvm_cov_name()).canonicalize().unwrap()));
+        assert_eq!(llvm_cov_beside(&other.join("swift")), None);
+    }
 
     /// Recordings made before the Linux split was handled name the old marker, so they are measured again.
     #[test]
