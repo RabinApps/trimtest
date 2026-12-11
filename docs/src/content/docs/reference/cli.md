@@ -363,14 +363,36 @@ Say why a test was (or was not) selected in the last run
 Usage: trimtest explain [OPTIONS] [TEST]
 
 Arguments:
-  [TEST]  A test file (why it was or was not selected) or a changed source file (which tests it pulled in)
+  [TEST]
+          A test file (why it was or was not selected) or a changed source file (which tests it pulled in)
 
 Options:
-      --hubs [<N>]   Instead of one test: the changed files that selected the most tests, and the chain that does it
-      --root <ROOT>  Repository root (default: current directory)
-      --json         Machine-readable output
-      --verbose      Print more: the changed files and per-test timing
-      --base <BASE>  Recompute against this git ref instead of reading the last `select`/`run`
-      --quiet        Print less: only the summary lines
-  -h, --help         Print help
+      --hubs [<N>]
+          Instead of one test: the changed files that selected the most tests, and the chain that does it
+
+      --root <ROOT>
+          Repository root (default: current directory)
+
+      --graph <FORMAT>
+          Draw the edges that selected the test (changed files to the test) as a graph: dot, mermaid or html. Capped at 200 nodes
+
+          Possible values:
+          - dot:     Graphviz DOT (render with `dot -Tsvg`)
+          - mermaid: A Mermaid flowchart, for Markdown and GitHub
+          - html:    One self-contained HTML page with an inline SVG. No scripts, no external resources
+
+      --verbose
+          Print more: the changed files and per-test timing
+
+      --json
+          Machine-readable output
+
+      --quiet
+          Print less: only the summary lines
+
+      --base <BASE>
+          Recompute against this git ref instead of reading the last `select`/`run`
+
+  -h, --help
+          Print help (see a summary with '-h')
 ```

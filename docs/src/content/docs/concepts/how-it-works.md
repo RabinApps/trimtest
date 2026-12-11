@@ -29,6 +29,21 @@ Every selected test carries one or more reasons, and `trimtest explain` prints a
 | `failed last run` | the test failed last time, so it always runs again first |
 | a full-run reason | a [safety rule](/concepts/safety-rules/) selected the whole project, and the reason says which |
 
+## Drawing why a test was selected
+
+`trimtest explain <test> --graph dot|mermaid|html` draws the same reasons as a graph. Nodes are the changed files,
+the files between them and the test, and the test; each edge is one reason the selection recorded. Use `dot` with
+Graphviz (`dot -Tsvg`), `mermaid` in Markdown or a GitHub comment, or `html` for one self-contained page you can open
+or attach. The graph is capped at 200 nodes, and says so when it cuts.
+
+```bash
+trimtest select
+trimtest explain tests/test_checkout.py --graph html > why.html
+```
+
+Passing a changed file instead of a test draws the tests that file pulled in. A test that was not selected has no
+graph; `trimtest explain` says why it was not.
+
 ## Evidence tiers
 
 Each selected test also records the *tier* of its evidence: `static` (import graph), `recorded` (coverage
