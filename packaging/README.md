@@ -9,6 +9,7 @@ macOS and Windows, x86_64 and arm64. Windows archives are `trimtest-<target>.zip
 | Shell installer (Linux, macOS) | `install.sh` |
 | PowerShell installer (Windows) | `install.ps1` |
 | npm (`npx @trimtest/cli`) | `packaging/npm`; the `npm` job in `release.yml` publishes on a stable `v*` tag, see below |
+| pub.dev (`trimtest`) | `packaging/pub`; the `pub` job in `release.yml` publishes on a stable `v*` tag, see below |
 | PyPI (`trimtest`) | `packaging/pypi`; the `pypi` job in `release.yml` publishes on a stable `v*` tag, see below |
 | Go (`go install`, `go get -tool`) | `cmd/trimtest` in the root module; a `v*` tag is the release, see below |
 | Homebrew (macOS, Linux) | `brew install rabinapps/tap/trimtest`; `packaging/homebrew`, pushed by the `homebrew` job in `release.yml` on a stable tag, see below |
@@ -49,6 +50,24 @@ One-time setup, which needs a published package, so the first publish is by hand
    `release.yml`, environment `release`.
 
 After that the `npm` job publishes every stable tag.
+
+## pub.dev
+
+`trimtest` on pub.dev is a Dart launcher. The first run downloads the release archive of the same version (static musl
+on Linux), checks it against the SHA-256 that `packaging/pub/build.mjs` wrote into the package, caches it and runs it.
+
+One-time setup, which needs a published package, so the first publish is by hand:
+
+1. Download the `pub-package` artifact of a stable tag's release run into an empty directory, and run
+   `dart pub publish` there with the Google account that should own the package. The GitHub release of that tag must
+   exist, as the package downloads from it.
+2. On <https://pub.dev/packages/trimtest/admin>, under "Publishing from GitHub Actions":
+   enable publishing from GitHub Actions; repository `RabinApps/trimtest`; tag pattern `v{{version}}`; enable
+   publishing from `workflow_dispatch` events (`tag-release.yml` starts `release.yml` that way, on the tag) and from
+   `push` events (for a tag pushed by hand); require the GitHub Actions environment `release`.
+
+After that the `pub` job publishes every stable tag. Without the `workflow_dispatch` setting pub.dev rejects releases
+made by `tag-release.yml`.
 
 ## PyPI
 
