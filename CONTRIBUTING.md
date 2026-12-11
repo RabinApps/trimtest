@@ -3,7 +3,7 @@
 Thanks for helping. The authoritative rules are in [AGENTS.md](AGENTS.md); in short:
 
 - **Branches.** Open pull requests against `develop`, the default branch. `main` holds released code only: a release is a
-  pull request from `develop` into `main`, then a `v*` tag on `main`. Both branches need a pull request and green CI.
+  pull request from `develop` into `main`, then a `v*` tag on `main`, which `.github/workflows/tag-release.yml` creates after approval on the `release-tag` environment. Both branches need a pull request and green CI.
 - **Layout.** A Rust workspace: `trimtest-core` (selection, fingerprints, map, config), `trimtest-graph` (tree-sitter
   units), `trimtest-adapters` (per-language adapters), `trimtest-cli` (the `trimtest` binary). The docs site is in
   `docs/` (Astro Starlight).
