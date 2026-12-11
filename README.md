@@ -50,6 +50,15 @@ curl -fsSL https://raw.githubusercontent.com/RabinApps/trimtest/main/install.sh 
 # Windows (PowerShell), x86_64 and arm64: verifies the checksum, installs to %LOCALAPPDATA%\trimtest\bin
 irm https://raw.githubusercontent.com/RabinApps/trimtest/main/install.ps1 | iex
 
+# from Homebrew (macOS and Linux)
+brew install rabinapps/tap/trimtest
+
+# from PyPI: add it to a Python project, or run it once with `uvx trimtest`
+uv add --dev trimtest        # or: pip install trimtest
+
+# from Go: the first run downloads the binary
+go install github.com/RabinApps/trimtest/cmd/trimtest@latest
+
 # from npm: add it to a JavaScript project, or run it once with `npx @trimtest/cli`
 npm install --save-dev --save-exact @trimtest/cli
 

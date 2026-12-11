@@ -11,7 +11,10 @@ reaches you and what else has to be installed. No channel downloads anything the
 |---|---|---|---|---|
 | Shell installer (macOS, Linux) | the native binary | downloaded from the GitHub release at install time | nothing else | `TRIMTEST_VERSION=v0.1.7` |
 | PowerShell installer (Windows) | the native binary | downloaded from the GitHub release at install time | nothing else | `$env:TRIMTEST_VERSION = "v0.1.7"` |
+| Homebrew | the native binary | downloaded from the GitHub release by `brew` | nothing else | not pinnable: the formula follows the latest release |
 | npm | a Node launcher that runs the binary | shipped in a platform package | Node 16 or newer | `@trimtest/cli@0.1.7` |
+| pip, uv | the native binary, inside the wheel | shipped in the platform wheel | Python 3.8 or newer | `trimtest==0.1.8` |
+| Go | a Go launcher that runs the binary | downloaded from the GitHub release on the first run | Go, to install the launcher | `@v0.1.8` |
 | `cargo install` | the native binary | compiled on your machine from the crates.io source | a stable Rust toolchain and a C compiler to build | `--version 0.1.7` |
 | `cargo binstall` | the native binary | downloaded from the GitHub release at install time | nothing else, except glibc 2.39 on Linux for 0.1.7 | `cargo binstall trimtest@0.1.7` |
 
@@ -80,9 +83,25 @@ outlive its terminal, use one of the other channels.
 This covers trimtest itself. A test runner that is a Node program, such as `node --test`, does not keep the signal
 ignored either, so a hangup sent to the whole process group can still stop the tests.
 
+## Homebrew
+
+`brew install rabinapps/tap/trimtest` takes the archive for your platform from the GitHub release, as
+[the tap](https://github.com/RabinApps/homebrew-tap)'s formula names it and with the hash it lists. Linux gets the
+static musl build. Name the tap in full: Homebrew refuses a formula from a third-party tap it does not trust.
+
+## pip and uv
+
+The PyPI package has one wheel per platform, with the binary in it, so nothing is downloaded when you install or run
+it. It adds no Python module and no dependencies. `uvx trimtest` runs it without installing it.
+
+## Go
+
+The Go module is a launcher: `go install github.com/RabinApps/trimtest/cmd/trimtest@v0.1.8`, or `go get -tool` and
+`go tool trimtest` in a module. The first run downloads the release archive for your platform, checks it against
+`SHA256SUMS` from the same release, and keeps the binary in your user cache directory. The checksum catches a
+damaged download, not a tampered release, as with the installers. The Go module proxy serves the release tag itself,
+so a published version never changes.
+
 ## Not published yet
 
-Homebrew: `brew install rabinapps/tap/trimtest` is set up for the next stable release. It does not work yet.
-
-Go: `go install github.com/RabinApps/trimtest/cmd/trimtest@latest` is set up for the next stable release. It does not
-work yet. Unlike the channels above, its `trimtest` is a launcher that downloads the release binary on first run.
+Dart and Flutter: `dart pub add --dev trimtest` is set up but the package is not on pub.dev yet.
