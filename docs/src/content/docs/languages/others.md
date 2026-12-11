@@ -17,6 +17,9 @@ With `record --coverage` (`go test -coverprofile`), selection is function-level:
 the test never ran selects nothing. Types, `var`/`const`/`import`, `init` and added or removed methods always count.
 Verified end to end against real `go test`.
 
+Install it as a Go tool: `go get -tool github.com/RabinApps/trimtest/cmd/trimtest@v0.1.8`, then `go tool trimtest`.
+The first run downloads the binary. See [Install](/start/install/).
+
 ## Swift
 
 Runner: `swift test` (SwiftPM). Static selection is module-level, from the SwiftPM target layout. With
@@ -72,6 +75,9 @@ workspaces are built from the same code but were not run here. The bundled `xcod
 that depends on another `.xcodeproj`), XCFramework or binary targets, and run-script phases that generate sources.
 
 ## Dart and Flutter
+
+Install it from pub.dev: `dart pub add --dev trimtest`, then `dart run trimtest`. The first run downloads the binary.
+See [Install](/start/install/).
 
 Runners: `flutter test` or `dart test`. Edges come from `import`, `export` and `part` directives and `package:`
 URIs, including `package:` imports of path dependencies and pub workspace members. Plain `integration_test/` files are
