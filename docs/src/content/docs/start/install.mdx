@@ -1,0 +1,119 @@
+---
+title: Install
+description: Install a prebuilt trimtest binary, cargo install it, or build it from source, and see which tools each language needs.
+head:
+  - tag: title
+    content: "Install trimtest: curl, PowerShell, npm or cargo"
+---
+
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+
+<Tabs syncKey="install">
+<TabItem label="macOS and Linux">
+
+The installer downloads the prebuilt binary (x86_64 and arm64), verifies its checksum and installs it to
+`~/.local/bin`. `TRIMTEST_INSTALL_DIR=/usr/local/bin` changes the target.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/RabinApps/trimtest/main/install.sh | sh
+```
+
+In CI, pin the installer script as well as the binary, so neither changes under you:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/RabinApps/trimtest/v0.1.7/install.sh | TRIMTEST_VERSION=v0.1.7 sh
+```
+
+The installer adds its install directory to the `PATH` of later GitHub Actions steps when `GITHUB_PATH` is set and
+the directory is not already on the `PATH` of the install step. If only that step's `PATH` has it, add it yourself.
+
+</TabItem>
+<TabItem label="Windows">
+
+The PowerShell installer downloads the prebuilt binary (x64 and arm64), verifies its checksum and installs it to
+`%LOCALAPPDATA%\trimtest\bin`.
+
+```powershell
+irm https://raw.githubusercontent.com/RabinApps/trimtest/main/install.ps1 | iex
+```
+
+To pin a release, in CI for example, set `TRIMTEST_VERSION` and take the script from the same tag:
+
+```powershell
+$env:TRIMTEST_VERSION = "v0.1.7"
+irm https://raw.githubusercontent.com/RabinApps/trimtest/v0.1.7/install.ps1 | iex
+```
+
+See the [Windows guide](/guides/windows/) for the other options and for what to know about running on Windows.
+
+</TabItem>
+<TabItem label="npm">
+
+For Linux, macOS and Windows, x86_64 and arm64. Pin it in a JavaScript project:
+
+```bash
+npm install --save-dev --save-exact @trimtest/cli
+npx trimtest --version
+```
+
+The package is `@trimtest/cli` and the command it installs is `trimtest`. It is not on your shell's `PATH`: run it
+as `npx trimtest`, here and wherever these docs say `trimtest`. To try it without installing, run
+`npx @trimtest/cli`.
+
+</TabItem>
+<TabItem label="Cargo">
+
+Builds from crates.io, and needs a stable Rust toolchain:
+
+```bash
+cargo install trimtest --locked
+```
+
+Add `--version 0.1.7` to pin a release. With
+[cargo-binstall](https://github.com/cargo-bins/cargo-binstall), `cargo binstall trimtest` downloads the prebuilt
+binary instead of building it.
+
+</TabItem>
+<TabItem label="From source">
+
+The latest development build, or a checkout of your own:
+
+```bash
+cargo install --git https://github.com/RabinApps/trimtest trimtest
+cargo install --path crates/trimtest-cli
+```
+
+</TabItem>
+</Tabs>
+
+Binaries and checksums are also on the [releases page](https://github.com/RabinApps/trimtest/releases). The
+installers refuse to install when the checksum does not match.
+
+Check it worked:
+
+```bash
+trimtest --version
+```
+
+## Requirements per language
+
+trimtest drives your project's own runner and coverage tools; it installs none of them.
+
+| Ecosystem | Needed for selection | Needed for `record --coverage` |
+|---|---|---|
+| Python | `pytest`, `unittest`, `nose2` or `behave` | `coverage` |
+| JS/TS | Node + Jest, Vitest, Playwright, Mocha or `node:test` | same (V8 coverage, nothing extra) |
+| Bun, Deno | `bun`, `deno` | same |
+| Rust | `cargo` | `cargo-llvm-cov` and `rustup component add llvm-tools-preview` |
+| Java/Kotlin | JDK + Gradle (or `./gradlew`) or Maven (or `./mvnw`) | same; JaCoCo is fetched by the build |
+| Go | `go` | same |
+| Dart/Flutter | `dart` or `flutter` | same |
+| Swift | `swift`, or Xcode for Xcode projects | same |
+| Ruby | RSpec or Minitest | same (nothing extra) |
+| PHP | PHPUnit or Pest | same (nothing extra) |
+| .NET | the .NET SDK | `coverlet.collector` referenced by the test project |
+| Elixir | `mix` | no recorded tier |
+| Zig | `zig` | no recorded tier |
+| SQL / PostgreSQL | `psql` (and `pg_prove` with pgTAP), plus a reachable database through the `PG*` variables | no recorded tier |
+
+Linux, macOS and Windows are supported.

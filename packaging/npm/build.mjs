@@ -1,6 +1,6 @@
 // Turn the release archives into the npm packages:
 //   node packaging/npm/build.mjs <archive-dir> <version> <out-dir> [--allow-missing]
-// Writes <out-dir>/trimtest (the launcher) and <out-dir>/<platform>-<arch> (one binary each). Every archive must
+// Writes <out-dir>/cli (the launcher, `@trimtest/cli`) and <out-dir>/<platform>-<arch> (one binary each). Every archive must
 // be present and match its .sha256; --allow-missing, for trying this out locally, packages only those present.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -67,7 +67,7 @@ for (const { os, cpu, target } of PLATFORMS) {
     write(
       dir,
       { name: `@trimtest/${os}-${cpu}`, description: `The trimtest binary for ${os} ${cpu}.`, os: [os], cpu: [cpu] },
-      `# @trimtest/${os}-${cpu}\n\nThe [trimtest](https://www.npmjs.com/package/trimtest) binary for ${os} ${cpu}. Install \`trimtest\` instead.\n`,
+      `# @trimtest/${os}-${cpu}\n\nThe [trimtest](https://www.npmjs.com/package/@trimtest/cli) binary for ${os} ${cpu}. Install \`@trimtest/cli\` instead.\n`,
     );
     built.push(`@trimtest/${os}-${cpu}`);
   } finally {
@@ -76,14 +76,14 @@ for (const { os, cpu, target } of PLATFORMS) {
 }
 if (built.length === 0) throw new Error(`no release archives in ${archives}`);
 
-const main = path.join(out, "trimtest");
+const main = path.join(out, "cli");
 mkdirSync(path.join(main, "bin"), { recursive: true });
 copyFileSync(path.join(here, "launcher.js"), path.join(main, "bin", "trimtest.js"));
 chmodSync(path.join(main, "bin", "trimtest.js"), 0o755);
 write(
   main,
   {
-    name: "trimtest",
+    name: "@trimtest/cli",
     description: "Run only the tests affected by a code change: test impact analysis for Python, JS/TS, Rust, Go, JVM, Swift and more.",
     keywords: ["testing", "test-selection", "test-impact-analysis", "affected-tests", "jest", "vitest", "playwright", "github-actions", "ci", "monorepo", "coverage"],
     bin: { trimtest: "bin/trimtest.js" },
@@ -93,4 +93,4 @@ write(
   },
   readFileSync(path.join(here, "README.md"), "utf8"),
 );
-console.log(`built trimtest ${version} and ${built.join(", ")} in ${out}`);
+console.log(`built @trimtest/cli ${version} and ${built.join(", ")} in ${out}`);

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// The `trimtest` command of the npm package: runs the prebuilt binary from the platform package that npm
+// The `trimtest` command of the `@trimtest/cli` npm package: runs the prebuilt binary from the platform package that npm
 // installed (`@trimtest/<platform>-<arch>`, an optional dependency). It must never exit 0 without having run it.
 "use strict";
 
