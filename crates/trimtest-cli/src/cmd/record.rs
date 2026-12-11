@@ -50,6 +50,7 @@ pub(crate) fn record(root: &Path, o: RecordOpts, level: Level) -> Result<()> {
                 flaky: &FlakyOpts::default(),
                 jobs: 1,
                 junit: None,
+                not_sound: None,
             })?;
             if code != 0 {
                 bail!("the affected tests did not all pass (exit {code}); baseline not updated");
@@ -75,6 +76,7 @@ pub(crate) fn record(root: &Path, o: RecordOpts, level: Level) -> Result<()> {
             flaky: &FlakyOpts::default(),
             jobs: 1,
             junit: None,
+            not_sound: None,
         })?;
         if code != 0 {
             bail!("tests failed; baseline not recorded");

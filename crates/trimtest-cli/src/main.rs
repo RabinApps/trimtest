@@ -163,6 +163,15 @@ enum Cmd {
         /// `[cache] reuse_results` in trimtest.toml. Has no effect with --full, --dry-run or --tier static.
         #[arg(long)]
         reuse_results: bool,
+        /// OPT-IN AND UNSOUND: run the best-ranked selected tests that fit this recorded time (`10m`, `90s`, or a
+        /// bare number of seconds) and drop the rest. Dropped tests are not run; the run prints NOT SOUND (and writes
+        /// it to the JUnit report) and never exits 0 because of them. Rank 0 and unskippable tests always run.
+        /// Needs recorded durations (`record --coverage`).
+        #[arg(long, value_name = "DURATION")]
+        budget: Option<String>,
+        /// Acknowledge an unsound budgeted run under CI (`CI=true`), which `--budget` otherwise refuses.
+        #[arg(long, requires = "budget")]
+        budget_ack: bool,
         #[arg(long, value_enum, default_value = "auto")]
         tier: TierArg,
         #[command(flatten)]
@@ -273,8 +282,8 @@ fn real_main() -> Result<()> {
         Cmd::Select { base, full, json, paths, tier, format, estimate, exit_code, scope } => {
             cmd::select::select_cmd(&root, SelectOpts { base, full, json, paths, tier, format, estimate, exit_code, scope }, level)
         }
-        Cmd::Run { base, full, dry_run, timeout, total_timeout, retries, jobs, junit, reuse_results, tier, scope } => {
-            cmd::run::run_cmd(&root, RunCmdOpts { base, full, dry_run, timeout, total_timeout, tier, scope, retries, jobs, junit, reuse_results }, level)
+        Cmd::Run { base, full, dry_run, timeout, total_timeout, retries, jobs, junit, reuse_results, budget, budget_ack, tier, scope } => {
+            cmd::run::run_cmd(&root, RunCmdOpts { base, full, dry_run, timeout, total_timeout, tier, scope, retries, jobs, junit, reuse_results, budget, budget_ack }, level)
         }
         Cmd::Verify { base, mutations, seed, timeout, json, tier, scope } => cmd::verify::verify_cmd(&root, VerifyOpts { base, mutations, seed, timeout, json, tier, scope }, level),
         Cmd::Cache { cmd } => cmd::cache::cache_cmd(&root, cmd),

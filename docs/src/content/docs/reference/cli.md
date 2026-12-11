@@ -219,6 +219,12 @@ Options:
       --reuse-results
           Skip a test unit that already passed under the same recorded inputs (its test file, every file it executed, and its runner command), reporting it as cached. Failures are never skipped. Also set by `[cache] reuse_results` in trimtest.toml. Has no effect with --full, --dry-run or --tier static
 
+      --budget <DURATION>
+          OPT-IN AND UNSOUND: run the best-ranked selected tests that fit this recorded time (`10m`, `90s`, or a bare number of seconds) and drop the rest. Dropped tests are not run; the run prints NOT SOUND (and writes it to the JUnit report) and never exits 0 because of them. Rank 0 and unskippable tests always run. Needs recorded durations (`record --coverage`)
+
+      --budget-ack
+          Acknowledge an unsound budgeted run under CI (`CI=true`), which `--budget` otherwise refuses
+
       --tier <TIER>
           Possible values:
           - auto:   Use recorded coverage where a valid recording exists, else the static graph

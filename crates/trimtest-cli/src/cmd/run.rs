@@ -1,6 +1,6 @@
 //! `trimtest run`: select, then run the affected tests with each project's native runner.
 
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -8,11 +8,12 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime};
 use trimtest_core::adapter::join;
 use trimtest_core::config::Config;
+use trimtest_core::estimate::estimate;
 use trimtest_core::history::{History, Observed, MAX_ENTRIES};
 use trimtest_core::junit::{self, Case, Status, Suite};
 use trimtest_core::map::{load_failed, save_failed, Map};
 use trimtest_core::result_cache::{unit_key, Results};
-use trimtest_core::select::{Scan, Tier};
+use trimtest_core::select::{Scan, Tier, UNSKIPPABLE_REASON};
 use trimtest_core::{hash_str, Adapter, Selection};
 
 use super::shared::{compute, exec, limit, nothing_to_run, print_selection, run_shape, write_last, Computed, LastCtx, Log, Outcome, Ran};
@@ -32,6 +33,15 @@ pub(crate) struct RunCmdOpts {
     pub(crate) junit: Option<PathBuf>,
     /// `--reuse-results`: skip units that already passed under the same inputs (also `[cache] reuse_results`).
     pub(crate) reuse_results: bool,
+    /// `--budget`, as typed (`10m`, `90s`).
+    pub(crate) budget: Option<String>,
+    pub(crate) budget_ack: bool,
+}
+
+/// What a budgeted run dropped, for the JUnit report.
+pub(crate) struct NotSound {
+    pub(crate) label: String,
+    pub(crate) dropped: Vec<(String, String)>,
 }
 
 /// Result reuse for one run: the cache, the key of every unit that could be keyed, and the units skipped because
@@ -132,7 +142,17 @@ impl FlakyOpts {
 }
 
 pub(crate) fn run_cmd(root: &Path, o: RunCmdOpts, level: Level) -> Result<()> {
-    let RunCmdOpts { base, full, dry_run, timeout, total_timeout, tier, scope, retries, jobs, junit, reuse_results } = o;
+    let RunCmdOpts { base, full, dry_run, timeout, total_timeout, tier, scope, retries, jobs, junit, reuse_results, budget, budget_ack } = o;
+    // Refused before anything is read or run: an unsound run in CI needs an explicit acknowledgement.
+    let budget = match budget.as_deref() {
+        Some(text) => {
+            if let Some(why) = budget_refusal(true, std::env::var("CI").ok().as_deref(), budget_ack) {
+                bail!("{why}");
+            }
+            Some((parse_budget(text)?, text.to_string()))
+        }
+        None => None,
+    };
     let cfg = Config::load(root)?;
     let timeout = limit(timeout.or(cfg.timeout));
     let total = limit(total_timeout.or(cfg.total_timeout));
@@ -160,13 +180,51 @@ pub(crate) fn run_cmd(root: &Path, o: RunCmdOpts, level: Level) -> Result<()> {
             a.selected.retain(|t| !r.skipped.iter().any(|(an, tn, _)| *an == name && *tn == t.test));
         }
     }
+    // Budget mode reduces what is run, after result reuse, and before the tally: dropped units are not run, so they
+    // are never remembered as passed or failed. Rank 0 and unskippable tests are never dropped (see plan_budget).
+    let mut not_sound: Option<NotSound> = None;
+    if let Some((limit_dur, label)) = &budget {
+        let map_rec = map.as_ref().map(|m| &m.rec);
+        let dur = |adapter: &str, test: &str| map_rec.and_then(|r| r.get(adapter)).and_then(|r| r.get(test)).and_then(|e| e.dur);
+        let budget_ms = limit_dur.as_millis() as u64;
+        let plan = plan_budget(&run_sel, dur, budget_ms)?;
+        let before = map_rec.map(|r| estimate(&run_sel, r).selected_ms).unwrap_or(0);
+        apply_budget(&mut run_sel, &plan.dropped);
+        let after = map_rec.map(|r| estimate(&run_sel, r).selected_ms).unwrap_or(0);
+        println!("trimtest: budget {label}: the tests to run take about {:.1}s recorded, {:.1}s after the budget", before as f64 / 1000.0, after as f64 / 1000.0);
+        if plan.averaged > 0 {
+            println!("trimtest: budget: {} selected test(s) have no recorded duration and are costed at the average, {:.1}s", plan.averaged, plan.average_ms as f64 / 1000.0);
+        }
+        if plan.rank0_ms > budget_ms {
+            println!("trimtest: budget: the failed-last-run and unskippable tests alone take {:.1}s, more than the budget; they run anyway", plan.rank0_ms as f64 / 1000.0);
+        }
+        for line in budget_lines(&plan, label) {
+            println!("{line}");
+        }
+        not_sound = Some(NotSound { label: label.clone(), dropped: plan.dropped });
+    }
+    let dropped = not_sound.as_ref().map_or(0, |n| n.dropped.len());
     let partial = scope.shard.is_some() || !scope.project.is_empty();
     let flaky = FlakyOpts { retries: retries.unwrap_or(cfg.flaky.retries), quarantine: cfg.flaky.quarantine.clone(), quarantine_after: cfg.flaky.quarantine_after, history: true };
-    let tally = run_selection_tally(&RunOpts { root, adapters: &adapters, sel: &run_sel, dry_run, base_id: &base_id, partial, level, timeout, total, flaky: &flaky, jobs, junit: junit.as_deref() })?;
+    let tally = run_selection_tally(&RunOpts {
+        root,
+        adapters: &adapters,
+        sel: &run_sel,
+        dry_run,
+        base_id: &base_id,
+        partial,
+        level,
+        timeout,
+        total,
+        flaky: &flaky,
+        jobs,
+        junit: junit.as_deref(),
+        not_sound: not_sound.as_ref(),
+    })?;
     if let Some(r) = reuse {
         remember(root, r, &tally, &scan.commit);
     }
-    crate::signals::exit(tally.code);
+    crate::signals::exit(budget_exit(tally.code, dropped));
 }
 
 /// Everything `run_selection` needs.
@@ -188,6 +246,8 @@ pub(crate) struct RunOpts<'a> {
     pub(crate) jobs: usize,
     /// Write a JUnit XML report of the run here.
     pub(crate) junit: Option<&'a Path>,
+    /// Set by a budgeted run: what it dropped, written to the JUnit report as well.
+    pub(crate) not_sound: Option<&'a NotSound>,
 }
 
 /// Run one test unit alone; true only when every command passed and the adapter can show the test really ran.
@@ -433,7 +493,7 @@ pub(crate) fn run_selection(o: &RunOpts) -> Result<i32> {
 }
 
 pub(crate) fn run_selection_tally(o: &RunOpts) -> Result<Tally> {
-    let RunOpts { root, adapters, sel, dry_run, base_id, partial, level, flaky, jobs, junit, .. } = *o;
+    let RunOpts { root, adapters, sel, dry_run, base_id, partial, level, flaky, jobs, junit, not_sound, .. } = *o;
     let started = Instant::now();
     let mut uncertain = false;
     // Plan every unit first, in the order the sequential run always used; `--jobs` only changes how they run.
@@ -544,6 +604,20 @@ pub(crate) fn run_selection_tally(o: &RunOpts) -> Result<Tally> {
             println!("  {}: {:.1}s", s.name, s.time_secs);
         }
     }
+    if let (Some(ns), Some(_)) = (not_sound, junit) {
+        // The same NOT SOUND line as on stdout, as one skipped case; the dropped names go in its system output.
+        let names: Vec<String> = ns.dropped.iter().map(|(a, t)| format!("{t} [{a}]")).collect();
+        suites.push(Suite {
+            name: "trimtest budget".to_string(),
+            time_secs: 0.0,
+            cases: vec![Case {
+                classname: "trimtest".to_string(),
+                name: "NOT SOUND".to_string(),
+                status: Status::Skipped(format!("NOT SOUND: {} traced test(s) dropped to fit the budget of {}", ns.dropped.len(), ns.label)),
+                system_out: names.join("\n"),
+            }],
+        });
+    }
     if let Some(path) = junit {
         let text = junit::render(&suites);
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
@@ -585,5 +659,240 @@ fn record_history(root: &Path, flaky: &FlakyOpts, executed: &BTreeSet<String>, f
     }
     if let Err(e) = h.save(root) {
         eprintln!("trimtest: warning: could not save the flaky-test history ({e:#})");
+    }
+}
+/// Budget mode (`--budget`): run the best-ranked selected tests that fit a recorded time, and drop the rest.
+/// Unsound by design: a dropped test that would have failed is not seen. Opt-in only, never from config.
+pub(crate) struct BudgetPlan {
+    /// The (adapter, test) pairs that will not run, sorted.
+    pub(crate) dropped: Vec<(String, String)>,
+    /// Selected tests with no recorded duration, costed at the average of those that have one.
+    pub(crate) averaged: usize,
+    pub(crate) average_ms: u64,
+    /// Total recorded cost of the rank 0 tests, which run whatever the budget.
+    pub(crate) rank0_ms: u64,
+}
+
+/// Parse `10m`, `90s`, `2h`, or a bare number of seconds. Zero and anything else is an error.
+pub(crate) fn parse_budget(s: &str) -> Result<std::time::Duration> {
+    let t = s.trim();
+    let (digits, unit) = match t.chars().last() {
+        Some('s') => (&t[..t.len() - 1], 1),
+        Some('m') => (&t[..t.len() - 1], 60),
+        Some('h') => (&t[..t.len() - 1], 3600),
+        _ => (t, 1),
+    };
+    let n: u64 = digits.parse().ok().filter(|n| *n > 0).ok_or_else(|| anyhow::anyhow!("--budget expects a duration such as 10m, 90s or 2h (a positive number of seconds if no unit), got `{s}`"))?;
+    let secs = n.checked_mul(unit).ok_or_else(|| anyhow::anyhow!("--budget `{s}` is too large"))?;
+    Ok(std::time::Duration::from_secs(secs))
+}
+
+/// Why `--budget` is refused: under CI (`CI=true`) it needs `--budget-ack`.
+pub(crate) fn budget_refusal(budget: bool, ci: Option<&str>, ack: bool) -> Option<&'static str> {
+    (budget && ci == Some("true") && !ack).then_some("--budget is refused under CI (CI=true): the run would drop tests unseen. Pass --budget-ack to acknowledge that.")
+}
+
+/// Choose what to drop. `dur` gives a test's recorded duration in ms. Rank 0 (failed last run, and `unskippable`
+/// tests, which select.rs also ranks 0) is never dropped. The others go in priority order (rank, then position in
+/// the adapter's history-ordered selection, then adapter order) and the first that does not fit stops the rest.
+pub(crate) fn plan_budget(sel: &Selection, dur: impl Fn(&str, &str) -> Option<u64>, budget_ms: u64) -> Result<BudgetPlan> {
+    struct Item<'a> {
+        rank: u8,
+        pos: usize,
+        ai: usize,
+        adapter: &'a str,
+        test: &'a str,
+        protected: bool,
+        ms: Option<u64>,
+    }
+    let mut items: Vec<Item> = Vec::new();
+    for (ai, a) in sel.adapters.iter().enumerate() {
+        for (pos, t) in a.selected.iter().enumerate() {
+            let protected = t.rank == 0 || t.reason == UNSKIPPABLE_REASON || t.reasons.iter().any(|r| r == UNSKIPPABLE_REASON);
+            items.push(Item { rank: t.rank, pos, ai, adapter: a.adapter.as_str(), test: t.test.as_str(), protected, ms: dur(&a.adapter, &t.test) });
+        }
+    }
+    if items.is_empty() {
+        return Ok(BudgetPlan { dropped: Vec::new(), averaged: 0, average_ms: 0, rank0_ms: 0 });
+    }
+    let known: Vec<u64> = items.iter().filter_map(|i| i.ms).collect();
+    if known.is_empty() {
+        bail!("--budget needs recorded durations, and none of the {} selected test(s) has one; run `trimtest record --coverage` first", items.len());
+    }
+    let average_ms = known.iter().sum::<u64>() / known.len() as u64;
+    let cost = |i: &Item| i.ms.unwrap_or(average_ms);
+    let averaged = items.iter().filter(|i| i.ms.is_none()).count();
+    let rank0_ms: u64 = items.iter().filter(|i| i.protected).map(cost).sum();
+    let mut order: Vec<&Item> = items.iter().filter(|i| !i.protected).collect();
+    order.sort_by(|x, y| x.rank.cmp(&y.rank).then(x.pos.cmp(&y.pos)).then(x.ai.cmp(&y.ai)).then(x.test.cmp(y.test)));
+    let mut spent = rank0_ms;
+    let mut stopped = false;
+    let mut dropped: Vec<(String, String)> = Vec::new();
+    for i in order {
+        let c = cost(i);
+        if !stopped && spent.saturating_add(c) <= budget_ms {
+            spent += c;
+        } else {
+            stopped = true;
+            dropped.push((i.adapter.to_string(), i.test.to_string()));
+        }
+    }
+    dropped.sort();
+    Ok(BudgetPlan { dropped, averaged, average_ms, rank0_ms })
+}
+
+/// Remove the dropped tests from the selection. An adapter that loses a test can no longer run as a bare full run.
+pub(crate) fn apply_budget(sel: &mut Selection, dropped: &[(String, String)]) {
+    for a in sel.adapters.iter_mut() {
+        let name = a.adapter.clone();
+        let before = a.selected.len();
+        a.selected.retain(|t| !dropped.iter().any(|(ad, te)| *ad == name && *te == t.test));
+        if a.selected.len() != before {
+            a.full = None;
+        }
+    }
+}
+
+/// The lines printed before the runner starts: the NOT SOUND line, then one line per dropped test.
+pub(crate) fn budget_lines(plan: &BudgetPlan, label: &str) -> Vec<String> {
+    let mut lines = vec![format!("NOT SOUND: {} traced test(s) dropped to fit the budget of {label}", plan.dropped.len())];
+    lines.extend(plan.dropped.iter().map(|(adapter, test)| format!("  {test}  [{adapter}]")));
+    lines
+}
+
+/// The exit code of a budgeted run: what the tests that ran produced, but never 0 when tests were dropped (3 means
+/// uncertain, which is what dropping is).
+pub(crate) fn budget_exit(code: i32, dropped: usize) -> i32 {
+    if code == 0 && dropped > 0 {
+        3
+    } else {
+        code
+    }
+}
+
+#[cfg(test)]
+mod budget_tests {
+    use super::*;
+    use trimtest_core::select::{AdapterSelection, SelectedTest};
+
+    fn t(test: &str, rank: u8) -> SelectedTest {
+        SelectedTest { test: test.into(), reason: "x".into(), rank, reasons: vec![], tier: "recorded".into(), files: vec![], units: vec![] }
+    }
+
+    fn sel(adapters: Vec<(&str, Vec<SelectedTest>)>) -> Selection {
+        Selection {
+            baseline: "b".into(),
+            changed: vec![],
+            unobserved: vec![],
+            adapters: adapters.into_iter().map(|(a, selected)| AdapterSelection { adapter: a.into(), full: None, total_tests: selected.len(), selected }).collect(),
+        }
+    }
+
+    /// Durations in ms, keyed by test name.
+    fn durs<'a>(list: &'a [(&'static str, u64)]) -> impl Fn(&str, &str) -> Option<u64> + 'a {
+        move |_a: &str, test: &str| list.iter().find(|(n, _)| *n == test).map(|(_, d)| *d)
+    }
+
+    #[test]
+    fn drops_exactly_the_lowest_ranked_tests_that_do_not_fit() {
+        let s = sel(vec![("pytest@x", vec![t("f.test", 0), t("c.test", 1), t("x.test", 2), t("y.test", 2)])]);
+        let d = [("f.test", 5000), ("c.test", 3000), ("x.test", 2000), ("y.test", 4000)];
+        // 5000 (rank 0) + 3000 (rank 1) + 2000 (x) = 10000 fits; y would reach 14000.
+        assert_eq!(plan_budget(&s, durs(&d), 10_000).unwrap().dropped, [("pytest@x".to_string(), "y.test".to_string())]);
+        // With 9000, x no longer fits, so x and y are dropped (the first miss stops the rest).
+        assert_eq!(plan_budget(&s, durs(&d), 9_000).unwrap().dropped.iter().map(|(_, t)| t.as_str()).collect::<Vec<_>>(), ["x.test", "y.test"]);
+    }
+
+    #[test]
+    fn rank_zero_is_never_dropped_even_over_budget() {
+        let s = sel(vec![("pytest@x", vec![t("f.test", 0), t("x.test", 2)])]);
+        let d = [("f.test", 50_000), ("x.test", 1)];
+        let p = plan_budget(&s, durs(&d), 10_000).unwrap();
+        assert_eq!(p.dropped, [("pytest@x".to_string(), "x.test".to_string())]);
+        assert_eq!(p.rank0_ms, 50_000);
+    }
+
+    #[test]
+    fn a_test_without_a_duration_costs_the_average() {
+        // Known: f 4000 and x 2000, so the average is 3000 and c costs 3000.
+        let s = sel(vec![("pytest@x", vec![t("f.test", 0), t("c.test", 1), t("x.test", 2)])]);
+        let d = [("f.test", 4000), ("x.test", 2000)];
+        let p = plan_budget(&s, durs(&d), 6_000).unwrap();
+        assert_eq!((p.averaged, p.average_ms), (1, 3000));
+        assert_eq!(p.dropped.iter().map(|(_, t)| t.as_str()).collect::<Vec<_>>(), ["c.test", "x.test"]);
+    }
+
+    #[test]
+    fn no_recorded_durations_is_an_error_not_a_guess() {
+        let s = sel(vec![("pytest@x", vec![t("c.test", 1)])]);
+        assert!(plan_budget(&s, durs(&[]), 1_000).is_err());
+    }
+
+    #[test]
+    fn apply_removes_dropped_tests_and_ends_a_full_run() {
+        let mut s = sel(vec![("pytest@x", vec![t("a.test", 2), t("b.test", 2)])]);
+        s.adapters[0].full = Some("--full requested".into());
+        apply_budget(&mut s, &[("pytest@x".to_string(), "b.test".to_string())]);
+        assert_eq!(s.adapters[0].selected.iter().map(|t| t.test.as_str()).collect::<Vec<_>>(), ["a.test"]);
+        assert!(s.adapters[0].full.is_none());
+    }
+
+    #[test]
+    fn the_banner_names_every_dropped_test() {
+        let p = BudgetPlan { dropped: vec![("pytest@x".into(), "x.test".into()), ("pytest@x".into(), "y.test".into())], averaged: 0, average_ms: 0, rank0_ms: 0 };
+        let lines = budget_lines(&p, "10m");
+        assert_eq!(lines[0], "NOT SOUND: 2 traced test(s) dropped to fit the budget of 10m");
+        assert!(lines[1..].iter().any(|l| l.contains("x.test")) && lines[1..].iter().any(|l| l.contains("y.test")));
+        let none = BudgetPlan { dropped: vec![], averaged: 0, average_ms: 0, rank0_ms: 0 };
+        assert_eq!(budget_lines(&none, "90s"), ["NOT SOUND: 0 traced test(s) dropped to fit the budget of 90s"]);
+    }
+
+    #[test]
+    fn dropping_turns_a_clean_run_into_uncertain_but_keeps_failures() {
+        assert_eq!(budget_exit(0, 3), 3, "dropped tests must not look like a pass");
+        assert_eq!(budget_exit(1, 3), 1, "a failure among the tests that ran still fails");
+        assert_eq!(budget_exit(0, 0), 0);
+        assert_eq!(budget_exit(3, 0), 3);
+    }
+
+    #[test]
+    fn budget_parsing() {
+        use std::time::Duration;
+        assert_eq!(parse_budget("10m").unwrap(), Duration::from_secs(600));
+        assert_eq!(parse_budget("90s").unwrap(), Duration::from_secs(90));
+        assert_eq!(parse_budget("2h").unwrap(), Duration::from_secs(7200));
+        assert_eq!(parse_budget("45").unwrap(), Duration::from_secs(45));
+        for bad in ["", "0", "0m", "abc", "10x", "-5s", "m"] {
+            assert!(parse_budget(bad).is_err(), "{bad:?} must be refused");
+        }
+    }
+
+    #[test]
+    fn ci_without_ack_is_refused_and_nothing_else_is() {
+        assert!(budget_refusal(true, Some("true"), false).is_some());
+        assert!(budget_refusal(true, Some("true"), true).is_none());
+        assert!(budget_refusal(true, None, false).is_none());
+        assert!(budget_refusal(true, Some("false"), false).is_none());
+        assert!(budget_refusal(false, Some("true"), false).is_none(), "no budget, no refusal");
+    }
+
+    #[test]
+    fn unskippable_tests_are_never_dropped_even_when_not_rank_zero() {
+        let mut u = t("u.test", 2);
+        u.reason = UNSKIPPABLE_REASON.into();
+        u.reasons = vec![UNSKIPPABLE_REASON.into()];
+        let s = sel(vec![("pytest@x", vec![u, t("x.test", 2)])]);
+        let d = [("u.test", 9_000), ("x.test", 1)];
+        let p = plan_budget(&s, durs(&d), 1_000).unwrap();
+        assert_eq!(p.dropped, [("pytest@x".to_string(), "x.test".to_string())]);
+    }
+
+    #[test]
+    fn within_a_rank_the_history_order_decides_what_is_dropped() {
+        // `later` is first in the (history-ordered) selection, so it is kept; `first` comes second and is dropped.
+        let s = sel(vec![("pytest@x", vec![t("later.test", 2), t("first.test", 2)])]);
+        let d = [("later.test", 1_000), ("first.test", 1_000)];
+        let p = plan_budget(&s, durs(&d), 1_000).unwrap();
+        assert_eq!(p.dropped, [("pytest@x".to_string(), "first.test".to_string())]);
     }
 }
