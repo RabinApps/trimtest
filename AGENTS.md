@@ -13,9 +13,10 @@ Before planning any task, run through the "Hard-won lessons" checklist below.
   `python3 bench/bench.py <repo> [--coverage]` checks for misses; the target is zero.
 - The docs CLI page is generated from the binary. After changing a flag or its help text run
   `cd docs && npm run gen:cli` and commit the result.
+- Changelog entries go in a new file under `changelog.d/` (see its README), not in `CHANGELOG.md`.
 - Some pages under `docs/src/content/docs` are generated, and CI fails if they are stale. Edit the source, not the
-  page: `trust/changelog.md` comes from the root `CHANGELOG.md` (`docs/scripts/sync.mjs`). After changing docs or
-  `CHANGELOG.md`, run `cd docs && npm run build` and commit what it rewrites.
+  page: `trust/changelog.md` comes from the root `CHANGELOG.md` (`docs/scripts/sync.mjs`), which only changes at
+  release. After changing docs, run `cd docs && npm run build` and commit what it rewrites.
 - Tests that need real tools skip themselves when the tool is missing: `TRIMTEST_JEST_DIR`,
   `TRIMTEST_PLAYWRIGHT_DIR`, `TRIMTEST_GRADLE_BIN`, `TRIMTEST_DART_BIN`, `TRIMTEST_FLUTTER_BIN`,
   `TRIMTEST_SWIFT_BIN`, `TRIMTEST_MOCHA_DIR`, `TRIMTEST_BUN_BIN`, `TRIMTEST_DENO_BIN`, `TRIMTEST_NOSE2_DIR`,
