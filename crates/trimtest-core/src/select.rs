@@ -908,7 +908,10 @@ impl<'a> Pass<'a> {
     }
 
     fn valid_rec(&self, t: &str) -> Option<&'a RecEntry> {
-        self.rec.and_then(|r| r.get(t)).filter(|e| self.graph.get(t).map(|g| g.fp == e.fp).unwrap_or(false) && (e.tool.is_empty() || e.tool == self.cur_tool))
+        self.rec
+            .and_then(|r| r.get(t))
+            .filter(|e| self.graph.get(t).map(|g| g.fp == e.fp).unwrap_or(false) && (e.tool.is_empty() || e.tool == self.cur_tool))
+            .filter(|e| !(e.unbuilt && self.broad.get(t) == Some(&true)))
     }
 
     /// Without a map, a declaration removed or renamed since `base` has no edge left from its users. Read the old
@@ -1594,6 +1597,7 @@ mod tests {
     fn rec(exec: &[&str]) -> RecEntry {
         RecEntry {
             spawn_checked: false,
+            unbuilt: false,
             fp: "x".into(),
             files: vec!["m.py".into()],
             exec: BTreeMap::from([("m.py".to_string(), exec.iter().map(|s| s.to_string()).collect())]),

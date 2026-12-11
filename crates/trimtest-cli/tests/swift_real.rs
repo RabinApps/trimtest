@@ -233,6 +233,8 @@ fn a_recorded_spawning_test_does_not_depend_on_other_test_files() {
     let o = tm(root, &["record", "--coverage"]);
     let text = String::from_utf8_lossy(&o.stdout).to_string() + &String::from_utf8_lossy(&o.stderr);
     assert!(o.status.success() && text.contains("2 measured"), "both test units must be measured:\n{text}");
+    let map: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(root.join(".trimtest/map.json")).unwrap()).unwrap();
+    assert_eq!(map["rec"]["swiftpm"]["Tests/LibTests/ATests.swift"]["unbuilt"], true, "{map}");
     write(root, "Tests/LibTests/BTests.swift", &xctest("BTests", "XCTAssertEqual(other(), 7)\n        XCTAssertTrue(true)"));
     assert_eq!(selected(root), set(&["Tests/LibTests/BTests.swift"]));
     write(root, "Tests/LibTests/BTests.swift", &xctest("BTests", "XCTAssertEqual(other(), 7)"));

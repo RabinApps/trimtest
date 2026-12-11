@@ -146,8 +146,9 @@ pub(crate) fn reuse_recordings(snap: &std::collections::BTreeMap<String, String>
             let unchanged_test = graph.get(test).map(|g| g.ex.is_test && g.fp == e.fp).unwrap_or(false) && (e.tool.is_empty() || e.tool == tool);
             let unchanged_deps = e.files.iter().all(|f| snap.contains_key(f) && snap.get(f) == sc.snap.get(f));
             // A narrow recording made before this check cannot be trusted for a test that reaches spawning code.
+            let finds_now = graph.get(test).is_some_and(|g| g.edges.iter().any(|d| d == trimtest_core::adapter::ANY_SPEC));
             let checked = e.spawn_checked || !graph.get(test).is_some_and(|g| g.edges.iter().any(|d| d == trimtest_core::adapter::ANY_SPEC || d == trimtest_core::adapter::ANY_UNBUILT_SPEC));
-            if unchanged_test && unchanged_deps && checked {
+            if unchanged_test && unchanged_deps && checked && !(e.unbuilt && finds_now) {
                 out.entry(a.name()).or_default().insert(test.clone(), e.clone());
             }
         }
@@ -278,6 +279,8 @@ pub(crate) fn record_coverage(
                     }
                 }
             }
+            let edge = |spec: &str| graph.get(*test).is_some_and(|g| g.edges.iter().any(|d| d == spec));
+            let unbuilt = edge(trimtest_core::adapter::ANY_UNBUILT_SPEC) && !edge(trimtest_core::adapter::ANY_SPEC);
             // Children are invisible to the measurement: a test that ran code which starts processes depends on
             // the whole project. Only what ran counts, not everything the test imports.
             let spawns = |f: &str| {
@@ -291,8 +294,6 @@ pub(crate) fn record_coverage(
             if sc.sources.get(*test).is_some_and(|src| a.spawns_processes(&a.runnable_source(src))) || files.iter().any(|f| spawns(f)) {
                 println!("  {test} starts other processes; recording it as depending on every project file");
                 // As in the static tier: what is only run from build output needs a test that looks for it.
-                let edge = |spec: &str| graph.get(*test).is_some_and(|g| g.edges.iter().any(|d| d == spec));
-                let unbuilt = edge(trimtest_core::adapter::ANY_UNBUILT_SPEC) && !edge(trimtest_core::adapter::ANY_SPEC);
                 files.extend(graph.keys().filter(|f| !unbuilt || !a.runs_only_when_built(f)).cloned());
                 exec.clear();
             }
@@ -306,7 +307,7 @@ pub(crate) fn record_coverage(
             }
             out.entry(a.name())
                 .or_default()
-                .insert((*test).clone(), RecEntry { spawn_checked: true, fp: entry.fp.clone(), files: files.into_iter().collect(), exec, tool: tool.clone(), dur: Some(dur_ms) });
+                .insert((*test).clone(), RecEntry { spawn_checked: true, unbuilt, fp: entry.fp.clone(), files: files.into_iter().collect(), exec, tool: tool.clone(), dur: Some(dur_ms) });
             checkpoint(&out);
         }
         if !supported && !tests.is_empty() {

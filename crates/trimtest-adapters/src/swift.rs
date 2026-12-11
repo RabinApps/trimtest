@@ -217,7 +217,30 @@ pub fn parse_package(text: &str) -> Vec<SwiftTarget> {
             out.push(t);
         }
     }
-    out.into_iter().map(|t| SwiftTarget { open_deps: t.open_deps || all_open, ..t }).collect()
+    // `.target(name:)` in a dependency list reads as a plain target: it must not hide what the declaration says.
+    let named = |flag: fn(&SwiftTarget) -> bool| -> BTreeSet<String> {
+        let kinds = kind.captures_iter(text).filter_map(|m| {
+            let open = m.get(0)?.end() - 1;
+            let name = name_re.captures(&blank_c_comments(&text[open + 1..matching(text, open)?]))?[1].to_string();
+            Some((name, m[1].to_string()))
+        });
+        kinds
+            .filter(|(name, k)| {
+                flag(&SwiftTarget { name: name.clone(), path: String::new(), test: k == "testTarget", exec: k == "executableTarget", is_macro: k == "macro", deps: Vec::new(), open_deps: false })
+            })
+            .map(|(name, _)| name)
+            .collect()
+    };
+    let (tests, execs, macros) = (named(|t| t.test), named(|t| t.exec), named(|t| t.is_macro));
+    out.into_iter()
+        .map(|t| SwiftTarget {
+            test: t.test || tests.contains(&t.name),
+            exec: t.exec || execs.contains(&t.name),
+            is_macro: t.is_macro || macros.contains(&t.name),
+            open_deps: t.open_deps || all_open,
+            ..t
+        })
+        .collect()
 }
 
 /// The most characters one filtered command carries, runner included. Windows stops at 32,767.
@@ -434,16 +457,26 @@ impl Swift {
         self.targets.iter().filter(|t| r.starts_with(&format!("{}/", t.path))).max_by_key(|t| t.path.len())
     }
 
-    /// Is the file part of the tests: in a test target, or in a helper target only test targets depend on?
+    /// Is the file part of the tests: in a test target, or in a helper that only tests use, directly or through
+    /// other such helpers?
     fn in_tests(&self, rel: &str) -> bool {
-        match self.target_of(rel) {
-            Some(t) if t.test => true,
-            Some(t) if t.exec => false,
-            Some(t) => {
-                let mut users = self.targets.iter().filter(|u| u.deps.contains(&t.name)).peekable();
-                users.peek().is_some() && users.all(|u| u.test)
+        let Some(target) = self.target_of(rel) else { return matches!(self.target_info(rel), Some((_, _, true))) };
+        let mut tests: BTreeSet<&str> = self.targets.iter().filter(|t| t.test).map(|t| t.name.as_str()).collect();
+        loop {
+            let found: Vec<&str> = self
+                .targets
+                .iter()
+                .filter(|t| !t.exec && !tests.contains(t.name.as_str()))
+                .filter(|t| {
+                    let mut users = self.targets.iter().filter(|u| u.deps.contains(&t.name)).peekable();
+                    users.peek().is_some() && users.all(|u| tests.contains(u.name.as_str()))
+                })
+                .map(|t| t.name.as_str())
+                .collect();
+            if found.is_empty() {
+                return tests.contains(target.name.as_str());
             }
-            None => matches!(self.target_info(rel), Some((_, _, true))),
+            tests.extend(found);
         }
     }
 

@@ -20,9 +20,13 @@ fn case(import: &str, name: &str, body: &str) -> String {
 
 /// `ShellTests` reaches `Process()` through the library. `extra` files are written before the baseline.
 fn project(extra: &[(&str, &str)]) -> tempfile::TempDir {
+    project_in(PKG, extra)
+}
+
+fn project_in(pkg: &str, extra: &[(&str, &str)]) -> tempfile::TempDir {
     let d = tempfile::tempdir().unwrap();
     let r = d.path();
-    write(r, "Package.swift", PKG);
+    write(r, "Package.swift", pkg);
     write(r, "Sources/Lib/Shell.swift", "import Foundation\npublic struct Shell { public func run() { _ = Process() } }\n");
     write(r, "Sources/Lib/Orphan.swift", "public struct Orphan { public func x() -> Int { 1 } }\n");
     write(r, "Sources/tool/Command.swift", "import Lib\nstruct Command { func name() -> Int { 1 } }\n");
@@ -47,6 +51,10 @@ fn after(extra: &[(&str, &str)], rel: &str, text: &str) -> BTreeSet<String> {
     let d = project(extra);
     write(d.path(), rel, text);
     trimtest(d.path(), &["select", "--paths"]).lines().map(str::to_string).collect()
+}
+
+fn selected(root: &Path) -> BTreeSet<String> {
+    trimtest(root, &["select", "--paths"]).lines().map(str::to_string).collect()
 }
 
 fn set(v: &[&str]) -> BTreeSet<String> {
@@ -104,4 +112,45 @@ fn a_spawning_test_that_runs_a_script_which_runs_the_binary_depends_on_the_execu
     let test = case("Lib", "Shell", "let s = Shell(); _ = \"scripts/e2e.sh\"; s.run()");
     let got = after(&[("scripts/e2e.sh", "#!/bin/sh\nswift run tool\n"), (SHELL, &test)], COMMAND_SRC.0, COMMAND_SRC.1);
     assert_eq!(got, set(&[SHELL, COMMAND]));
+}
+
+/// A helper that only another test helper uses is part of the tests too.
+#[test]
+fn a_helper_used_only_through_another_helper_counts() {
+    let pkg =
+        PKG.replace(".target(name: \"Support\", dependencies: [\"Lib\"],", ".target(name: \"Locator\", path: \"Tests/Locator\"),\n  .target(name: \"Support\", dependencies: [\"Lib\", \"Locator\"],");
+    let locator = "public struct Locator { public func binary() -> String { \".build/debug/tool\" } }\n";
+    let support = "import Locator\npublic struct Fake { public func binary() -> String { Locator().binary() } }\n";
+    let test = "import XCTest\nimport Support\n@testable import Lib\nfinal class ShellTests: XCTestCase {\n    func testIt() { _ = Fake().binary(); Shell().run() }\n}\n";
+    let d = project_in(&pkg, &[("Tests/Locator/Locator.swift", locator), ("Tests/Support/Support.swift", support), (SHELL, test)]);
+    write(d.path(), COMMAND_SRC.0, COMMAND_SRC.1);
+    assert_eq!(selected(d.path()), set(&[SHELL, COMMAND]));
+}
+
+/// `.target(name:)` inside a dependency list is a reference, not a second declaration of the executable.
+#[test]
+fn a_dependency_reference_does_not_make_an_executable_a_library() {
+    let pkg =
+        PKG.replace(".executableTarget(name: \"tool\", dependencies: [\"Lib\"])", ".executableTarget(name: \"tool\")").replace("dependencies: [\"tool\"]", "dependencies: [.target(name: \"tool\")]");
+    assert!(pkg.contains("name: \"tool\"),"));
+    let d = project_in(&pkg, &[]);
+    write(d.path(), COMMAND_SRC.0, COMMAND_SRC.1);
+    assert_eq!(selected(d.path()), set(&[COMMAND]));
+}
+
+/// A recording made while the test could not find the binary left the executable out. Once the test can find it (here
+/// the script it names has come to run it), that recording no longer rules the test out.
+#[test]
+fn a_recording_without_built_files_is_dropped_once_the_test_finds_them() {
+    for (script, expected) in [("echo hi", set(&[COMMAND])), ("swift run tool", set(&[SHELL, COMMAND]))] {
+        let test = case("Lib", "Shell", "let s = Shell(); _ = \"scripts/e2e.sh\"; s.run()");
+        let d = project(&[("scripts/e2e.sh", &format!("#!/bin/sh\n{script}\n")), (SHELL, &test)]);
+        let p = d.path().join(".trimtest/map.json");
+        let mut map: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
+        let fp = map["cache"]["swiftpm"][SHELL]["fp"].as_str().unwrap().to_string();
+        map["rec"] = serde_json::json!({ "swiftpm": { SHELL: { "fp": fp, "files": [SHELL, "Sources/Lib/Shell.swift"], "spawn_checked": true, "unbuilt": true } } });
+        std::fs::write(&p, map.to_string()).unwrap();
+        write(d.path(), COMMAND_SRC.0, COMMAND_SRC.1);
+        assert_eq!(selected(d.path()), expected, "{script}");
+    }
 }
