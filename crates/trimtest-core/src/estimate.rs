@@ -64,7 +64,7 @@ mod tests {
     use crate::select::{AdapterSelection, SelectedTest};
 
     fn entry(dur: Option<u64>) -> RecEntry {
-        RecEntry { fp: String::new(), files: vec![], exec: BTreeMap::new(), spawn_checked: false, tool: String::new(), dur }
+        RecEntry { fp: String::new(), files: vec![], exec: BTreeMap::new(), spawn_checked: false, unbuilt: false, tool: String::new(), dur }
     }
 
     fn picked(test: &str) -> SelectedTest {

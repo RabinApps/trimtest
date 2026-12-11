@@ -158,6 +158,11 @@ enum Cmd {
         /// test (a failure carries the exit status and the end of the output), for CI dashboards.
         #[arg(long, value_name = "PATH")]
         junit: Option<std::path::PathBuf>,
+        /// Skip a test unit that already passed under the same recorded inputs (its test file, every file it
+        /// executed, and its runner command), reporting it as cached. Failures are never skipped. Also set by
+        /// `[cache] reuse_results` in trimtest.toml. Has no effect with --full, --dry-run or --tier static.
+        #[arg(long)]
+        reuse_results: bool,
         #[arg(long, value_enum, default_value = "auto")]
         tier: TierArg,
         #[command(flatten)]
@@ -268,8 +273,8 @@ fn real_main() -> Result<()> {
         Cmd::Select { base, full, json, paths, tier, format, estimate, exit_code, scope } => {
             cmd::select::select_cmd(&root, SelectOpts { base, full, json, paths, tier, format, estimate, exit_code, scope }, level)
         }
-        Cmd::Run { base, full, dry_run, timeout, total_timeout, retries, jobs, junit, tier, scope } => {
-            cmd::run::run_cmd(&root, RunCmdOpts { base, full, dry_run, timeout, total_timeout, tier, scope, retries, jobs, junit }, level)
+        Cmd::Run { base, full, dry_run, timeout, total_timeout, retries, jobs, junit, reuse_results, tier, scope } => {
+            cmd::run::run_cmd(&root, RunCmdOpts { base, full, dry_run, timeout, total_timeout, tier, scope, retries, jobs, junit, reuse_results }, level)
         }
         Cmd::Verify { base, mutations, seed, timeout, json, tier, scope } => cmd::verify::verify_cmd(&root, VerifyOpts { base, mutations, seed, timeout, json, tier, scope }, level),
         Cmd::Cache { cmd } => cmd::cache::cache_cmd(&root, cmd),

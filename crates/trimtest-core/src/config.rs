@@ -13,6 +13,9 @@ pub struct Config {
     /// Flaky-test handling: retries, quarantine. Never changes which tests are selected.
     #[serde(default)]
     pub flaky: Flaky,
+    /// Result reuse across runs. Off by default; never changes which tests are selected.
+    #[serde(default)]
+    pub cache: CacheCfg,
     /// glob of changed files -> globs of tests to run (for E2E suites with no import link).
     #[serde(default)]
     pub map: BTreeMap<String, Vec<String>>,
@@ -107,6 +110,7 @@ impl Default for Config {
             project: Vec::new(),
             full_run: FullRun::default(),
             flaky: Flaky::default(),
+            cache: CacheCfg::default(),
             map: BTreeMap::new(),
             ignore: Vec::new(),
             respect_gitignore: true,
@@ -149,6 +153,17 @@ pub struct Flaky {
     /// Suggest (never apply) quarantining a test once it has passed only after a retry this many times.
     #[serde(default)]
     pub quarantine_after: Option<u32>,
+}
+
+/// `[cache]`: remembering passes across runs (see `result_cache`). Off by default.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CacheCfg {
+    /// Skip a test unit that already passed under the same inputs (its test file, every file it executed and every
+    /// file the static graph reaches from them, and its runner command). Failures are never remembered or skipped,
+    /// and an unknown input always runs. `run --reuse-results` also enables it. Never applies to `--full`.
+    #[serde(default)]
+    pub reuse_results: bool,
 }
 
 fn default_true() -> bool {

@@ -8,6 +8,7 @@ pub mod junit;
 pub mod map;
 pub mod proc;
 pub mod rename;
+pub mod result_cache;
 pub mod select;
 pub mod shard;
 

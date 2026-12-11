@@ -1,7 +1,7 @@
 //! `trimtest run`: select, then run the affected tests with each project's native runner.
 
 use anyhow::{Context, Result};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
@@ -10,8 +10,10 @@ use trimtest_core::adapter::join;
 use trimtest_core::config::Config;
 use trimtest_core::history::{History, Observed, MAX_ENTRIES};
 use trimtest_core::junit::{self, Case, Status, Suite};
-use trimtest_core::map::{load_failed, save_failed};
-use trimtest_core::{Adapter, Selection};
+use trimtest_core::map::{load_failed, save_failed, Map};
+use trimtest_core::result_cache::{unit_key, Results};
+use trimtest_core::select::{Scan, Tier};
+use trimtest_core::{hash_str, Adapter, Selection};
 
 use super::shared::{compute, exec, limit, nothing_to_run, print_selection, run_shape, write_last, Computed, LastCtx, Log, Outcome, Ran};
 use crate::{Level, Scope, TierArg};
@@ -28,6 +30,88 @@ pub(crate) struct RunCmdOpts {
     pub(crate) retries: Option<u32>,
     pub(crate) jobs: usize,
     pub(crate) junit: Option<PathBuf>,
+    /// `--reuse-results`: skip units that already passed under the same inputs (also `[cache] reuse_results`).
+    pub(crate) reuse_results: bool,
+}
+
+/// Result reuse for one run: the cache, the key of every unit that could be keyed, and the units skipped because
+/// they already passed under their key.
+struct Reuse {
+    store: Results,
+    keys: BTreeMap<(String, String), String>,
+    /// (adapter, test, commit it passed at)
+    skipped: Vec<(String, String, String)>,
+}
+
+/// Which units `run` may skip. `None` when reuse does not apply to this run at all: no recording the selection used
+/// as its baseline, or a baseline that is not the recorded commit.
+fn plan_reuse(root: &Path, adapters: &[Box<dyn Adapter>], sel: &Selection, base_id: &str, scan: &Scan, names: &[String], map: Option<&Map>) -> Option<Reuse> {
+    let map = map?;
+    if map.commit != base_id || map.ignored_truncated || scan.ignored_truncated {
+        return None;
+    }
+    // Files trimtest does not track could be anything a test runs: any change to them changes every key.
+    let ignored = hash_str(&serde_json::to_string(&scan.ignored).ok()?);
+    let mut reuse = Reuse { store: Results::load(root), keys: BTreeMap::new(), skipped: Vec::new() };
+    for (a, s) in adapters.iter().zip(&sel.adapters) {
+        if s.full.is_some() {
+            continue;
+        }
+        let name = a.name();
+        let (Some(gi), Some(recs)) = (names.iter().position(|n| *n == name), map.rec.get(&name)) else { continue };
+        let Some(graph) = scan.graphs.get(gi) else { continue };
+        let cur_tool = a.tool_version(root);
+        let tests: Vec<String> = s.selected.iter().map(|t| t.test.clone()).collect();
+        let missing = a.unrunnable(&tests);
+        for t in &s.selected {
+            if missing.contains(&t.test) {
+                continue;
+            }
+            let Some(rec) = recs.get(&t.test) else { continue };
+            let commands: Vec<String> = a.run_commands(std::slice::from_ref(&t.test), false).iter().map(|c| format!("{} | {}", c.cwd, c.argv.join(" "))).collect();
+            let env = format!("{name}\n{}\n{ignored}", commands.join("\n"));
+            let Some(key) = unit_key(&scan.snap, graph, &t.test, rec, &cur_tool, &env) else { continue };
+            // A unit that failed last run is always run, whatever the cache says.
+            if t.rank != 0 {
+                if let Some(p) = reuse.store.get(&key) {
+                    reuse.skipped.push((name.clone(), t.test.clone(), p.commit.clone()));
+                }
+            }
+            reuse.keys.insert((name.clone(), t.test.clone()), key);
+        }
+    }
+    Some(reuse)
+}
+
+/// Store this run's outcomes: passes are remembered, anything that failed (or could not be confirmed) is forgotten.
+fn remember(root: &Path, mut reuse: Reuse, tally: &Tally, commit: &str) {
+    let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    for (adapter, test, passed_at) in &reuse.skipped {
+        if let Some(key) = reuse.keys.get(&(adapter.clone(), test.clone())).cloned() {
+            reuse.store.remember(&key, test, passed_at, now);
+        }
+    }
+    for (adapter, test) in &tally.passed {
+        if let Some(key) = reuse.keys.get(&(adapter.clone(), test.clone())).cloned() {
+            reuse.store.remember(&key, test, commit, now);
+        }
+    }
+    for (adapter, test) in &tally.failed {
+        if let Some(key) = reuse.keys.get(&(adapter.clone(), test.clone())) {
+            reuse.store.forget(key);
+        }
+    }
+    if let Err(e) = reuse.store.save(root) {
+        eprintln!("trimtest: warning: could not save the result cache ({e:#}); nothing new will be reused");
+    }
+}
+
+/// What `run_selection_tally` observed: the exit code and, per (adapter, test), whether it was confirmed to pass or
+/// may have failed. A unit that ran with a failure, or that ran nothing, is never listed as passed.
+pub(crate) struct Tally {
+    pub(crate) code: i32,
+    pub(crate) passed: Vec<(String, String)>,
+    pub(crate) failed: Vec<(String, String)>,
 }
 
 /// Flaky-test handling for one run. The default (what `record` uses) retries nothing, quarantines nothing and
@@ -48,21 +132,41 @@ impl FlakyOpts {
 }
 
 pub(crate) fn run_cmd(root: &Path, o: RunCmdOpts, level: Level) -> Result<()> {
-    let RunCmdOpts { base, full, dry_run, timeout, total_timeout, tier, scope, retries, jobs, junit } = o;
+    let RunCmdOpts { base, full, dry_run, timeout, total_timeout, tier, scope, retries, jobs, junit, reuse_results } = o;
     let cfg = Config::load(root)?;
     let timeout = limit(timeout.or(cfg.timeout));
     let total = limit(total_timeout.or(cfg.total_timeout));
     let base_ref = base.clone();
-    let Computed { adapters, sel, base_id } = compute(root, base, full, tier.into(), &scope)?;
+    let tier: Tier = tier.into();
+    let Computed { adapters, sel, base_id, scan, names, map } = compute(root, base, full, tier, &scope)?;
     // A dry run or a narrowed run must not rewrite what `explain` and the retry list describe.
     if !dry_run {
-        write_last(root, &sel, &LastCtx { base_ref: base_ref.as_deref().filter(|_| !full), base_id: &base_id, tier: tier.into() });
+        write_last(root, &sel, &LastCtx { base_ref: base_ref.as_deref().filter(|_| !full), base_id: &base_id, tier });
     }
     print_selection(&sel, level);
+    // `--full` runs everything by definition, and a static run has no recording to key units by.
+    let reuse = if (reuse_results || cfg.cache.reuse_results) && !dry_run && !full && tier == Tier::Auto { plan_reuse(root, &adapters, &sel, &base_id, &scan, &names, map.as_ref()) } else { None };
+    // What is run is the selection minus the units already known to pass; the selection printed above is unchanged.
+    let mut run_sel = sel.clone();
+    if let Some(r) = &reuse {
+        if !r.skipped.is_empty() {
+            println!("\ntrimtest: {} unit(s) not run: the same inputs passed before (--reuse-results)", r.skipped.len());
+            for (_, test, commit) in &r.skipped {
+                println!("  {test}  cached (same inputs passed at {})", commit.chars().take(10).collect::<String>());
+            }
+        }
+        for a in run_sel.adapters.iter_mut() {
+            let name = a.adapter.clone();
+            a.selected.retain(|t| !r.skipped.iter().any(|(an, tn, _)| *an == name && *tn == t.test));
+        }
+    }
     let partial = scope.shard.is_some() || !scope.project.is_empty();
     let flaky = FlakyOpts { retries: retries.unwrap_or(cfg.flaky.retries), quarantine: cfg.flaky.quarantine.clone(), quarantine_after: cfg.flaky.quarantine_after, history: true };
-    let code = run_selection(&RunOpts { root, adapters: &adapters, sel: &sel, dry_run, base_id: &base_id, partial, level, timeout, total, flaky: &flaky, jobs, junit: junit.as_deref() })?;
-    crate::signals::exit(code);
+    let tally = run_selection_tally(&RunOpts { root, adapters: &adapters, sel: &run_sel, dry_run, base_id: &base_id, partial, level, timeout, total, flaky: &flaky, jobs, junit: junit.as_deref() })?;
+    if let Some(r) = reuse {
+        remember(root, r, &tally, &scan.commit);
+    }
+    crate::signals::exit(tally.code);
 }
 
 /// Everything `run_selection` needs.
@@ -145,6 +249,9 @@ struct UnitOut {
     uncertain: bool,
     /// Test names to remember as failed, for the next run to retry first.
     failed: Vec<String>,
+    /// Tests this unit confirmed as passed (for the result cache), and tests it may have failed.
+    passed: Vec<String>,
+    unit_failed: Vec<String>,
     executed: Vec<String>,
     real_failed: Vec<String>,
     flaky_passed: Vec<(String, u32)>,
@@ -294,6 +401,16 @@ fn run_unit(o: &RunOpts, plan: &Plan, u: &Unit, started: Instant, live: bool, ca
         };
         out.cases.push(case(plan, t, status, flaky_note.unwrap_or_default()));
     }
+    // Only a batch of its own commands, all exiting 0, that really ran the test, shows a pass. A full run is one
+    // command for the whole adapter, so it remembers nothing as passed.
+    let batch_passed = !had_fail && hard.is_none() && !u.full;
+    for t in ran.iter() {
+        if batch_passed && !plan.missing.contains(t) && !no_ran.contains(t) {
+            out.passed.push(t.clone());
+        } else {
+            out.unit_failed.push(t.clone());
+        }
+    }
     out.elapsed = unit_start.elapsed();
     out
 }
@@ -312,6 +429,10 @@ fn exit_message(f: &Fail) -> String {
 /// Exit codes: 0 all passed, 1 a runner failed, 3 something selected could not be run.
 /// (2 is reserved for trimtest's own errors.)
 pub(crate) fn run_selection(o: &RunOpts) -> Result<i32> {
+    Ok(run_selection_tally(o)?.code)
+}
+
+pub(crate) fn run_selection_tally(o: &RunOpts) -> Result<Tally> {
     let RunOpts { root, adapters, sel, dry_run, base_id, partial, level, flaky, jobs, junit, .. } = *o;
     let started = Instant::now();
     let mut uncertain = false;
@@ -374,8 +495,13 @@ pub(crate) fn run_selection(o: &RunOpts) -> Result<i32> {
     let mut flaky_passed: Vec<(String, u32)> = Vec::new();
     let mut quarantined_failed: Vec<String> = Vec::new();
     let mut suites: Vec<Suite> = plans.iter().map(|p| Suite { name: p.name.clone(), time_secs: 0.0, cases: Vec::new() }).collect();
+    let mut passed_units: Vec<(String, String)> = Vec::new();
+    let mut failed_units: Vec<(String, String)> = Vec::new();
     for (u, mut r) in units.iter().zip(results) {
         r.log.flush();
+        let name = plans[u.plan].name.clone();
+        passed_units.extend(r.passed.drain(..).map(|t| (name.clone(), t)));
+        failed_units.extend(r.unit_failed.drain(..).map(|t| (name.clone(), t)));
         any_fail |= r.fail;
         uncertain |= r.uncertain;
         failed_tests.extend(r.failed);
@@ -425,13 +551,14 @@ pub(crate) fn run_selection(o: &RunOpts) -> Result<i32> {
         }
         std::fs::write(path, text).with_context(|| format!("cannot write the JUnit report to {}", path.display()))?;
     }
-    Ok(if any_fail {
+    let code = if any_fail {
         1
     } else if uncertain {
         3
     } else {
         0
-    })
+    };
+    Ok(Tally { code, passed: passed_units, failed: failed_units })
 }
 
 /// Fold this run's outcomes into `.trimtest/history.json` and suggest quarantining repeat offenders. A history that

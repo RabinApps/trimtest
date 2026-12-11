@@ -6,7 +6,7 @@ use std::process::Command as Proc;
 use trimtest_core::config::Config;
 use trimtest_core::history::{order_selected, History};
 use trimtest_core::map::load_failed_checked;
-use trimtest_core::select::{full_selection, git_changes, scan, select, Baseline, Tier};
+use trimtest_core::select::{full_selection, git_changes, scan, select, Baseline, Scan, Tier};
 use trimtest_core::{Adapter, Map, Selection};
 
 use crate::{Level, Scope};
@@ -63,6 +63,12 @@ pub(crate) struct Computed {
     pub(crate) adapters: Vec<Box<dyn Adapter>>,
     pub(crate) sel: Selection,
     pub(crate) base_id: String,
+    /// The scan the selection was made from (snapshot and graphs, aligned with `names`).
+    pub(crate) scan: Scan,
+    /// Adapter names in the order of `scan.graphs` (before `--project` narrowing).
+    pub(crate) names: Vec<String>,
+    /// The recorded map the selection was made against, if any.
+    pub(crate) map: Option<Map>,
 }
 
 pub(crate) fn compute(root: &Path, base: Option<String>, full: bool, tier: Tier, scope: &Scope) -> Result<Computed> {
@@ -74,6 +80,7 @@ pub(crate) fn compute(root: &Path, base: Option<String>, full: bool, tier: Tier,
     let mut map = Map::load(root)?;
     warn_if_stale(root, map.as_ref());
     let mut sc = scan(root, &adapters, &cfg, map.as_ref())?;
+    let names: Vec<String> = adapters.iter().map(|a| a.name()).collect();
     // `select --json > report.json` inside the checkout: the report being written is not part of the change.
     let report = stdout_report(root);
     if let Some(r) = &report {
@@ -149,7 +156,7 @@ pub(crate) fn compute(root: &Path, base: Option<String>, full: bool, tier: Tier,
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     order_selected(&mut sel, &History::load(root), now);
     let (adapters, sel) = narrow(adapters, sel, scope, map.as_ref())?;
-    Ok(Computed { adapters, sel, base_id })
+    Ok(Computed { adapters, sel, base_id, scan: sc, names, map })
 }
 
 /// The untracked file under `root` that our standard output is redirected into, if any.

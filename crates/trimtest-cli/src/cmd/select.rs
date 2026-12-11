@@ -23,7 +23,7 @@ pub(crate) struct SelectOpts {
 pub(crate) fn select_cmd(root: &Path, o: SelectOpts, level: Level) -> Result<()> {
     let SelectOpts { base, full, json, paths, tier, format, estimate, exit_code, scope } = o;
     let base_ref = base.clone();
-    let Computed { adapters, sel, base_id } = compute(root, base, full, tier.into(), &scope)?;
+    let Computed { adapters, sel, base_id, .. } = compute(root, base, full, tier.into(), &scope)?;
     write_last(root, &sel, &LastCtx { base_ref: base_ref.as_deref().filter(|_| !full), base_id: &base_id, tier: tier.into() });
     let format = if json { Format::Json } else { format };
     let reasons = uncertainty(&adapters, &sel);
