@@ -13,6 +13,8 @@ description: "trimtest release notes: new language and runner support, selection
 - Homebrew: from the next stable release, `brew install rabinapps/tap/trimtest` on macOS and Linux.
 - npm on macOS and Linux: an install script puts the native binary where the `trimtest` command points, so under `nohup` SIGHUP stays ignored. Where the script does not run (`--ignore-scripts`, a blocked script, pnpm, Yarn, Bun) and on Windows, the command stays the JavaScript launcher, which cannot keep it ignored. Neither can `nohup npx trimtest`.
 - `record --coverage`: a Python test whose own file only mentions `subprocess` in a comment or docstring is no longer recorded as depending on every project file.
+- `trimtest run --junit <path>` writes a JUnit XML report: one testsuite per adapter, one testcase per selected test, with the exit status and the end of the output on a failure. See the GitHub Actions guide for publishing it.
+- `trimtest run --jobs N` runs up to N independent test batches at once (default 1, unchanged). Output and the selection and exit code match a run with `--jobs 1`.
 
 ## 0.1.7 - 2026-12-10
 

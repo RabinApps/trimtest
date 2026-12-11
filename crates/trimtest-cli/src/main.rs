@@ -149,6 +149,15 @@ enum Cmd {
         /// counts as passed, one that fails every attempt is a real failure. Overrides `[flaky] retries`; 0 = off.
         #[arg(long, value_name = "N")]
         retries: Option<u32>,
+        /// Run up to N independent test batches at once (default 1: one at a time, as before). Each batch's output
+        /// is held and printed in the usual order, and the selection and exit code do not change. Runners that
+        /// share one build directory may still wait for each other.
+        #[arg(long, value_name = "N", default_value_t = 1, value_parser = clap::builder::RangedU64ValueParser::<usize>::new().range(1..))]
+        jobs: usize,
+        /// Write a JUnit XML report of the run to this path: one testsuite per adapter, one testcase per selected
+        /// test (a failure carries the exit status and the end of the output), for CI dashboards.
+        #[arg(long, value_name = "PATH")]
+        junit: Option<std::path::PathBuf>,
         #[arg(long, value_enum, default_value = "auto")]
         tier: TierArg,
         #[command(flatten)]
@@ -247,9 +256,11 @@ fn real_main() -> Result<()> {
         Cmd::Record { run, coverage, lenient, remeasure, update_if_green, timeout } => {
             cmd::record::record(&root, RecordOpts { run_first: run, coverage, lenient, remeasure, update_if_green, timeout }, level)
         }
-        Cmd::Select { base, full, json, paths, tier, format, estimate, exit_code, scope } => cmd::select::select_cmd(&root, SelectOpts { base, full, json, paths, tier, format, estimate, exit_code, scope }, level),
-        Cmd::Run { base, full, dry_run, timeout, total_timeout, retries, tier, scope } => {
-            cmd::run::run_cmd(&root, RunCmdOpts { base, full, dry_run, timeout, total_timeout, tier, scope, retries }, level)
+        Cmd::Select { base, full, json, paths, tier, format, estimate, exit_code, scope } => {
+            cmd::select::select_cmd(&root, SelectOpts { base, full, json, paths, tier, format, estimate, exit_code, scope }, level)
+        }
+        Cmd::Run { base, full, dry_run, timeout, total_timeout, retries, jobs, junit, tier, scope } => {
+            cmd::run::run_cmd(&root, RunCmdOpts { base, full, dry_run, timeout, total_timeout, tier, scope, retries, jobs, junit }, level)
         }
         Cmd::Verify { base, mutations, seed, timeout, json, tier, scope } => cmd::verify::verify_cmd(&root, VerifyOpts { base, mutations, seed, timeout, json, tier, scope }, level),
         Cmd::Cache { cmd } => cmd::cache::cache_cmd(&root, cmd),

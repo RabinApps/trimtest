@@ -48,6 +48,8 @@ pub(crate) fn record(root: &Path, o: RecordOpts, level: Level) -> Result<()> {
                 timeout,
                 total: limit(cfg.total_timeout),
                 flaky: &FlakyOpts::default(),
+                jobs: 1,
+                junit: None,
             })?;
             if code != 0 {
                 bail!("the affected tests did not all pass (exit {code}); baseline not updated");
@@ -71,6 +73,8 @@ pub(crate) fn record(root: &Path, o: RecordOpts, level: Level) -> Result<()> {
             timeout,
             total: limit(cfg.total_timeout),
             flaky: &FlakyOpts::default(),
+            jobs: 1,
+            junit: None,
         })?;
         if code != 0 {
             bail!("tests failed; baseline not recorded");

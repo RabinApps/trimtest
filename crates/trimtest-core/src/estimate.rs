@@ -76,12 +76,7 @@ mod tests {
             baseline: "map".into(),
             changed: vec![],
             unobserved: vec![],
-            adapters: vec![AdapterSelection {
-                adapter: adapter.into(),
-                full: None,
-                total_tests: total,
-                selected: selected.iter().map(|t| picked(t)).collect(),
-            }],
+            adapters: vec![AdapterSelection { adapter: adapter.into(), full: None, total_tests: total, selected: selected.iter().map(|t| picked(t)).collect() }],
         }
     }
 
@@ -90,12 +85,7 @@ mod tests {
         // Four timed tests of 1000 ms each; the selection keeps one of them.
         let rec: BTreeMap<String, BTreeMap<String, RecEntry>> = BTreeMap::from([(
             "pytest".to_string(),
-            BTreeMap::from([
-                ("a".to_string(), entry(Some(1000))),
-                ("b".to_string(), entry(Some(1000))),
-                ("c".to_string(), entry(Some(1000))),
-                ("d".to_string(), entry(Some(1000))),
-            ]),
+            BTreeMap::from([("a".to_string(), entry(Some(1000))), ("b".to_string(), entry(Some(1000))), ("c".to_string(), entry(Some(1000))), ("d".to_string(), entry(Some(1000)))]),
         )]);
         let sel = selection("pytest", 4, &["a"]);
         let e = estimate(&sel, &rec);
@@ -108,10 +98,7 @@ mod tests {
     #[test]
     fn untimed_tests_count_but_do_not_move_the_saving() {
         // "b" is selected but has no duration: it is counted, not timed.
-        let rec: BTreeMap<String, BTreeMap<String, RecEntry>> = BTreeMap::from([(
-            "pytest".to_string(),
-            BTreeMap::from([("a".to_string(), entry(Some(500))), ("b".to_string(), entry(None))]),
-        )]);
+        let rec: BTreeMap<String, BTreeMap<String, RecEntry>> = BTreeMap::from([("pytest".to_string(), BTreeMap::from([("a".to_string(), entry(Some(500))), ("b".to_string(), entry(None))]))]);
         let sel = selection("pytest", 3, &["a", "b"]);
         let e = estimate(&sel, &rec);
         assert_eq!((e.selected, e.total), (2, 3));
@@ -129,8 +116,7 @@ mod tests {
 
     #[test]
     fn a_map_entry_for_another_adapter_is_ignored() {
-        let rec: BTreeMap<String, BTreeMap<String, RecEntry>> =
-            BTreeMap::from([("jest".to_string(), BTreeMap::from([("a".to_string(), entry(Some(900)))]))]);
+        let rec: BTreeMap<String, BTreeMap<String, RecEntry>> = BTreeMap::from([("jest".to_string(), BTreeMap::from([("a".to_string(), entry(Some(900)))]))]);
         let e = estimate(&selection("pytest", 1, &["a"]), &rec);
         assert_eq!(e.total_ms, 0);
         assert_eq!(e.selected_timed, 0);

@@ -1,15 +1,19 @@
 //! `trimtest run`: select, then run the affected tests with each project's native runner.
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Mutex;
+use std::time::{Duration, Instant, SystemTime};
 use trimtest_core::adapter::join;
 use trimtest_core::config::Config;
 use trimtest_core::history::{History, Observed, MAX_ENTRIES};
+use trimtest_core::junit::{self, Case, Status, Suite};
 use trimtest_core::map::{load_failed, save_failed};
 use trimtest_core::{Adapter, Selection};
 
-use super::shared::{compute, limit, nothing_to_run, print_selection, run_command, run_shape, write_last, Computed, LastCtx, Outcome};
+use super::shared::{compute, exec, limit, nothing_to_run, print_selection, run_shape, write_last, Computed, LastCtx, Log, Outcome, Ran};
 use crate::{Level, Scope, TierArg};
 
 /// The flags of `trimtest run`.
@@ -22,6 +26,8 @@ pub(crate) struct RunCmdOpts {
     pub(crate) tier: TierArg,
     pub(crate) scope: Scope,
     pub(crate) retries: Option<u32>,
+    pub(crate) jobs: usize,
+    pub(crate) junit: Option<PathBuf>,
 }
 
 /// Flaky-test handling for one run. The default (what `record` uses) retries nothing, quarantines nothing and
@@ -42,7 +48,7 @@ impl FlakyOpts {
 }
 
 pub(crate) fn run_cmd(root: &Path, o: RunCmdOpts, level: Level) -> Result<()> {
-    let RunCmdOpts { base, full, dry_run, timeout, total_timeout, tier, scope, retries } = o;
+    let RunCmdOpts { base, full, dry_run, timeout, total_timeout, tier, scope, retries, jobs, junit } = o;
     let cfg = Config::load(root)?;
     let timeout = limit(timeout.or(cfg.timeout));
     let total = limit(total_timeout.or(cfg.total_timeout));
@@ -55,7 +61,7 @@ pub(crate) fn run_cmd(root: &Path, o: RunCmdOpts, level: Level) -> Result<()> {
     print_selection(&sel, level);
     let partial = scope.shard.is_some() || !scope.project.is_empty();
     let flaky = FlakyOpts { retries: retries.unwrap_or(cfg.flaky.retries), quarantine: cfg.flaky.quarantine.clone(), quarantine_after: cfg.flaky.quarantine_after, history: true };
-    let code = run_selection(&RunOpts { root, adapters: &adapters, sel: &sel, dry_run, base_id: &base_id, partial, level, timeout, total, flaky: &flaky })?;
+    let code = run_selection(&RunOpts { root, adapters: &adapters, sel: &sel, dry_run, base_id: &base_id, partial, level, timeout, total, flaky: &flaky, jobs, junit: junit.as_deref() })?;
     crate::signals::exit(code);
 }
 
@@ -74,53 +80,255 @@ pub(crate) struct RunOpts<'a> {
     /// Limit for the whole run.
     pub(crate) total: Option<std::time::Duration>,
     pub(crate) flaky: &'a FlakyOpts,
+    /// How many units run at once. 1 is the sequential run; more buffer each unit's output and print it in order.
+    pub(crate) jobs: usize,
+    /// Write a JUnit XML report of the run here.
+    pub(crate) junit: Option<&'a Path>,
 }
 
 /// Run one test unit alone; true only when every command passed and the adapter can show the test really ran.
-fn passes_alone(o: &RunOpts, a: &dyn Adapter, test: &str, started: std::time::Instant) -> bool {
+fn passes_alone(o: &RunOpts, a: &dyn Adapter, test: &str, started: Instant, log: &mut Log, capture: bool) -> bool {
     let one = [test.to_string()];
-    let clock = std::time::SystemTime::now();
+    let clock = SystemTime::now();
     for c in a.run_commands(&one, false) {
         let left = o.total.map(|t| t.saturating_sub(started.elapsed()));
-        if left == Some(std::time::Duration::ZERO) {
+        if left == Some(Duration::ZERO) {
             return false;
         }
         let budget = match (o.timeout, left) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
         };
-        println!("\n$ (cd {}) {}", if c.cwd.is_empty() { "." } else { &c.cwd }, c.argv.join(" "));
-        if !matches!(run_command(&c.argv, &o.root.join(join("", &c.cwd)), budget), Ok(Outcome::Passed)) {
-            return false;
+        log.out(&format!("\n$ (cd {}) {}", if c.cwd.is_empty() { "." } else { &c.cwd }, c.argv.join(" ")));
+        match exec(&c.argv, &o.root.join(join("", &c.cwd)), budget, capture, log) {
+            Ok(Ran { outcome: Outcome::Passed, .. }) => {}
+            _ => return false,
         }
     }
     a.verify_ran(&one, clock).is_empty()
 }
 
+/// One runner batch of one adapter: the unit of work `run_selection` runs, one at a time or `--jobs` at once.
+struct Unit {
+    /// Index into the plans.
+    plan: usize,
+    batch: Vec<String>,
+    /// Run the adapter's whole suite (no test names), so every selected test rides on this one command.
+    full: bool,
+    /// Printed before the adapter's first unit.
+    warning: Option<String>,
+}
+
+/// One adapter with something to run.
+struct Plan<'a> {
+    adapter: &'a dyn Adapter,
+    name: String,
+    tests: Vec<String>,
+    /// Selected tests the adapter cannot run at all.
+    missing: Vec<String>,
+}
+
+/// Why a batch's command failed, for the report.
+struct Fail {
+    cmd: String,
+    code: Option<i32>,
+    tail: String,
+}
+
+/// What one unit contributes to the run. Built in isolation, then folded into the run in plan order.
+#[derive(Default)]
+struct UnitOut {
+    log: Log,
+    /// Makes the run fail (`any_fail`).
+    fail: bool,
+    /// Makes the run uncertain (exit 3).
+    uncertain: bool,
+    /// Test names to remember as failed, for the next run to retry first.
+    failed: Vec<String>,
+    executed: Vec<String>,
+    real_failed: Vec<String>,
+    flaky_passed: Vec<(String, u32)>,
+    quarantined_failed: Vec<String>,
+    cases: Vec<Case>,
+    elapsed: Duration,
+}
+
+/// Run one batch: its commands, then a re-run of each failing test alone (retries, flaky vs real), then the proof
+/// that its tests ran. Its output and results are returned, not printed or folded in, so units may run in parallel.
+fn run_unit(o: &RunOpts, plan: &Plan, u: &Unit, started: Instant, live: bool, capture: bool) -> UnitOut {
+    let unit_start = Instant::now();
+    let a = plan.adapter;
+    let flaky = o.flaky;
+    let mut out = UnitOut { log: Log::new(live), ..UnitOut::default() };
+    if let Some(w) = &u.warning {
+        out.log.err(w);
+    }
+    let ran: &[String] = if u.full { &plan.tests } else { &u.batch };
+    let batch_clock = SystemTime::now();
+    // A command that did not simply exit non-zero (timed out, could not start, out of time) is never
+    // retried or quarantined: it says nothing about individual tests.
+    let mut hard: Option<String> = None;
+    let mut cmd_fail = false;
+    let mut last_fail: Option<Fail> = None;
+    let mut failed: Vec<String> = Vec::new();
+    for c in a.run_commands(&u.batch, u.full) {
+        let dir = o.root.join(join("", &c.cwd));
+        out.log.out(&format!("\n$ (cd {}) {}", if c.cwd.is_empty() { "." } else { &c.cwd }, c.argv.join(" ")));
+        if o.dry_run {
+            continue;
+        }
+        // The whole-run budget left; the command gets the smaller of it and the per-command limit.
+        let left = o.total.map(|t| t.saturating_sub(started.elapsed()));
+        if left == Some(Duration::ZERO) {
+            out.log.err(&format!("trimtest: the whole-run limit of {}s is used up; `{}` was not started and its tests count as failed", o.total.map(|t| t.as_secs()).unwrap_or(0), c.argv.join(" ")));
+            cmd_fail = true;
+            hard.get_or_insert_with(|| "the whole-run limit was used up before it started".to_string());
+            failed.extend(ran.iter().cloned());
+            continue;
+        }
+        let budget = match (o.timeout, left) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        match exec(&c.argv, &dir, budget, capture, &mut out.log) {
+            Ok(Ran { outcome: Outcome::Passed, .. }) => {}
+            Ok(r @ Ran { outcome: Outcome::Failed, .. }) => {
+                cmd_fail = true;
+                failed.extend(ran.iter().cloned());
+                last_fail = Some(Fail { cmd: c.argv.join(" "), code: r.code, tail: r.tail });
+            }
+            Ok(Ran { outcome: Outcome::TimedOut, .. }) => {
+                let secs = budget.map(|t| t.as_secs()).unwrap_or(0);
+                out.log.err(&format!("trimtest: `{}` ran longer than {}s and was killed (with everything it started); its tests count as failed", c.argv.join(" "), secs));
+                cmd_fail = true;
+                hard.get_or_insert_with(|| format!("timed out after {secs}s and was killed"));
+                failed.extend(ran.iter().cloned());
+            }
+            Err(e) => {
+                // Still remember what did not run, so the next run retries it first.
+                out.log.err(&format!("trimtest: failed to start `{}` ({e}); is it installed?", c.argv[0]));
+                cmd_fail = true;
+                hard.get_or_insert_with(|| format!("failed to start: {e}"));
+                failed.extend(ran.iter().cloned());
+            }
+        }
+    }
+    let had_fail = !failed.is_empty();
+    if !o.dry_run {
+        out.executed.extend(ran.iter().filter(|t| !plan.missing.contains(t)).cloned());
+    }
+    // Each test that the batch's failing command may have covered: which ones failed is unknown (a runner command
+    // has one exit status), so each is re-run alone: up to `retries` times, to tell a flaky pass from a real failure.
+    let mut flaky_of: Vec<(String, u32)> = Vec::new();
+    let mut quarantined_now: Vec<String> = Vec::new();
+    let mut real: Vec<String> = Vec::new();
+    if had_fail {
+        let mut tried = failed;
+        tried.sort();
+        tried.dedup();
+        for t in tried {
+            let k = if flaky.retries > 0 && hard.is_none() && !plan.missing.contains(&t) { (1..=flaky.retries).find(|_| passes_alone(o, a, &t, started, &mut out.log, capture)) } else { None };
+            match k {
+                Some(k) => {
+                    out.log.out(&format!("trimtest: FLAKY: {t} failed, then passed on retry {k} of {}", flaky.retries));
+                    out.flaky_passed.push((t.clone(), k));
+                    flaky_of.push((t, k));
+                }
+                None => real.push(t),
+            }
+        }
+        // Only a plain non-zero exit can be quarantined, and only for a test the user named.
+        let blocking = real.iter().any(|t| hard.is_some() || !flaky.quarantined(t));
+        for t in real.iter().filter(|t| hard.is_none() && flaky.quarantined(t)) {
+            out.log.out(&format!("trimtest: QUARANTINED FAILURE: {t} failed (it matches [flaky] quarantine, so it does not fail the run)"));
+            out.quarantined_failed.push(t.clone());
+            quarantined_now.push(t.clone());
+        }
+        // Still remembered as failed, so the next run retries it first.
+        out.failed.extend(real.iter().cloned());
+        out.real_failed.extend(real.iter().cloned());
+        out.fail = if ran.is_empty() { cmd_fail } else { blocking || hard.is_some() };
+    } else {
+        out.fail = cmd_fail;
+    }
+    // Every command of the batch exited 0. A runner may do that when its filter matched nothing
+    // (Maven reactor builds must allow it), so ask the adapter for proof the tests ran.
+    let mut no_ran: Vec<String> = Vec::new();
+    if !o.dry_run && !u.full && !had_fail {
+        no_ran = a.verify_ran(&u.batch, batch_clock);
+        if !no_ran.is_empty() {
+            out.log.err(&format!("trimtest: uncertain: {} selected test(s) ran no tests: {}", no_ran.len(), no_ran.join(", ")));
+            out.uncertain = true;
+            // Not a pass: retry these first next time.
+            out.failed.extend(no_ran.iter().cloned());
+        }
+    }
+    // The report's view of each test of this unit.
+    let tail = last_fail.as_ref().map(|f| f.tail.clone()).unwrap_or_default();
+    let failed_status = || match (&hard, &last_fail) {
+        (Some(h), _) => Status::Error { message: h.clone(), text: tail.clone() },
+        (None, Some(f)) => Status::Failure { message: exit_message(f), text: tail.clone() },
+        (None, None) => Status::Failure { message: "failed".into(), text: tail.clone() },
+    };
+    if ran.is_empty() {
+        // A full run of an adapter with no named tests: one case stands for the whole run.
+        let status = if cmd_fail { failed_status() } else { Status::Passed };
+        out.cases.push(case(plan, &format!("{} (full run)", plan.name), status, String::new()));
+    }
+    for t in ran {
+        let flaky_note = flaky_of.iter().find(|(f, _)| f == t).map(|(_, k)| format!("FLAKY: passed on retry {k} of {}", flaky.retries));
+        let status = if plan.missing.contains(t) {
+            Status::Skipped(format!("cannot be run by {}", plan.name))
+        } else if o.dry_run {
+            Status::Skipped("dry run".into())
+        } else if flaky_note.is_some() {
+            Status::Passed
+        } else if quarantined_now.contains(t) {
+            Status::Failure { message: "quarantined: failed, but does not fail the run".into(), text: tail.clone() }
+        } else if real.contains(t) {
+            failed_status()
+        } else if no_ran.contains(t) {
+            Status::Skipped("ran no tests (uncertain)".into())
+        } else {
+            Status::Passed
+        };
+        out.cases.push(case(plan, t, status, flaky_note.unwrap_or_default()));
+    }
+    out.elapsed = unit_start.elapsed();
+    out
+}
+
+fn case(plan: &Plan, name: &str, status: Status, system_out: String) -> Case {
+    Case { classname: plan.name.clone(), name: name.to_string(), status, system_out }
+}
+
+fn exit_message(f: &Fail) -> String {
+    match f.code {
+        Some(c) => format!("exit status {c} from `{}`", f.cmd),
+        None => format!("`{}` was terminated by a signal", f.cmd),
+    }
+}
+
 /// Exit codes: 0 all passed, 1 a runner failed, 3 something selected could not be run.
 /// (2 is reserved for trimtest's own errors.)
 pub(crate) fn run_selection(o: &RunOpts) -> Result<i32> {
-    let RunOpts { root, adapters, sel, dry_run, base_id, partial, level, timeout, total, flaky } = *o;
-    let started = std::time::Instant::now();
-    let mut timings: Vec<(String, std::time::Duration)> = Vec::new();
-    let mut failed_tests: Vec<String> = Vec::new();
-    let mut any_fail = false;
+    let RunOpts { root, adapters, sel, dry_run, base_id, partial, level, flaky, jobs, junit, .. } = *o;
+    let started = Instant::now();
     let mut uncertain = false;
-    let mut executed: BTreeSet<String> = BTreeSet::new();
-    let mut real_failed: BTreeSet<String> = BTreeSet::new();
-    let mut flaky_passed: Vec<(String, u32)> = Vec::new();
-    let mut quarantined_failed: Vec<String> = Vec::new();
+    // Plan every unit first, in the order the sequential run always used; `--jobs` only changes how they run.
+    let mut plans: Vec<Plan> = Vec::new();
+    let mut units: Vec<Unit> = Vec::new();
     for (a, s) in adapters.iter().zip(&sel.adapters) {
         let tests: Vec<String> = s.selected.iter().map(|t| t.test.clone()).collect();
         if nothing_to_run(a.as_ref(), s) {
             continue;
         }
         let missing = a.unrunnable(&tests);
+        let mut warning = None;
         if !missing.is_empty() {
-            eprintln!("trimtest: warning: {} selected test(s) cannot be run by {} and were skipped: {}", missing.len(), a.name(), missing.join(", "));
+            warning = Some(format!("trimtest: warning: {} selected test(s) cannot be run by {} and were skipped: {}", missing.len(), a.name(), missing.join(", ")));
             uncertain = true;
         }
-        let adapter_start = std::time::Instant::now();
         let (mut full, size) = run_shape(a.as_ref(), s);
         // A quarantined test must stay in a batch of its own, which one bare command cannot do.
         if s.full.is_none() && tests.iter().any(|t| flaky.quarantined(t)) {
@@ -134,105 +342,49 @@ pub(crate) fn run_selection(o: &RunOpts) -> Result<i32> {
             let (q, rest): (Vec<String>, Vec<String>) = tests.iter().cloned().partition(|t| flaky.quarantined(t));
             rest.chunks(size).chain(q.chunks(size)).map(|c| c.to_vec()).collect()
         };
-        for batch in batches {
-            let ran: &[String] = if full { &tests } else { &batch };
-            let batch_clock = std::time::SystemTime::now();
-            let fails_before = failed_tests.len();
-            let any_fail_before = any_fail;
-            // A command that did not simply exit non-zero (timed out, could not start, out of time) is never
-            // retried or quarantined: it says nothing about individual tests.
-            let mut hard = false;
-            for c in a.run_commands(&batch, full) {
-                let dir = root.join(join("", &c.cwd));
-                println!("\n$ (cd {}) {}", if c.cwd.is_empty() { "." } else { &c.cwd }, c.argv.join(" "));
-                if dry_run {
-                    continue;
-                }
-                // The whole-run budget left; the command gets the smaller of it and the per-command limit.
-                let left = total.map(|t| t.saturating_sub(started.elapsed()));
-                if left == Some(std::time::Duration::ZERO) {
-                    eprintln!("trimtest: the whole-run limit of {}s is used up; `{}` was not started and its tests count as failed", total.map(|t| t.as_secs()).unwrap_or(0), c.argv.join(" "));
-                    any_fail = true;
-                    hard = true;
-                    failed_tests.extend(ran.iter().cloned());
-                    continue;
-                }
-                let budget = match (timeout, left) {
-                    (Some(a), Some(b)) => Some(a.min(b)),
-                    (a, b) => a.or(b),
-                };
-                match run_command(&c.argv, &dir, budget) {
-                    Ok(Outcome::Passed) => {}
-                    Ok(Outcome::Failed) => {
-                        any_fail = true;
-                        failed_tests.extend(ran.iter().cloned());
-                    }
-                    Ok(Outcome::TimedOut) => {
-                        eprintln!(
-                            "trimtest: `{}` ran longer than {}s and was killed (with everything it started); its tests count as failed",
-                            c.argv.join(" "),
-                            budget.map(|t| t.as_secs()).unwrap_or(0)
-                        );
-                        any_fail = true;
-                        hard = true;
-                        failed_tests.extend(ran.iter().cloned());
-                    }
-                    Err(e) => {
-                        // Still remember what did not run, so the next run retries it first.
-                        eprintln!("trimtest: failed to start `{}` ({e}); is it installed?", c.argv[0]);
-                        any_fail = true;
-                        hard = true;
-                        failed_tests.extend(ran.iter().cloned());
-                    }
-                }
-            }
-            let had_fail = failed_tests.len() > fails_before;
-            if !dry_run {
-                executed.extend(ran.iter().filter(|t| !missing.contains(t)).cloned());
-            }
-            if had_fail {
-                // Which tests of the batch failed is unknown (a runner command has one exit status), so each is
-                // re-run alone: up to `retries` times if retrying, to tell a flaky pass from a real failure.
-                let mut tried: Vec<String> = failed_tests.split_off(fails_before);
-                tried.sort();
-                tried.dedup();
-                let mut real: Vec<String> = Vec::new();
-                for t in tried {
-                    let k = if flaky.retries > 0 && !hard && !missing.contains(&t) { (1..=flaky.retries).find(|_| passes_alone(o, a.as_ref(), &t, started)) } else { None };
-                    match k {
-                        Some(k) => {
-                            println!("trimtest: FLAKY: {t} failed, then passed on retry {k} of {}", flaky.retries);
-                            flaky_passed.push((t, k));
-                        }
-                        None => real.push(t),
-                    }
-                }
-                // Only a plain non-zero exit can be quarantined, and only for a test the user named.
-                let blocking: Vec<&String> = real.iter().filter(|t| hard || !flaky.quarantined(t)).collect();
-                for t in real.iter().filter(|t| !hard && flaky.quarantined(t)) {
-                    println!("trimtest: QUARANTINED FAILURE: {t} failed (it matches [flaky] quarantine, so it does not fail the run)");
-                    quarantined_failed.push(t.clone());
-                }
-                // Still remembered as failed, so the next run retries it first.
-                failed_tests.extend(real.iter().cloned());
-                real_failed.extend(real.iter().cloned());
-                if !ran.is_empty() {
-                    any_fail = any_fail_before || !blocking.is_empty() || hard;
-                }
-            }
-            // Every command of the batch exited 0. A runner may do that when its filter matched nothing
-            // (Maven reactor builds must allow it), so ask the adapter for proof the tests ran.
-            if !dry_run && !full && !had_fail {
-                let none_ran = a.verify_ran(&batch, batch_clock);
-                if !none_ran.is_empty() {
-                    eprintln!("trimtest: uncertain: {} selected test(s) ran no tests: {}", none_ran.len(), none_ran.join(", "));
-                    uncertain = true;
-                    // Not a pass: retry these first next time.
-                    failed_tests.extend(none_ran);
-                }
-            }
+        let plan = plans.len();
+        for (i, batch) in batches.into_iter().enumerate() {
+            units.push(Unit { plan, batch, full, warning: if i == 0 { warning.take() } else { None } });
         }
-        timings.push((a.name(), adapter_start.elapsed()));
+        plans.push(Plan { adapter: a.as_ref(), name: a.name(), tests, missing });
+    }
+    let live = jobs <= 1;
+    let capture = !live || junit.is_some();
+    let results: Vec<UnitOut> = if live {
+        units.iter().map(|u| run_unit(o, &plans[u.plan], u, started, true, capture)).collect()
+    } else {
+        let slots: Vec<Mutex<Option<UnitOut>>> = units.iter().map(|_| Mutex::new(None)).collect();
+        let next = AtomicUsize::new(0);
+        std::thread::scope(|s| {
+            for _ in 0..jobs.min(units.len()) {
+                s.spawn(|| loop {
+                    let i = next.fetch_add(1, Ordering::SeqCst);
+                    let Some(u) = units.get(i) else { break };
+                    let r = run_unit(o, &plans[u.plan], u, started, false, capture);
+                    *slots[i].lock().unwrap_or_else(|e| e.into_inner()) = Some(r);
+                });
+            }
+        });
+        slots.into_iter().map(|m| m.into_inner().unwrap_or_else(|e| e.into_inner()).expect("every unit ran")).collect()
+    };
+    let mut any_fail = false;
+    let mut failed_tests: Vec<String> = Vec::new();
+    let mut executed: BTreeSet<String> = BTreeSet::new();
+    let mut real_failed: BTreeSet<String> = BTreeSet::new();
+    let mut flaky_passed: Vec<(String, u32)> = Vec::new();
+    let mut quarantined_failed: Vec<String> = Vec::new();
+    let mut suites: Vec<Suite> = plans.iter().map(|p| Suite { name: p.name.clone(), time_secs: 0.0, cases: Vec::new() }).collect();
+    for (u, mut r) in units.iter().zip(results) {
+        r.log.flush();
+        any_fail |= r.fail;
+        uncertain |= r.uncertain;
+        failed_tests.extend(r.failed);
+        executed.extend(r.executed);
+        real_failed.extend(r.real_failed);
+        flaky_passed.extend(r.flaky_passed);
+        quarantined_failed.extend(r.quarantined_failed);
+        suites[u.plan].time_secs += r.elapsed.as_secs_f64();
+        suites[u.plan].cases.extend(r.cases);
     }
     // A narrowed run (--project/--shard) only knows about its own part; keep failures from the rest.
     if !dry_run {
@@ -262,9 +414,16 @@ pub(crate) fn run_selection(o: &RunOpts) -> Result<i32> {
     }
     if !dry_run && level != Level::Quiet {
         println!("\ntrimtest: finished in {:.1}s", started.elapsed().as_secs_f64());
-        for (name, d) in &timings {
-            println!("  {name}: {:.1}s", d.as_secs_f64());
+        for s in &suites {
+            println!("  {}: {:.1}s", s.name, s.time_secs);
         }
+    }
+    if let Some(path) = junit {
+        let text = junit::render(&suites);
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            std::fs::create_dir_all(parent).with_context(|| format!("cannot create {}", parent.display()))?;
+        }
+        std::fs::write(path, text).with_context(|| format!("cannot write the JUnit report to {}", path.display()))?;
     }
     Ok(if any_fail {
         1

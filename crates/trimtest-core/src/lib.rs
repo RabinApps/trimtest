@@ -4,6 +4,7 @@ pub mod config;
 pub mod estimate;
 pub mod glob;
 pub mod history;
+pub mod junit;
 pub mod map;
 pub mod proc;
 pub mod rename;

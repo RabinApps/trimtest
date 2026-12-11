@@ -286,7 +286,16 @@ impl Config {
             fix(d);
         }
         if windows {
-            for g in self.full_run.extra.iter_mut().chain(self.full_run.exclude.iter_mut()).chain(self.flaky.quarantine.iter_mut()).chain(self.ignore.iter_mut()).chain(self.tests.iter_mut()).chain(self.unskippable.iter_mut()) {
+            for g in self
+                .full_run
+                .extra
+                .iter_mut()
+                .chain(self.full_run.exclude.iter_mut())
+                .chain(self.flaky.quarantine.iter_mut())
+                .chain(self.ignore.iter_mut())
+                .chain(self.tests.iter_mut())
+                .chain(self.unskippable.iter_mut())
+            {
                 fix(g);
             }
             self.map = std::mem::take(&mut self.map)

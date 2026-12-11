@@ -71,7 +71,9 @@ fn print_estimate(root: &Path, sel: &Selection) -> Result<()> {
     match e.saved_percent() {
         Some(pct) => println!(
             "trimtest: estimated saving {pct:.0}% of recorded test time ({} of {} timed test(s) selected; {} selected test(s) have no recorded duration)",
-            e.selected_timed, e.total_timed, e.selected - e.selected_timed
+            e.selected_timed,
+            e.total_timed,
+            e.selected - e.selected_timed
         ),
         None => println!("trimtest: no recorded durations; run `trimtest record --coverage` to estimate the saving"),
     }
