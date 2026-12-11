@@ -74,7 +74,7 @@ before(async () => {
 });
 after(() => {
   server?.close();
-  rmSync(root, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 });
 
 let caches = 0;
@@ -111,6 +111,20 @@ function start(args, { cache = freshCache(), env = {}, command = pkg.command, on
 /** Every file below `dir`. */
 const files = (dir) =>
   existsSync(dir) ? readdirSync(dir, { recursive: true, withFileTypes: true }).filter((e) => !e.isDirectory()).map((e) => e.name) : [];
+/**
+ * Runs `change`, which writes or deletes the cached binary just after it ran. Windows can keep an executable locked for
+ * a moment after its process has ended (and a virus scanner longer), so it is retried while the file is busy.
+ */
+async function unlocked(change) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return change();
+    } catch (error) {
+      if (!["EBUSY", "EPERM", "EACCES"].includes(error.code) || attempt === 100) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+  }
+}
 const echo = "console.log(JSON.stringify(process.argv.slice(1))); process.exit(7)";
 
 test("a good archive runs, with the arguments, output and exit code passed through", async () => {
@@ -172,7 +186,8 @@ for (const [what, damage] of [
     served = pkg.bytes;
     const first = await start(["-e", ""]);
     assert.equal(first.status, 0, first.stderr);
-    damage(cached(first.cache));
+    const binary = cached(first.cache);
+    await unlocked(() => damage(binary));
     const before = requests;
     const second = await start(["-e", echo], { cache: first.cache });
     assert.equal(second.status, 7, second.stderr);
@@ -188,7 +203,7 @@ test("what an interrupted download left behind is removed, but not another run's
   for (const dir of [stale, running]) mkdirSync(dir);
   const long = new Date(Date.now() - 2 * 24 * 3600 * 1000);
   utimesSync(stale, long, long);
-  rmSync(binary);
+  await unlocked(() => rmSync(binary));
   const second = await start(["-e", ""], { cache: first.cache });
   assert.equal(second.status, 0, second.stderr);
   assert.equal(existsSync(stale), false);
