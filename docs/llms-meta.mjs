@@ -15,7 +15,7 @@ export const details = [
 ].join('\n');
 // Section order and titles for the llms.txt index (page ids are the content slugs).
 export const sections = [
-  ['Start', ['start/quick-start', 'start/install']],
+  ['Start', ['start/quick-start', 'start/install', 'start/install-channels']],
   ['For AI agents', ['agents/for-ai-agents']],
   ['Concepts', ['concepts/how-it-works', 'concepts/tiers', 'concepts/safety-rules', 'concepts/function-level']],
   ['Languages', ['languages/python', 'languages/javascript', 'languages/rust', 'languages/jvm', 'languages/sql', 'languages/others']],

@@ -10,6 +10,9 @@ trimtest runs the whole suite (per project) instead of guessing when it cannot t
   cross-cutting list, see `[full_run] defaults` / `exclude`), or a file matched by `[full_run] extra`.
 - **A tracked path git reports is not a source file trimtest parses:** a submodule bump, an ignored path.
 - **`--strict` or `on_unobserved = "full"`** and a change that no test is known to reach.
+- **The default branch, when `run_full_on_default_branch = true`.** Every test runs, whatever changed. The reason is
+  `default branch (run_full_on_default_branch)`. The default branch is `origin/HEAD` when git knows it, otherwise
+  `main` or `master`. Off by default.
 - **A tracked file was deleted that no test is known to depend on.** It can still break the build, for example a
   Cargo `[[bench]]` target.
 
@@ -18,6 +21,9 @@ A project with no tests runs nothing.
 ## Always-run tests
 
 - New tests and tests that failed last time always run, ahead of the rest.
+- Tests matching `unskippable = [globs]` in `trimtest.toml` always run too, even when nothing they reach changed. Use
+  this for tests with external calls or shared state that no import edge can trace. Each is reported with the reason
+  `unskippable`. Soundness is unaffected: it only adds tests.
 - When a run is narrowed (`--project`, `--shard`) the failures from the parts you did not run are kept for next time.
 
 ## Fixtures and other non-code files

@@ -149,6 +149,11 @@
       "description": "Honour `.gitignore` when scanning (set to false to track gitignored generated sources).",
       "type": "boolean"
     },
+    "run_full_on_default_branch": {
+      "default": false,
+      "description": "When true, a run on the repository's default branch selects the whole suite, with the reason\n`default branch (run_full_on_default_branch)`. The default branch is `origin/HEAD` when git knows it, otherwise\n`main` or `master`. Default false.",
+      "type": "boolean"
+    },
     "runner": {
       "additionalProperties": {
         "type": "string"
@@ -188,6 +193,14 @@
     "unobserved_exclude": {
       "default": [],
       "description": "Globs of changed files acknowledged as not test input (agent skills, examples, ...):\na change to one never appears in `unobserved`, so it never forces a strict full run nor\n`select --exit-code` 3. A test that does reach such a file still runs: this only silences\nthe uncertainty, it does not stop tracking (unlike `ignore`).",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "unskippable": {
+      "default": [],
+      "description": "Globs of test files (by test unit path) that always run, whatever changed, like a test that failed last run.\nUse them for tests with external calls or shared state that no import edge can trace. Each one is reported\nwith the reason `unskippable`.",
       "items": {
         "type": "string"
       },
