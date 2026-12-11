@@ -21,7 +21,7 @@ curl -fsSL https://raw.githubusercontent.com/RabinApps/trimtest/main/install.sh 
 In CI, pin the installer script as well as the binary, so neither changes under you:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/RabinApps/trimtest/v0.1.7/install.sh | TRIMTEST_VERSION=v0.1.7 sh
+curl -fsSL https://raw.githubusercontent.com/RabinApps/trimtest/v0.1.8/install.sh | TRIMTEST_VERSION=v0.1.8 sh
 ```
 
 The installer adds its install directory to the `PATH` of later GitHub Actions steps when `GITHUB_PATH` is set and
@@ -40,8 +40,8 @@ irm https://raw.githubusercontent.com/RabinApps/trimtest/main/install.ps1 | iex
 To pin a release, in CI for example, set `TRIMTEST_VERSION` and take the script from the same tag:
 
 ```powershell
-$env:TRIMTEST_VERSION = "v0.1.7"
-irm https://raw.githubusercontent.com/RabinApps/trimtest/v0.1.7/install.ps1 | iex
+$env:TRIMTEST_VERSION = "v0.1.8"
+irm https://raw.githubusercontent.com/RabinApps/trimtest/v0.1.8/install.ps1 | iex
 ```
 
 See the [Windows guide](/guides/windows/) for the other options and for what to know about running on Windows.
@@ -96,7 +96,7 @@ Builds from crates.io, and needs a stable Rust toolchain:
 cargo install trimtest --locked
 ```
 
-Add `--version 0.1.7` to pin a release. With
+Add `--version 0.1.8` to pin a release. With
 [cargo-binstall](https://github.com/cargo-bins/cargo-binstall), `cargo binstall trimtest` downloads the prebuilt
 binary instead of building it.
 

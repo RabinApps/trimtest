@@ -340,6 +340,10 @@ func TestBrokenCacheEntryFails(t *testing.T) {
 	if len(files) != 1 {
 		t.Fatalf("cache holds %q", files)
 	}
+	// A new file: Linux can refuse to open, for writing, a program that has only just run ("text file busy").
+	if err := os.Remove(files[0]); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(files[0], nil, 0o755); err != nil {
 		t.Fatal(err)
 	}

@@ -9,15 +9,15 @@ reaches you and what else has to be installed. No channel downloads anything the
 
 | Channel | `trimtest` is | The binary | Needed to run it | Pin a version with |
 |---|---|---|---|---|
-| Shell installer (macOS, Linux) | the native binary | downloaded from the GitHub release at install time | nothing else | `TRIMTEST_VERSION=v0.1.7` |
-| PowerShell installer (Windows) | the native binary | downloaded from the GitHub release at install time | nothing else | `$env:TRIMTEST_VERSION = "v0.1.7"` |
+| Shell installer (macOS, Linux) | the native binary | downloaded from the GitHub release at install time | nothing else | `TRIMTEST_VERSION=v0.1.8` |
+| PowerShell installer (Windows) | the native binary | downloaded from the GitHub release at install time | nothing else | `$env:TRIMTEST_VERSION = "v0.1.8"` |
 | Homebrew | the native binary | downloaded from the GitHub release by `brew` | nothing else | not pinnable: the formula follows the latest release |
-| npm | a Node launcher that runs the binary | shipped in a platform package | Node 16 or newer | `@trimtest/cli@0.1.7` |
+| npm | the native binary on macOS and Linux, a Node launcher on Windows | shipped in a platform package | Node 16 or newer | `@trimtest/cli@0.1.8` |
 | pip, uv | the native binary, inside the wheel | shipped in the platform wheel | Python 3.8 or newer | `trimtest==0.1.8` |
 | Go | a Go launcher that runs the binary | downloaded from the GitHub release on the first run | Go, to install the launcher | `@v0.1.8` |
 | pub.dev | a Dart launcher that runs the binary | downloaded from the GitHub release on the first run | Dart or Flutter, to install the launcher | `trimtest:0.1.8` |
-| `cargo install` | the native binary | compiled on your machine from the crates.io source | a stable Rust toolchain and a C compiler to build | `--version 0.1.7` |
-| `cargo binstall` | the native binary | downloaded from the GitHub release at install time | nothing else, except glibc 2.39 on Linux for 0.1.7 | `cargo binstall trimtest@0.1.7` |
+| `cargo install` | the native binary | compiled on your machine from the crates.io source | a stable Rust toolchain and a C compiler to build | `--version 0.1.8` |
+| `cargo binstall` | the native binary | downloaded from the GitHub release at install time | nothing else (0.1.7 also needs glibc 2.39 on Linux) | `cargo binstall trimtest@0.1.8` |
 
 ## Shell and PowerShell installers
 
@@ -49,14 +49,17 @@ curl -fsSL https://raw.githubusercontent.com/RabinApps/trimtest/main/install.sh 
 
 ## npm
 
-[`@trimtest/cli`](https://www.npmjs.com/package/@trimtest/cli) holds a small JavaScript launcher, which is what the
-`trimtest` command runs. The binary is in one of six optional dependencies, `@trimtest/<os>-<cpu>`, and npm installs
+[`@trimtest/cli`](https://www.npmjs.com/package/@trimtest/cli) holds a small JavaScript launcher for the
+`trimtest` command. The binary is in one of six optional dependencies, `@trimtest/<os>-<cpu>`, and npm installs
 the one that matches your machine: Linux, macOS or Windows, x64 or arm64. The Linux ones are static musl builds, so
-they also run on Alpine and older distributions. There is no install script, and npm verifies the packages as it does
-any other.
+they also run on Alpine and older distributions. npm verifies the packages as it does any other.
 
-The binary stays inside `node_modules`. With `npx @trimtest/cli` and no local install, the packages go to the `_npx`
-folder of your npm cache (`npm config get cache`); name a version, as in `npx @trimtest/cli@0.1.7`, to keep getting
+From version 0.1.8, an install script on macOS and Linux puts the native binary where the `trimtest` command points.
+Where the script does not run (`--ignore-scripts`, a blocked install script, pnpm, Yarn or Bun), and on Windows, the
+command stays the launcher, which runs the binary.
+
+The binary is installed inside `node_modules`. With `npx @trimtest/cli` and no local install, the packages go to the `_npx`
+folder of your npm cache (`npm config get cache`); name a version, as in `npx @trimtest/cli@0.1.8`, to keep getting
 the same one.
 
 If you install with `--omit=optional` or `--no-optional`, there is no binary, and `trimtest` exits with an error that
@@ -77,9 +80,9 @@ glibc 2.39 or newer.
 On macOS and Linux, a `trimtest` binary started under `nohup` keeps ignoring the hangup signal (SIGHUP), from
 version 0.1.7.
 
-The npm launcher cannot do that, because Node stops ignoring the signal when it starts. A hangup ends
-`nohup npx trimtest` and `nohup node_modules/.bin/trimtest` along with the tests they started. For a run that has to
-outlive its terminal, use one of the other channels.
+With npm this holds where the install script put the binary in place (see [npm](#npm)): run
+`nohup node_modules/.bin/trimtest`. The launcher cannot do it, because Node stops ignoring the signal when it starts,
+so a hangup still ends `nohup npx trimtest`, and any run where the command is the launcher.
 
 This covers trimtest itself. A test runner that is a Node program, such as `node --test`, does not keep the signal
 ignored either, so a hangup sent to the whole process group can still stop the tests.
