@@ -190,6 +190,49 @@ def guard_checks():
     print("ok: a stalled runner is reset and retried, then given up on", flush=True)
 
 
+def wilson_checks():
+    # Known values, checked against the closed forms: 0 of 12 has upper bound z^2/(n+z^2) = 0.2425; 5 of 10 is
+    # (0.2366, 0.7634); 10 of 10 has lower bound n/(n+z^2) = 0.7225.
+    lo, hi = bench.wilson_interval(0, 12)
+    assert abs(lo) < 1e-9 and abs(hi - 0.2425) < 1e-3, (lo, hi)
+    lo, hi = bench.wilson_interval(5, 10)
+    assert abs(lo - 0.2366) < 1e-3 and abs(hi - 0.7634) < 1e-3, (lo, hi)
+    lo, hi = bench.wilson_interval(10, 10)
+    assert abs(lo - 0.7225) < 1e-3 and abs(hi - 1.0) < 1e-9, (lo, hi)
+    assert bench.wilson_interval(0, 0) == (0.0, 1.0), "no trials: nothing is known"
+    for k, n in ((1, 12), (3, 12), (7, 15), (24, 24)):
+        lo, hi = bench.wilson_interval(k, n)
+        assert 0 <= lo <= k / n <= hi <= 1, (k, n, lo, hi)
+    # More trials at the same rate make the interval narrower.
+    lo1, hi1 = bench.wilson_interval(1, 12)
+    lo2, hi2 = bench.wilson_interval(10, 120)
+    assert hi2 - lo2 < hi1 - lo1, ((lo1, hi1), (lo2, hi2))
+    # Trials are the faults the full suite caught (operator and structural); misses are a subset of them.
+    stats = dict(caught_full=10, misses=[{}], structural=dict(caught=4, misses=[{}, {}]))
+    assert bench.miss_counts(stats) == (16, 3), bench.miss_counts(stats)
+    assert bench.miss_counts(dict(caught_full=0)) == (0, 0)
+    print("ok: Wilson interval matches its closed forms; miss counts exclude faults the full suite survives", flush=True)
+
+
+def extstate_fixture_checks():
+    # The competitor-equivalent fixture materializes as a git repo, its sources offer mutations, and its tests pass
+    # with no network: they only read a file named by SHOP_RATES.
+    assert bench.REPOS["extstate"].get("fixture") == "extstate", bench.REPOS["extstate"]
+    with tempfile.TemporaryDirectory() as d:
+        dest = Path(d) / "extstate"
+        bench.materialize_fixture("extstate", dest, dict(os.environ))
+        tracked = subprocess.run(["git", "ls-files"], cwd=dest, capture_output=True, text=True).stdout.split()
+        assert "shop/tax.py" in tracked and "tests/test_b_settings.py" in tracked, tracked
+        srcs = [p.relative_to(dest).as_posix() for p in bench.sources(dest, "py")]
+        assert srcs == ["shop/__init__.py", "shop/config.py", "shop/rates.py", "shop/tax.py"], srcs
+        _, cands = bench.candidates(dest / "shop" / "tax.py", "py")
+        assert [i + 1 for i, *_ in cands] == [9, 12], cands
+        proc = subprocess.run([sys.executable, "-m", "unittest", "discover", "-s", "tests", "-t", "."],
+                              cwd=dest, capture_output=True, text=True, timeout=120)
+        assert proc.returncode == 0, proc.stderr[-800:]
+    print("ok: extstate fixture loads, offers mutations, and its clean tree passes offline", flush=True)
+
+
 def main():
     source_selection_checks()
     sql_checks()
@@ -197,6 +240,8 @@ def main():
     guard_checks()
     uv_environment_checks()
     output_decoding_check()
+    wilson_checks()
+    extstate_fixture_checks()
     # Without the fix run() blocks forever on the orphaned child; fail instead of hanging.
     def hung():
         print("FAIL: run() hung after the timeout", flush=True)
