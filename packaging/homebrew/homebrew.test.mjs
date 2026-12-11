@@ -93,11 +93,14 @@ function tap() {
     return path.join(dir, name);
   };
   const other = clone("other");
-  const push = (file, text) => {
+  const commit = (file, text) => {
     mkdirSync(path.dirname(path.join(other, file)), { recursive: true });
     writeFileSync(path.join(other, file), text);
     git(other, "add", file);
     git(other, "commit", "-q", "-m", file);
+  };
+  const push = (file, text) => {
+    commit(file, text);
     git(other, "push", "-q", "origin", "HEAD:main");
   };
   push("README.md", "tap\n");
@@ -105,7 +108,13 @@ function tap() {
     spawnSync("bash", [publish, path.join(dir, "SHA256SUMS"), version, cloned], { env, encoding: "utf8" });
   const files = (range) => git(bare, "diff", "--name-only", range);
   const count = () => Number(git(bare, "rev-list", "--count", "main"));
-  return { bare, git, clone, push, sh, files, count };
+  // Another publisher pushes after publish.sh has committed but before its push arrives, so that push is rejected.
+  const raceDuringPush = (cloned, file, text) => {
+    commit(file, text);
+    const hook = `#!/bin/sh\n[ -e "$0.ran" ] && exit 0\ntouch "$0.ran"\nunset GIT_DIR\ngit -C "${other}" push -q origin HEAD:main\n`;
+    writeFileSync(path.join(cloned, ".git", "hooks", "pre-push"), hook, { mode: 0o755 });
+  };
+  return { bare, git, clone, push, raceDuringPush, sh, files, count };
 }
 
 test("publishing commits only the formula, and a second run commits nothing", { skip }, () => {
@@ -127,6 +136,29 @@ test("a tap that moved since it was cloned is not overwritten", { skip }, () => 
   assert.equal(r.status, 0, r.stderr);
   assert.equal(t.files("main~1..main"), "Formula/trimtest.rb");
   assert.equal(t.git(t.bare, "show", "main:Formula/kinhin-cli.rb"), "kinhin");
+});
+
+test("a push rejected by another publisher is retried on top of their commit", { skip }, () => {
+  const t = tap();
+  const a = t.clone("a");
+  t.raceDuringPush(a, "Formula/kinhin-cli.rb", "kinhin\n");
+  const r = t.sh(a);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /push attempt 1 failed/);
+  assert.equal(t.files("main~1..main"), "Formula/trimtest.rb");
+  assert.equal(t.git(t.bare, "show", "main:Formula/kinhin-cli.rb"), "kinhin");
+});
+
+test("a newer trimtest pushed during the run is left alone", { skip }, () => {
+  const t = tap();
+  const a = t.clone("a");
+  const newer = 'url "https://github.com/RabinApps/trimtest/releases/download/v9.0.0/x.tar.gz"';
+  t.raceDuringPush(a, "Formula/trimtest.rb", newer + "\n");
+  const r = t.sh(a);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /push attempt 1 failed/);
+  assert.match(r.stdout, /already has 9\.0\.0/);
+  assert.equal(t.git(t.bare, "show", "main:Formula/trimtest.rb"), newer);
 });
 
 test("a failed generation pushes nothing", { skip }, () => {
