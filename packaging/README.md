@@ -10,12 +10,26 @@ macOS and Windows, x86_64 and arm64. Windows archives are `trimtest-<target>.zip
 | PowerShell installer (Windows) | `install.ps1` |
 | npm (`npx @trimtest/cli`) | `packaging/npm`; the `npm` job in `release.yml` publishes on a stable `v*` tag, see below |
 | PyPI (`trimtest`) | `packaging/pypi`; the `pypi` job in `release.yml` publishes on a stable `v*` tag, see below |
+| Homebrew (macOS, Linux) | `brew install rabinapps/tap/trimtest`; `packaging/homebrew`, pushed by the `homebrew` job in `release.yml` on a stable tag, see below |
 | cargo-binstall | `[package.metadata.binstall]` in `crates/trimtest-cli/Cargo.toml` |
 | crates.io | `cargo install trimtest`; the `crates` job in `release.yml` publishes on a `v*` tag when the `CARGO_REGISTRY_TOKEN` repository secret is set (skipped otherwise) |
 | Scoop | `packaging/scoop/trimtest.json`: publish it in a bucket (`RabinApps/scoop-bucket`); `checkver` and `autoupdate` keep it current |
 | winget | `packaging/winget/RabinApps.trimtest.yaml`: after each release run `wingetcreate update RabinApps.trimtest --urls <x64 zip url> <arm64 zip url> --version <v> --submit` (needs a GitHub token with `public_repo`); the `winget` job in `release.yml` does this for stable tags once the secret `WINGET_TOKEN` is set in the `release` environment and the package exists in winget-pkgs |
 
 The hashes in the manifests are for v0.1.1; after each release take the new ones from the release's `SHA256SUMS`.
+
+## Homebrew
+
+The formula lives in the tap `RabinApps/homebrew-tap`, which other projects share. `packaging/homebrew/trimtest.rb`
+is its template; `build.mjs` fills in the version and the hashes from the release's `SHA256SUMS`, and `publish.sh`
+commits `Formula/trimtest.rb`, and no other file, to the tap. Linux uses the musl builds. Re-running the job commits
+nothing new, and an older release never replaces a newer formula.
+
+One-time setup: add the secret `HOMEBREW_TAP_TOKEN` to the `release` environment, a fine-grained token with
+Contents read and write on `RabinApps/homebrew-tap` only. Until then the job is skipped.
+
+Always give users the fully qualified name: Homebrew refuses a formula from a third-party tap that is not trusted,
+and naming it in full trusts that formula.
 
 ## npm
 
