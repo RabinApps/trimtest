@@ -9,11 +9,11 @@ reaches you and what else has to be installed. No channel downloads anything the
 
 | Channel | `trimtest` is | The binary | Needed to run it | Pin a version with |
 |---|---|---|---|---|
-| Shell installer (macOS, Linux) | the native binary | downloaded from the GitHub release at install time | on Linux, glibc 2.39 or newer | `TRIMTEST_VERSION=v0.1.7` |
+| Shell installer (macOS, Linux) | the native binary | downloaded from the GitHub release at install time | nothing else | `TRIMTEST_VERSION=v0.1.7` |
 | PowerShell installer (Windows) | the native binary | downloaded from the GitHub release at install time | nothing else | `$env:TRIMTEST_VERSION = "v0.1.7"` |
 | npm | a Node launcher that runs the binary | shipped in a platform package | Node 16 or newer | `@trimtest/cli@0.1.7` |
 | `cargo install` | the native binary | compiled on your machine from the crates.io source | a stable Rust toolchain and a C compiler to build | `--version 0.1.7` |
-| `cargo binstall` | the native binary | downloaded from the GitHub release at install time | on Linux with glibc, 2.39 or newer | `cargo binstall trimtest@0.1.7` |
+| `cargo binstall` | the native binary | downloaded from the GitHub release at install time | nothing else, except glibc 2.39 on Linux for 0.1.7 | `cargo binstall trimtest@0.1.7` |
 
 ## Shell and PowerShell installers
 
@@ -31,11 +31,17 @@ Without `TRIMTEST_VERSION` you get the latest release. To pin the installer scri
 
 ### Older Linux distributions and Alpine
 
-The shell installer picks the glibc build, which needs glibc 2.39 or newer: it runs on Ubuntu 24.04, but not on
-Debian 12 or Alpine, for example. The installer does not check this first, so the failure shows when the binary
-starts, as `GLIBC_2.39' not found` or, on Alpine, `no such file or directory`.
+On Linux the shell installer takes the static `unknown-linux-musl` build, which needs no particular glibc and runs on
+Alpine and Debian 12, for example. Releases from 0.1.7 have that build. For an older `TRIMTEST_VERSION` the installer
+falls back to the glibc build, which may not run on an older distribution. The installer runs the binary before
+putting it in place: if it does not start, the install fails and an earlier install stays.
 
-On those systems use npm, `cargo install`, or the static `unknown-linux-musl` archive from the releases page.
+The `install.sh` tagged `v0.1.7` predates this. It takes the glibc build, which needs glibc 2.39 or newer. On an
+older distribution, take the script from `main` and pin only the binary with `TRIMTEST_VERSION`:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/RabinApps/trimtest/main/install.sh | TRIMTEST_VERSION=v0.1.7 sh
+```
 
 ## npm
 
@@ -58,8 +64,9 @@ says so.
 it was released with, and puts the binary in `~/.cargo/bin`. Cargo checks what it downloads against the registry's
 checksums.
 
-`cargo binstall trimtest` instead takes the archive from the GitHub release (we have not tried it), so on glibc Linux it can run into the
-same glibc requirement as the shell installer.
+`cargo binstall trimtest` instead takes the archive from the GitHub release (we have not tried it). For versions after
+0.1.7 it takes the static musl build on Linux. For 0.1.7 it takes the glibc build on a glibc distribution, which needs
+glibc 2.39 or newer.
 
 ## `nohup`
 
