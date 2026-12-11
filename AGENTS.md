@@ -25,8 +25,10 @@ Before planning any task, run through the "Hard-won lessons" checklist below.
 ## Pushing and pull requests
 
 - Batch fixes and push once. Every push to a pull request restarts CI and cancels the run in progress.
-- Open the pull request as a draft while you expect more pushes: a draft runs the Linux jobs only. Mark it ready
-  for review when the work is done; that starts the macOS, Windows and `real-tools` jobs.
+- Open the pull request as a draft while you expect more pushes: a draft skips the macOS, Windows and
+  `real-tools` jobs. Mark it ready for review when the work is done.
+- CI runs on the self-hosted `kinhin` fleet except for Windows. A `kinhin` job may land on Linux or macOS and has
+  no root or apt, so write its steps to work on both.
 - Do not merge until the run for the latest commit has finished green. Skipped jobs on a draft are not a pass.
 
 ## Using trimtest in another repository

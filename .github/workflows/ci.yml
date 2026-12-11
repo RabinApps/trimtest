@@ -1,7 +1,7 @@
 name: ci
 # One run per commit: feature branches are tested by their pull request, and pushes to main and develop are
 # tested after the merge. Use "Run workflow" to test a branch that has no pull request.
-# A draft pull request runs the Linux jobs only; marking it ready for review starts the full matrix.
+# A draft pull request skips the macOS, Windows and real-tools jobs; marking it ready for review starts them.
 on:
   push:
     branches: [main, develop]
@@ -9,8 +9,11 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
 
-# Every job uses a GitHub-hosted runner. This repository is public, so keep it that way: a pull request from a
-# fork must never run on a self-hosted runner, where it could execute arbitrary code.
+# Everything except Windows runs on the self-hosted `kinhin` fleet. A `kinhin` job lands on whichever runner has
+# room, Linux or macOS, so its steps must work on both, without root or apt. `kinhin-macos` is for the jobs that
+# are about macOS. This repository is public, so a pull request from a fork must never run on the fleet (it could
+# execute arbitrary code there): fork pull requests use GitHub-hosted runners, and steps marked `github-hosted`
+# install what the kinhin images already carry.
 # Also set "Require approval for all outside collaborators" under Settings -> Actions.
 # A newer commit on a branch or pull request cancels the runs still going for the older one. main, develop and tags
 # are never cancelled, so a release or a deploy always finishes. github.ref is refs/pull/N/merge for a pull request,
@@ -24,7 +27,7 @@ jobs:
   # Markdown skips them. The jobs skip with `if:` rather than a `paths` filter, which would leave required checks
   # pending forever; if this job fails they run anyway.
   changes:
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || 'kinhin' }}
     permissions:
       pull-requests: read
     outputs:
@@ -39,16 +42,26 @@ jobs:
           code=true
           if [ -n "$PR" ]; then
             # Both names of a rename, so moving code into docs/ still counts as a code change.
-            if files=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --paginate \
-                -q '.[] | .filename, (.previous_filename // empty)') && [ -n "$files" ]; then
-              grep -qvE '^(docs/.*|changelog\.d/.*|[^/]*\.md)$' <<<"$files" || code=false
-            fi
+            files="" page=1
+            while json=$(curl -fsSL -H "Authorization: Bearer $GH_TOKEN" \
+                "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/pulls/$PR/files?per_page=100&page=$page") &&
+                batch=$(jq -r '.[] | .filename, (.previous_filename // empty)' <<<"$json"); do
+              if [ -z "$batch" ]; then
+                if [ -n "$files" ] && ! grep -qvE '^(docs/.*|changelog\.d/.*|[^/]*\.md)$' <<<"${files%$'\n'}"; then code=false; fi
+                break
+              fi
+              files+="$batch"$'\n'
+              page=$((page + 1))
+            done
           fi
           echo "code=$code" >> "$GITHUB_OUTPUT"
 
   # Formatting is enforced: run `cargo fmt --all` before committing (config in rustfmt.toml).
   fmt:
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || 'kinhin' }}
+    env:
+      RUSTUP_HOME: /tmp/rustup-${{ github.job }}-${{ github.run_id }}
+      CARGO_HOME: /tmp/cargo-${{ github.job }}-${{ github.run_id }}
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -61,7 +74,10 @@ jobs:
   msrv:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || 'kinhin' }}
+    env:
+      RUSTUP_HOME: /tmp/rustup-${{ github.job }}-${{ github.run_id }}
+      CARGO_HOME: /tmp/cargo-${{ github.job }}-${{ github.run_id }}
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.90.0
@@ -69,23 +85,35 @@ jobs:
 
   # Licenses, advisories, duplicate versions and registries, per deny.toml.
   deny:
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || 'kinhin' }}
+    env:
+      RUSTUP_HOME: /tmp/rustup-${{ github.job }}-${{ github.run_id }}
+      CARGO_HOME: /tmp/cargo-${{ github.job }}-${{ github.run_id }}
     steps:
       - uses: actions/checkout@v7
-      - uses: EmbarkStudios/cargo-deny-action@v2
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: taiki-e/install-action@v2
         with:
-          command: check
+          tool: cargo-deny
+      - run: cargo deny check
 
-  # arm64 Linux; `real-tools` covers x86_64.
   test:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
-    runs-on: ubuntu-24.04-arm
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || 'kinhin' }}
+    env:
+      RUSTUP_HOME: /tmp/rustup-${{ github.job }}-${{ github.run_id }}
+      CARGO_HOME: /tmp/cargo-${{ github.job }}-${{ github.run_id }}
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
-          python-version: "3.12"
+          enable-cache: false
+      - name: Python 3.12
+        shell: bash
+        run: |
+          uv venv --python 3.12 --seed "$RUNNER_TEMP/venv"
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
@@ -98,9 +126,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # A draft runs the Linux leg only.
-        os: ${{ fromJSON(github.event_name == 'pull_request' && github.event.pull_request.draft && '["ubuntu-latest"]' || '["ubuntu-latest","macos-latest","windows-latest"]') }}
-    runs-on: ${{ matrix.os }}
+        # A draft runs the `kinhin` leg only.
+        os: ${{ fromJSON(github.event_name == 'pull_request' && github.event.pull_request.draft && '["kinhin"]' || '["kinhin","macos","windows"]') }}
+    runs-on: ${{ matrix.os == 'windows' && 'windows-latest' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && (matrix.os == 'macos' && 'macos-latest' || 'ubuntu-latest')) || (matrix.os == 'macos' && 'kinhin-macos' || 'kinhin') }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -111,12 +139,17 @@ jobs:
 
   # The PyPI wheel builder and the release job's publisher check (packaging/pypi), run only on Linux in releases.
   pypi-package:
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || 'kinhin' }}
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
-          python-version: "3.12"
+          enable-cache: false
+      - name: Python 3.12
+        shell: bash
+        run: |
+          uv venv --python 3.12 --seed "$RUNNER_TEMP/venv"
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
       - run: python3 -m unittest discover -s packaging/pypi -v
 
   # The Go module's launcher (cmd/trimtest). Windows is a separate path in it.
@@ -124,9 +157,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # A draft runs the Linux leg only.
-        os: ${{ fromJSON(github.event_name == 'pull_request' && github.event.pull_request.draft && '["ubuntu-latest"]' || '["ubuntu-latest","macos-latest","windows-latest"]') }}
-    runs-on: ${{ matrix.os }}
+        # A draft runs the `kinhin` leg only.
+        os: ${{ fromJSON(github.event_name == 'pull_request' && github.event.pull_request.draft && '["kinhin"]' || '["kinhin","macos","windows"]') }}
+    runs-on: ${{ matrix.os == 'windows' && 'windows-latest' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && (matrix.os == 'macos' && 'macos-latest' || 'ubuntu-latest')) || (matrix.os == 'macos' && 'kinhin-macos' || 'kinhin') }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
@@ -137,7 +170,7 @@ jobs:
       - run: go test -count=1 ./cmd/...
       # `go install` fetches the whole repository as a module zip, so a file name it rejects anywhere breaks releases.
       - name: The repository can be zipped as a Go module
-        if: matrix.os == 'ubuntu-latest'
+        if: matrix.os == 'kinhin'
         run: |
           test -z "$(gofmt -l cmd packaging/go)"
           cd packaging/go/zipcheck
@@ -148,16 +181,24 @@ jobs:
   real-tools:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || 'kinhin' }}
+    env:
+      RUSTUP_HOME: /tmp/rustup-${{ github.job }}-${{ github.run_id }}
+      CARGO_HOME: /tmp/cargo-${{ github.job }}-${{ github.run_id }}
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: llvm-tools-preview
       - uses: taiki-e/install-action@cargo-llvm-cov
-      - uses: actions/setup-python@v7
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
-          python-version: "3.12"
+          enable-cache: false
+      - name: Python 3.12
+        shell: bash
+        run: |
+          uv venv --python 3.12 --seed "$RUNNER_TEMP/venv"
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
       - run: pip install pytest coverage
       - uses: actions/setup-node@v7
         with:
@@ -167,7 +208,10 @@ jobs:
           mkdir -p "$RUNNER_TEMP/jest" "$RUNNER_TEMP/pw"
           (cd "$RUNNER_TEMP/jest" && npm init -y >/dev/null && npm install --no-audit --no-fund jest@29)
           (cd "$RUNNER_TEMP/pw" && npm init -y >/dev/null && npm install --no-audit --no-fund @playwright/test)
-          (cd "$RUNNER_TEMP/pw" && npx playwright install --with-deps chromium)
+          # The browser's system libraries are baked into the kinhin images; only a GitHub runner may use apt.
+          deps=""
+          if [ "$RUNNER_ENVIRONMENT" = github-hosted ] && [ "$RUNNER_OS" = Linux ]; then deps="--with-deps"; fi
+          (cd "$RUNNER_TEMP/pw" && npx playwright install $deps chromium)
           echo "TRIMTEST_JEST_DIR=$RUNNER_TEMP/jest" >> "$GITHUB_ENV"
           echo "TRIMTEST_PLAYWRIGHT_DIR=$RUNNER_TEMP/pw" >> "$GITHUB_ENV"
       # TRIMTEST_REQUIRE_TOOLS turns "skipping: tool missing" into a failure for exactly the tools this job
@@ -182,7 +226,10 @@ jobs:
   test-macos:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
-    runs-on: macos-latest
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'macos-latest' || 'kinhin-macos' }}
+    env:
+      RUSTUP_HOME: /tmp/rustup-${{ github.job }}-${{ github.run_id }}
+      CARGO_HOME: /tmp/cargo-${{ github.job }}-${{ github.run_id }}
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -287,7 +334,10 @@ jobs:
   real-tools-go:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || 'kinhin' }}
+    env:
+      RUSTUP_HOME: /tmp/rustup-${{ github.job }}-${{ github.run_id }}
+      CARGO_HOME: /tmp/cargo-${{ github.job }}-${{ github.run_id }}
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -301,15 +351,24 @@ jobs:
   real-tools-ruby:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || 'kinhin' }}
+    env:
+      RUSTUP_HOME: /tmp/rustup-${{ github.job }}-${{ github.run_id }}
+      CARGO_HOME: /tmp/cargo-${{ github.job }}-${{ github.run_id }}
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: ruby/setup-ruby@v1
+        if: runner.environment == 'github-hosted'
         with:
           ruby-version: "3.3"
       # minitest ships with Ruby; the test also runs its rspec half when `rspec/core` loads.
-      - run: gem install rspec --no-document
+      # A gem home of the job's own: the runner's Ruby may not be writable.
+      - run: |
+          export GEM_HOME="$RUNNER_TEMP/gems"
+          gem install rspec --no-document
+          echo "GEM_HOME=$GEM_HOME" >> "$GITHUB_ENV"
+          echo "$GEM_HOME/bin" >> "$GITHUB_PATH"
       - run: cargo test -p trimtest --locked --test ruby_php -- ruby_real_rspec_and_minitest --nocapture
         env:
           TRIMTEST_REQUIRE_TOOLS: ruby,rspec
@@ -317,11 +376,15 @@ jobs:
   real-tools-php:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || 'kinhin' }}
+    env:
+      RUSTUP_HOME: /tmp/rustup-${{ github.job }}-${{ github.run_id }}
+      CARGO_HOME: /tmp/cargo-${{ github.job }}-${{ github.run_id }}
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: shivammathur/setup-php@v2
+        if: runner.environment == 'github-hosted'
         with:
           php-version: "8.3"
       - name: Download PHPUnit (the test wraps the phar as vendor/bin/phpunit)
@@ -335,13 +398,19 @@ jobs:
   real-tools-dotnet:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || 'kinhin' }}
+    env:
+      RUSTUP_HOME: /tmp/rustup-${{ github.job }}-${{ github.run_id }}
+      CARGO_HOME: /tmp/cargo-${{ github.job }}-${{ github.run_id }}
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: 8.0.x
+        env:
+          # The default install directory needs root on a self-hosted Linux runner.
+          DOTNET_INSTALL_DIR: ${{ runner.temp }}/dotnet
       # The test restores xunit from nuget.org.
       - run: cargo test -p trimtest --locked --test dotnet_elixir -- dotnet_real_tool --nocapture
         env:
@@ -350,11 +419,15 @@ jobs:
   real-tools-elixir:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || 'kinhin' }}
+    env:
+      RUSTUP_HOME: /tmp/rustup-${{ github.job }}-${{ github.run_id }}
+      CARGO_HOME: /tmp/cargo-${{ github.job }}-${{ github.run_id }}
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: erlef/setup-beam@v1
+        if: runner.environment == 'github-hosted'
         with:
           otp-version: "27"
           elixir-version: "1.17"
