@@ -869,7 +869,6 @@ version = "0.1.8-dev"
 dependencies = [
  "anyhow",
  "blake3",
- "dunce",
  "globset",
  "ignore",
  "libc",
@@ -879,7 +878,6 @@ dependencies = [
  "serde_json",
  "tempfile",
  "toml",
- "which",
  "windows-sys 0.101.0",
 ]
 
@@ -927,15 +925,6 @@ checksum = "29790946404f91d9c5d06f9874efddea1dc06c5efe94541a7d6863108e3a5e4b"
 dependencies = [
  "same-file",
  "winapi-util",
-]
-
-[[package]]
-name = "which"
-version = "8.0.7"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "02dcfab1bfc27ac683a5d3575510a6790986484b7ff56ccfc0aece0ec490f7db"
-dependencies = [
- "libc",
 ]
 
 [[package]]

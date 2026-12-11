@@ -122,19 +122,18 @@ fn adjust_relative(path: &str, depth: usize) -> Option<String> {
             None
         });
     }
-    let mut supers = 0;
-    let mut rest = path;
-    while let Some(r) = rest.strip_prefix("super::") {
-        supers += 1;
-        rest = r;
-    }
+    // A `super` can be the last segment too: `use super::*` expands to the bare path `super`.
+    let segs: Vec<&str> = path.split("::").collect();
+    let supers = segs.iter().take_while(|s| **s == "super").count();
     if supers == 0 {
         return Some(path.to_string());
     }
     if supers <= depth {
         return None;
     }
-    Some(format!("{}{}", "super::".repeat(supers - depth), rest))
+    let mut out = vec!["super"; supers - depth];
+    out.extend(segs[supers..].iter().copied());
+    Some(out.join("::"))
 }
 
 /// `#[test]`, `#[cfg(test)]`, `#[tokio::test]`...
@@ -608,6 +607,20 @@ mod tests {
     }
 
     use super::*;
+    /// `use super::*` inside an inline module only reaches the file itself. It used to resolve to the
+    /// crate root (`main.rs`), which tied every integration test that does this to the binary: any
+    /// change under `src/` then selected the whole suite.
+    #[test]
+    fn bare_super_inside_inline_module_stays_in_file() {
+        assert_eq!(adjust_relative("super", 1), None);
+        assert_eq!(adjust_relative("super::x", 1), None);
+        assert_eq!(adjust_relative("super::super", 1).as_deref(), Some("super"));
+        assert_eq!(adjust_relative("super", 0).as_deref(), Some("super"));
+        assert_eq!(adjust_relative("super::a::b", 0).as_deref(), Some("super::a::b"));
+        assert_eq!(adjust_relative("super::super::a", 1).as_deref(), Some("super::a"));
+        assert_eq!(adjust_relative("crate::a", 1).as_deref(), Some("crate::a"));
+    }
+
     #[test]
     fn use_trees() {
         let mut got = expand_use("crate::a::{b::C, d as e, self, f::*}");
