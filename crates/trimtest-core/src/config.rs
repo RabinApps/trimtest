@@ -37,6 +37,16 @@ pub struct Config {
     /// `full` runs everything (same as `--strict`).
     #[serde(default)]
     pub on_unobserved: OnUnobserved,
+    /// Globs of test files (by test unit path) that always run, whatever changed, like a test that failed last run.
+    /// Use them for tests with external calls or shared state that no import edge can trace. Each one is reported
+    /// with the reason `unskippable`.
+    #[serde(default)]
+    pub unskippable: Vec<String>,
+    /// When true, a run on the repository's default branch selects the whole suite, with the reason
+    /// `default branch (run_full_on_default_branch)`. The default branch is `origin/HEAD` when git knows it, otherwise
+    /// `main` or `master`. Default false.
+    #[serde(default)]
+    pub run_full_on_default_branch: bool,
     /// Globs of changed files acknowledged as not test input (agent skills, examples, ...):
     /// a change to one never appears in `unobserved`, so it never forces a strict full run nor
     /// `select --exit-code` 3. A test that does reach such a file still runs: this only silences
@@ -91,6 +101,8 @@ impl Default for Config {
             total_timeout: None,
             on_unobserved: OnUnobserved::Warn,
             unobserved_exclude: Vec::new(),
+            unskippable: Vec::new(),
+            run_full_on_default_branch: false,
             max_depth: None,
             project: Vec::new(),
             full_run: FullRun::default(),
@@ -274,7 +286,7 @@ impl Config {
             fix(d);
         }
         if windows {
-            for g in self.full_run.extra.iter_mut().chain(self.full_run.exclude.iter_mut()).chain(self.flaky.quarantine.iter_mut()).chain(self.ignore.iter_mut()).chain(self.tests.iter_mut()) {
+            for g in self.full_run.extra.iter_mut().chain(self.full_run.exclude.iter_mut()).chain(self.flaky.quarantine.iter_mut()).chain(self.ignore.iter_mut()).chain(self.tests.iter_mut()).chain(self.unskippable.iter_mut()) {
                 fix(g);
             }
             self.map = std::mem::take(&mut self.map)
@@ -298,6 +310,7 @@ impl Config {
             .chain(self.ignore.iter())
             .chain(self.unobserved_exclude.iter())
             .chain(self.tests.iter())
+            .chain(self.unskippable.iter())
             .chain(self.map.keys())
             .chain(self.map.values().flatten());
         for g in globs {
@@ -354,6 +367,17 @@ mod tests {
         assert_eq!((c.flaky.retries, c.flaky.quarantine, c.flaky.quarantine_after), (2, vec!["e2e/**".to_string()], Some(3)));
         assert!(load("[flaky]\nquarantine = [\"a/[b\"]\n").is_err());
         assert!(load("[flaky]\nretry = 1\n").is_err());
+    }
+
+    #[test]
+    fn unskippable_and_default_branch_keys_parse_and_validate() {
+        let c = load("").unwrap();
+        assert!(c.unskippable.is_empty() && !c.run_full_on_default_branch);
+        let c = load("unskippable = [\"tests/e2e/**\", \"test_billing.py\"]\nrun_full_on_default_branch = true\n").unwrap();
+        assert_eq!(c.unskippable, vec!["tests/e2e/**".to_string(), "test_billing.py".to_string()]);
+        assert!(c.run_full_on_default_branch);
+        assert!(load("unskippable = [\"a[\"]\n").is_err(), "a bad unskippable glob is an error");
+        assert!(load("run_full_on_default_branch = \"yes\"\n").is_err());
     }
 
     #[test]

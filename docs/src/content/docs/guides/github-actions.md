@@ -42,6 +42,33 @@ jobs:
         run: trimtest run --full --timeout 1800
 ```
 
+## Forcing a full run with a pull request label
+
+A label such as `trimtest-full` lets a reviewer force the whole suite on one pull request without a config change. The
+workflow checks the label and passes the existing `--full` flag, so no new trimtest option is involved. Add the label
+events to the trigger: GitHub starts a pull request run for `opened`, `synchronize` and `reopened` only, so without
+`labeled` and `unlabeled` a label added later does nothing until the next push.
+
+```yaml
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+  push:
+    branches: [main]
+
+# ...in the job...
+      - name: Affected tests (pull request)
+        if: github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'trimtest-full')
+        run: trimtest run --base ${{ github.event.pull_request.base.sha }} --timeout 900
+
+      - name: Full run (main, nightly, or labelled pull request)
+        if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'trimtest-full')
+        run: trimtest run --full --timeout 1800
+```
+
+The `schedule` trigger and `github.event_name` checks stay as in the example above. The label name is yours to choose.
+Create it in the repository once, since a `labeled` event for a label that does not exist cannot happen.
+
 ## Notes
 
 - **`fetch-depth: 0`** is required: `--base` compares against git, so the base commit must exist.

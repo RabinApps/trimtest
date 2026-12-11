@@ -1288,6 +1288,8 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
         Baseline::Map(_) => None,
     };
 
+    // `run_full_on_default_branch`: on the default branch every test runs, whatever changed.
+    let default_branch_run = cfg.run_full_on_default_branch && on_default_branch(&scan.root);
     let mut out = Vec::new();
     let mut handled: BTreeSet<String> = BTreeSet::new();
     let mut unobserved: BTreeSet<String> = BTreeSet::new();
@@ -1304,7 +1306,15 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
         let tests = &tests_by_adapter[ai];
         let mut sel = AdapterSelection { adapter: a.name(), full: None, total_tests: tests.len(), selected: Vec::new() };
 
-        if let Some(r) = full_run_reason(&ch, a.as_ref(), &force_full, &mut handled) {
+        let full = match full_run_reason(&ch, a.as_ref(), &force_full, &mut handled) {
+            Some(r) => Some(r),
+            None if default_branch_run => {
+                handled.extend(all_changed.iter().filter(|c| a.owns(c)).cloned());
+                Some(DEFAULT_BRANCH_REASON.to_string())
+            }
+            None => None,
+        };
+        if let Some(r) = full {
             sel.selected = tests.iter().map(|t| SelectedTest::full(t, &r)).collect();
             sel.full = Some(r);
             out.push(sel);
@@ -1359,6 +1369,12 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
                 chosen.add(f, "failed last run".to_string(), 0, "rule");
             }
         }
+        // 8. Unskippable: `unskippable` globs run whatever changed (no import edge needed).
+        for t in pass.tests.iter() {
+            if cfg.unskippable.iter().any(|g| glob::matches(g, t)) {
+                chosen.add(t, UNSKIPPABLE_REASON.to_string(), 0, "rule");
+            }
+        }
 
         renames.annotate(&a.name(), &mut chosen.picked);
         let mut v: Vec<SelectedTest> = chosen.picked.into_values().collect();
@@ -1389,6 +1405,27 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
     all_changed.extend(untraced);
 
     Ok(Selection { baseline: label, changed: all_changed, unobserved: unobserved.into_iter().collect(), adapters: out })
+}
+
+/// Reason on every test a `run_full_on_default_branch` full run selects.
+pub const DEFAULT_BRANCH_REASON: &str = "default branch (run_full_on_default_branch)";
+/// Reason on a test picked by an `unskippable` glob.
+pub const UNSKIPPABLE_REASON: &str = "unskippable";
+
+/// Is the checkout at `root` on the repository's default branch? The default is `origin/HEAD` when git knows it;
+/// otherwise `main` or `master`. A detached HEAD (a PR merge ref, for example) is never the default branch.
+pub fn on_default_branch(root: &Path) -> bool {
+    let git = |args: &[&str]| -> Option<String> {
+        let o = Proc::new("git").args(args).current_dir(root).output().ok().filter(|o| o.status.success())?;
+        Some(String::from_utf8_lossy(&o.stdout).trim().to_string()).filter(|s| !s.is_empty())
+    };
+    let Some(current) = git(&["symbolic-ref", "--short", "-q", "HEAD"]) else {
+        return false;
+    };
+    match git(&["symbolic-ref", "--short", "-q", "refs/remotes/origin/HEAD"]).map(|r| r.strip_prefix("origin/").unwrap_or(&r).to_string()) {
+        Some(default) => current == default,
+        None => current == "main" || current == "master",
+    }
 }
 
 fn git_show(root: &Path, rev: &str, rel: &str) -> Option<String> {
@@ -2065,5 +2102,84 @@ mod tests {
         assert!(sel.unobserved.iter().any(|c| c == "transcripts/b.json"), "b.json must stay unobserved: {:?}", sel.unobserved);
         assert!(!sel.unobserved.iter().any(|c| c == "transcripts/a.json"), "a.json must be linked by the source path mention: {:?}", sel.unobserved);
         assert!(sel.adapters.iter().flat_map(|a| a.selected.iter()).any(|t| t.test == "test_a.py"), "the test naming a.json must be selected: {:?}", sel.adapters);
+    }
+
+    /// `unskippable` tests run even when nothing they reach changed, and say why.
+    #[test]
+    fn an_unskippable_test_is_selected_even_when_no_change_reaches_it() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path();
+        std::fs::write(p.join("helper.py"), "X = 1\n").unwrap();
+        std::fs::write(p.join("test_a.py"), "X = 2\n").unwrap();
+        std::fs::write(p.join("test_b.py"), "X = 3\n").unwrap();
+        let adapters: Vec<Box<dyn Adapter>> = vec![Box::new(Reader)];
+        let mut cfg = cfg_default();
+        cfg.unskippable = vec!["test_a.py".into()];
+        let sc = scan(p, &adapters, &cfg, None).unwrap();
+        let b = Baseline::Git { changed: vec!["helper.py".into()], deleted: vec![], label: "t".into(), merge_base: "HEAD".into() };
+        let sel = select(&sc, &adapters, &cfg, &b, &[], None, Tier::Static).unwrap();
+        let picked: Vec<&SelectedTest> = sel.adapters[0].selected.iter().collect();
+        assert_eq!(picked.len(), 1, "only the unskippable test: {picked:?}");
+        assert_eq!(picked[0].test, "test_a.py");
+        assert!(picked[0].reasons.iter().any(|r| r == "unskippable"), "the reason names the rule: {:?}", picked[0].reasons);
+        // Without the glob the same change selects nothing.
+        let sel = select(&sc, &adapters, &cfg_default(), &b, &[], None, Tier::Static).unwrap();
+        assert!(sel.adapters[0].selected.is_empty(), "{:?}", sel.adapters[0].selected);
+    }
+
+    /// A git repository whose current branch is `branch`, with `main` as its first branch.
+    fn repo_on_branch(branch: &str) -> tempfile::TempDir {
+        let d = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            let ok = Proc::new("git").args(["-c", "commit.gpgsign=false", "-c", "user.name=t", "-c", "user.email=t@example.invalid"]).args(args).current_dir(d.path()).status().unwrap().success();
+            assert!(ok, "git {args:?}");
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "init"]);
+        if branch != "main" {
+            git(&["checkout", "-q", "-b", branch]);
+        }
+        d
+    }
+
+    /// On the default branch, `run_full_on_default_branch` runs the whole suite, with a reason.
+    #[test]
+    fn the_default_branch_runs_everything_only_when_the_option_is_on() {
+        let d = repo_on_branch("main");
+        let p = d.path();
+        std::fs::write(p.join("helper.py"), "X = 1\n").unwrap();
+        std::fs::write(p.join("test_a.py"), "X = 2\n").unwrap();
+        std::fs::write(p.join("test_b.py"), "X = 3\n").unwrap();
+        let adapters: Vec<Box<dyn Adapter>> = vec![Box::new(Reader)];
+        let b = Baseline::Git { changed: vec!["helper.py".into()], deleted: vec![], label: "t".into(), merge_base: "HEAD".into() };
+
+        let mut on = cfg_default();
+        on.run_full_on_default_branch = true;
+        let sc = scan(p, &adapters, &on, None).unwrap();
+        let sel = select(&sc, &adapters, &on, &b, &[], None, Tier::Static).unwrap();
+        let names: Vec<&str> = sel.adapters[0].selected.iter().map(|t| t.test.as_str()).collect();
+        assert_eq!(names, ["test_a.py", "test_b.py"], "{:?}", sel.adapters[0].selected);
+        assert!(sel.adapters[0].full.as_deref().is_some_and(|r| r.contains("default branch")), "{:?}", sel.adapters[0].full);
+        assert!(sel.adapters[0].selected.iter().all(|t| t.tier == "full" && t.reasons.iter().any(|r| r.contains("default branch"))));
+
+        // Option off (the default): the same change on the same branch selects nothing.
+        let sel = select(&sc, &adapters, &cfg_default(), &b, &[], None, Tier::Static).unwrap();
+        assert!(sel.adapters[0].full.is_none() && sel.adapters[0].selected.is_empty(), "{:?}", sel.adapters[0]);
+    }
+
+    /// Off the default branch, the option does nothing: selection is the normal one.
+    #[test]
+    fn a_feature_branch_is_not_the_default_branch() {
+        let d = repo_on_branch("feature/x");
+        let p = d.path();
+        std::fs::write(p.join("helper.py"), "X = 1\n").unwrap();
+        std::fs::write(p.join("test_a.py"), "X = 2\n").unwrap();
+        let adapters: Vec<Box<dyn Adapter>> = vec![Box::new(Reader)];
+        let mut cfg = cfg_default();
+        cfg.run_full_on_default_branch = true;
+        let sc = scan(p, &adapters, &cfg, None).unwrap();
+        let b = Baseline::Git { changed: vec!["helper.py".into()], deleted: vec![], label: "t".into(), merge_base: "HEAD".into() };
+        let sel = select(&sc, &adapters, &cfg, &b, &[], None, Tier::Static).unwrap();
+        assert!(sel.adapters[0].full.is_none() && sel.adapters[0].selected.is_empty(), "{:?}", sel.adapters[0]);
     }
 }
