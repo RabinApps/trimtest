@@ -83,9 +83,9 @@ fn is_inert(path: &str) -> bool {
 }
 
 /// Plainly documentation: an inert file that is a conventional top-level doc (`README.md`,
-/// `CHANGELOG.md`, `LICENSE`) or lives under a `docs`/`doc` directory. These are the only inert
-/// changes that stay silent; other inert files (an image or text file next to code) are reported
-/// as unobserved because a test may load them.
+/// `CHANGELOG.md`, `LICENSE`), or a markup document (`.md`, `.rst`) under a `docs`/`doc`
+/// directory. These are the only inert changes that stay silent. Any other inert file, including a data or
+/// text file under `docs/`, is reported as unobserved, because a test may load it through a path it computes.
 fn is_doc_noise(path: &str) -> bool {
     if !is_inert(path) {
         return false;
@@ -95,7 +95,8 @@ fn is_doc_noise(path: &str) -> bool {
     let doc_name = ["README", "CHANGELOG", "CHANGES", "HISTORY", "LICENSE", "LICENCE", "NOTICE", "AUTHORS", "CONTRIBUTING", "CODE_OF_CONDUCT", "SECURITY"]
         .iter()
         .any(|n| name.strip_prefix(n).is_some_and(|rest| rest.is_empty() || rest.starts_with('.') || rest.starts_with('-') || rest.starts_with('_')));
-    doc_name || parts.iter().any(|c| matches!(c.to_ascii_lowercase().as_str(), "docs" | "doc"))
+    let markup = path.rsplit('.').next().is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "md" | "rst"));
+    doc_name || (markup && parts.iter().any(|c| matches!(c.to_ascii_lowercase().as_str(), "docs" | "doc")))
 }
 
 /// `__snapshots__/Foo.test.ts.snap` belongs to the test `Foo.test.ts` next to that directory.
@@ -1893,6 +1894,9 @@ mod tests {
         assert!(is_doc_noise("pkg/CHANGELOG.md"));
         assert!(!is_doc_noise("src/assets/logo.png"), "media next to code can be loaded by a test");
         assert!(!is_doc_noise("src/notes.txt"));
+        assert!(!is_doc_noise("docs/rates.txt"), "a data file under docs/ can be read by a test");
+        assert!(!is_doc_noise("docs/data/vat.json"), "a data file under docs/ can be read by a test");
+        assert!(is_doc_noise("doc/intro.rst"));
         let sc = Scan {
             root: std::path::PathBuf::from("."),
             snap: BTreeMap::from([("src/logo.png".into(), "1".into()), ("README.md".into(), "1".into())]),

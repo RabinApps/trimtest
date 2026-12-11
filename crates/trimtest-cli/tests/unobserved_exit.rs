@@ -80,3 +80,53 @@ fn an_untraced_change_still_exits_3_when_another_adapter_runs_in_full() {
     let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     assert_eq!(out.status.code(), Some(3), "an untraced change must not look like a clean pass even when another adapter runs in full\n{text}");
 }
+
+/// A data file under `docs/` that a test reads through a computed path is not documentation: nothing links the test
+/// to it, and `--strict` must still run it, so a broken value fails the run.
+#[test]
+fn a_data_file_under_docs_is_not_silent_when_a_test_reads_it() {
+    let d = tempfile::tempdir().unwrap();
+    write(d.path(), "pyproject.toml", "[project]\nname='x'\n");
+    write(d.path(), "docs/rates.txt", "1\n");
+    write(d.path(), "tests/__init__.py", "");
+    // The path is built at runtime, so no import or literal links the test to docs/rates.txt.
+    write(
+        d.path(),
+        "tests/test_rates.py",
+        "import os, unittest\n\nclass T(unittest.TestCase):\n    def test_rate(self):\n        root = os.path.dirname(os.path.dirname(__file__))\n        d = os.path.join(root, ''.join(map(chr, [100, 111, 99, 115])))\n        p = os.path.join(d, sorted(os.listdir(d))[0])\n        self.assertEqual(open(p).read().strip(), '1')\n",
+    );
+    let out = bin().arg("--root").arg(d.path()).arg("record").output().unwrap();
+    assert!(out.status.success(), "record failed: {}", String::from_utf8_lossy(&out.stderr));
+    write(d.path(), "docs/rates.txt", "2\n");
+    let out = run(&d, &["--strict"]);
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert_eq!(out.status.code(), Some(1), "--strict must run the test that reads the changed data file, and it fails\n{text}");
+}
+
+/// A `[map]` rule that selects a test for a file means the file is reached: it is not reported as unobserved. The
+/// test here is a Node test with a recording, the case where the listing used to include the mapped file.
+#[test]
+fn a_mapped_file_that_selects_a_test_is_not_unobserved() {
+    let node = Command::new("node").arg("--version").output().ok().and_then(|o| String::from_utf8_lossy(&o.stdout).trim().trim_start_matches('v').split('.').next()?.parse::<u32>().ok());
+    if node.map(|m| m < 22).unwrap_or(true) {
+        common::skip_or_fail("node22", "node 22+ not available");
+        return;
+    }
+    let d = tempfile::tempdir().unwrap();
+    write(d.path(), "trimtest.toml", "[map]\n\"lib/**\" = [\"test/a.test.js\"]\n");
+    write(d.path(), "package.json", "{\"name\":\"n\",\"private\":true,\"scripts\":{\"test\":\"node --test\"}}");
+    write(d.path(), "src/math.js", "function add(a, b) { return a + b; }\nmodule.exports = { add };\n");
+    write(d.path(), "lib/other.js", "module.exports = 1;\n");
+    write(
+        d.path(),
+        "test/a.test.js",
+        "const test = require('node:test');\nconst assert = require('node:assert');\nconst { add } = require('../src/math');\ntest('add', () => assert.ok(add(1, 2) === 3));\n",
+    );
+    let out = bin().arg("--root").arg(d.path()).args(["record", "--coverage"]).output().unwrap();
+    assert!(out.status.success(), "record failed: {}", String::from_utf8_lossy(&out.stderr));
+    write(d.path(), "lib/other.js", "module.exports = 2;\n");
+    let out = bin().arg("--root").arg(d.path()).args(["select", "--json"]).output().unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let unobserved: Vec<&str> = v["unobserved"].as_array().unwrap().iter().filter_map(|s| s.as_str()).collect();
+    assert!(!unobserved.contains(&"lib/other.js"), "the mapped file reaches test/a.test.js, so it is not unobserved: {v}");
+}
