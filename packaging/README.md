@@ -34,7 +34,8 @@ and naming it in full trusts that formula.
 
 `@trimtest/cli` is a small JavaScript launcher (its command is `trimtest`) with one optional dependency per platform (`@trimtest/<os>-<cpu>`), each
 holding the binary from that release archive; Linux uses the musl builds. `packaging/npm/build.mjs` writes the
-packages. Nothing is downloaded at install time.
+packages. Nothing is downloaded at install time. On macOS and Linux the `postinstall` script (`install.js`) replaces
+the launcher with the binary when npm runs it, because Node does not keep a signal ignored (`nohup`).
 
 One-time setup, which needs a published package, so the first publish is by hand:
 

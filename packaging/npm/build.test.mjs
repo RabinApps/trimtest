@@ -38,6 +38,8 @@ test("writes the launcher package and a platform package", { skip }, () => {
   // npm refuses the name `trimtest` as too similar to `trim-test`.
   assert.equal(manifest(dir, "cli").name, "@trimtest/cli");
   assert.deepEqual(manifest(dir, "cli").bin, { trimtest: "bin/trimtest.js" });
+  assert.deepEqual(manifest(dir, "cli").scripts, { postinstall: "node install.js" });
+  assert.equal(existsSync(path.join(dir, "out", "cli", "install.js")), true);
   assert.deepEqual(manifest(dir, "cli").optionalDependencies, { "@trimtest/darwin-arm64": "1.2.3" });
   assert.deepEqual(manifest(dir, "darwin-arm64").os, ["darwin"]);
   assert.deepEqual(manifest(dir, "darwin-arm64").cpu, ["arm64"]);
