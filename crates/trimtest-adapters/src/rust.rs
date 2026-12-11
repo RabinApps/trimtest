@@ -504,10 +504,12 @@ impl Adapter for Rust {
         self.test_only(rel) || self.crate_of(rel).is_some_and(|(dir, _)| strip_root(dir, rel).starts_with("src/"))
     }
     /// A test that runs `cargo`, or finds its own binary (`current_exe`, a `target/` path), can run a test binary.
-    /// A source file counts only when it holds unit tests, so production code that mentions `cargo` is not a finder.
+    /// A source file counts when it holds unit tests, or when it starts a process that looks for build output: a
+    /// library helper that runs `cargo` is reached by the tests that call it. Production code that mentions `cargo`
+    /// without starting a process is not a finder.
     fn finds_build_output(&self, rel: &str, src: &str) -> bool {
         static RE: OnceLock<Regex> = OnceLock::new();
-        (self.test_only(rel) || inline_tests(src)) && re(&RE, r"(?i)\bcargo\b|target[/\\]|\bcurrent_exe\b|\bdeps[/\\]|CARGO_TARGET_DIR").is_match(src)
+        (self.test_only(rel) || inline_tests(src) || self.spawns_processes(src)) && re(&RE, r"(?i)\bcargo\b|target[/\\]|\bcurrent_exe\b|\bdeps[/\\]|CARGO_TARGET_DIR").is_match(src)
     }
     fn tool_version(&self, abs_root: &Path) -> String {
         crate::util::tool_output(&["cargo", "llvm-cov", "--version"], &abs_root.join(&self.root))

@@ -119,3 +119,14 @@ fn a_unit_test_in_src_that_runs_cargo_depends_on_the_test_files() {
     write(d.path(), OTHER, "#[test]\nfn other() {\n    assert_eq!(p::one(), 1);\n    assert!(true);\n}\n");
     assert!(selected(d.path()).contains("src/lib.rs"), "{:?}", selected(d.path()));
 }
+
+/// A test reaches `cargo` through a library helper that has no inline tests. The helper runs `cargo test --test other`,
+/// so an edit to that integration test must select the calling test, even though only the helper mentions `cargo`.
+#[test]
+fn a_test_that_calls_a_helper_which_runs_cargo_depends_on_the_test_files() {
+    let lib = "pub fn one() -> i32 {\n    1\n}\n\npub fn run_other() {\n    let _ = std::process::Command::new(\"cargo\").args([\"test\", \"--test\", \"other\"]).status();\n}\n";
+    let shell = "#[test]\nfn shell() {\n    p::run_other();\n}\n";
+    let d = project_files(&[("Cargo.toml", CARGO_TOML), ("src/lib.rs", lib), (SHELL, shell), (OTHER, "#[test]\nfn other() {\n    assert_eq!(p::one(), 1);\n}\n")]);
+    write(d.path(), OTHER, "#[test]\nfn other() {\n    assert_eq!(p::one(), 1);\n    assert!(true);\n}\n");
+    assert!(selected(d.path()).contains(SHELL), "{:?}", selected(d.path()));
+}
