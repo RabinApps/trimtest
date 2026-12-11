@@ -128,7 +128,11 @@ def metadata(version):
         "Classifier: Topic :: Software Development :: Testing",
         "Requires-Python: >=3.8",
         "Project-URL: Homepage, https://trimtest.dev",
+        "Project-URL: Documentation, https://trimtest.dev",
         "Project-URL: Source, https://github.com/RabinApps/trimtest",
+        "Project-URL: Issues, https://github.com/RabinApps/trimtest/issues",
+        "Project-URL: Sponsor, https://trimtest.dev/project/support/",
+        "Project-URL: Sponsor on GitHub, https://github.com/sponsors/RabinApps",
         "Project-URL: Changelog, https://trimtest.dev/trust/changelog/",
         "Description-Content-Type: text/markdown",
     ]

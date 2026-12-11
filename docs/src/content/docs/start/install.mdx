@@ -11,7 +11,17 @@ import { Tabs, TabItem } from '@astrojs/starlight/components';
 <Tabs syncKey="install">
 <TabItem label="macOS and Linux">
 
-The installer downloads the prebuilt binary (x86_64 and arm64), verifies its checksum and installs it to
+With [Homebrew](https://brew.sh), on macOS and Linux, x86_64 and arm64. Give the full name, so that Homebrew trusts
+the tap:
+
+```bash
+brew install rabinapps/tap/trimtest
+```
+
+`brew upgrade trimtest` updates it. The formula follows the latest release and cannot be pinned: to pin a version, use
+the installer below or another channel.
+
+Or with the installer, which downloads the prebuilt binary (x86_64 and arm64), verifies its checksum and installs it to
 `~/.local/bin`. `TRIMTEST_INSTALL_DIR=/usr/local/bin` changes the target.
 
 ```bash
@@ -45,20 +55,6 @@ irm https://raw.githubusercontent.com/RabinApps/trimtest/v0.1.8/install.ps1 | ie
 ```
 
 See the [Windows guide](/guides/windows/) for the other options and for what to know about running on Windows.
-
-</TabItem>
-<TabItem label="Homebrew">
-
-For macOS and Linux, x86_64 and arm64. Linux gets the static musl build. Give the full name, so that Homebrew trusts
-the tap:
-
-```bash
-brew install rabinapps/tap/trimtest
-trimtest --version
-```
-
-`brew upgrade trimtest` updates it. The formula follows the latest release and cannot be pinned: to pin a version, use
-another channel.
 
 </TabItem>
 <TabItem label="npm">
@@ -103,7 +99,8 @@ binary instead of building it.
 </TabItem>
 <TabItem label="Go">
 
-For Linux, macOS and Windows, x86_64 and arm64. Pin it in a Go module, where `go tool` runs it:
+For Linux, macOS and Windows, x86_64 and arm64. Pin it in a Go module, where `go tool` runs it. That needs Go 1.24 or
+newer; with an older Go, use `go install` below:
 
 ```bash
 go get -tool github.com/RabinApps/trimtest/cmd/trimtest@v0.1.8

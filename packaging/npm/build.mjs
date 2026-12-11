@@ -35,7 +35,24 @@ const common = {
   homepage: "https://trimtest.dev",
   // npm trusted publishing rejects a package whose repository is not the one that published it.
   repository: { type: "git", url: "git+https://github.com/RabinApps/trimtest.git" },
+  bugs: { url: "https://github.com/RabinApps/trimtest/issues" },
+  // `npm fund` lists these.
+  funding: [
+    { type: "github", url: "https://github.com/sponsors/RabinApps" },
+    { type: "individual", url: "https://trimtest.dev/project/support/" },
+  ],
 };
+
+// What the platform packages' pages say besides what they are; the launcher's README (README.md) has its own.
+const links = `## Links
+
+- Documentation: <https://trimtest.dev>
+- Source: <https://github.com/RabinApps/trimtest>
+- Issues: <https://github.com/RabinApps/trimtest/issues>
+- Support the project: <https://trimtest.dev/project/support/>
+
+Sponsored by [SupDesk](https://supdesk.app), the feedback and support console for solo founders, devs and small teams.
+`;
 
 function write(dir, manifest, readme) {
   writeFileSync(path.join(dir, "package.json"), JSON.stringify({ ...manifest, ...common }, null, 2) + "\n");
@@ -67,7 +84,7 @@ for (const { os, cpu, target } of PLATFORMS) {
     write(
       dir,
       { name: `@trimtest/${os}-${cpu}`, description: `The trimtest binary for ${os} ${cpu}.`, os: [os], cpu: [cpu] },
-      `# @trimtest/${os}-${cpu}\n\nThe [trimtest](https://www.npmjs.com/package/@trimtest/cli) binary for ${os} ${cpu}. Install \`@trimtest/cli\` instead.\n`,
+      `# @trimtest/${os}-${cpu}\n\nThe [trimtest](https://www.npmjs.com/package/@trimtest/cli) binary for ${os} ${cpu}. Install \`@trimtest/cli\` instead.\n\n${links}`,
     );
     built.push(`@trimtest/${os}-${cpu}`);
   } finally {
