@@ -22,6 +22,10 @@ pub struct Extracted {
 /// from `extract`, for test files and only when the argument is not a literal; a literal load resolves precisely.
 pub const ANY_SPEC: &str = "trimtest:any";
 
+/// Reserved edge: [`ANY_SPEC`] without the files only run from build output ([`Adapter::runs_only_when_built`]). A
+/// test that starts processes but never looks for that output gets this one.
+pub const ANY_UNBUILT_SPEC: &str = "trimtest:any-unbuilt";
+
 /// All files an adapter owns, plus a symbol -> files table.
 #[derive(Default)]
 pub struct Index {
@@ -249,6 +253,19 @@ pub trait Adapter: Send + Sync {
     /// process cannot see what children execute, so such a test is recorded as depending on
     /// every file of the project rather than on the measured subset.
     fn spawns_processes(&self, _src: &str) -> bool {
+        false
+    }
+    /// Can a process run this file only after a build, from the build output (a test bundle, an executable)? A
+    /// process started by a test does not depend on such a file unless the test finds that output.
+    fn runs_only_when_built(&self, _rel: &str) -> bool {
+        false
+    }
+    /// Is this file part of the tests (a test file, or a helper only tests use)?
+    fn test_side(&self, _rel: &str) -> bool {
+        false
+    }
+    /// Does this test-side file look for build output, so that a process it starts can run it?
+    fn finds_build_output(&self, _rel: &str, _src: &str) -> bool {
         false
     }
     /// `src` with text that can never run (comments, docstrings) blanked, line numbers kept. Recording asks

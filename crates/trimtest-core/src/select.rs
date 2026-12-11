@@ -523,20 +523,29 @@ pub fn scan(root: &Path, adapters: &[Box<dyn Adapter>], cfg: &Config, old: Optio
                 importers.entry(to.as_str()).or_default().push(from.as_str());
             }
         }
-        let mut reaches: BTreeSet<String> = froms.iter().filter(|f| sources.get(*f).is_some_and(|src| a.spawns_processes(src))).cloned().collect();
-        let mut queue: Vec<String> = reaches.iter().cloned().collect();
-        while let Some(file) = queue.pop() {
-            for importer in importers.get(file.as_str()).into_iter().flatten() {
-                if reaches.insert(importer.to_string()) {
-                    queue.push(importer.to_string());
+        let with_importers = |matches: &dyn Fn(&String, &str) -> bool, through: &dyn Fn(&str) -> bool| {
+            let mut out: BTreeSet<String> = froms.iter().filter(|f| sources.get(*f).is_some_and(|src| matches(f, src))).cloned().collect();
+            let mut queue: Vec<String> = out.iter().cloned().collect();
+            while let Some(file) = queue.pop() {
+                for importer in importers.get(file.as_str()).into_iter().flatten() {
+                    if through(importer) && out.insert(importer.to_string()) {
+                        queue.push(importer.to_string());
+                    }
                 }
             }
-        }
+            out
+        };
+        let reaches = with_importers(&|_, src| a.spawns_processes(src), &|_| true);
+        // What is only run from build output is out of a started process's reach unless the test looks for it.
+        let built_only = froms.iter().any(|f| a.runs_only_when_built(f));
+        // Passed on through test code alone: nothing else can use what a test file says.
+        let finds = if built_only { with_importers(&|f, src| a.test_side(f) && a.finds_build_output(f, src), &|f| a.test_side(f)) } else { BTreeSet::new() };
         for from in &froms {
             let mut edges = base.remove(from).unwrap_or_default();
             // One marker stands for "every other file". Naming each file would store N edges per spawning test.
             if entries[from].ex.is_test && reaches.contains(from) {
-                edges.insert(crate::adapter::ANY_SPEC.to_string());
+                let marker = if !built_only || finds.contains(from) { crate::adapter::ANY_SPEC } else { crate::adapter::ANY_UNBUILT_SPEC };
+                edges.insert(marker.to_string());
             }
             entries.get_mut(from).unwrap().edges = edges.into_iter().collect();
         }
@@ -688,7 +697,7 @@ struct Pass<'a> {
     /// Reverse dependency graph: importee -> importers.
     rev: HashMap<&'a str, Vec<&'a str>>,
     /// Tests that depend on every file (the broad marker). They are importers of every file, kept out of `rev`.
-    broad: Vec<&'a str>,
+    broad: BTreeMap<&'a str, bool>,
     /// Recordings usable for this adapter (`None` on the static tier).
     rec: Option<&'a BTreeMap<String, RecEntry>>,
     cur_tool: String,
@@ -737,7 +746,7 @@ fn full_run_reason(ch: &Change, a: &dyn Adapter, force_full: &Option<String>, ha
 fn reverse_graph<'a>(graph: &'a BTreeMap<String, CacheEntry>, old_cache: Option<&'a BTreeMap<String, CacheEntry>>) -> HashMap<&'a str, Vec<&'a str>> {
     let mut rev: HashMap<&str, Vec<&str>> = HashMap::new();
     for (p, e) in graph {
-        for t in e.edges.iter().filter(|t| t.as_str() != crate::adapter::ANY_SPEC) {
+        for t in e.edges.iter().filter(|t| !is_broad(t)) {
             rev.entry(t.as_str()).or_default().push(p.as_str());
         }
     }
@@ -746,7 +755,7 @@ fn reverse_graph<'a>(graph: &'a BTreeMap<String, CacheEntry>, old_cache: Option<
             if !graph.contains_key(p) {
                 continue;
             }
-            for t in e.edges.iter().filter(|t| t.as_str() != crate::adapter::ANY_SPEC) {
+            for t in e.edges.iter().filter(|t| !is_broad(t)) {
                 rev.entry(t.as_str()).or_default().push(p.as_str());
             }
         }
@@ -754,15 +763,21 @@ fn reverse_graph<'a>(graph: &'a BTreeMap<String, CacheEntry>, old_cache: Option<
     rev
 }
 
-/// Tests that depend on every file through the broad marker (see the spawning pass in `scan`). Current edges and
-/// recorded ones count, as in `reverse_graph`, so a stale recording can only widen the set.
-fn broad_tests<'a>(graph: &'a BTreeMap<String, CacheEntry>, old_cache: Option<&'a BTreeMap<String, CacheEntry>>) -> Vec<&'a str> {
-    let marked = |e: &CacheEntry| e.edges.iter().any(|t| t.as_str() == crate::adapter::ANY_SPEC);
-    let mut out: BTreeSet<&str> = graph.iter().filter(|(_, e)| marked(e)).map(|(p, _)| p.as_str()).collect();
-    if let Some(old_cache) = old_cache {
-        out.extend(old_cache.iter().filter(|(p, e)| graph.contains_key(*p) && marked(e)).map(|(p, _)| p.as_str()));
+fn is_broad(edge: &str) -> bool {
+    edge == crate::adapter::ANY_SPEC || edge == crate::adapter::ANY_UNBUILT_SPEC
+}
+
+/// Tests that depend on every file through a broad marker (see the spawning pass in `scan`), each with whether that
+/// includes the files only run from build output. Current edges and recorded ones count, as in `reverse_graph`, so a
+/// stale recording can only widen the set.
+fn broad_tests<'a>(graph: &'a BTreeMap<String, CacheEntry>, old_cache: Option<&'a BTreeMap<String, CacheEntry>>) -> BTreeMap<&'a str, bool> {
+    let mut out: BTreeMap<&str, bool> = BTreeMap::new();
+    for (p, e) in graph.iter().chain(old_cache.into_iter().flatten().filter(|(p, _)| graph.contains_key(*p))) {
+        for edge in e.edges.iter().filter(|t| is_broad(t)) {
+            *out.entry(p.as_str()).or_default() |= edge == crate::adapter::ANY_SPEC;
+        }
     }
-    out.into_iter().collect()
+    out
 }
 
 /// Add to `seen` every file that imports one in `queue`, directly or through others, noting how it got there.
@@ -893,7 +908,10 @@ impl<'a> Pass<'a> {
     }
 
     fn valid_rec(&self, t: &str) -> Option<&'a RecEntry> {
-        self.rec.and_then(|r| r.get(t)).filter(|e| self.graph.get(t).map(|g| g.fp == e.fp).unwrap_or(false) && (e.tool.is_empty() || e.tool == self.cur_tool))
+        self.rec
+            .and_then(|r| r.get(t))
+            .filter(|e| self.graph.get(t).map(|g| g.fp == e.fp).unwrap_or(false) && (e.tool.is_empty() || e.tool == self.cur_tool))
+            .filter(|e| !(e.unbuilt && self.broad.get(t) == Some(&true)))
     }
 
     /// Without a map, a declaration removed or renamed since `base` has no edge left from its users. Read the old
@@ -959,9 +977,10 @@ impl<'a> Pass<'a> {
             // tests join: they are reached from every file, so they say nothing about who depends on this one.
             walk_importers(rev, &mut queue, &mut seen, &mut parent);
             let linked = seen.iter().any(|r| graph.get(*r).is_some_and(|e| e.ex.is_test));
-            // Every broad test imports every file, so each seed reaches all of them in one step.
-            for &b in &self.broad {
-                if b != seed.as_str() && seen.insert(b) {
+            // A broad test imports every file, so each seed reaches it in one step.
+            let built_only = a.runs_only_when_built(seed);
+            for (&b, &full) in &self.broad {
+                if (full || !built_only) && b != seed.as_str() && seen.insert(b) {
                     parent.insert(b, seed.as_str());
                     queue.push_back(b);
                 }
@@ -974,7 +993,7 @@ impl<'a> Pass<'a> {
                 }
                 // A recording rules out a broad test only if it checked what ran for code that starts processes:
                 // what child processes run is never measured.
-                if r != seed.as_str() && (!self.broad.contains(&r) || self.valid_rec(r).is_some_and(|e| e.spawn_checked)) {
+                if r != seed.as_str() && (!self.broad.contains_key(r) || self.valid_rec(r).is_some_and(|e| e.spawn_checked)) {
                     if let Some(e) = self.valid_rec(r) {
                         // Measured execution replaces the static guess for this test (see below). A changed data
                         // file is not code, so it never shows up in the recording: if the test ran the file that
@@ -1074,7 +1093,8 @@ impl<'a> Pass<'a> {
                 let reason = match (new_units, old_units, e.exec.get(f)) {
                     (Some(n), Some(o), Some(exec)) => {
                         let mut importers: Vec<&str> = rev.get(f.as_str()).map(|v| v.iter().copied().filter(|g| e.files.iter().any(|x| x == g)).collect()).unwrap_or_default();
-                        importers.extend(self.broad.iter().copied().filter(|g| *g != f.as_str() && e.files.iter().any(|x| x == g)));
+                        let built_only = a.runs_only_when_built(f);
+                        importers.extend(self.broad.iter().filter(|(_, full)| **full || !built_only).map(|(g, _)| *g).filter(|g| *g != f.as_str() && e.files.iter().any(|x| x == g)));
                         unit_decision(f, o, n, exec, e, &importers, old_cache).map(|(r, k)| {
                             unit_key = k;
                             r
@@ -1577,6 +1597,7 @@ mod tests {
     fn rec(exec: &[&str]) -> RecEntry {
         RecEntry {
             spawn_checked: false,
+            unbuilt: false,
             fp: "x".into(),
             files: vec!["m.py".into()],
             exec: BTreeMap::from([("m.py".to_string(), exec.iter().map(|s| s.to_string()).collect())]),
