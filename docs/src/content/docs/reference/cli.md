@@ -154,6 +154,9 @@ Options:
           
           [default: text]
 
+      --estimate
+          Also print how much recorded test time the selection skips (needs a recording with durations)
+
       --exit-code
           Exit 1 when any test is selected; else 3 when the selection is uncertain (a selected test cannot be run, or a changed file is not known to affect any test); else 0. Like `git diff --exit-code`
 

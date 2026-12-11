@@ -118,6 +118,9 @@ enum Cmd {
         tier: TierArg,
         #[arg(long, value_enum, default_value = "text")]
         format: Format,
+        /// Also print how much recorded test time the selection skips (needs a recording with durations).
+        #[arg(long)]
+        estimate: bool,
         /// Exit 1 when any test is selected; else 3 when the selection is uncertain (a selected test cannot
         /// be run, or a changed file is not known to affect any test); else 0. Like `git diff --exit-code`.
         #[arg(long)]
@@ -241,7 +244,7 @@ fn real_main() -> Result<()> {
         Cmd::Record { run, coverage, lenient, remeasure, update_if_green, timeout } => {
             cmd::record::record(&root, RecordOpts { run_first: run, coverage, lenient, remeasure, update_if_green, timeout }, level)
         }
-        Cmd::Select { base, full, json, paths, tier, format, exit_code, scope } => cmd::select::select_cmd(&root, SelectOpts { base, full, json, paths, tier, format, exit_code, scope }, level),
+        Cmd::Select { base, full, json, paths, tier, format, estimate, exit_code, scope } => cmd::select::select_cmd(&root, SelectOpts { base, full, json, paths, tier, format, estimate, exit_code, scope }, level),
         Cmd::Run { base, full, dry_run, timeout, total_timeout, retries, tier, scope } => {
             cmd::run::run_cmd(&root, RunCmdOpts { base, full, dry_run, timeout, total_timeout, tier, scope, retries }, level)
         }

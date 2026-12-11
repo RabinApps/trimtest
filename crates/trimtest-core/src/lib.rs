@@ -1,6 +1,7 @@
 //! trimtest core: map format, snapshotting, propagation and selection.
 pub mod adapter;
 pub mod config;
+pub mod estimate;
 pub mod glob;
 pub mod history;
 pub mod map;
