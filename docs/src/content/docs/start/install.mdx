@@ -27,6 +27,15 @@ curl -fsSL https://raw.githubusercontent.com/RabinApps/trimtest/v0.1.8/install.s
 The installer adds its install directory to the `PATH` of later GitHub Actions steps when `GITHUB_PATH` is set and
 the directory is not already on the `PATH` of the install step. If only that step's `PATH` has it, add it yourself.
 
+Or with [Homebrew](https://brew.sh), on macOS and Linux. Give the full name, so that Homebrew trusts the tap:
+
+```bash
+brew install rabinapps/tap/trimtest
+```
+
+`brew upgrade trimtest` updates it. The formula follows the latest release and cannot be pinned: to pin a version, use
+the installer above or another channel.
+
 </TabItem>
 <TabItem label="Windows">
 
@@ -45,20 +54,6 @@ irm https://raw.githubusercontent.com/RabinApps/trimtest/v0.1.8/install.ps1 | ie
 ```
 
 See the [Windows guide](/guides/windows/) for the other options and for what to know about running on Windows.
-
-</TabItem>
-<TabItem label="Homebrew">
-
-For macOS and Linux, x86_64 and arm64. Linux gets the static musl build. Give the full name, so that Homebrew trusts
-the tap:
-
-```bash
-brew install rabinapps/tap/trimtest
-trimtest --version
-```
-
-`brew upgrade trimtest` updates it. The formula follows the latest release and cannot be pinned: to pin a version, use
-another channel.
 
 </TabItem>
 <TabItem label="npm">
