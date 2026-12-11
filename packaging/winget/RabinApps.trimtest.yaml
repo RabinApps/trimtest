@@ -1,5 +1,7 @@
 # winget manifest template. The release workflow (or `wingetcreate update`) fills in the version, URLs and
 # hashes and submits it to microsoft/winget-pkgs; see packaging/README.md.
+# `wingetcreate update` copies the other fields (support URL, documentation, description) from the published
+# manifest, so keep first-submission/ in step with this file until the first version is accepted.
 PackageIdentifier: RabinApps.trimtest
 PackageVersion: 0.1.1
 PackageName: trimtest

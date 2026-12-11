@@ -383,6 +383,9 @@ func TestPackageMetadataPointsHome(t *testing.T) {
 	}
 	need("README.md", site, repo, issues, support, "[SupDesk](https://supdesk.app)")
 	need("packaging/winget/RabinApps.trimtest.yaml", "PackageUrl: "+site, "PublisherSupportUrl: "+issues, "DocumentUrl: "+site, "SupDesk (https://supdesk.app)")
+	// The first submission to winget-pkgs is what the package page shows; `wingetcreate update` carries these fields
+	// forward from the published manifest. The root template documents the same fields.
+	need("packaging/winget/first-submission/0.1.1/RabinApps.trimtest.locale.en-US.yaml", "PackageUrl: "+site, "PublisherSupportUrl: "+issues, "DocumentUrl: "+site, "SupDesk (https://supdesk.app)")
 	need("cmd/trimtest/main.go", repo, issues, site, support, "SupDesk (https://supdesk.app)")
 }
 
