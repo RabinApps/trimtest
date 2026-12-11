@@ -101,9 +101,24 @@ Future<String> _binary() async {
   return binary.path;
 }
 
-/// The SHA-256 of an unpacked binary, compared on every run to tell that the cached one is still the one unpacked. A
-/// crash or a damaged cache can change it, and Linux runs an empty file as a shell script, which succeeds.
-String _fingerprint(File file) => sha256.convert(file.readAsBytesSync()).toString();
+/// A checksum of an unpacked binary, compared on every run to tell that the cached one is still the one unpacked. A
+/// crash or a damaged cache can change it, and Linux runs an empty file as a shell script, which succeeds. It guards
+/// against accidents only (whoever can write the binary can write the checksum too), so it is not SHA-256, which takes
+/// several times as long. Every step is reversible, so a change within any one 8-byte word changes the result.
+String _fingerprint(File file) {
+  final bytes = file.readAsBytesSync();
+  final words = bytes.buffer.asUint64List(0, bytes.length ~/ 8);
+  var sum = bytes.length;
+  // Indexed loops: a closure or an iterator here doubles the time.
+  for (var i = 0; i < words.length; i++) {
+    sum = (sum ^ words[i]) * 0x100000001b3;
+    sum ^= sum >>> 29;
+  }
+  for (var i = words.length * 8; i < bytes.length; i++) {
+    sum = (sum ^ bytes[i]) * 0x100000001b3;
+  }
+  return '$sum';
+}
 
 /// Removes what downloads that were killed left in `entry`. Recent ones may be another run's, still going.
 void _removeStaleDownloads(Directory entry) {

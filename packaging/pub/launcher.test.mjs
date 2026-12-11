@@ -157,6 +157,16 @@ for (const [what, damage] of [
       writeFileSync(binary, bytes);
     },
   ],
+  // The top bit of a word is the one a multiplying checksum loses most easily.
+  [
+    "changed in two high bits",
+    (binary) => {
+      const bytes = readFileSync(binary);
+      bytes[15] ^= 0x80;
+      bytes[23] ^= 0x80;
+      writeFileSync(binary, bytes);
+    },
+  ],
 ]) {
   test(`a cached binary that is ${what} is downloaded again`, async () => {
     served = pkg.bytes;
