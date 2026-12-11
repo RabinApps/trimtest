@@ -217,6 +217,70 @@ jobs:
           done
           publish @trimtest/cli trimtest-cli
 
+  # Repacks the release archives as PyPI wheels (packaging/pypi) and installs them the way a user would, on glibc and on
+  # musl. Runs on manual dry runs too.
+  pypi-pack:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          pattern: trimtest-*
+          merge-multiple: true
+      - name: Build and check the wheels
+        run: |
+          version=$(cargo metadata --no-deps --format-version 1 | python3 -c 'import json,sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"]=="trimtest"))')
+          echo "CRATE_VERSION=$version" >> "$GITHUB_ENV"
+          python3 packaging/pypi/build.py dist "$version" wheels
+          pip install twine
+          twine check --strict wheels/*.whl
+      - name: The wheels install and run in clean containers
+        run: |
+          for image in python:3.12-slim python:3.12-alpine; do
+            got=$(docker run --rm -v "$PWD/wheels:/wheels:ro" "$image" sh -ec \
+              'pip install --quiet --root-user-action=ignore --no-index --find-links /wheels trimtest --pre >&2; trimtest --version')
+            test "$got" = "trimtest $CRATE_VERSION" || { echo "$image: got '$got'"; exit 1; }
+          done
+      - uses: actions/upload-artifact@v7
+        with:
+          name: pypi-wheels
+          path: wheels/*.whl
+          if-no-files-found: error
+
+  # Publishes the wheels for stable tags with PyPI trusted publishing (OIDC), so no token is stored. The project needs a
+  # trusted publisher on pypi.org: this repository, release.yml, environment `release` (see packaging/README.md). Until
+  # one is added the job only warns.
+  pypi:
+    needs: [publish, pypi-pack]
+    if: startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-')
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v4
+        with:
+          name: pypi-wheels
+          path: wheels
+      # Files already on PyPI are left alone, so a re-run finishes a half-done upload.
+      - id: upload
+        continue-on-error: true
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: wheels
+          skip-existing: true
+      - name: Fail unless trusted publishing is simply not set up yet
+        if: steps.upload.outcome == 'failure'
+        run: python3 packaging/pypi/unregistered.py
+
   # Publishes the crates to crates.io after the GitHub Release exists. Needs a secret named CARGO_REGISTRY_TOKEN in
   # the `release` environment: a crates.io API token with the publish-new and publish-update scopes, from an account
   # with a verified email. Without the secret the job is skipped, so a release never fails for want of it.

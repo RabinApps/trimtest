@@ -6,6 +6,7 @@ description: "trimtest release notes: new language and runner support, selection
 ## Unreleased
 
 - Builds from `develop` report `0.1.8-dev`.
+- Releases are set up to publish trimtest to PyPI (`pip install trimtest`, `uvx trimtest`), starting with the next stable release.
 - `record --coverage`: a Python test whose own file only mentions `subprocess` in a comment or docstring is no longer recorded as depending on every project file.
 
 ## 0.1.7 - 2026-12-10
