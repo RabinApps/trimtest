@@ -20,7 +20,7 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.ref != 'refs/heads/develop' && !startsWith(github.ref, 'refs/tags/') }}
 
 jobs:
-  # Whether anything the Rust jobs build or test changed. A pull request that only touches docs/ or top-level
+  # Whether anything the Rust jobs build or test changed. A pull request that only touches docs/, changelog.d/ or top-level
   # Markdown skips them. The jobs skip with `if:` rather than a `paths` filter, which would leave required checks
   # pending forever; if this job fails they run anyway.
   changes:
@@ -41,7 +41,7 @@ jobs:
             # Both names of a rename, so moving code into docs/ still counts as a code change.
             if files=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --paginate \
                 -q '.[] | .filename, (.previous_filename // empty)') && [ -n "$files" ]; then
-              grep -qvE '^(docs/.*|[^/]*\.md)$' <<<"$files" || code=false
+              grep -qvE '^(docs/.*|changelog\.d/.*|[^/]*\.md)$' <<<"$files" || code=false
             fi
           fi
           echo "code=$code" >> "$GITHUB_OUTPUT"
