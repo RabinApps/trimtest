@@ -234,6 +234,15 @@ impl Rust {
             .clone()
     }
 
+    /// Test-only code: an integration test, a file under `tests/`, `benches/` or `examples/` (examples are built
+    /// executables), or an explicit `[[test]]` target. Only the build makes these, so a process runs them only from
+    /// build output (see `runs_only_when_built`).
+    fn test_only(&self, rel: &str) -> bool {
+        let Some((dir, _)) = self.crate_of(rel) else { return false };
+        let in_crate = strip_root(dir, rel);
+        self.test_target(rel).is_some() || in_crate.split('/').next().is_some_and(|c| matches!(c, "tests" | "benches" | "examples"))
+    }
+
     fn src_dir(dir: &str) -> String {
         join(dir, "src")
     }
@@ -480,6 +489,17 @@ impl Adapter for Rust {
     fn spawns_processes(&self, src: &str) -> bool {
         static RE: OnceLock<Regex> = OnceLock::new();
         re(&RE, r"CARGO_BIN_EXE|cargo_bin|assert_cmd|process::Command|\bCommand::new\(").is_match(src)
+    }
+    fn runs_only_when_built(&self, rel: &str) -> bool {
+        self.test_only(rel)
+    }
+    fn test_side(&self, rel: &str) -> bool {
+        self.test_only(rel)
+    }
+    /// A test that runs `cargo`, or finds its own binary (`current_exe`, a `target/` path), can run a test binary.
+    fn finds_build_output(&self, _rel: &str, src: &str) -> bool {
+        static RE: OnceLock<Regex> = OnceLock::new();
+        re(&RE, r"(?i)\bcargo\b|target[/\\]|\bcurrent_exe\b|\bdeps[/\\]|CARGO_TARGET_DIR").is_match(src)
     }
     fn tool_version(&self, abs_root: &Path) -> String {
         crate::util::tool_output(&["cargo", "llvm-cov", "--version"], &abs_root.join(&self.root))
