@@ -9,6 +9,7 @@ macOS and Windows, x86_64 and arm64. Windows archives are `trimtest-<target>.zip
 | Shell installer (Linux, macOS) | `install.sh` |
 | PowerShell installer (Windows) | `install.ps1` |
 | npm (`npx @trimtest/cli`) | `packaging/npm`; the `npm` job in `release.yml` publishes on a stable `v*` tag, see below |
+| PyPI (`trimtest`) | `packaging/pypi`; the `pypi` job in `release.yml` publishes on a stable `v*` tag, see below |
 | Go (`go install`, `go get -tool`) | `cmd/trimtest` in the root module; a `v*` tag is the release, see below |
 | Homebrew (macOS, Linux) | `brew install rabinapps/tap/trimtest`; `packaging/homebrew`, pushed by the `homebrew` job in `release.yml` on a stable tag, see below |
 | cargo-binstall | `[package.metadata.binstall]` in `crates/trimtest-cli/Cargo.toml` |
@@ -48,6 +49,20 @@ One-time setup, which needs a published package, so the first publish is by hand
    `release.yml`, environment `release`.
 
 After that the `npm` job publishes every stable tag.
+
+## PyPI
+
+`packaging/pypi/build.py` repacks the release archives into one wheel per platform; each holds that archive's binary and
+no Python code, and the static Linux builds are tagged for both glibc (`manylinux`) and musl (`musllinux`). `pip install
+trimtest`, `uv add --dev trimtest` and `uvx trimtest` use them. Tests: `python3 -m unittest discover -s packaging/pypi`.
+
+One-time setup, before the first stable release: on pypi.org, signed in with two-factor authentication, open
+[Publishing](https://pypi.org/manage/account/publishing/) and add a pending GitHub publisher with project name
+`trimtest`, owner `RabinApps`, repository `trimtest`, workflow `release.yml` and environment `release`. The first
+publish creates the project. A pending publisher does not reserve the name, so release soon after adding it.
+
+Until then the `pypi` job warns and passes. Re-run it after adding the publisher to publish that tag. PyPI answers a
+publisher with a mistyped field as it does a missing one, so after the first release check that it appears on PyPI.
 
 ## Go
 

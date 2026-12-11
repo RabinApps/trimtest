@@ -131,6 +131,16 @@ jobs:
       - run: node --test packaging/npm/*.test.mjs packaging/homebrew/*.test.mjs
         shell: bash
 
+  # The PyPI wheel builder and the release job's publisher check (packaging/pypi), run only on Linux in releases.
+  pypi-package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: python3 -m unittest discover -s packaging/pypi -v
+
   # The Go module's launcher (cmd/trimtest). Windows is a separate path in it.
   go-package:
     strategy:
