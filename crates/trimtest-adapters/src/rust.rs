@@ -499,13 +499,15 @@ impl Adapter for Rust {
     fn runs_only_when_built(&self, rel: &str) -> bool {
         self.test_only(rel)
     }
+    /// Test-only files, and crate source files: a source file can hold unit tests that run `cargo` or a test binary.
     fn test_side(&self, rel: &str) -> bool {
-        self.test_only(rel)
+        self.test_only(rel) || self.crate_of(rel).is_some_and(|(dir, _)| strip_root(dir, rel).starts_with("src/"))
     }
     /// A test that runs `cargo`, or finds its own binary (`current_exe`, a `target/` path), can run a test binary.
+    /// A source file counts only when it holds unit tests, so production code that mentions `cargo` is not a finder.
     fn finds_build_output(&self, rel: &str, src: &str) -> bool {
         static RE: OnceLock<Regex> = OnceLock::new();
-        self.test_only(rel) && re(&RE, r"(?i)\bcargo\b|target[/\\]|\bcurrent_exe\b|\bdeps[/\\]|CARGO_TARGET_DIR").is_match(src)
+        (self.test_only(rel) || inline_tests(src)) && re(&RE, r"(?i)\bcargo\b|target[/\\]|\bcurrent_exe\b|\bdeps[/\\]|CARGO_TARGET_DIR").is_match(src)
     }
     fn tool_version(&self, abs_root: &Path) -> String {
         crate::util::tool_output(&["cargo", "llvm-cov", "--version"], &abs_root.join(&self.root))

@@ -109,3 +109,13 @@ fn an_explicit_binary_under_examples_is_reached_by_the_test_that_starts_it() {
     write(d.path(), "examples/tool.rs", "fn main() {\n    println!(\"2\");\n}\n");
     assert!(selected(d.path()).contains(SHELL), "{:?}", selected(d.path()));
 }
+
+/// A unit test in `src/` that runs `cargo test --test other` runs an integration test's binary. An edit to that
+/// test file must select the unit test, even though the source file is not itself a test file.
+#[test]
+fn a_unit_test_in_src_that_runs_cargo_depends_on_the_test_files() {
+    let lib = "pub fn one() -> i32 {\n    1\n}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn runs_other() {\n        let _ = std::process::Command::new(\"cargo\").args([\"test\", \"--test\", \"other\"]).status();\n    }\n}\n";
+    let d = project_files(&[("Cargo.toml", CARGO_TOML), ("src/lib.rs", lib), (OTHER, "#[test]\nfn other() {\n    assert_eq!(p::one(), 1);\n}\n")]);
+    write(d.path(), OTHER, "#[test]\nfn other() {\n    assert_eq!(p::one(), 1);\n    assert!(true);\n}\n");
+    assert!(selected(d.path()).contains("src/lib.rs"), "{:?}", selected(d.path()));
+}
