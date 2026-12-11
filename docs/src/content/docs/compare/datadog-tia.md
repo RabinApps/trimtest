@@ -6,18 +6,17 @@ head:
     content: "Datadog Test Impact Analysis alternative: trimtest"
 ---
 
-Datadog Test Impact Analysis records per-test coverage, stores it against each commit, and skips a test when an earlier
-run of it passed with the same covered files. trimtest selects tests on your machine from the import graph, with
+Datadog Test Impact Analysis records per-test coverage, stores it in Datadog, and skips a test when an earlier run of it
+passed on a commit whose covered and tracked files are identical to the current commit. trimtest selects tests on your machine from the import graph, with
 optional coverage recordings you make yourself. Checked on 2026-12-11 against the
 [Datadog documentation](https://docs.datadoghq.com/tests/test_impact_analysis/how_it_works/).
 
 | | trimtest | [Datadog Test Impact Analysis](https://docs.datadoghq.com/tests/test_impact_analysis/how_it_works/) |
 |---|---|---|
-| Selects from | the import graph, plus optional coverage recordings you keep | per-test coverage uploaded to Datadog and keyed to commits |
+| Selects from | the import graph, plus optional coverage recordings you keep | per-test coverage stored in Datadog |
 | Skips a test when | no changed file can reach it | an earlier run passed and the covered and tracked files match the current commit |
-| Always runs | tests matching `unskippable` globs in `trimtest.toml` | tests marked unskippable in source, and tests with no matching passing run |
-| Default branch | no special case | excluded by default, per the docs |
-| Where it runs | a local command line tool, open source | a hosted Datadog product |
+| Always runs | tests matching `unskippable` globs in `trimtest.toml` | tests marked unskippable in source, tests with no matching passing run, and all tests when a tracked file changes |
+| Where it runs | a local command line tool, open source | a Datadog product that stores the coverage data |
 
 ## The trade-off in trimtest's terms
 
@@ -26,7 +25,8 @@ the stored data is what allows a skip. trimtest keeps no service-side history. I
 code of a single change, and it runs more tests when a change cannot be traced. The [limits](/trust/limits/) page
 lists what trimtest cannot see, such as a file that is read at run time without an import.
 
-Datadog's docs list supported languages (.NET, Java, JavaScript, Swift, Python, Ruby and Go). trimtest's
+Datadog's [setup pages](https://docs.datadoghq.com/tests/test_impact_analysis/setup/) cover .NET, Java, JavaScript,
+Python, Swift, Ruby and Go. trimtest's
 [Python](/languages/python/) and [JVM](/languages/jvm/) pages, among others, list what it supports.
 
 ## When Datadog Test Impact Analysis is the better choice
@@ -38,8 +38,8 @@ Datadog's docs list supported languages (.NET, Java, JavaScript, Swift, Python, 
 ## When trimtest is the better choice
 
 - You want selection that runs on your machine, with no coverage uploaded to a service.
-- You want the reason for each selected test (`trimtest explain`), and a changed file no test is known to reach to make
-  trimtest run more tests.
+- You want the reason for each selected test (`trimtest explain`), and a switch (`--strict`) that runs every test when
+  a changed file no test is known to reach would otherwise leave tests unselected.
 
 ## Try it next to what you have
 
