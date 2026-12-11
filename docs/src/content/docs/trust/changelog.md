@@ -6,6 +6,7 @@ description: "trimtest release notes: new language and runner support, selection
 ## Unreleased
 
 - Builds from `develop` report `0.1.8-dev`.
+- trimtest is packaged for pub.dev: `dart pub add --dev trimtest` then `dart run trimtest`, or `dart pub global activate trimtest`. The first run downloads the release binary and checks its SHA-256.
 - `record --coverage`: a Python test whose own file only mentions `subprocess` in a comment or docstring is no longer recorded as depending on every project file.
 
 ## 0.1.7 - 2026-12-10

@@ -217,6 +217,80 @@ jobs:
           done
           publish @trimtest/cli trimtest-cli
 
+  # Builds the pub.dev package (a launcher and the checksum of each archive) and runs it against the Linux archive
+  # the way a user would. Runs on manual dry runs too; the package is kept as an artifact (its first publish is made
+  # from it by hand).
+  pub-pack:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - uses: dart-lang/setup-dart@v1
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          pattern: trimtest-*
+          merge-multiple: true
+      - name: Build and check the package
+        run: |
+          version=$(cargo metadata --no-deps --format-version 1 | python3 -c 'import json,sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"]=="trimtest"))')
+          node packaging/pub/build.mjs dist "$version" "$RUNNER_TEMP/pub"
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          # A copy, so that what `pub` writes there stays out of the artifact.
+          cp -r "$RUNNER_TEMP/pub" "$RUNNER_TEMP/pub-check"
+          (cd "$RUNNER_TEMP/pub-check" && dart pub publish --dry-run)
+      - name: The package runs the binary it downloads
+        run: |
+          python3 -m http.server 8765 --bind 127.0.0.1 --directory "$PWD/dist" >/dev/null 2>&1 &
+          trap 'kill $!' EXIT
+          curl -fsS --retry 10 --retry-connrefused -o /dev/null http://127.0.0.1:8765/
+          dart pub global activate --source path "$RUNNER_TEMP/pub-check"
+          export TRIMTEST_BASE_URL=http://127.0.0.1:8765 TRIMTEST_CACHE_DIR="$RUNNER_TEMP/pub-cache"
+          test "$(dart pub global run trimtest:trimtest --version | tail -n 1)" = "trimtest $VERSION"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: pub-package
+          path: ${{ runner.temp }}/pub
+          if-no-files-found: error
+
+  # Publishes the pub.dev package for stable tags, with pub.dev automated publishing (OIDC), so no token is stored.
+  # On pub.dev, the package's Admin tab needs: publishing from GitHub Actions enabled for this repository, tag pattern
+  # `v{{version}}`, `workflow_dispatch` events enabled (tag-release.yml starts this workflow that way) and environment
+  # `release`. Skipped until `trimtest` exists on pub.dev, because that can only be set up on a published package.
+  pub:
+    needs: [publish, pub-pack]
+    if: startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-')
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      id-token: write
+    steps:
+      # Also requests the OIDC token for pub.dev and hands it to `dart pub`.
+      - uses: dart-lang/setup-dart@v1
+      - uses: actions/download-artifact@v4
+        with:
+          name: pub-package
+          path: package
+      - name: Publish to pub.dev
+        run: |
+          code=$(curl -sS --retry 3 -o published.json -w '%{http_code}' https://pub.dev/api/packages/trimtest)
+          case "$code" in
+            200) ;;
+            404) echo "::warning::trimtest is not on pub.dev yet; publish the pub-package artifact by hand. Skipping."; exit 0 ;;
+            *) echo "pub.dev answered $code"; cat published.json; exit 1 ;;
+          esac
+          version="${GITHUB_REF_NAME#v}"
+          # A version already published is left alone, so a re-run of the release does not fail.
+          if jq -e --arg v "$version" 'any(.versions[]; .version == $v)' published.json >/dev/null; then
+            echo "trimtest $version is already published"; exit 0
+          fi
+          cd package
+          dart pub publish --force
+
   # Publishes the crates to crates.io after the GitHub Release exists. Needs a secret named CARGO_REGISTRY_TOKEN in
   # the `release` environment: a crates.io API token with the publish-new and publish-update scopes, from an account
   # with a verified email. Without the secret the job is skipped, so a release never fails for want of it.
