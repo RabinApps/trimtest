@@ -114,7 +114,8 @@ jobs:
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
 
-  # The npm package's launcher and builder (packaging/npm). Windows is a separate path in the launcher.
+  # The npm package's launcher and builder (packaging/npm), and the Homebrew formula generator (packaging/homebrew).
+  # Windows is a separate path in the launcher.
   npm-package:
     strategy:
       fail-fast: false
@@ -127,7 +128,7 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 20
-      - run: node --test packaging/npm/*.test.mjs
+      - run: node --test packaging/npm/*.test.mjs packaging/homebrew/*.test.mjs
         shell: bash
 
   # The Go module's launcher (cmd/trimtest). Windows is a separate path in it.
