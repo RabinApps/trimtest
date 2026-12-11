@@ -76,3 +76,6 @@ ignored either, so a hangup sent to the whole process group can still stop the t
 ## Not published yet
 
 Homebrew: `brew install rabinapps/tap/trimtest` is set up for the next stable release. It does not work yet.
+
+Go: `go install github.com/RabinApps/trimtest/cmd/trimtest@latest` is set up for the next stable release. It does not
+work yet. Unlike the channels above, its `trimtest` is a launcher that downloads the release binary on first run.
