@@ -148,6 +148,21 @@ class BuildTest(unittest.TestCase):
                 expected = base64.urlsafe_b64encode(hashlib.sha256(data).digest()).rstrip(b"=").decode()
                 self.assertEqual((digest, size), (f"sha256={expected}", str(len(data))), name)
 
+    def test_the_project_page_points_to_the_repository_issues_site_and_sponsorship(self):
+        self.release()
+        self.assertEqual(self.build().returncode, 0)
+        tag = "manylinux_2_17_x86_64.manylinux2014_x86_64.musllinux_1_1_x86_64"
+        with zipfile.ZipFile(self.out / f"trimtest-1.2.3-py3-none-{tag}.whl") as wheel:
+            metadata = wheel.read("trimtest-1.2.3.dist-info/METADATA").decode()
+        headers, _, body = metadata.partition("\n\n")
+        urls = dict(line[len("Project-URL: ") :].split(", ", 1) for line in headers.splitlines() if line.startswith("Project-URL: "))
+        self.assertEqual(urls["Homepage"], "https://trimtest.dev")
+        self.assertEqual(urls["Source"], "https://github.com/RabinApps/trimtest")
+        self.assertEqual(urls["Issues"], "https://github.com/RabinApps/trimtest/issues")
+        self.assertEqual(urls["Sponsor"], "https://trimtest.dev/project/support/")
+        self.assertEqual(urls["Sponsor on GitHub"], "https://github.com/sponsors/RabinApps")
+        self.assertIn("Sponsored by [SupDesk](https://supdesk.app)", body)
+
     def test_the_same_archives_give_the_same_wheels(self):
         self.release()
         self.assertEqual(self.build().returncode, 0)
