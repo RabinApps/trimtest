@@ -4,6 +4,8 @@
 
 - Builds from `develop` report `0.1.8-dev`.
 - trimtest can be installed with Go: `go install github.com/RabinApps/trimtest/cmd/trimtest@latest`, or `go get -tool github.com/RabinApps/trimtest/cmd/trimtest` and then `go tool trimtest`. The first run downloads the release binary and checks it against `SHA256SUMS`.
+- SwiftPM: a test that starts processes no longer pulls in edits to test files or to `.executableTarget` code unless its test code looks for build output (`Bundle(for:)`, `productsDirectory`, `.build/`, `swift run`, a script that does one of these). Since 0.1.7 nearly every test in a package with one widely used spawning file was selected for any Swift edit. Library code is still covered. A test that gets the path of a built binary some other way (an environment variable not named like `*BIN*`) is now selected by name links only. (issue #63)
+- Unix: `explain`, `select`, `check`, `detect` and `schema` piped into a reader that stops early (`| head`) no longer panic with `Broken pipe`.
 - Homebrew: from the next stable release, `brew install rabinapps/tap/trimtest` on macOS and Linux.
 - `record --coverage`: a Python test whose own file only mentions `subprocess` in a comment or docstring is no longer recorded as depending on every project file.
 

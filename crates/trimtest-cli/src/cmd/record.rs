@@ -146,7 +146,7 @@ pub(crate) fn reuse_recordings(snap: &std::collections::BTreeMap<String, String>
             let unchanged_test = graph.get(test).map(|g| g.ex.is_test && g.fp == e.fp).unwrap_or(false) && (e.tool.is_empty() || e.tool == tool);
             let unchanged_deps = e.files.iter().all(|f| snap.contains_key(f) && snap.get(f) == sc.snap.get(f));
             // A narrow recording made before this check cannot be trusted for a test that reaches spawning code.
-            let checked = e.spawn_checked || !graph.get(test).is_some_and(|g| g.edges.iter().any(|d| d == trimtest_core::adapter::ANY_SPEC));
+            let checked = e.spawn_checked || !graph.get(test).is_some_and(|g| g.edges.iter().any(|d| d == trimtest_core::adapter::ANY_SPEC || d == trimtest_core::adapter::ANY_UNBUILT_SPEC));
             if unchanged_test && unchanged_deps && checked {
                 out.entry(a.name()).or_default().insert(test.clone(), e.clone());
             }
@@ -247,8 +247,9 @@ pub(crate) fn record_coverage(
                     if let Some(e) = graph.get(n) {
                         for d in &e.edges {
                             // The broad marker reaches every file, as the explicit edges to each file used to.
-                            if d == trimtest_core::adapter::ANY_SPEC {
-                                for f in graph.keys() {
+                            let unbuilt = d == trimtest_core::adapter::ANY_UNBUILT_SPEC;
+                            if unbuilt || d == trimtest_core::adapter::ANY_SPEC {
+                                for f in graph.keys().filter(|f| !unbuilt || !a.runs_only_when_built(f)) {
                                     if seen.insert(f.as_str()) {
                                         stack.push(f.as_str());
                                     }
@@ -289,7 +290,10 @@ pub(crate) fn record_coverage(
             };
             if sc.sources.get(*test).is_some_and(|src| a.spawns_processes(&a.runnable_source(src))) || files.iter().any(|f| spawns(f)) {
                 println!("  {test} starts other processes; recording it as depending on every project file");
-                files = graph.keys().cloned().collect();
+                // As in the static tier: what is only run from build output needs a test that looks for it.
+                let edge = |spec: &str| graph.get(*test).is_some_and(|g| g.edges.iter().any(|d| d == spec));
+                let unbuilt = edge(trimtest_core::adapter::ANY_UNBUILT_SPEC) && !edge(trimtest_core::adapter::ANY_SPEC);
+                files.extend(graph.keys().filter(|f| !unbuilt || !a.runs_only_when_built(f)).cloned());
                 exec.clear();
             }
             if files.is_empty() {
