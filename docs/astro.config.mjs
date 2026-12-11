@@ -8,7 +8,7 @@ export default defineConfig({
   integrations: [
     starlight({
       title: 'trimtest',
-      description: 'Run only the tests a change can reach, across Python, JS/TS, Rust, Go, Java/Kotlin, Swift, Dart and Zig.',
+      description: 'Run only the tests affected by a change: Python, JS/TS, Rust, Go, Java/Kotlin, Swift, Dart, Zig, Ruby, PHP, .NET, Elixir and SQL.',
       logo: undefined,
       social: [{ icon: 'github', label: 'GitHub', href: 'https://github.com/RabinApps/trimtest' }],
       editLink: { baseUrl: 'https://github.com/RabinApps/trimtest/edit/main/docs/' },
@@ -18,17 +18,23 @@ export default defineConfig({
       head: [
         // Point agents at the plain-markdown index and at each page's .md twin (see src/pages/[...slug].md.ts).
         { tag: 'link', attrs: { rel: 'alternate', type: 'text/plain', href: `${site}/llms.txt`, title: 'llms.txt' } },
-        { tag: 'meta', attrs: { name: 'robots', content: 'index, follow' } },
+        { tag: 'meta', attrs: { property: 'og:image', content: `${site}/og.png` } },
+        { tag: 'meta', attrs: { property: 'og:image:width', content: '1200' } },
+        { tag: 'meta', attrs: { property: 'og:image:height', content: '630' } },
+        { tag: 'meta', attrs: { property: 'og:image:alt', content: 'trimtest: run only the tests a code change can reach' } },
+        { tag: 'meta', attrs: { name: 'twitter:image', content: `${site}/og.png` } },
+        { tag: 'link', attrs: { rel: 'apple-touch-icon', href: '/apple-touch-icon.png' } },
       ],
       sidebar: [
         { label: 'Start', items: ['start/quick-start', 'start/install'] },
         { label: 'Concepts', items: ['concepts/how-it-works', 'concepts/tiers', 'concepts/safety-rules', 'concepts/function-level'] },
-        { label: 'Languages', items: ['languages/python', 'languages/javascript', 'languages/rust', 'languages/jvm', 'languages/others'] },
+        { label: 'Languages', items: ['languages/python', 'languages/javascript', 'languages/rust', 'languages/jvm', 'languages/sql', 'languages/others'] },
         { label: 'Guides', items: ['guides/github-actions', 'guides/shared-baseline-cache', 'guides/sharding', 'guides/monorepos', 'guides/timeouts', 'guides/verify', 'guides/flaky-tests','guides/windows', 'guides/editor-integration', 'guides/troubleshooting'] },
         { label: 'Reference', items: ['reference/cli', 'reference/config', 'reference/exit-codes', 'reference/json-output', 'reference/support-matrix'] },
         { label: 'For AI agents', items: ['agents/for-ai-agents'] },
         { label: 'Trust', items: ['trust/soundness', 'trust/limits', 'trust/changelog'] },
-        { label: 'Project', items: ['project/support'] },
+        { label: 'Compare', items: ['compare/test-impact-analysis', 'compare/pytest', 'compare/jest-vitest', 'compare/monorepo-tools'] },
+        { label: 'Project', items: ['project/support', { label: 'Blog', link: '/blog/' }] },
       ],
     }),
   ],

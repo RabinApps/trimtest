@@ -1,6 +1,9 @@
 ---
 title: JavaScript and TypeScript
 description: How trimtest handles Jest, Vitest and Playwright, tsconfig paths, workspaces and package exports.
+head:
+  - tag: title
+    content: "Run only affected Jest and Vitest tests | trimtest"
 ---
 
 | | |

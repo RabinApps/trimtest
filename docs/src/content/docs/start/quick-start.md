@@ -1,6 +1,9 @@
 ---
 title: Quick start
 description: Install trimtest, record a baseline, edit a file, and run only the tests that change reaches.
+head:
+  - tag: title
+    content: "Quick start: run only affected tests with trimtest"
 ---
 
 ```bash

@@ -148,7 +148,9 @@ which would make recordings *less* safe, so they are deliberately not recorded.
 ## Tests that start other processes
 
 Tests that spawn child processes (Rust `Command::new`/`CARGO_BIN_EXE_*`, Python `subprocess`/`os.system`, JVM
-`ProcessBuilder`, Swift `Process()`/`Pipe()`) cannot be measured through their children. `record --coverage` records them as depending on
-every file of the project, so they run on any change. That includes a test that spawns through a helper it imports,
-and it holds for a recording that lists fewer files (made by an earlier version). Node children inherit the V8 coverage environment, so Jest
+`ProcessBuilder`, Swift `Process()`/`Pipe()`) cannot be measured through their children. In a static selection, a
+test that can reach such code through its imports depends on every file. `record --coverage` records a test that way
+when its own file starts processes, or when it ran code that does: a function in a library that the test imports but
+never calls does not count. Where the coverage tool cannot tell which functions ran, the whole executed file counts.
+A recording made by an earlier version is not trusted for such a test until `record` measures it again. Node children inherit the V8 coverage environment, so Jest
 and Vitest are measured normally.

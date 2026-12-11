@@ -77,6 +77,12 @@ pub struct Unit {
     pub lines: (u32, u32),
 }
 
+/// `src` with the bodies of the functions that did not run blanked, given the keys of those that did.
+pub fn without_unexecuted(src: &str, units: &[Unit], executed: &[String]) -> String {
+    let skipped: Vec<(u32, u32)> = units.iter().filter(|u| u.kind == UnitKind::Func && u.lines.0 > 0 && !executed.contains(&u.key)).map(|u| u.lines).collect();
+    src.lines().zip(1u32..).map(|(line, n)| if skipped.iter().any(|&(a, b)| (a..=b).contains(&n)) { "" } else { line }).collect::<Vec<_>>().join("\n")
+}
+
 /// Keys of the function units whose body contains at least one executed line.
 pub fn executed_units(units: &[Unit], lines: &std::collections::BTreeSet<u32>) -> Vec<String> {
     units.iter().filter(|u| u.kind == UnitKind::Func && u.lines.0 > 0 && lines.range(u.lines.0..=u.lines.1).next().is_some()).map(|u| u.key.clone()).collect()
@@ -244,6 +250,11 @@ pub trait Adapter: Send + Sync {
     /// every file of the project rather than on the measured subset.
     fn spawns_processes(&self, _src: &str) -> bool {
         false
+    }
+    /// `src` with text that can never run (comments, docstrings) blanked, line numbers kept. Recording asks
+    /// `spawns_processes` about this, so that a mention of processes does not count as starting one.
+    fn runnable_source(&self, src: &str) -> String {
+        src.to_string()
     }
     /// Does a valid recording of a test unit always list the test's own file? When true, a
     /// recording without it is rejected (the measurement did not see the test run).

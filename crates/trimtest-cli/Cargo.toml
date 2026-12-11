@@ -9,15 +9,15 @@ homepage.workspace = true
 keywords.workspace = true
 categories.workspace = true
 readme = "../../README.md"
-description = "Run only the tests a change can reach, across languages."
+description = "Run only the tests affected by a code change: test impact analysis for Python, JS/TS, Rust, Go, JVM, Swift and more."
 
 [[bin]]
 name = "trimtest"
 path = "src/main.rs"
 
 [dependencies]
-trimtest-core = { path = "../trimtest-core", version = "0.1.6-dev" }
-trimtest-adapters = { path = "../trimtest-adapters", version = "0.1.6-dev" }
+trimtest-core = { path = "../trimtest-core", version = "0.1.8-dev" }
+trimtest-adapters = { path = "../trimtest-adapters", version = "0.1.8-dev" }
 anyhow.workspace = true
 dunce.workspace = true
 clap.workspace = true
