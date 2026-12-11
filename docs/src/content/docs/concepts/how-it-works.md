@@ -55,7 +55,22 @@ only recorded tests whose executed functions are identical skip it. `trimtest re
 rename does not force a re-measurement. Anything else (an importer edited to point at the new path, a broken import,
 duplicates, a different adapter owning the new path) behaves as before: the old path is a deletion and more tests run.
 A function moved between files is not matched: its callers' resolution cannot be proven, so it is treated as a deletion
-and an addition. Git baselines (`--base`) do not match renames, because no map holds the old edges.
+and an addition.
+
+With `--base`, git reports a rename as a deletion of the old path plus an addition of the new path (rename detection is
+off for this diff), so nothing is skipped because of it. Importers of the new path are selected as for any added file.
+Importers of the old path are found through the base version's declarations and the current source. Where no map exists
+and the adapter owns the deleted file, that adapter runs in full, because the old edges cannot be traced. A git rename
+therefore costs precision (a full run for that runner), never a test.
+
+## Order within a selection
+
+The selected tests are ordered before they run, so a failure shows up early. The order is a permutation of the
+selection: the same tests are picked with or without history. The rank stays the first key: a test that failed on the
+last run comes first, then new and changed tests, then tests that only import a change. Within a rank, new tests come
+first, then tests that failed in the last seven days, then tests with a higher failure rate in `.trimtest/history.json`,
+then the most recent failure, then the name. A missing, corrupt or other-version history leaves the rank-then-name order.
+`select` shows the same order.
 
 ## When trimtest cannot tell
 

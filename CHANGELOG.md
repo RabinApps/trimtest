@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Selected tests run in a history-driven order: a test that failed on the last run comes first, then new and changed tests, and within each group recent and frequent failures from `.trimtest/history.json` run first. The same tests are selected; a missing or corrupt history keeps the old order.
 - Builds from `develop` report `0.1.8-dev`.
 - Releases are set up to publish trimtest to PyPI (`pip install trimtest`, `uvx trimtest`), starting with the next stable release.
 - Linux: `install.sh` and, from the next release, `cargo binstall` install the static musl build, so trimtest runs on Debian 12, Ubuntu 22.04 and Alpine. The glibc build they took before needs glibc 2.39. `install.sh` now fails, keeping any earlier install, when the downloaded binary does not run.
