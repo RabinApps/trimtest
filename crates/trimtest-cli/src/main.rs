@@ -190,6 +190,9 @@ enum Cmd {
         /// Instead of one test: the changed files that selected the most tests, and the chain that does it.
         #[arg(long, value_name = "N", num_args = 0..=1, default_missing_value = "10")]
         hubs: Option<usize>,
+        /// Draw the edges that selected the test (changed files to the test) as a graph: dot, mermaid or html. Capped at 200 nodes.
+        #[arg(long, value_name = "FORMAT", value_enum, conflicts_with_all = ["hubs", "json"])]
+        graph: Option<cmd::explain_graph::GraphFormat>,
         /// Machine-readable output.
         #[arg(long)]
         json: bool,
@@ -250,9 +253,10 @@ fn real_main() -> Result<()> {
         }
         Cmd::Verify { base, mutations, seed, timeout, json, tier, scope } => cmd::verify::verify_cmd(&root, VerifyOpts { base, mutations, seed, timeout, json, tier, scope }, level),
         Cmd::Cache { cmd } => cmd::cache::cache_cmd(&root, cmd),
-        Cmd::Explain { test, hubs, json, base } => match hubs {
-            Some(n) => cmd::explain::hubs(&root, n, json, base),
-            None => cmd::explain::explain(&root, test.as_deref().unwrap_or_default(), json, base),
+        Cmd::Explain { test, hubs, graph, json, base } => match (graph, hubs) {
+            (Some(format), _) => cmd::explain_graph::graph(&root, test.as_deref().unwrap_or_default(), format, base),
+            (None, Some(n)) => cmd::explain::hubs(&root, n, json, base),
+            (None, None) => cmd::explain::explain(&root, test.as_deref().unwrap_or_default(), json, base),
         },
     }
 }

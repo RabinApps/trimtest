@@ -17,12 +17,12 @@ use trimtest_core::{Adapter, Map};
 use super::shared::compute;
 use crate::Scope;
 
-fn strs(v: &Value) -> Vec<String> {
+pub(crate) fn strs(v: &Value) -> Vec<String> {
     v.as_array().into_iter().flatten().filter_map(|x| x.as_str().map(String::from)).collect()
 }
 
 /// What kind of edge a reason describes.
-fn edge_kind(reason: &str) -> &'static str {
+pub(crate) fn edge_kind(reason: &str) -> &'static str {
     if reason.contains("(recorded)") || reason.contains("(function-level)") || reason.contains("changed)") || reason.starts_with("module-level code") || reason.starts_with("executes a method") {
         "recorded_coverage"
     } else if reason.contains(" -> ") || reason.starts_with("reads ") {
@@ -32,7 +32,7 @@ fn edge_kind(reason: &str) -> &'static str {
     }
 }
 
-fn edge_label(kind: &str) -> &'static str {
+pub(crate) fn edge_label(kind: &str) -> &'static str {
     match kind {
         "recorded_coverage" => "recorded coverage edge",
         "static_import_chain" => "static import chain",
@@ -41,7 +41,7 @@ fn edge_label(kind: &str) -> &'static str {
 }
 
 /// The stored selection of the last `select`/`run`, or a fresh one against `base`.
-fn load_selection(root: &Path, base: &Option<String>) -> Result<(Value, String)> {
+pub(crate) fn load_selection(root: &Path, base: &Option<String>) -> Result<(Value, String)> {
     Ok(match base {
         Some(b) => {
             let c = compute(root, Some(b.clone()), false, Tier::Auto, &Scope::default())?;

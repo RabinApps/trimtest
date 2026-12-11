@@ -2,6 +2,7 @@
 
 pub(crate) mod cache;
 pub(crate) mod explain;
+pub(crate) mod explain_graph;
 pub(crate) mod init;
 pub(crate) mod inspect;
 pub(crate) mod record;
