@@ -210,6 +210,33 @@ test("what an interrupted download left behind is removed, but not another run's
   assert.equal(existsSync(running), true);
 });
 
+// On Windows a file that was just deleted or written can stay busy for a moment (a scanner, a delete that is still
+// pending), and renaming onto it fails. A directory in the way fails the rename on every system, and is cleared
+// shortly after the launcher has unpacked and tried once, so the launcher has to try again.
+test("a rename that fails for a moment is tried again", async () => {
+  served = pkg.bytes;
+  const first = await start(["-e", ""]);
+  const binary = cached(first.cache);
+  const entry = path.dirname(binary);
+  await unlocked(() => rmSync(binary));
+  rmSync(`${binary}.check`);
+  mkdirSync(binary);
+  writeFileSync(path.join(binary, "busy"), "");
+  const exe = path.basename(binary);
+  const waiting = setInterval(() => {
+    const unpacked = readdirSync(entry, { withFileTypes: true }).filter((e) => e.isDirectory() && e.name.startsWith(".download-"));
+    if (!unpacked.some((d) => existsSync(path.join(entry, d.name, `trimtest-${host}`, exe)))) return;
+    clearInterval(waiting);
+    setTimeout(() => rmSync(binary, { recursive: true, force: true }), 500);
+  }, 20);
+  try {
+    const second = await start(["-e", ""], { cache: first.cache });
+    assert.equal(second.status, 0, second.stderr);
+  } finally {
+    clearInterval(waiting);
+  }
+});
+
 // GNU tar run as root restores the archive's owner, and fails where root may not `chown`.
 test("unpacking does not restore the archive's owner", { skip: windows }, async () => {
   served = pkg.bytes;
