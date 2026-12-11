@@ -27,6 +27,7 @@ windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_System
 ignore = "0.4"
 blake3 = "1"
 regex = "1"
+which = "8"
 clap = { version = "4", features = ["derive"] }
 tree-sitter = "0.27"
 tree-sitter-python = "0.25"

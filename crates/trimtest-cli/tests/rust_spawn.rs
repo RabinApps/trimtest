@@ -82,3 +82,30 @@ fn a_spawning_test_that_finds_its_own_binary_depends_on_the_test_files() {
     write(d.path(), OTHER, "#[test]\nfn other() {\n    assert_eq!(p::one(), 1);\n    assert!(true);\n}\n");
     assert_eq!(selected(d.path()), set(&[OTHER, SHELL]));
 }
+
+/// Writes `files` (a manifest and sources) and records a baseline.
+fn project_files(files: &[(&str, &str)]) -> tempfile::TempDir {
+    let d = tempfile::tempdir().unwrap();
+    for (rel, text) in files {
+        write(d.path(), rel, text);
+    }
+    trimtest(d.path(), &["record"]);
+    d
+}
+
+/// An explicit `[[bin]]` whose source sits under `examples/`: a test starts it with `CARGO_BIN_EXE_tool`, and an
+/// edit to the binary's source must select that test. The binary is not only run from build output.
+#[test]
+fn an_explicit_binary_under_examples_is_reached_by_the_test_that_starts_it() {
+    let manifest = "[package]\nname = \"p\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[[bin]]\nname = \"tool\"\npath = \"examples/tool.rs\"\n";
+    let shell = "#[test]\nfn shell() {\n    let _ = std::process::Command::new(env!(\"CARGO_BIN_EXE_tool\")).status();\n}\n";
+    let d = project_files(&[
+        ("Cargo.toml", manifest),
+        ("src/lib.rs", "pub fn one() -> i32 {\n    1\n}\n"),
+        ("examples/tool.rs", "fn main() {\n    println!(\"1\");\n}\n"),
+        (SHELL, shell),
+        (OTHER, "#[test]\nfn other() {\n    assert_eq!(p::one(), 1);\n}\n"),
+    ]);
+    write(d.path(), "examples/tool.rs", "fn main() {\n    println!(\"2\");\n}\n");
+    assert!(selected(d.path()).contains(SHELL), "{:?}", selected(d.path()));
+}

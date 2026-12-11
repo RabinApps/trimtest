@@ -19,6 +19,8 @@ pub struct CrateInfo {
     pub autotests: bool,
     /// Explicit `[[test]]` targets.
     pub tests: Vec<TestTarget>,
+    /// Explicit `[[bin]]` source paths (crate-relative). Such a file is a binary, whatever directory it sits in.
+    pub bins: Vec<String>,
     /// `[lib] proc-macro = true`: its expansion is invisible to line coverage.
     pub proc_macro: bool,
     /// Names of every dependency (any table), as written in the manifest.
@@ -236,10 +238,14 @@ impl Rust {
 
     /// Test-only code: an integration test, a file under `tests/`, `benches/` or `examples/` (examples are built
     /// executables), or an explicit `[[test]]` target. Only the build makes these, so a process runs them only from
-    /// build output (see `runs_only_when_built`).
+    /// build output (see `runs_only_when_built`). An explicit `[[bin]]` is never test-only, even under `examples/`:
+    /// a test starts it with `CARGO_BIN_EXE_*`, which needs no build output lookup.
     fn test_only(&self, rel: &str) -> bool {
-        let Some((dir, _)) = self.crate_of(rel) else { return false };
+        let Some((dir, info)) = self.crate_of(rel) else { return false };
         let in_crate = strip_root(dir, rel);
+        if info.bins.iter().any(|b| b == in_crate) {
+            return false;
+        }
         self.test_target(rel).is_some() || in_crate.split('/').next().is_some_and(|c| matches!(c, "tests" | "benches" | "examples"))
     }
 
@@ -497,9 +503,9 @@ impl Adapter for Rust {
         self.test_only(rel)
     }
     /// A test that runs `cargo`, or finds its own binary (`current_exe`, a `target/` path), can run a test binary.
-    fn finds_build_output(&self, _rel: &str, src: &str) -> bool {
+    fn finds_build_output(&self, rel: &str, src: &str) -> bool {
         static RE: OnceLock<Regex> = OnceLock::new();
-        re(&RE, r"(?i)\bcargo\b|target[/\\]|\bcurrent_exe\b|\bdeps[/\\]|CARGO_TARGET_DIR").is_match(src)
+        self.test_only(rel) && re(&RE, r"(?i)\bcargo\b|target[/\\]|\bcurrent_exe\b|\bdeps[/\\]|CARGO_TARGET_DIR").is_match(src)
     }
     fn tool_version(&self, abs_root: &Path) -> String {
         crate::util::tool_output(&["cargo", "llvm-cov", "--version"], &abs_root.join(&self.root))
@@ -606,7 +612,8 @@ pub fn parse_crate(cargo_toml: &str) -> Option<CrateInfo> {
             }
         }
     }
-    Some(CrateInfo { name, lib_name, autotests, tests, proc_macro, deps })
+    let bins = v.get("bin").and_then(|b| b.as_array()).into_iter().flatten().filter_map(|b| b.get("path").and_then(|p| p.as_str()).and_then(normalize)).collect();
+    Some(CrateInfo { name, lib_name, autotests, tests, bins, proc_macro, deps })
 }
 
 #[cfg(test)]
