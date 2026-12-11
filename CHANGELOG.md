@@ -2,24 +2,19 @@
 
 ## Unreleased
 
-- Selected tests run in a history-driven order: a test that failed on the last run comes first, then new and changed tests, and within each group recent and frequent failures from `.trimtest/history.json` run first. The same tests are selected; a missing or corrupt history keeps the old order.
-- Builds from `develop` report `0.1.8-dev`.
+- Builds from `develop` report `0.1.9-dev`.
+
+## 0.1.8 - 2026-12-11
+
 - trimtest is packaged for pub.dev: `dart pub add --dev trimtest` then `dart run trimtest`, or `dart pub global activate trimtest`. The first run downloads the release binary and checks its SHA-256.
 - Releases are set up to publish trimtest to PyPI (`pip install trimtest`, `uvx trimtest`), starting with the next stable release.
 - Linux: `install.sh` and, from the next release, `cargo binstall` install the static musl build, so trimtest runs on Debian 12, Ubuntu 22.04 and Alpine. The glibc build they took before needs glibc 2.39. `install.sh` now fails, keeping any earlier install, when the downloaded binary does not run.
 - trimtest can be installed with Go: `go install github.com/RabinApps/trimtest/cmd/trimtest@latest`, or `go get -tool github.com/RabinApps/trimtest/cmd/trimtest` and then `go tool trimtest`. The first run downloads the release binary and checks it against `SHA256SUMS`.
-- SwiftPM: a test that starts processes no longer pulls in edits to test files or to `.executableTarget` code unless its test code looks for build output (`Bundle(for:)`, `productsDirectory`, `.build/`, `swift run`, a script that does one of these). Since 0.1.7 nearly every test in a package with one widely used spawning file was selected for any Swift edit. Library code is still covered. A test that gets the path of a built binary some other way (an environment variable not named like `*BIN*`) is now selected by name links only. (issue #63)
+- SwiftPM: a test that starts processes no longer pulls in edits to test files or to `.executableTarget` code unless its test code looks for build output (`Bundle(for:)`, `productsDirectory`, `.build/`, `swift run`, its own path as in `ProcessInfo.processInfo.arguments[0]`, a script that does one of these). Since 0.1.7 nearly every test in a package with one widely used spawning file was selected for any Swift edit. Library code is still covered. A test that gets the path of a built binary some other way (an environment variable not named like `*BIN*`) is now selected by name links only. (issue #63)
 - Unix: `explain`, `select`, `check`, `detect` and `schema` piped into a reader that stops early (`| head`) no longer panic with `Broken pipe`.
 - Homebrew: from the next stable release, `brew install rabinapps/tap/trimtest` on macOS and Linux.
 - npm on macOS and Linux: an install script puts the native binary where the `trimtest` command points, so under `nohup` SIGHUP stays ignored. Where the script does not run (`--ignore-scripts`, a blocked script, pnpm, Yarn, Bun) and on Windows, the command stays the JavaScript launcher, which cannot keep it ignored. Neither can `nohup npx trimtest`.
 - `record --coverage`: a Python test whose own file only mentions `subprocess` in a comment or docstring is no longer recorded as depending on every project file.
-- `trimtest run --junit <path>` writes a JUnit XML report: one testsuite per adapter, one testcase per selected test, with the exit status and the end of the output on a failure. See the GitHub Actions guide for publishing it.
-- `trimtest run --jobs N` runs up to N independent test batches at once (default 1, unchanged). Output and the selection and exit code match a run with `--jobs 1`.
-- `select --estimate` prints the estimated share of recorded test time the selection saves. It needs durations from `record --coverage`; without them it says so.
-- `trimtest.toml`: `unskippable = [globs]` always runs the matching test files, reported with the reason `unskippable`. `run_full_on_default_branch = true` makes a run on the default branch select the whole suite. A pull request label that forces a full run (`trimtest-full`) is described in the GitHub Actions guide.
-- `[cache] reuse_results = true` (or `trimtest run --reuse-results`) opt-in: skips a test unit that already passed under the same recorded inputs. Failures are never skipped. Never used with `--full`, `--dry-run` or `--tier static`.
-- `trimtest explain <test> --graph dot|mermaid|html` draws the changed files and edges that selected the test. Capped at 200 nodes.
-- `trimtest run --budget <duration>` (opt-in, unsound; `10m`, `90s` or seconds) runs the best-ranked selected tests that fit the recorded time and drops the rest. The run prints `NOT SOUND` and exits 3 when it drops tests (a failure still exits 1). Under CI (`CI=true`) it is refused unless `--budget-ack` is given. Needs recorded durations.
 
 ## 0.1.7 - 2026-12-10
 

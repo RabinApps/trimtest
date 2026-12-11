@@ -50,6 +50,18 @@ curl -fsSL https://raw.githubusercontent.com/RabinApps/trimtest/main/install.sh 
 # Windows (PowerShell), x86_64 and arm64: verifies the checksum, installs to %LOCALAPPDATA%\trimtest\bin
 irm https://raw.githubusercontent.com/RabinApps/trimtest/main/install.ps1 | iex
 
+# from Homebrew (macOS and Linux)
+brew install rabinapps/tap/trimtest
+
+# from PyPI: add it to a Python project, or run it once with `uvx trimtest`
+uv add --dev trimtest        # or: pip install trimtest
+
+# from Go: the first run downloads the binary
+go install github.com/RabinApps/trimtest/cmd/trimtest@latest
+
+# from pub.dev: add it to a Dart or Flutter project, the first run downloads the binary
+dart pub add --dev trimtest
+
 # from npm: add it to a JavaScript project, or run it once with `npx @trimtest/cli`
 npm install --save-dev --save-exact @trimtest/cli
 
@@ -61,14 +73,16 @@ cargo install --git https://github.com/RabinApps/trimtest trimtest
 cargo install --path crates/trimtest-cli
 ```
 
-In CI, pin the script and the binary: `curl -fsSL https://raw.githubusercontent.com/RabinApps/trimtest/v0.1.7/install.sh | TRIMTEST_VERSION=v0.1.7 sh`
+In CI, pin the script and the binary: `curl -fsSL https://raw.githubusercontent.com/RabinApps/trimtest/v0.1.8/install.sh | TRIMTEST_VERSION=v0.1.8 sh`
 
 Linux, macOS and Windows (see the [Windows guide](https://trimtest.dev/guides/windows/)). trimtest drives your project's own runner and
 coverage tools and installs none of them: see [what each language needs](https://trimtest.dev/start/install/#requirements-per-language).
 
 ## Quick start
 
-If you installed with npm, write `npx trimtest` wherever this says `trimtest`.
+If you installed into a project with npm, write `npx trimtest` wherever this says `trimtest`; with uv, `uv run trimtest`; with
+Dart, `dart run trimtest`; with `go get -tool`, `go tool trimtest`. (`pip` into an activated environment, Homebrew, `go install`
+and `dart pub global activate` put `trimtest` itself on your `PATH`, if its directory is on it.)
 
 ```bash
 cd your-repo

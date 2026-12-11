@@ -12,7 +12,7 @@ no misses observed (`bench/RESULTS.md` in the repository). WSL also works and be
 ```powershell
 # prebuilt binary: verifies the checksum, installs to %LOCALAPPDATA%\trimtest\bin and adds it to your PATH
 irm https://raw.githubusercontent.com/RabinApps/trimtest/main/install.ps1 | iex
-#   $env:TRIMTEST_VERSION = "v0.1.7" pins a release; $env:TRIMTEST_INSTALL_DIR changes the target
+#   $env:TRIMTEST_VERSION = "v0.1.8" pins a release; $env:TRIMTEST_INSTALL_DIR changes the target
 
 cargo install trimtest                 # from crates.io (needs the Rust toolchain and MSVC build tools)
 cargo binstall trimtest                # prebuilt, if you use cargo-binstall

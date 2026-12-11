@@ -1,9 +1,9 @@
 ---
 title: Install
-description: Install a prebuilt trimtest binary, cargo install it, or build it from source, and see which tools each language needs.
+description: Install a prebuilt trimtest binary with a script, Homebrew, npm, pip, Go, Dart or cargo, or build it from source, and see which tools each language needs.
 head:
   - tag: title
-    content: "Install trimtest: curl, PowerShell, npm or cargo"
+    content: "Install trimtest: curl, PowerShell, Homebrew, npm, pip, Go, Dart or cargo"
 ---
 
 import { Tabs, TabItem } from '@astrojs/starlight/components';
@@ -21,7 +21,7 @@ curl -fsSL https://raw.githubusercontent.com/RabinApps/trimtest/main/install.sh 
 In CI, pin the installer script as well as the binary, so neither changes under you:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/RabinApps/trimtest/v0.1.7/install.sh | TRIMTEST_VERSION=v0.1.7 sh
+curl -fsSL https://raw.githubusercontent.com/RabinApps/trimtest/v0.1.8/install.sh | TRIMTEST_VERSION=v0.1.8 sh
 ```
 
 The installer adds its install directory to the `PATH` of later GitHub Actions steps when `GITHUB_PATH` is set and
@@ -40,11 +40,25 @@ irm https://raw.githubusercontent.com/RabinApps/trimtest/main/install.ps1 | iex
 To pin a release, in CI for example, set `TRIMTEST_VERSION` and take the script from the same tag:
 
 ```powershell
-$env:TRIMTEST_VERSION = "v0.1.7"
-irm https://raw.githubusercontent.com/RabinApps/trimtest/v0.1.7/install.ps1 | iex
+$env:TRIMTEST_VERSION = "v0.1.8"
+irm https://raw.githubusercontent.com/RabinApps/trimtest/v0.1.8/install.ps1 | iex
 ```
 
 See the [Windows guide](/guides/windows/) for the other options and for what to know about running on Windows.
+
+</TabItem>
+<TabItem label="Homebrew">
+
+For macOS and Linux, x86_64 and arm64. Linux gets the static musl build. Give the full name, so that Homebrew trusts
+the tap:
+
+```bash
+brew install rabinapps/tap/trimtest
+trimtest --version
+```
+
+`brew upgrade trimtest` updates it. The formula follows the latest release and cannot be pinned: to pin a version, use
+another channel.
 
 </TabItem>
 <TabItem label="npm">
@@ -61,6 +75,19 @@ as `npx trimtest`, here and wherever these docs say `trimtest`. To try it withou
 `npx @trimtest/cli`.
 
 </TabItem>
+<TabItem label="pip and uv">
+
+For Linux, macOS and Windows, x86_64 and arm64. The package holds the binary and adds no Python module. Install it
+into the environment that has `pytest` (and `coverage`, for `record --coverage`):
+
+```bash
+uv add --dev trimtest==0.1.8     # or: pip install trimtest==0.1.8
+uv run trimtest --version
+```
+
+With pip, drop the `uv run`. To try it without installing, run `uvx trimtest`.
+
+</TabItem>
 <TabItem label="Cargo">
 
 Builds from crates.io, and needs a stable Rust toolchain:
@@ -69,9 +96,48 @@ Builds from crates.io, and needs a stable Rust toolchain:
 cargo install trimtest --locked
 ```
 
-Add `--version 0.1.7` to pin a release. With
+Add `--version 0.1.8` to pin a release. With
 [cargo-binstall](https://github.com/cargo-bins/cargo-binstall), `cargo binstall trimtest` downloads the prebuilt
 binary instead of building it.
+
+</TabItem>
+<TabItem label="Go">
+
+For Linux, macOS and Windows, x86_64 and arm64. Pin it in a Go module, where `go tool` runs it:
+
+```bash
+go get -tool github.com/RabinApps/trimtest/cmd/trimtest@v0.1.8
+go tool trimtest --version
+```
+
+Or install the command for yourself:
+
+```bash
+go install github.com/RabinApps/trimtest/cmd/trimtest@v0.1.8
+```
+
+The Go module is a small launcher. The first run downloads the binary of the same version from the GitHub release,
+checks it against `SHA256SUMS` and keeps it in your user cache directory.
+
+</TabItem>
+<TabItem label="Dart">
+
+For Linux, macOS and Windows, x86_64 and arm64. Pin it in a Dart or Flutter project, where `dart run` runs it:
+
+```bash
+dart pub add --dev trimtest:0.1.8
+dart run trimtest --version
+```
+
+Or install the command for yourself, which needs pub's `bin` directory on your `PATH`:
+
+```bash
+dart pub global activate trimtest 0.1.8
+trimtest --version
+```
+
+The package is a small launcher. The first run downloads the binary of the same version from the GitHub release,
+checks it against a SHA-256 built into the package and keeps it in your cache directory.
 
 </TabItem>
 <TabItem label="From source">

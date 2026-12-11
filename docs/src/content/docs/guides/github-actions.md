@@ -25,7 +25,7 @@ jobs:
       - uses: actions/checkout@v6
         with: { fetch-depth: 0 }
 
-      # Installs the latest release to ~/.local/bin. Pin it with TRIMTEST_VERSION=v0.1.7.
+      # Installs the latest release to ~/.local/bin. Pin it with TRIMTEST_VERSION=v0.1.8.
       - name: Install trimtest
         run: |
           curl -fsSL https://raw.githubusercontent.com/RabinApps/trimtest/main/install.sh | sh
@@ -125,7 +125,7 @@ so measure before raising it on a shared runner.
 `TRIMTEST_VERSION` pins only the binary. Fetch the script from the same tag to pin both:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/RabinApps/trimtest/v0.1.7/install.sh | TRIMTEST_VERSION=v0.1.7 sh
+curl -fsSL https://raw.githubusercontent.com/RabinApps/trimtest/v0.1.8/install.sh | TRIMTEST_VERSION=v0.1.8 sh
 echo "$HOME/.local/bin" >> "$GITHUB_PATH"   # the installer does this unless the directory is already on PATH
 ```
 
