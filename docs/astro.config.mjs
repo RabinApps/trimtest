@@ -15,7 +15,10 @@ export default defineConfig({
       lastUpdated: true,
       customCss: ['./src/styles/tabs.css'],
       routeMiddleware: './src/routeData.ts',
-      components: { SocialIcons: './src/components/SocialIcons.astro' },
+      components: {
+        SocialIcons: './src/components/SocialIcons.astro',
+        Hero: './src/components/Hero.astro',
+      },
       head: [
         // Point agents at the plain-markdown index and at each page's .md twin (see src/pages/[...slug].md.ts).
         { tag: 'link', attrs: { rel: 'alternate', type: 'text/plain', href: `${site}/llms.txt`, title: 'llms.txt' } },
