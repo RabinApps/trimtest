@@ -26,6 +26,12 @@ pub(crate) fn narrow(adapters: Vec<Box<dyn Adapter>>, mut sel: Selection, scope:
         if !keep.iter().any(|k| *k) {
             bail!("--project {:?} matches none of: {}", scope.project, adapters.iter().map(|a| a.name()).collect::<Vec<_>>().join(", "));
         }
+        // A narrowed run covers only its selected projects. An untraced change a selected project runs in full is
+        // covered by that run, and one a project it did not select owns is outside its scope: neither is reported as
+        // unobserved. A file no project owns (a shared data file) still is, and keeps the run from passing silently.
+        let outside = |c: &str| adapters.iter().zip(&keep).any(|(a, k)| !*k && a.owns(c));
+        let covered = |c: &str| adapters.iter().zip(&keep).zip(&sel.adapters).any(|((a, k), s)| *k && s.full.is_some() && a.owns(c));
+        sel.unobserved.retain(|c| !(outside(c) || covered(c)));
         let mut it = keep.iter();
         adapters.retain(|_| *it.next().unwrap());
         let mut it = keep.iter();

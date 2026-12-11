@@ -186,3 +186,27 @@ fn a_gitignored_file_is_not_an_untraced_change() {
     let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     assert_eq!(out.status.code(), Some(0), "an ignored file is not an untraced change\n{text}");
 }
+
+/// A narrowed run covers only its selected projects. An untraced file that a selected project runs in full is covered
+/// by that run, and one that belongs to a project the run did not select is out of its scope: both exit 0. This is the
+/// shape of the repo's own dogfood job (`run --project cargo --project go`).
+#[test]
+fn a_narrowed_run_ignores_untraced_files_its_projects_cover_or_exclude() {
+    let d = tempfile::tempdir().unwrap();
+    write(d.path(), "trimtest.toml", "[[project]]\nkind = \"python\"\ndir = \"a\"\n\n[[project]]\nkind = \"python\"\ndir = \"b\"\n");
+    for p in ["a", "b"] {
+        write(d.path(), &format!("{p}/pyproject.toml"), "[project]\nname='x'\n");
+        write(d.path(), &format!("{p}/tests/__init__.py"), "");
+        write(d.path(), &format!("{p}/tests/test_{p}.py"), "import unittest\n\nclass T(unittest.TestCase):\n    def test_it(self):\n        self.assertTrue(True)\n");
+        write(d.path(), &format!("{p}/tools/helper.py"), "x = 1\n");
+    }
+    write(d.path(), "b/tools/other.py", "y = 1\n");
+    let out = bin().arg("--root").arg(d.path()).arg("record").output().unwrap();
+    assert!(out.status.success(), "record failed: {}", String::from_utf8_lossy(&out.stderr));
+    write(d.path(), "a/pyproject.toml", "[project]\nname='y'\n");
+    write(d.path(), "a/tools/helper.py", "x = 2\n");
+    write(d.path(), "b/tools/other.py", "y = 2\n");
+    let out = run(&d, &["--project", "a"]);
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert_eq!(out.status.code(), Some(0), "a file covered by a full selected project, or outside the selected projects, is not uncertain\n{text}");
+}

@@ -42,8 +42,9 @@ nothing by itself, so it can under-select: `select --json` reports it as `uncert
 exits `3` when nothing else is selected, and a passing `run` exits `3` too, so a CI job does not go green on a change it
 could not trace. The selected tests still run. `run --dry-run` exits `0` in that case, because nothing runs, so there is
 no pass to doubt.
-A narrowed run (`--project`, `--shard`) covers only part of the tree, so it exits `3` for an untraced change
-anywhere, even when its own projects run in full.
+A narrowed run (`--project`, `--shard`) covers only part of the tree. An untraced change that a selected project runs
+in full is covered by that run, and one owned by a project it did not select is out of its scope; any other untraced
+change, such as a shared data file no project owns, still exits `3`.
 
 Files you know are not test input (agent skills, examples, ...) can be acknowledged with
 `unobserved_exclude = [globs]` in `trimtest.toml`: matching changes are never reported as `unobserved` — no
