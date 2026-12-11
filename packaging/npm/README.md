@@ -1,4 +1,4 @@
-# trimtest
+# @trimtest/cli
 
 Run only the tests affected by your code changes: test impact analysis for pytest, Jest, Vitest, Playwright, Mocha,
 cargo test, go test, Gradle, Maven, SwiftPM, Dart and Flutter, Zig, RSpec, PHPUnit, dotnet test, mix test and more.
@@ -13,7 +13,14 @@ npx trimtest record --coverage    # run the suite once and learn what each test 
 npx trimtest run                  # run just the tests your change reaches
 ```
 
-To run it once without installing, use `npx @trimtest/cli`. Prebuilt binaries cover Linux, macOS and Windows on x64 and arm64.
+The command it installs is `trimtest`. To try it without installing, run `npx @trimtest/cli`; the package name
+matters there, because there is no npm package called `trimtest`. Prebuilt binaries cover Linux, macOS and Windows on x64 and arm64.
+On macOS and Linux, installing with npm runs a script that makes `trimtest` the native binary itself. If the script
+does not run (`--ignore-scripts`, a blocked install script, pnpm, Yarn or Bun), the command is a small Node launcher
+instead. It works the same, except under `nohup`: Node cannot keep SIGHUP ignored, so a hangup still stops the run.
+`nohup npx trimtest` has the same limit because `npx` is Node too: where the script ran, use
+`nohup node_modules/.bin/trimtest` instead.
+
 trimtest drives your project's own runner and coverage tools and installs none of them.
 
 Documentation: <https://trimtest.dev>

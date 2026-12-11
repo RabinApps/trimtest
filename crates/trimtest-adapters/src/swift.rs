@@ -74,6 +74,8 @@ pub struct SwiftTarget {
     /// Directory relative to the package root.
     pub path: String,
     pub test: bool,
+    /// An `.executableTarget`: tests run its code in a process only through the built binary.
+    pub exec: bool,
     /// A `.macro` target: its uses expand to code that names nothing, so importers depend on all of it.
     pub is_macro: bool,
     pub deps: Vec<String>,
@@ -192,7 +194,7 @@ pub fn parse_package(text: &str) -> Vec<SwiftTarget> {
                 }
             }
         }
-        let t = SwiftTarget { name: name.clone(), path, test: is_test, is_macro: &m[1] == "macro", deps: deps.clone(), open_deps: !literal_dependencies(args) };
+        let t = SwiftTarget { name: name.clone(), path, test: is_test, exec: &m[1] == "executableTarget", is_macro: &m[1] == "macro", deps: deps.clone(), open_deps: !literal_dependencies(args) };
         if conditional {
             declared.push(t.clone());
         }
@@ -215,7 +217,30 @@ pub fn parse_package(text: &str) -> Vec<SwiftTarget> {
             out.push(t);
         }
     }
-    out.into_iter().map(|t| SwiftTarget { open_deps: t.open_deps || all_open, ..t }).collect()
+    // `.target(name:)` in a dependency list reads as a plain target: it must not hide what the declaration says.
+    let named = |flag: fn(&SwiftTarget) -> bool| -> BTreeSet<String> {
+        let kinds = kind.captures_iter(text).filter_map(|m| {
+            let open = m.get(0)?.end() - 1;
+            let name = name_re.captures(&blank_c_comments(&text[open + 1..matching(text, open)?]))?[1].to_string();
+            Some((name, m[1].to_string()))
+        });
+        kinds
+            .filter(|(name, k)| {
+                flag(&SwiftTarget { name: name.clone(), path: String::new(), test: k == "testTarget", exec: k == "executableTarget", is_macro: k == "macro", deps: Vec::new(), open_deps: false })
+            })
+            .map(|(name, _)| name)
+            .collect()
+    };
+    let (tests, execs, macros) = (named(|t| t.test), named(|t| t.exec), named(|t| t.is_macro));
+    out.into_iter()
+        .map(|t| SwiftTarget {
+            test: t.test || tests.contains(&t.name),
+            exec: t.exec || execs.contains(&t.name),
+            is_macro: t.is_macro || macros.contains(&t.name),
+            open_deps: t.open_deps || all_open,
+            ..t
+        })
+        .collect()
 }
 
 /// The most characters one filtered command carries, runner included. Windows stops at 32,767.
@@ -244,6 +269,27 @@ pub struct Swift {
     /// Where the coverage-instrumented test bundles are, once built; `None` when they cannot be launched directly.
     pub bundles: OnceLock<Option<PathBuf>>,
     pub complete: OnceLock<bool>,
+}
+
+/// How code says where a package's build output is, or has SwiftPM run it. A process cannot run a freshly built
+/// test bundle or executable without one of these, short of a path handed in from outside the repository.
+fn build_output() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| {
+        Regex::new(concat!(
+            "(?m)",
+            r#"\bBundle\s*\(\s*for\s*:|\bBundle\.all(?:Bundles|Frameworks)\b|\bBundle\.(?:main|module)\.(?:bundle|executable)(?:URL|Path)\b"#,
+            r#"|\bproductsDirectory\b|\bBUILT_PRODUCTS_DIR\b|--show-bin-path"#,
+            // `.build` in a relative or interpolated path: a hard-coded absolute one is not this checkout.
+            r#"|(?:^|[\s=])\.build/|["'](?:[^/"'\s][^"'\n]*)?/?\.build\b|\bswift["']?(?:\s*,\s*["']|\s+)(?:run|build)\b|bin/swift["']"#,
+            // The running test binary's own path, which leads to what was built beside it: element 0 of the arguments, or the
+            // whole array handed on. Reading a flag (`.contains`) is not that.
+            r#"|\b(?:CommandLine|[pP]rocessInfo(?:\(\))?)\.arguments\b\s*(?:\[0\]|\.first\b|[),;}]|$)"#,
+            r#"|\bprocessInfo\]\s*arguments\b|\bCommandLine\.unsafeArgv\b|\b_NSGetExecutablePath\b|/proc/self/exe\b"#,
+            r#"|\bprocessInfo\.environment\[\s*"[A-Z0-9_]*(?:BIN|BINARY|EXECUTABLE)[A-Z0-9_]*"\s*\]"#,
+        ))
+        .unwrap()
+    })
 }
 
 /// Objective-C test methods: `- (void)testSomething`, in any spacing.
@@ -409,12 +455,51 @@ pub(crate) fn resolve_header(from: &str, path: &str, idx: &Index) -> Vec<String>
 }
 
 impl Swift {
+    /// The declared target containing a file.
+    fn target_of(&self, rel: &str) -> Option<&SwiftTarget> {
+        let r = strip_root(&self.root, rel);
+        self.targets.iter().filter(|t| r.starts_with(&format!("{}/", t.path))).max_by_key(|t| t.path.len())
+    }
+
+    /// Is the file part of the tests: in a test target, or in a helper that only tests use, directly or through
+    /// other such helpers?
+    fn in_tests(&self, rel: &str) -> bool {
+        let Some(target) = self.target_of(rel) else { return matches!(self.target_info(rel), Some((_, _, true))) };
+        let mut tests: BTreeSet<&str> = self.targets.iter().filter(|t| t.test).map(|t| t.name.as_str()).collect();
+        loop {
+            let found: Vec<&str> = self
+                .targets
+                .iter()
+                .filter(|t| !t.exec && !tests.contains(t.name.as_str()))
+                .filter(|t| {
+                    let mut users = self.targets.iter().filter(|u| u.deps.contains(&t.name)).peekable();
+                    users.peek().is_some() && users.all(|u| tests.contains(u.name.as_str()))
+                })
+                .map(|t| t.name.as_str())
+                .collect();
+            if found.is_empty() {
+                return tests.contains(target.name.as_str());
+            }
+            tests.extend(found);
+        }
+    }
+
+    /// Does `src` name a script in the package that itself looks for build output (`swift run`, `.build/`)?
+    fn names_launch_script(&self, src: &str) -> bool {
+        static NAME: OnceLock<Regex> = OnceLock::new();
+        let name = NAME.get_or_init(|| Regex::new(r#""([^"\\\n]*\.(?:sh|bash|zsh|py|rb))""#).unwrap());
+        name.captures_iter(src).any(|c| {
+            let script = c[1].trim_start_matches('/');
+            [script.to_string(), format!("scripts/{script}")].iter().any(|p| std::fs::read_to_string(self.abs.join(p)).is_ok_and(|text| build_output().is_match(&text)))
+        })
+    }
+
     /// (directory repo-relative, target name, is test target) of the target containing a file. With
     /// no parsable `Package.swift` the default `Sources/<t>` / `Tests/<t>` layout is assumed.
     fn target_info(&self, rel: &str) -> Option<(String, String, bool)> {
         let r = strip_root(&self.root, rel);
         if !self.targets.is_empty() {
-            return self.targets.iter().filter(|t| r.starts_with(&format!("{}/", t.path))).max_by_key(|t| t.path.len()).map(|t| (join(&self.root, &t.path), t.name.clone(), t.test));
+            return self.target_of(rel).map(|t| (join(&self.root, &t.path), t.name.clone(), t.test));
         }
         let mut it = r.split('/');
         let (kind, test) = match it.next()? {
@@ -833,6 +918,19 @@ impl Adapter for Swift {
     fn spawns_processes(&self, src: &str) -> bool {
         static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
         crate::util::re(&RE, r"\bProcess\(\)|\bNSTask\b|posix_spawn|\bPipe\(\)|\bNSPipe\b|\bpopen\(|\bsystem\(|\bfork\(|\bexecv[pe]?\(").is_match(src)
+    }
+    fn runs_only_when_built(&self, rel: &str) -> bool {
+        match self.target_of(rel) {
+            Some(t) => t.test || t.exec,
+            None => matches!(self.target_info(rel), Some((_, _, true))),
+        }
+    }
+    fn test_side(&self, rel: &str) -> bool {
+        self.in_tests(rel)
+    }
+    fn finds_build_output(&self, _rel: &str, src: &str) -> bool {
+        let code = blank_c_comments(src);
+        build_output().is_match(&code) || self.names_launch_script(&code)
     }
     fn tool_version(&self, abs_root: &Path) -> String {
         // Recordings made before every test bundle was exported can miss files: the suffix retires them.

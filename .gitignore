@@ -7,3 +7,6 @@ bench/results.json
 docs/node_modules/
 docs/dist/
 docs/.astro/
+
+# python tests (packaging/pypi)
+__pycache__/

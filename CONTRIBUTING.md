@@ -51,7 +51,7 @@ CI sets `TRIMTEST_REQUIRE_TOOLS` only for tools the job installs:
 | Job | Required tools |
 | --- | --- |
 | `real-tools` (Linux) | `cargo-llvm-cov`, `python`, `node`, `jest`, `playwright` |
-| `real-tools-windows` | `cargo-llvm-cov`, `python`, `node`, `jest`, `maven`, `gradle` |
+| `test-windows` | `cargo-llvm-cov`, `python`, `node`, `jest`, `maven`, `gradle` |
 | `real-tools-go` | `go` |
 | `real-tools-ruby` | `ruby`, `rspec` |
 | `real-tools-php` | `php` |

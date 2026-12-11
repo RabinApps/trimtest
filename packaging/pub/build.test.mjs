@@ -1,0 +1,73 @@
+// node --test packaging/pub/*.test.mjs
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { after, test } from "node:test";
+import { fileURLToPath } from "node:url";
+
+const build = path.join(path.dirname(fileURLToPath(import.meta.url)), "build.mjs");
+const dirs = [];
+after(() => dirs.forEach((d) => rmSync(d, { recursive: true, force: true })));
+
+const sha = (data) => createHash("sha256").update(data).digest("hex");
+
+/** A directory holding one release archive and its checksum; only the checksum matters to the builder. */
+function release() {
+  const dir = mkdtempSync(path.join(tmpdir(), "trimtest-pub-build-"));
+  dirs.push(dir);
+  const name = "trimtest-x86_64-pc-windows-msvc.zip";
+  writeFileSync(path.join(dir, name), "archive");
+  writeFileSync(path.join(dir, `${name}.sha256`), `${sha("archive")}  ${name}`);
+  return dir;
+}
+
+const run = (dir, ...extra) =>
+  spawnSync(process.execPath, [build, dir, "1.2.3", path.join(dir, "out"), ...extra], { encoding: "utf8" });
+const read = (dir, file) => readFileSync(path.join(dir, "out", file), "utf8");
+
+test("writes the package with the version and the checksum of each archive", () => {
+  const dir = release();
+  const r = run(dir, "--allow-missing");
+  assert.equal(r.status, 0, r.stderr);
+  const pubspec = read(dir, "pubspec.yaml");
+  assert.match(pubspec, /^name: trimtest$/m);
+  assert.match(pubspec, /^version: 1\.2\.3$/m);
+  // pub.dev scores a description outside 60 to 180 characters down.
+  const description = /^description: "(.*)"$/m.exec(pubspec)[1];
+  assert.ok(description.length >= 60 && description.length <= 180, `${description.length} characters`);
+  // `crypto` is the only dependency.
+  assert.deepEqual(/^dependencies:\n((?: .*\n)+)/m.exec(pubspec)[1].trim().split("\n"), ["crypto: ^3.0.0"]);
+  const generated = read(dir, "lib/src/release.dart");
+  assert.match(generated, /const version = '1\.2\.3';/);
+  assert.ok(generated.includes(`'x86_64-pc-windows-msvc': '${sha("archive")}'`), generated);
+  assert.doesNotMatch(generated, /apple-darwin/);
+  assert.match(read(dir, "CHANGELOG.md"), /^## 1\.2\.3$/m);
+  for (const file of ["bin/trimtest.dart", "README.md", "LICENSE"]) assert.ok(existsSync(path.join(dir, "out", file)), file);
+});
+
+test("a release missing an archive is not packaged", () => {
+  const dir = release();
+  const r = run(dir);
+  assert.notEqual(r.status, 0);
+  assert.match(r.stderr, /missing release archive/);
+  assert.equal(existsSync(path.join(dir, "out")), false);
+});
+
+test("a tampered archive is refused", () => {
+  const dir = release();
+  writeFileSync(path.join(dir, "trimtest-x86_64-pc-windows-msvc.zip"), "tampered");
+  const r = run(dir, "--allow-missing");
+  assert.notEqual(r.status, 0);
+  assert.match(r.stderr, /checksum mismatch/);
+  assert.equal(existsSync(path.join(dir, "out")), false);
+});
+
+test("a version pub.dev would not accept is refused", () => {
+  const dir = release();
+  const r = spawnSync(process.execPath, [build, dir, "v1.2.3'", path.join(dir, "out"), "--allow-missing"], { encoding: "utf8" });
+  assert.notEqual(r.status, 0);
+  assert.match(r.stderr, /not a version/);
+});

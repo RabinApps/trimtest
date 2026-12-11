@@ -26,7 +26,7 @@ export default defineConfig({
         { tag: 'link', attrs: { rel: 'apple-touch-icon', href: '/apple-touch-icon.png' } },
       ],
       sidebar: [
-        { label: 'Start', items: ['start/quick-start', 'start/install'] },
+        { label: 'Start', items: ['start/quick-start', 'start/install', 'start/install-channels'] },
         { label: 'Concepts', items: ['concepts/how-it-works', 'concepts/tiers', 'concepts/safety-rules', 'concepts/function-level'] },
         { label: 'Languages', items: ['languages/python', 'languages/javascript', 'languages/rust', 'languages/jvm', 'languages/sql', 'languages/others'] },
         { label: 'Guides', items: ['guides/github-actions', 'guides/shared-baseline-cache', 'guides/sharding', 'guides/monorepos', 'guides/timeouts', 'guides/verify', 'guides/flaky-tests','guides/windows', 'guides/editor-integration', 'guides/troubleshooting'] },

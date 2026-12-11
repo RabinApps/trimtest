@@ -9,7 +9,8 @@
     "prebuild": "node scripts/sync.mjs",
     "build": "astro build",
     "preview": "astro preview",
-    "check:links": "node scripts/check-links.mjs"
+    "check:links": "node scripts/check-links.mjs",
+    "test": "node --test src/lib/*.test.mjs"
   },
   "dependencies": {
     "@astrojs/starlight": "0.43.2",

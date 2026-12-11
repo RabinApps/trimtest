@@ -21,7 +21,7 @@ jobs:
         include:
           - { target: x86_64-unknown-linux-gnu, os: ubuntu-latest }
           - { target: aarch64-unknown-linux-gnu, os: ubuntu-24.04-arm }
-          # Static builds for the npm packages: they run on Alpine and older distributions alike.
+          # Static builds, for install.sh, npm, Homebrew and cargo-binstall: they run on Alpine and older distributions alike.
           - { target: x86_64-unknown-linux-musl, os: ubuntu-latest }
           - { target: aarch64-unknown-linux-musl, os: ubuntu-24.04-arm }
           - { target: aarch64-apple-darwin, os: macos-latest }
@@ -41,6 +41,7 @@ jobs:
           py=$(command -v python3 || command -v python)
           crate=$(cargo metadata --no-deps --format-version 1 | "$py" -c 'import json,sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"]=="trimtest"))')
           [ "v$crate" = "${GITHUB_REF_NAME%%-*}" ] || { echo "tag $GITHUB_REF_NAME does not match crate version $crate"; exit 1; }
+          sh packaging/go/check-version.sh "$GITHUB_REF_NAME"
       # The tree-sitter grammars are C, compiled for musl with its gcc wrapper.
       - name: Install the musl C compiler
         if: endsWith(matrix.target, '-musl')
@@ -167,12 +168,14 @@ jobs:
           for d in "$RUNNER_TEMP"/npm/*/; do npm pack "$d" --pack-destination tarballs; done
       - name: The packed packages install and run
         run: |
-          version=$(node -p "require(process.env.RUNNER_TEMP + '/npm/trimtest/package.json').version")
+          version=$(node -p "require(process.env.RUNNER_TEMP + '/npm/cli/package.json').version")
           mkdir "$RUNNER_TEMP/smoke"
           cp tarballs/trimtest-cli-"$version".tgz tarballs/trimtest-linux-x64-"$version".tgz "$RUNNER_TEMP/smoke/"
           cd "$RUNNER_TEMP/smoke"
           npm init -y >/dev/null
           npm install --no-audit --no-fund ./*.tgz
+          # The install script replaced the launcher with the binary.
+          if [ "$(head -c 2 node_modules/@trimtest/cli/bin/trimtest.js)" = "#!" ]; then echo "still the launcher"; exit 1; fi
           test "$(npx --no-install trimtest --version)" = "trimtest $version"
       - uses: actions/upload-artifact@v7
         with:
@@ -217,6 +220,176 @@ jobs:
           done
           publish @trimtest/cli trimtest-cli
 
+  # Repacks the release archives as PyPI wheels (packaging/pypi) and installs them the way a user would, on glibc and on
+  # musl. Runs on manual dry runs too.
+  pypi-pack:
+    needs: build
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.wheels.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          pattern: trimtest-*
+          merge-multiple: true
+      - name: Build and check the wheels
+        id: wheels
+        run: |
+          version=$(cargo metadata --no-deps --format-version 1 | python3 -c 'import json,sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"]=="trimtest"))')
+          echo "CRATE_VERSION=$version" >> "$GITHUB_ENV"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          python3 packaging/pypi/build.py dist "$version" wheels
+          pip install twine
+          twine check --strict wheels/*.whl
+      - name: The wheels install and run in clean containers
+        run: |
+          for image in python:3.12-slim python:3.12-alpine; do
+            got=$(docker run --rm -v "$PWD/wheels:/wheels:ro" "$image" sh -ec \
+              'pip install --quiet --root-user-action=ignore --no-index --find-links /wheels trimtest --pre >&2; trimtest --version')
+            test "$got" = "trimtest $CRATE_VERSION" || { echo "$image: got '$got'"; exit 1; }
+          done
+      - uses: actions/upload-artifact@v7
+        with:
+          name: pypi-wheels
+          path: wheels/*.whl
+          if-no-files-found: error
+
+  # The Linux wheels are installed above; these install the macOS and Windows ones on their own systems.
+  pypi-install:
+    needs: pypi-pack
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest, windows-11-arm]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v4
+        with:
+          name: pypi-wheels
+          path: wheels
+      - name: The wheel installs and runs
+        shell: bash
+        env:
+          CRATE_VERSION: ${{ needs.pypi-pack.outputs.version }}
+        run: |
+          python -m venv venv
+          bin=venv/bin
+          [ -d "$bin" ] || bin=venv/Scripts
+          "$bin/python" -m pip install --quiet --no-index --find-links wheels trimtest --pre
+          got=$("$bin/trimtest" --version)
+          test "$got" = "trimtest $CRATE_VERSION" || { echo "got '$got'"; exit 1; }
+
+  # Publishes the wheels for stable tags with PyPI trusted publishing (OIDC), so no token is stored. The project needs a
+  # trusted publisher on pypi.org: this repository, release.yml, environment `release` (see packaging/README.md). Until
+  # one is added the job only warns.
+  pypi:
+    needs: [publish, pypi-pack, pypi-install]
+    if: startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-')
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v4
+        with:
+          name: pypi-wheels
+          path: wheels
+      # Files already on PyPI are left alone, so a re-run finishes a half-done upload.
+      - id: upload
+        continue-on-error: true
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: wheels
+          skip-existing: true
+      - name: Fail unless trusted publishing is simply not set up yet
+        if: steps.upload.outcome == 'failure'
+        run: python3 packaging/pypi/unregistered.py
+
+  # Builds the pub.dev package (a launcher and the checksum of each archive) and runs it against the Linux archive
+  # the way a user would. Runs on manual dry runs too; the package is kept as an artifact (its first publish is made
+  # from it by hand).
+  pub-pack:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - uses: dart-lang/setup-dart@v1
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          pattern: trimtest-*
+          merge-multiple: true
+      - name: Build and check the package
+        run: |
+          version=$(cargo metadata --no-deps --format-version 1 | python3 -c 'import json,sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"]=="trimtest"))')
+          node packaging/pub/build.mjs dist "$version" "$RUNNER_TEMP/pub"
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          # A copy, so that what `pub` writes there stays out of the artifact.
+          cp -r "$RUNNER_TEMP/pub" "$RUNNER_TEMP/pub-check"
+          (cd "$RUNNER_TEMP/pub-check" && dart pub publish --dry-run)
+      - name: The package runs the binary it downloads
+        run: |
+          python3 -m http.server 8765 --bind 127.0.0.1 --directory "$PWD/dist" >/dev/null 2>&1 &
+          trap 'kill $!' EXIT
+          curl -fsS --retry 10 --retry-connrefused -o /dev/null http://127.0.0.1:8765/
+          dart pub global activate --source path "$RUNNER_TEMP/pub-check"
+          export TRIMTEST_BASE_URL=http://127.0.0.1:8765 TRIMTEST_CACHE_DIR="$RUNNER_TEMP/pub-cache"
+          test "$(dart pub global run trimtest:trimtest --version | tail -n 1)" = "trimtest $VERSION"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: pub-package
+          path: ${{ runner.temp }}/pub
+          if-no-files-found: error
+
+  # Publishes the pub.dev package for stable tags, with pub.dev automated publishing (OIDC), so no token is stored.
+  # On pub.dev, the package's Admin tab needs: publishing from GitHub Actions enabled for this repository, tag pattern
+  # `v{{version}}`, `workflow_dispatch` events enabled (tag-release.yml starts this workflow that way) and environment
+  # `release`. Skipped until `trimtest` exists on pub.dev, because that can only be set up on a published package.
+  pub:
+    needs: [publish, pub-pack]
+    if: startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-')
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      id-token: write
+    steps:
+      # Also requests the OIDC token for pub.dev and hands it to `dart pub`.
+      - uses: dart-lang/setup-dart@v1
+      - uses: actions/download-artifact@v4
+        with:
+          name: pub-package
+          path: package
+      - name: Publish to pub.dev
+        run: |
+          code=$(curl -sS --retry 3 -o published.json -w '%{http_code}' https://pub.dev/api/packages/trimtest)
+          case "$code" in
+            200) ;;
+            404) echo "::warning::trimtest is not on pub.dev yet; publish the pub-package artifact by hand. Skipping."; exit 0 ;;
+            *) echo "pub.dev answered $code"; cat published.json; exit 1 ;;
+          esac
+          version="${GITHUB_REF_NAME#v}"
+          # A version already published is left alone, so a re-run of the release does not fail.
+          if jq -e --arg v "$version" 'any(.versions[]; .version == $v)' published.json >/dev/null; then
+            echo "trimtest $version is already published"; exit 0
+          fi
+          cd package
+          dart pub publish --force
+
   # Publishes the crates to crates.io after the GitHub Release exists. Needs a secret named CARGO_REGISTRY_TOKEN in
   # the `release` environment: a crates.io API token with the publish-new and publish-update scopes, from an account
   # with a verified email. Without the secret the job is skipped, so a release never fails for want of it.
@@ -240,6 +413,32 @@ jobs:
             exit 0
           fi
           cargo publish --workspace --locked
+
+  # Pushes Formula/trimtest.rb to RabinApps/homebrew-tap (which other projects share) for stable tags. Needs the
+  # secret HOMEBREW_TAP_TOKEN in the `release` environment: a token with contents write on that repository only.
+  # Skipped when the secret is unset.
+  homebrew:
+    needs: publish
+    if: startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-')
+    runs-on: ubuntu-latest
+    environment: release
+    env:
+      HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Publish the formula to the tap
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ -z "$HOMEBREW_TAP_TOKEN" ]; then
+            echo "::warning::HOMEBREW_TAP_TOKEN is not set; skipping the Homebrew tap"
+            exit 0
+          fi
+          gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --pattern SHA256SUMS --dir "$RUNNER_TEMP"
+          git clone --quiet "https://x-access-token:$HOMEBREW_TAP_TOKEN@github.com/RabinApps/homebrew-tap.git" "$RUNNER_TEMP/tap"
+          git -C "$RUNNER_TEMP/tap" config user.name "github-actions[bot]"
+          git -C "$RUNNER_TEMP/tap" config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          bash packaging/homebrew/publish.sh "$RUNNER_TEMP/SHA256SUMS" "${GITHUB_REF_NAME#v}" "$RUNNER_TEMP/tap"
 
   # Opens a pull request on microsoft/winget-pkgs for stable tags. Needs the secret
   # WINGET_TOKEN in the `release` environment (a classic PAT with public_repo) and RabinApps.trimtest already present in
