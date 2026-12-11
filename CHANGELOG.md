@@ -1,8 +1,7 @@
 # Changelog
 
-## Unreleased
+## 0.1.8 - 2026-12-11
 
-- Builds from `develop` report `0.1.8-dev`.
 - trimtest is packaged for pub.dev: `dart pub add --dev trimtest` then `dart run trimtest`, or `dart pub global activate trimtest`. The first run downloads the release binary and checks its SHA-256.
 - Releases are set up to publish trimtest to PyPI (`pip install trimtest`, `uvx trimtest`), starting with the next stable release.
 - Linux: `install.sh` and, from the next release, `cargo binstall` install the static musl build, so trimtest runs on Debian 12, Ubuntu 22.04 and Alpine. The glibc build they took before needs glibc 2.39. `install.sh` now fails, keeping any earlier install, when the downloaded binary does not run.
