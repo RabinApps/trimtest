@@ -59,6 +59,9 @@ uv add --dev trimtest        # or: pip install trimtest
 # from Go: the first run downloads the binary
 go install github.com/RabinApps/trimtest/cmd/trimtest@latest
 
+# from pub.dev: add it to a Dart or Flutter project, the first run downloads the binary
+dart pub add --dev trimtest
+
 # from npm: add it to a JavaScript project, or run it once with `npx @trimtest/cli`
 npm install --save-dev --save-exact @trimtest/cli
 

@@ -15,6 +15,7 @@ reaches you and what else has to be installed. No channel downloads anything the
 | npm | a Node launcher that runs the binary | shipped in a platform package | Node 16 or newer | `@trimtest/cli@0.1.7` |
 | pip, uv | the native binary, inside the wheel | shipped in the platform wheel | Python 3.8 or newer | `trimtest==0.1.8` |
 | Go | a Go launcher that runs the binary | downloaded from the GitHub release on the first run | Go, to install the launcher | `@v0.1.8` |
+| pub.dev | a Dart launcher that runs the binary | downloaded from the GitHub release on the first run | Dart or Flutter, to install the launcher | `trimtest:0.1.8` |
 | `cargo install` | the native binary | compiled on your machine from the crates.io source | a stable Rust toolchain and a C compiler to build | `--version 0.1.7` |
 | `cargo binstall` | the native binary | downloaded from the GitHub release at install time | nothing else, except glibc 2.39 on Linux for 0.1.7 | `cargo binstall trimtest@0.1.7` |
 
@@ -102,6 +103,9 @@ The Go module is a launcher: `go install github.com/RabinApps/trimtest/cmd/trimt
 damaged download, not a tampered release, as with the installers. The Go module proxy serves the release tag itself,
 so a published version never changes.
 
-## Not published yet
+## Dart
 
-Dart and Flutter: `dart pub add --dev trimtest` is set up but the package is not on pub.dev yet.
+The pub.dev package is a launcher: `dart pub add --dev trimtest` and `dart run trimtest` in a project, or
+`dart pub global activate trimtest`. The first run downloads the release archive for your platform (the static musl
+build on Linux), checks it against a SHA-256 that is part of the package, and keeps the binary in your cache
+directory. The hash comes from the package, not from the release it downloads, so a changed release archive is refused.

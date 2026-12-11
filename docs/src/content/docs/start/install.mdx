@@ -1,9 +1,9 @@
 ---
 title: Install
-description: Install a prebuilt trimtest binary with a script, Homebrew, npm, pip, Go or cargo, or build it from source, and see which tools each language needs.
+description: Install a prebuilt trimtest binary with a script, Homebrew, npm, pip, Go, Dart or cargo, or build it from source, and see which tools each language needs.
 head:
   - tag: title
-    content: "Install trimtest: curl, PowerShell, Homebrew, npm, pip, Go or cargo"
+    content: "Install trimtest: curl, PowerShell, Homebrew, npm, pip, Go, Dart or cargo"
 ---
 
 import { Tabs, TabItem } from '@astrojs/starlight/components';
@@ -118,6 +118,26 @@ go install github.com/RabinApps/trimtest/cmd/trimtest@v0.1.8
 
 The Go module is a small launcher. The first run downloads the binary of the same version from the GitHub release,
 checks it against `SHA256SUMS` and keeps it in your user cache directory.
+
+</TabItem>
+<TabItem label="Dart">
+
+For Linux, macOS and Windows, x86_64 and arm64. Pin it in a Dart or Flutter project, where `dart run` runs it:
+
+```bash
+dart pub add --dev trimtest:0.1.8
+dart run trimtest --version
+```
+
+Or install the command for yourself, which needs pub's `bin` directory on your `PATH`:
+
+```bash
+dart pub global activate trimtest 0.1.8
+trimtest --version
+```
+
+The package is a small launcher. The first run downloads the binary of the same version from the GitHub release,
+checks it against a SHA-256 built into the package and keeps it in your cache directory.
 
 </TabItem>
 <TabItem label="From source">
