@@ -7,6 +7,10 @@
 // The first run downloads the release archive for this platform, checks it against the release's SHA256SUMS and keeps
 // the binary in the user cache directory. TRIMTEST_BASE_URL overrides where the release files are read from.
 // This program must never exit 0 without having run the binary.
+//
+// Documentation: https://trimtest.dev. Source: https://github.com/RabinApps/trimtest. Issues:
+// https://github.com/RabinApps/trimtest/issues. Support the project: https://trimtest.dev/project/support/.
+// Sponsored by SupDesk (https://supdesk.app).
 package main
 
 import (

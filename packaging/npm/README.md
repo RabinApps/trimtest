@@ -23,4 +23,11 @@ instead. It works the same, except under `nohup`: Node cannot keep SIGHUP ignore
 
 trimtest drives your project's own runner and coverage tools and installs none of them.
 
-Documentation: <https://trimtest.dev>
+## Links
+
+- Documentation: <https://trimtest.dev>
+- Source: <https://github.com/RabinApps/trimtest>
+- Issues: <https://github.com/RabinApps/trimtest/issues>
+- Support the project: <https://trimtest.dev/project/support/>
+
+Sponsored by [SupDesk](https://supdesk.app), the feedback and support console for solo founders, devs and small teams.

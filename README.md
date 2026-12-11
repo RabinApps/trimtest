@@ -4,7 +4,7 @@ Run only the tests affected by your code changes. trimtest is an open-source tes
 JavaScript/TypeScript, Rust, Go, Java/Kotlin, Swift, Dart, Ruby and more, for local runs and CI. When it cannot
 trace a change, it runs everything.
 
-**Documentation: <https://trimtest.dev>** · for AI agents: [`/llms.txt`](https://trimtest.dev/llms.txt)
+**Documentation: <https://trimtest.dev>** · [Issues](https://github.com/RabinApps/trimtest/issues) · [Support the project](https://trimtest.dev/project/support/) · for AI agents: [`/llms.txt`](https://trimtest.dev/llms.txt)
 
 **Sponsored by [SupDesk](https://supdesk.app)**, the feedback and support console for solo founders, devs and small teams.
 Want to become a sponsor? [See how](https://trimtest.dev/project/support/#become-a-sponsor).
