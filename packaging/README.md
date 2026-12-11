@@ -9,6 +9,7 @@ macOS and Windows, x86_64 and arm64. Windows archives are `trimtest-<target>.zip
 | Shell installer (Linux, macOS) | `install.sh` |
 | PowerShell installer (Windows) | `install.ps1` |
 | npm (`npx @trimtest/cli`) | `packaging/npm`; the `npm` job in `release.yml` publishes on a stable `v*` tag, see below |
+| Go (`go install`, `go get -tool`) | `cmd/trimtest` in the root module; a `v*` tag is the release, see below |
 | Homebrew (macOS, Linux) | `brew install rabinapps/tap/trimtest`; `packaging/homebrew`, pushed by the `homebrew` job in `release.yml` on a stable tag, see below |
 | cargo-binstall | `[package.metadata.binstall]` in `crates/trimtest-cli/Cargo.toml` |
 | crates.io | `cargo install trimtest`; the `crates` job in `release.yml` publishes on a `v*` tag when the `CARGO_REGISTRY_TOKEN` repository secret is set (skipped otherwise) |
@@ -47,3 +48,23 @@ One-time setup, which needs a published package, so the first publish is by hand
    `release.yml`, environment `release`.
 
 After that the `npm` job publishes every stable tag.
+
+## Go
+
+`cmd/trimtest` is a launcher with no dependencies: `go install github.com/RabinApps/trimtest/cmd/trimtest@latest`, or
+`go get -tool github.com/RabinApps/trimtest/cmd/trimtest` and `go tool trimtest`. On first run it downloads the release
+archive for the platform (Linux uses the musl builds), checks it against `SHA256SUMS` and caches the binary in the user
+cache directory.
+
+There is no publish step: the Go module proxy serves the `v*` tag itself, and keeps what it first saw, so a tag is
+never moved.
+
+- Change `version` in `cmd/trimtest/main.go` together with `Cargo.toml`. A test, `tag-release.yml` and `release.yml`
+  fail otherwise. Before a pre-release tag such as `v1.2.3-rc.1`, give `version` that suffix too.
+- The tag is visible to `@latest` before the release's files are uploaded; until then a first run fails and says so.
+- From version 2 the module path needs a `/v2` suffix.
+
+`packaging/go/zipcheck` checks that the repository can still be zipped as a module; CI runs it. Give it a clean
+checkout: it also counts untracked files such as `target/`.
+
+On Windows, ending the launcher alone from another process (not Ctrl-C) leaves the `trimtest.exe` it started running.
