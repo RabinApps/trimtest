@@ -363,9 +363,7 @@ fn playwright_rules(root: &Path, dir: &str, name: &str, default: bool, declared:
 
 /// The `[playwright]` table as one project, or `None` when a glob or the directory is unusable.
 fn declared_project(dir: &str, d: &trimtest_core::config::Playwright) -> Option<PwProject> {
-    let globs = |gs: &[String]| -> Option<Vec<Pattern>> {
-        gs.iter().map(|g| usable_glob(g).then(|| Pattern::Glob(if g.starts_with("**/") { g.clone() } else { format!("**/{g}") }))).collect()
-    };
+    let globs = |gs: &[String]| -> Option<Vec<Pattern>> { gs.iter().map(|g| usable_glob(g).then(|| Pattern::Glob(if g.starts_with("**/") { g.clone() } else { format!("**/{g}") }))).collect() };
     let test_dir = match &d.test_dir {
         Some(t) => normalize(t.trim_matches('/'))?,
         None => dir.to_string(),
