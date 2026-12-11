@@ -7,8 +7,9 @@
 
 ## 0.1.7 - 2026-12-10
 
+- `record --coverage`: a Python test whose own file only mentions `subprocess` in a comment or docstring is no longer recorded as depending on every project file.
 - Unix: a SIGINT, SIGTERM or SIGHUP sent to `trimtest` alone no longer leaves the test runners it started running. Their process trees are killed before `trimtest` exits; `verify` still restores the files and exits 130 (now on SIGHUP too). A signal that is ignored when `trimtest` starts, as under `nohup`, stays ignored (`verify` still catches SIGINT and SIGTERM).
-- trimtest is packaged for npm: `npx trimtest`, or `npm install --save-dev trimtest`. Linux uses new static musl
+- trimtest is packaged for npm as `@trimtest/cli`: `npx @trimtest/cli`, or `npm install --save-dev @trimtest/cli`. Linux uses new static musl
   builds, which are also attached to the GitHub release.
 - `record --coverage`: an empty or truncated V8 coverage file (a Node process that died while writing it) no longer
   stops the recording. That test is measured once more, and if the file is still incomplete it is left unrecorded

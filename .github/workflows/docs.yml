@@ -41,6 +41,8 @@ jobs:
           cache-dependency-path: docs/package-lock.json
       - run: npm ci
         working-directory: docs
+      - run: npm test
+        working-directory: docs
       - name: Regenerate the CLI reference and schema
         run: npm run gen:cli
         working-directory: docs

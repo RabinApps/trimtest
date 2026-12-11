@@ -15,7 +15,7 @@ after(() => dirs.forEach((d) => rmSync(d, { recursive: true, force: true })));
 function install({ platformPackage = true } = {}) {
   const dir = mkdtempSync(path.join(tmpdir(), "trimtest-launcher-"));
   dirs.push(dir);
-  const bin = path.join(dir, "node_modules", "trimtest", "bin");
+  const bin = path.join(dir, "node_modules", "@trimtest", "cli", "bin");
   mkdirSync(bin, { recursive: true });
   copyFileSync(path.join(here, "launcher.js"), path.join(bin, "trimtest.js"));
   if (platformPackage) {

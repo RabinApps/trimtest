@@ -35,7 +35,10 @@ test("writes the launcher package and a platform package", { skip }, () => {
   const dir = release();
   const r = run(dir, "--allow-missing");
   assert.equal(r.status, 0, r.stderr);
-  assert.deepEqual(manifest(dir, "trimtest").optionalDependencies, { "@trimtest/darwin-arm64": "1.2.3" });
+  // npm refuses the name `trimtest` as too similar to `trim-test`.
+  assert.equal(manifest(dir, "cli").name, "@trimtest/cli");
+  assert.deepEqual(manifest(dir, "cli").bin, { trimtest: "bin/trimtest.js" });
+  assert.deepEqual(manifest(dir, "cli").optionalDependencies, { "@trimtest/darwin-arm64": "1.2.3" });
   assert.deepEqual(manifest(dir, "darwin-arm64").os, ["darwin"]);
   assert.deepEqual(manifest(dir, "darwin-arm64").cpu, ["arm64"]);
   assert.equal(statSync(path.join(dir, "out", "darwin-arm64", "bin", "trimtest")).mode & 0o777, 0o755);
@@ -46,7 +49,7 @@ test("a release missing an archive is not packaged", { skip }, () => {
   const r = run(dir);
   assert.notEqual(r.status, 0);
   assert.match(r.stderr, /missing release archive/);
-  assert.equal(existsSync(path.join(dir, "out", "trimtest")), false);
+  assert.equal(existsSync(path.join(dir, "out", "cli")), false);
 });
 
 test("a tampered archive is refused", { skip }, () => {
