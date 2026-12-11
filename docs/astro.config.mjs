@@ -13,6 +13,7 @@ export default defineConfig({
       social: [{ icon: 'github', label: 'GitHub', href: 'https://github.com/RabinApps/trimtest' }],
       editLink: { baseUrl: 'https://github.com/RabinApps/trimtest/edit/main/docs/' },
       lastUpdated: true,
+      customCss: ['./src/styles/tabs.css'],
       routeMiddleware: './src/routeData.ts',
       components: { SocialIcons: './src/components/SocialIcons.astro' },
       head: [
@@ -24,6 +25,12 @@ export default defineConfig({
         { tag: 'meta', attrs: { property: 'og:image:alt', content: 'trimtest: run only the tests a code change can reach' } },
         { tag: 'meta', attrs: { name: 'twitter:image', content: `${site}/og.png` } },
         { tag: 'link', attrs: { rel: 'apple-touch-icon', href: '/apple-touch-icon.png' } },
+        // The install tabs remember the channel a visitor picked; scroll that tab into view in the row.
+        {
+          tag: 'script',
+          content:
+            "addEventListener('load', () => document.querySelectorAll('starlight-tabs [role=tab][aria-selected=true]').forEach((tab) => { const row = tab.closest('.tablist-wrapper'); if (row) row.scrollLeft = Math.max(0, tab.offsetLeft - 24); }));",
+        },
       ],
       sidebar: [
         { label: 'Start', items: ['start/quick-start', 'start/install', 'start/install-channels'] },

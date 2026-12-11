@@ -1,0 +1,9 @@
+/* The install page has nine tabs. Keep each label on one line and let the row scroll sideways, instead of wrapping
+   "macOS and Linux" over three lines in a narrow column. */
+starlight-tabs [role='tab'] {
+  white-space: nowrap;
+  padding-inline: 1rem;
+}
+starlight-tabs .tablist-wrapper {
+  scrollbar-width: thin;
+}

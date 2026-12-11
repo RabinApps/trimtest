@@ -14,6 +14,11 @@ no misses observed (`bench/RESULTS.md` in the repository). WSL also works and be
 irm https://raw.githubusercontent.com/RabinApps/trimtest/main/install.ps1 | iex
 #   $env:TRIMTEST_VERSION = "v0.1.8" pins a release; $env:TRIMTEST_INSTALL_DIR changes the target
 
+npm install --save-dev --save-exact @trimtest/cli   # in a JavaScript project, run as npx trimtest
+uv add --dev trimtest                  # in a Python project (or pip install trimtest), run as uv run trimtest
+go get -tool github.com/RabinApps/trimtest/cmd/trimtest   # in a Go module (Go 1.24+), run as go tool trimtest
+dart pub add --dev trimtest            # in a Dart project, run as dart run trimtest
+
 cargo install trimtest                 # from crates.io (needs the Rust toolchain and MSVC build tools)
 cargo binstall trimtest                # prebuilt, if you use cargo-binstall
 scoop install trimtest                 # once the Scoop bucket is published

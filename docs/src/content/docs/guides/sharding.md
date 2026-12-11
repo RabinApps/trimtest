@@ -39,6 +39,9 @@ shared recorded map (or run on the same checkout) in every job. If you cannot gu
       - run: ~/.local/bin/trimtest run --base ${{ github.event.pull_request.base.sha }} --shard ${{ matrix.shard }}/4
 ```
 
+To install it from your project's package manager instead of the script, see
+[Installing with your language's package manager](/guides/github-actions/#installing-with-your-languages-package-manager).
+
 ## Narrowing by project
 
 `--project pytest@api` (repeatable; alias `--only`) runs only projects whose name contains that text. Names look
