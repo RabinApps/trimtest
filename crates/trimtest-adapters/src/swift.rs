@@ -937,8 +937,9 @@ impl Adapter for Swift {
         build_output().is_match(&code) || self.names_launch_script(&code)
     }
     fn tool_version(&self, abs_root: &Path) -> String {
-        // Recordings made before every test bundle was exported can miss files: the suffix retires them.
-        format!("{} (all bundles)", tool_output(&["swift", "--version"], &abs_root.join(&self.root)))
+        // Recordings made before every test bundle (and, on Linux, every test target's library) was exported can miss
+        // files: the suffix retires them.
+        format!("{} (all bundles, every test target)", tool_output(&["swift", "--version"], &abs_root.join(&self.root)))
     }
     fn coverage(&self, test: &str, abs_root: &Path, scratch: &Path) -> Option<CoverageRun> {
         if !self.measurable(test) {
@@ -1023,6 +1024,13 @@ fn codecov_dirs(build: &Path) -> Vec<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Recordings made before the Linux split was handled name the old marker, so they are measured again.
+    #[test]
+    fn tool_version_marks_recordings_that_export_every_target() {
+        let swift = swift("");
+        assert!(swift.tool_version(Path::new(".")).ends_with(" (all bundles, every test target)"));
+    }
 
     #[test]
     fn dependencies_are_open_only_when_unreadable() {
