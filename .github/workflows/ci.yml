@@ -126,6 +126,12 @@ jobs:
         with:
           fetch-depth: 0
       - uses: dtolnay/rust-toolchain@stable
+      # The Maven and Kotlin tests run here too (the runner image has no pinned JDK). Kotlin 2.0 cannot read the
+      # JDK 25 version string of the current runner image, so pin the JDK the real-tools job uses.
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 17
       - name: Build trimtest from this commit
         run: cargo build -p trimtest --locked
       - name: Affected tests (pull request)
