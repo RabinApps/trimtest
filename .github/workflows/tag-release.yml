@@ -34,6 +34,8 @@ jobs:
           if git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null 2>&1; then
             echo "$tag already exists; nothing to tag"; exit 0
           fi
+          # Before the tag exists: the Go module proxy keeps a tag's contents for good.
+          sh packaging/go/check-version.sh "$tag"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
   tag:

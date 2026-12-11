@@ -7,6 +7,7 @@ description: "trimtest release notes: new language and runner support, selection
 
 - Builds from `develop` report `0.1.8-dev`.
 - Releases are set up to publish trimtest to PyPI (`pip install trimtest`, `uvx trimtest`), starting with the next stable release.
+- trimtest can be installed with Go: `go install github.com/RabinApps/trimtest/cmd/trimtest@latest`, or `go get -tool github.com/RabinApps/trimtest/cmd/trimtest` and then `go tool trimtest`. The first run downloads the release binary and checks it against `SHA256SUMS`.
 - Homebrew: from the next stable release, `brew install rabinapps/tap/trimtest` on macOS and Linux.
 - `record --coverage`: a Python test whose own file only mentions `subprocess` in a comment or docstring is no longer recorded as depending on every project file.
 
