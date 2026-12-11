@@ -21,7 +21,7 @@ jobs:
         include:
           - { target: x86_64-unknown-linux-gnu, os: ubuntu-latest }
           - { target: aarch64-unknown-linux-gnu, os: ubuntu-24.04-arm }
-          # Static builds for the npm packages: they run on Alpine and older distributions alike.
+          # Static builds, for install.sh, npm, Homebrew and cargo-binstall: they run on Alpine and older distributions alike.
           - { target: x86_64-unknown-linux-musl, os: ubuntu-latest }
           - { target: aarch64-unknown-linux-musl, os: ubuntu-24.04-arm }
           - { target: aarch64-apple-darwin, os: macos-latest }
