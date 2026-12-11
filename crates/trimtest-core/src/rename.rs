@@ -321,6 +321,7 @@ mod tests {
         let old_g = graph(&[("lib.py", entry("L", &[], false)), ("t.py", entry("T", &["lib.py"], true))]);
         let rec = RecEntry {
             spawn_checked: false,
+            unbuilt: false,
             fp: "T".into(),
             files: vec!["lib.py".into(), "t.py".into()],
             exec: BTreeMap::from([("lib.py".to_string(), vec!["f".to_string()])]),

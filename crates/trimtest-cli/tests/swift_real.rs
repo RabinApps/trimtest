@@ -210,3 +210,35 @@ fn swift_coverage_sees_every_test_target() {
         write(root, &file, &format!("import Core\npublic func f{m}() -> Int {{ one() }}\n"));
     }
 }
+
+/// Recording a test that starts processes does not tie it to another test file, which only a build can run.
+#[test]
+fn a_recorded_spawning_test_does_not_depend_on_other_test_files() {
+    let have = Command::new("swift").arg("--version").env("PATH", path_env()).output().map(|o| o.status.success()).unwrap_or(false);
+    if !have {
+        common::skip_or_fail("swift", "swift not available");
+        return;
+    }
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    write(
+        root,
+        "Package.swift",
+        "// swift-tools-version:5.9\nimport PackageDescription\nlet package = Package(name: \"sk\", targets: [.target(name: \"Lib\"), .testTarget(name: \"LibTests\", dependencies: [\"Lib\"])])\n",
+    );
+    write(root, "Sources/Lib/A.swift", "import Foundation\n\npublic func spawner() -> Int {\n    let p = Process()\n    return p.arguments?.count ?? 0\n}\n");
+    write(root, "Sources/Lib/B.swift", B);
+    write(root, "Tests/LibTests/ATests.swift", &xctest("ATests", "XCTAssertEqual(spawner(), 0)"));
+    write(root, "Tests/LibTests/BTests.swift", &xctest("BTests", "XCTAssertEqual(other(), 7)"));
+    let o = tm(root, &["record", "--coverage"]);
+    let text = String::from_utf8_lossy(&o.stdout).to_string() + &String::from_utf8_lossy(&o.stderr);
+    assert!(o.status.success() && text.contains("2 measured"), "both test units must be measured:\n{text}");
+    let map: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(root.join(".trimtest/map.json")).unwrap()).unwrap();
+    assert_eq!(map["rec"]["swiftpm"]["Tests/LibTests/ATests.swift"]["unbuilt"], true, "{map}");
+    write(root, "Tests/LibTests/BTests.swift", &xctest("BTests", "XCTAssertEqual(other(), 7)\n        XCTAssertTrue(true)"));
+    assert_eq!(selected(root), set(&["Tests/LibTests/BTests.swift"]));
+    write(root, "Tests/LibTests/BTests.swift", &xctest("BTests", "XCTAssertEqual(other(), 7)"));
+    // Library code stays covered: the spawning test may start anything built from it.
+    write(root, "Sources/Lib/B.swift", "public func other() -> Int { 8 }\n");
+    assert_eq!(selected(root), set(&["Tests/LibTests/ATests.swift", "Tests/LibTests/BTests.swift"]));
+}

@@ -141,6 +141,23 @@ jobs:
           python-version: "3.12"
       - run: python3 -m unittest discover -s packaging/pypi -v
 
+  # The pub.dev package's launcher and builder (packaging/pub).
+  pub-package:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    # As `npm-package`: the macOS leg runs on the kinhin-xcode Mac, except for fork pull requests.
+    runs-on: ${{ matrix.os == 'macos-latest' && !(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'kinhin-xcode' || matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 20
+      - uses: dart-lang/setup-dart@v1
+      - run: node --test packaging/pub/*.test.mjs
+        shell: bash
+
   # The Go module's launcher (cmd/trimtest). Windows is a separate path in it.
   go-package:
     strategy:

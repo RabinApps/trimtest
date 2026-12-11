@@ -35,6 +35,10 @@ pub struct RecEntry {
     /// this cannot rule out a test that reaches such code.
     #[serde(default)]
     pub spawn_checked: bool,
+    /// Made while the test did not look for build output, so `files` may leave out what is only run from it. Cannot
+    /// rule the test out once it does (see [`crate::adapter::ANY_UNBUILT_SPEC`]).
+    #[serde(default)]
+    pub unbuilt: bool,
     /// Coverage tool version the recording was made with (empty = not recorded).
     #[serde(default)]
     pub tool: String,

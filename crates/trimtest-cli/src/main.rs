@@ -245,6 +245,15 @@ fn real_main() -> Result<()> {
         None => std::env::current_dir()?,
     };
     let root = dunce::canonicalize(&root).with_context(|| format!("cannot open {}", root.display()))?;
+    // These only report, so a reader that stops early (`| head`) may end them. Not `run`, `record` or `verify`:
+    // those have runners to stop and files to restore.
+    #[cfg(unix)]
+    if matches!(cli.cmd, Cmd::Schema | Cmd::Check | Cmd::Detect | Cmd::Select { .. } | Cmd::Explain { .. }) {
+        // SAFETY: restores the default action before this command has started any thread.
+        unsafe {
+            libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+        }
+    }
     match cli.cmd {
         Cmd::Init => cmd::init::init(&root),
         Cmd::Schema => {

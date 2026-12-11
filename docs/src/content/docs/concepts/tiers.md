@@ -154,3 +154,10 @@ when its own file starts processes, or when it ran code that does: a function in
 never calls does not count. Where the coverage tool cannot tell which functions ran, the whole executed file counts.
 A recording made by an earlier version is not trusted for such a test until `record` measures it again. Node children inherit the V8 coverage environment, so Jest
 and Vitest are measured normally.
+
+A SwiftPM test file or `.executableTarget` is only run by a process from build output. A test that starts processes
+therefore depends on them through those processes only when its test code (the test, or a helper only tests use)
+looks for that output: `Bundle(for:)`, `Bundle.allBundles`, `Bundle.main.bundleURL`, `productsDirectory`,
+`BUILT_PRODUCTS_DIR`, a `.build/` path, `swift run` or `swift build`, a `...BIN...` environment variable, or a
+package script that does one of these. Library code is always covered. If your tests receive a binary's path some
+other way, name the build output in the test helper that reads it.

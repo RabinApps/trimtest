@@ -9,7 +9,7 @@ A MISS is a fault the full suite catches but the selected subset does not. Savin
 selected/total test units. Usage: bench.py <repo-key>... [--mutations N] [--tier static|auto]
 [--coverage] [--seed S] [--workdir DIR]
 """
-import argparse, json, os, random, re, shutil, subprocess, sys, tempfile, time
+import argparse, json, math, os, random, re, shutil, subprocess, sys, tempfile, time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -122,6 +122,10 @@ REPOS = {
     "xcodeshopios": dict(fixture="xcodeshop-ios", lang="swift", ref=None, setup=[], tool="xcodebuild", macos=True, simulator="iPhone",
                      # A full run takes about 70 s; a stalled simulator never finishes. Give up after 5 minutes, reset, retry once.
                      attempt_timeout=300),
+    # Competitor-equivalent scenario, bundled and offline: product code reads a rate table through a module-level cache
+    # and a process-wide setting, and one test leaves that setting changed. It shows why a test can depend on state that
+    # no import reveals, which is the case `unskippable` exists for. It is a scenario, not a recorded result.
+    "extstate": dict(fixture="extstate", lang="py", ref=None, setup=[]),
     "jacksonkt": dict(url="https://github.com/FasterXML/jackson-module-kotlin", lang="kotlin", ref="jackson-module-kotlin-2.17.2", setup=[], env="maven"),
 }
 
@@ -446,10 +450,42 @@ def structural_faults(kinds, files, repo, lang, rng):
             print("   builddir: n/a (no tracked source under build/dist/venv/target)")
 
 
+Z95 = 1.959963984540054  # two-sided 95%: the 97.5th percentile of the standard normal
+
+
+def wilson_interval(k, n, z=Z95):
+    """Wilson score interval for k misses in n trials, as (low, high) fractions in [0, 1].
+
+    The normal approximation gives a zero-width interval at 0 misses, which is the usual result here (0 of 12),
+    so the Wilson interval is used instead. With p = k/n and z^2 = z*z:
+        centre = (p + z^2 / 2n) / (1 + z^2 / n)
+        half   = z * sqrt(p (1 - p) / n + z^2 / 4n^2) / (1 + z^2 / n)
+    Zero trials give the whole range, since nothing is known.
+    """
+    if n <= 0:
+        return 0.0, 1.0
+    p = k / n
+    z2 = z * z
+    denom = 1 + z2 / n
+    centre = (p + z2 / (2 * n)) / denom
+    half = z * math.sqrt(p * (1 - p) / n + z2 / (4 * n * n)) / denom
+    return max(0.0, centre - half), min(1.0, centre + half)
+
+
+def miss_counts(stats):
+    """(trials, misses) for one repo. Every fault the full suite catches is a trial; a miss is a caught
+    fault the selected subset did not catch. Faults the full suite survives are not trials."""
+    st = stats.get("structural", {})
+    misses = len(stats.get("misses", [])) + len(st.get("misses", []))
+    trials = stats.get("caught_full", 0) + st.get("caught", 0) + len(st.get("misses", []))
+    return trials, misses
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("repos", nargs="+")
-    ap.add_argument("--mutations", type=int, default=12)
+    ap.add_argument("--mutations", type=int, default=12,
+                    help="operator faults per repo (default 12); the miss rate is reported with a Wilson 95%% interval")
     ap.add_argument("--tier", default="auto", choices=["auto", "static"])
     ap.add_argument("--coverage", action="store_true")
     ap.add_argument("--stale-recordings", action="store_true",
@@ -468,6 +504,7 @@ def main():
     work = Path(a.workdir)
     work.mkdir(parents=True, exist_ok=True)
     results = []
+    pooled_trials, pooled_misses, pooled_fracs = 0, 0, []
     failures = []  # (repo, recordings) whose selections never read a recording
     for key in a.repos:
         cfg = REPOS[key]
@@ -733,7 +770,25 @@ def main():
         fr = stats["selected_frac"]
         stats["mean_selected_pct"] = round(100 * sum(fr) / max(len(fr), 1), 1)
         del stats["selected_frac"]
+        trials, n_missed = miss_counts(stats)
+        lo, hi = wilson_interval(n_missed, trials)
+        stats["trials"] = trials
+        stats["misses_count"] = n_missed
+        stats["miss_rate_pct"] = round(100 * n_missed / trials, 1) if trials else None
+        stats["wilson95_pct"] = [round(100 * lo, 1), round(100 * hi, 1)]
+        pooled_trials += trials
+        pooled_misses += n_missed
+        pooled_fracs.extend(fr)
+        rate = f"{100 * n_missed / trials:.1f}%" if trials else "n/a"
+        print(f"   miss rate: {n_missed}/{trials} caught faults = {rate} (Wilson 95% CI {100 * lo:.1f}%-{100 * hi:.1f}%); "
+              f"mean selected {stats['mean_selected_pct']}%")
         results.append(stats)
+    if pooled_trials:
+        # Repos are pooled as if their faults were independent draws: a summary, not a per-repo claim.
+        lo, hi = wilson_interval(pooled_misses, pooled_trials)
+        mean = round(100 * sum(pooled_fracs) / max(len(pooled_fracs), 1), 1)
+        print(f"== pooled over {len(results)} repo(s): {pooled_misses}/{pooled_trials} caught faults missed = "
+              f"{100 * pooled_misses / pooled_trials:.1f}% (Wilson 95% CI {100 * lo:.1f}%-{100 * hi:.1f}%); mean selected {mean}% (operator faults)")
     out = Path(a.out)
     out.write_text(json.dumps(results, indent=2))
     print(json.dumps(results, indent=2))

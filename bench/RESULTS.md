@@ -56,6 +56,13 @@ for this clone, hence 100%. The old 32% recorded figure was likewise a different
 
 ## Caveats
 
+- **Registry and counts.** `bench/bench.py` registers 24 open-source repositories (26 entries: three `dart-lang/core`
+  packages share one repository) and 3 bundled fixtures (`sqlshop`, `xcodeshop`, `xcodeshopios`). Each of the 24 appears in
+  this file. The `extstate` fixture (a competitor-equivalent scenario, see `bench/fixtures/extstate/README.md`) is not
+  counted: it has no recorded run here yet.
+- **Interval.** With 12 faults and no misses, the 95% Wilson interval for the miss rate is 0 to 24%. Each run prints the
+  interval and the pooled figure over its repos (`bench/bench.py`, `wilson_interval`). A miss rate from a few dozen faults
+  says little more than that.
 - A first jinja run was invalid: `trio` (needed by its `conftest.py`) was not installed, so the full
   suite failed on every mutation and `record --coverage --lenient` tolerated it. The harness now
   requires the full suite to pass on the unmodified tree before injecting faults. The numbers above
