@@ -7,13 +7,13 @@ changed file that no test is known to reach is different: by default it is liste
 Set `on_unobserved = "full"` in `trimtest.toml`, or pass `--strict`, to run everything for it.
 
 ```bash
-npm install --save-dev --save-exact trimtest   # pins the version for the project
+npm install --save-dev --save-exact @trimtest/cli   # pins the version for the project
 npx trimtest init
 npx trimtest record --coverage    # run the suite once and learn what each test executes
 npx trimtest run                  # run just the tests your change reaches
 ```
 
-`npx trimtest` also works without installing. Prebuilt binaries cover Linux, macOS and Windows on x64 and arm64.
+To run it once without installing, use `npx @trimtest/cli`. Prebuilt binaries cover Linux, macOS and Windows on x64 and arm64.
 trimtest drives your project's own runner and coverage tools and installs none of them.
 
 Documentation: <https://trimtest.dev>

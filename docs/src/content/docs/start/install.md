@@ -14,8 +14,8 @@ curl -fsSL https://raw.githubusercontent.com/RabinApps/trimtest/main/install.sh 
 # Windows (PowerShell): verifies the checksum, installs to %LOCALAPPDATA%\trimtest\bin
 irm https://raw.githubusercontent.com/RabinApps/trimtest/main/install.ps1 | iex
 
-# from npm (Linux, macOS and Windows, x86_64 and arm64): pin it in a JavaScript project, or run it with npx
-npm install --save-dev --save-exact trimtest
+# from npm (Linux, macOS and Windows, x86_64 and arm64): pin it in a JavaScript project, or run it once with `npx @trimtest/cli`
+npm install --save-dev --save-exact @trimtest/cli
 npx trimtest --version
 
 # from crates.io (needs a stable Rust toolchain)

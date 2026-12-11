@@ -67,7 +67,7 @@ for (const { os, cpu, target } of PLATFORMS) {
     write(
       dir,
       { name: `@trimtest/${os}-${cpu}`, description: `The trimtest binary for ${os} ${cpu}.`, os: [os], cpu: [cpu] },
-      `# @trimtest/${os}-${cpu}\n\nThe [trimtest](https://www.npmjs.com/package/trimtest) binary for ${os} ${cpu}. Install \`trimtest\` instead.\n`,
+      `# @trimtest/${os}-${cpu}\n\nThe [trimtest](https://www.npmjs.com/package/@trimtest/cli) binary for ${os} ${cpu}. Install \`@trimtest/cli\` instead.\n`,
     );
     built.push(`@trimtest/${os}-${cpu}`);
   } finally {
@@ -83,7 +83,8 @@ chmodSync(path.join(main, "bin", "trimtest.js"), 0o755);
 write(
   main,
   {
-    name: "trimtest",
+    // The command stays `trimtest`; npm refuses that as a package name (too similar to `trim-test`).
+    name: "@trimtest/cli",
     description: "Run only the tests affected by a code change: test impact analysis for Python, JS/TS, Rust, Go, JVM, Swift and more.",
     keywords: ["testing", "test-selection", "test-impact-analysis", "affected-tests", "jest", "vitest", "playwright", "github-actions", "ci", "monorepo", "coverage"],
     bin: { trimtest: "bin/trimtest.js" },
@@ -93,4 +94,4 @@ write(
   },
   readFileSync(path.join(here, "README.md"), "utf8"),
 );
-console.log(`built trimtest ${version} and ${built.join(", ")} in ${out}`);
+console.log(`built @trimtest/cli ${version} and ${built.join(", ")} in ${out}`);
