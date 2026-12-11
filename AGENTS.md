@@ -22,6 +22,13 @@ Before planning any task, run through the "Hard-won lessons" checklist below.
   `TRIMTEST_BEHAVE_DIR`, `TRIMTEST_PATROL_BIN`, `TRIMTEST_RUBY_BIN`, `TRIMTEST_PHP_BIN`, `TRIMTEST_PHPUNIT_PHAR`,
   `TRIMTEST_DOTNET_BIN`, `TRIMTEST_MIX_BIN`, `TRIMTEST_PSQL_BIN`, `TRIMTEST_PGPROVE_BIN` (both also need a reachable database through the `PG*` variables; the pgTAP tests also need the `pgtap` extension available).
 
+## Pushing and pull requests
+
+- Batch fixes and push once. Every push to a pull request restarts CI and cancels the run in progress.
+- Open the pull request as a draft while you expect more pushes: a draft runs the Linux jobs only. Mark it ready
+  for review when the work is done; that starts the macOS, Windows and `real-tools` jobs.
+- Do not merge until the run for the latest commit has finished green. Skipped jobs on a draft are not a pass.
+
 ## Using trimtest in another repository
 
 See https://trimtest.dev/agents/for-ai-agents/ (and `/llms.txt`).
