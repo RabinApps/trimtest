@@ -11,7 +11,17 @@ import { Tabs, TabItem } from '@astrojs/starlight/components';
 <Tabs syncKey="install">
 <TabItem label="macOS and Linux">
 
-The installer downloads the prebuilt binary (x86_64 and arm64), verifies its checksum and installs it to
+With [Homebrew](https://brew.sh), on macOS and Linux, x86_64 and arm64. Give the full name, so that Homebrew trusts
+the tap:
+
+```bash
+brew install rabinapps/tap/trimtest
+```
+
+`brew upgrade trimtest` updates it. The formula follows the latest release and cannot be pinned: to pin a version, use
+the installer below or another channel.
+
+Or with the installer, which downloads the prebuilt binary (x86_64 and arm64), verifies its checksum and installs it to
 `~/.local/bin`. `TRIMTEST_INSTALL_DIR=/usr/local/bin` changes the target.
 
 ```bash
@@ -26,15 +36,6 @@ curl -fsSL https://raw.githubusercontent.com/RabinApps/trimtest/v0.1.8/install.s
 
 The installer adds its install directory to the `PATH` of later GitHub Actions steps when `GITHUB_PATH` is set and
 the directory is not already on the `PATH` of the install step. If only that step's `PATH` has it, add it yourself.
-
-Or with [Homebrew](https://brew.sh), on macOS and Linux. Give the full name, so that Homebrew trusts the tap:
-
-```bash
-brew install rabinapps/tap/trimtest
-```
-
-`brew upgrade trimtest` updates it. The formula follows the latest release and cannot be pinned: to pin a version, use
-the installer above or another channel.
 
 </TabItem>
 <TabItem label="Windows">
