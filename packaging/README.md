@@ -8,7 +8,7 @@ macOS and Windows, x86_64 and arm64. Windows archives are `trimtest-<target>.zip
 |---|---|
 | Shell installer (Linux, macOS) | `install.sh` |
 | PowerShell installer (Windows) | `install.ps1` |
-| npm (`@trimtest/cli`) | `packaging/npm`; the `npm` job in `release.yml` publishes on a stable `v*` tag, see below |
+| npm (`npx @trimtest/cli`) | `packaging/npm`; the `npm` job in `release.yml` publishes on a stable `v*` tag, see below |
 | cargo-binstall | `[package.metadata.binstall]` in `crates/trimtest-cli/Cargo.toml` |
 | crates.io | `cargo install trimtest`; the `crates` job in `release.yml` publishes on a `v*` tag when the `CARGO_REGISTRY_TOKEN` repository secret is set (skipped otherwise) |
 | Scoop | `packaging/scoop/trimtest.json`: publish it in a bucket (`RabinApps/scoop-bucket`); `checkver` and `autoupdate` keep it current |
@@ -26,7 +26,8 @@ One-time setup, which needs a published package, so the first publish is by hand
 
 1. Create an npm account with two-factor authentication and the free organization `trimtest`.
 2. Download the `npm-tarballs` artifact of a stable tag's release run and `npm publish --access public ./<file>.tgz`
-   for each of the six platform packages, then `@trimtest/cli`.
+   for each of the six platform packages, then `@trimtest/cli`. (npm refuses the
+   name `trimtest` as too similar to `trim-test`.)
 3. On npmjs.com give each of the seven a trusted publisher: repository `RabinApps/trimtest`, workflow
    `release.yml`, environment `release`.
 

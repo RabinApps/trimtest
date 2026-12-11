@@ -35,6 +35,7 @@ test("writes the launcher package and a platform package", { skip }, () => {
   const dir = release();
   const r = run(dir, "--allow-missing");
   assert.equal(r.status, 0, r.stderr);
+  // npm refuses the name `trimtest` as too similar to `trim-test`.
   assert.equal(manifest(dir, "cli").name, "@trimtest/cli");
   assert.deepEqual(manifest(dir, "cli").bin, { trimtest: "bin/trimtest.js" });
   assert.deepEqual(manifest(dir, "cli").optionalDependencies, { "@trimtest/darwin-arm64": "1.2.3" });

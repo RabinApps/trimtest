@@ -83,6 +83,7 @@ chmodSync(path.join(main, "bin", "trimtest.js"), 0o755);
 write(
   main,
   {
+    // The command stays `trimtest`; npm refuses that as a package name (too similar to `trim-test`).
     name: "@trimtest/cli",
     description: "Run only the tests affected by a code change: test impact analysis for Python, JS/TS, Rust, Go, JVM, Swift and more.",
     keywords: ["testing", "test-selection", "test-impact-analysis", "affected-tests", "jest", "vitest", "playwright", "github-actions", "ci", "monorepo", "coverage"],
