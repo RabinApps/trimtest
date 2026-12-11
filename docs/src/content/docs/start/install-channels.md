@@ -1,0 +1,78 @@
+---
+title: How each install channel works
+description: What each way of installing trimtest puts on your machine, how the binary is delivered and checked, how to pin a version, and where nohup does not help.
+---
+
+Every channel ends up running the same Rust program. They differ in what the `trimtest` command is, how the binary
+reaches you and what else has to be installed. No channel downloads anything the first time `trimtest` runs, except
+`npx`, which fetches the package when it is not already there.
+
+| Channel | `trimtest` is | The binary | Needed to run it | Pin a version with |
+|---|---|---|---|---|
+| Shell installer (macOS, Linux) | the native binary | downloaded from the GitHub release at install time | on Linux, glibc 2.39 or newer | `TRIMTEST_VERSION=v0.1.7` |
+| PowerShell installer (Windows) | the native binary | downloaded from the GitHub release at install time | nothing else | `$env:TRIMTEST_VERSION = "v0.1.7"` |
+| npm | a Node launcher that runs the binary | shipped in a platform package | Node 16 or newer | `@trimtest/cli@0.1.7` |
+| `cargo install` | the native binary | compiled on your machine from the crates.io source | a stable Rust toolchain and a C compiler to build | `--version 0.1.7` |
+| `cargo binstall` | the native binary | downloaded from the GitHub release at install time | on Linux with glibc, 2.39 or newer | `cargo binstall trimtest@0.1.7` |
+
+## Shell and PowerShell installers
+
+The installers download the archive for your platform and its `.sha256` file from the
+[GitHub release](https://github.com/RabinApps/trimtest/releases), and refuse to install when the two do not match.
+Both files come from the same release, so the check catches a damaged or incomplete download, not a release that has
+been tampered with.
+
+The binary goes to `~/.local/bin` (`%LOCALAPPDATA%\trimtest\bin` on Windows), or to `TRIMTEST_INSTALL_DIR`. Nothing
+is cached: the download is deleted after the install, and running the installer again replaces the binary. The shell
+installer needs `curl`, `tar`, and `sha256sum` or `shasum`.
+
+Without `TRIMTEST_VERSION` you get the latest release. To pin the installer script as well as the binary, see
+[Install](/start/install/).
+
+### Older Linux distributions and Alpine
+
+The shell installer picks the glibc build, which needs glibc 2.39 or newer: it runs on Ubuntu 24.04, but not on
+Debian 12 or Alpine, for example. The installer does not check this first, so the failure shows when the binary
+starts, as `GLIBC_2.39' not found` or, on Alpine, `no such file or directory`.
+
+On those systems use npm, `cargo install`, or the static `unknown-linux-musl` archive from the releases page.
+
+## npm
+
+[`@trimtest/cli`](https://www.npmjs.com/package/@trimtest/cli) holds a small JavaScript launcher, which is what the
+`trimtest` command runs. The binary is in one of six optional dependencies, `@trimtest/<os>-<cpu>`, and npm installs
+the one that matches your machine: Linux, macOS or Windows, x64 or arm64. The Linux ones are static musl builds, so
+they also run on Alpine and older distributions. There is no install script, and npm verifies the packages as it does
+any other.
+
+The binary stays inside `node_modules`. With `npx @trimtest/cli` and no local install, the packages go to the `_npx`
+folder of your npm cache (`npm config get cache`); name a version, as in `npx @trimtest/cli@0.1.7`, to keep getting
+the same one.
+
+If you install with `--omit=optional` or `--no-optional`, there is no binary, and `trimtest` exits with an error that
+says so.
+
+## Cargo
+
+`cargo install trimtest --locked` builds [the crate](https://crates.io/crates/trimtest) with the dependency versions
+it was released with, and puts the binary in `~/.cargo/bin`. Cargo checks what it downloads against the registry's
+checksums.
+
+`cargo binstall trimtest` instead takes the archive from the GitHub release (we have not tried it), so on glibc Linux it can run into the
+same glibc requirement as the shell installer.
+
+## `nohup`
+
+On macOS and Linux, a `trimtest` binary started under `nohup` keeps ignoring the hangup signal (SIGHUP), from
+version 0.1.7.
+
+The npm launcher cannot do that, because Node stops ignoring the signal when it starts. A hangup ends
+`nohup npx trimtest` and `nohup node_modules/.bin/trimtest` along with the tests they started. For a run that has to
+outlive its terminal, use one of the other channels.
+
+This covers trimtest itself. A test runner that is a Node program, such as `node --test`, does not keep the signal
+ignored either, so a hangup sent to the whole process group can still stop the tests.
+
+## Not published yet
+
+Homebrew: `brew install rabinapps/tap/trimtest` is set up for the next stable release. It does not work yet.
