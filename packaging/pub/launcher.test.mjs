@@ -149,6 +149,14 @@ for (const [what, damage] of [
   ["empty", (binary) => writeFileSync(binary, "")],
   ["cut short", (binary) => writeFileSync(binary, readFileSync(binary).subarray(0, 12))],
   ["zeroed", (binary) => writeFileSync(binary, Buffer.alloc(statSync(binary).size))],
+  [
+    "changed past its first bytes, at the same length",
+    (binary) => {
+      const bytes = readFileSync(binary);
+      bytes[bytes.length - 2] ^= 1;
+      writeFileSync(binary, bytes);
+    },
+  ],
 ]) {
   test(`a cached binary that is ${what} is downloaded again`, async () => {
     served = pkg.bytes;

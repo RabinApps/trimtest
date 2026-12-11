@@ -101,17 +101,9 @@ Future<String> _binary() async {
   return binary.path;
 }
 
-/// What is compared to tell that a cached binary is still the one unpacked: its length and first bytes. A crash or a
-/// damaged cache can leave it empty, cut short or zeroed, and Linux runs an empty file as a shell script, which
-/// succeeds.
-String _fingerprint(File file) {
-  final opened = file.openSync();
-  try {
-    return '${opened.lengthSync()} ${opened.readSync(4)}';
-  } finally {
-    opened.closeSync();
-  }
-}
+/// The SHA-256 of an unpacked binary, compared on every run to tell that the cached one is still the one unpacked. A
+/// crash or a damaged cache can change it, and Linux runs an empty file as a shell script, which succeeds.
+String _fingerprint(File file) => sha256.convert(file.readAsBytesSync()).toString();
 
 /// Removes what downloads that were killed left in `entry`. Recent ones may be another run's, still going.
 void _removeStaleDownloads(Directory entry) {
