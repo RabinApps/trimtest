@@ -1,0 +1,57 @@
+# Tags and releases a version when it lands on main.
+#   A release is a pull request from develop into main with Cargo.toml at the release version (no -dev suffix).
+#   Merging it runs this workflow, which waits for approval, tags v<version>, and starts release.yml on the tag.
+# A tag pushed with GITHUB_TOKEN does not start other workflows, so release.yml is dispatched explicitly.
+# Approval: Settings > Environments > release-tag > Required reviewers.
+name: tag-release
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: tag-release
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.v.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: v
+        shell: bash
+        run: |
+          version=$(grep -m1 '^version' Cargo.toml | sed -E 's/version *= *"([^"]+)"/\1/')
+          tag="v$version"
+          case "$version" in
+            ""|*-dev*) echo "version '$version' is not a release; nothing to tag"; exit 0 ;;
+          esac
+          if git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null 2>&1; then
+            echo "$tag already exists; nothing to tag"; exit 0
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+  tag:
+    needs: check
+    if: needs.check.outputs.tag != ''
+    runs-on: ubuntu-latest
+    # The approval gate: required reviewers on this environment hold the job until someone approves.
+    environment: release-tag
+    steps:
+      - uses: actions/checkout@v7
+      - name: Tag and start the release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.check.outputs.tag }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "$TAG" -m "$TAG" "$GITHUB_SHA"
+          git push origin "refs/tags/$TAG"
+          gh workflow run release.yml --ref "$TAG"
