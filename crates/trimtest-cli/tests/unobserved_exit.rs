@@ -147,3 +147,24 @@ fn an_extensionless_top_level_doc_does_not_make_a_passing_run_uncertain() {
     let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     assert_eq!(out.status.code(), Some(0), "a README edit is documentation, not an untraced change\n{text}");
 }
+
+/// `--project a` narrows the run to `a`. When `a` runs in full, the untraced change in `shared/` is outside every
+/// project this run covers, so a passing narrowed run must still exit 3 rather than look like a clean pass.
+#[test]
+fn a_narrowed_run_with_a_full_project_still_exits_3_for_an_untraced_change() {
+    let d = tempfile::tempdir().unwrap();
+    write(d.path(), "trimtest.toml", "[[project]]\nkind = \"python\"\ndir = \"a\"\n\n[[project]]\nkind = \"python\"\ndir = \"b\"\n");
+    for p in ["a", "b"] {
+        write(d.path(), &format!("{p}/pyproject.toml"), "[project]\nname='x'\n");
+        write(d.path(), &format!("{p}/tests/__init__.py"), "");
+        write(d.path(), &format!("{p}/tests/test_{p}.py"), "import unittest\n\nclass T(unittest.TestCase):\n    def test_it(self):\n        self.assertTrue(True)\n");
+    }
+    write(d.path(), "shared/data/rates.json", "{\"eur\": 1}\n");
+    let out = bin().arg("--root").arg(d.path()).arg("record").output().unwrap();
+    assert!(out.status.success(), "record failed: {}", String::from_utf8_lossy(&out.stderr));
+    write(d.path(), "a/pyproject.toml", "[project]\nname='y'\n");
+    write(d.path(), "shared/data/rates.json", "{\"eur\": 2}\n");
+    let out = run(&d, &["--project", "a"]);
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert_eq!(out.status.code(), Some(3), "a narrowed run must not hide an untraced change outside its projects\n{text}");
+}

@@ -226,8 +226,9 @@ pub(crate) fn run_cmd(root: &Path, o: RunCmdOpts, level: Level) -> Result<()> {
     if let Some(r) = reuse {
         remember(root, r, &tally, &scan.commit);
     }
-    // A dry run ran nothing, so there is no pass to doubt.
-    let unobserved = !dry_run && !sel.unobserved.is_empty() && !sel.adapters.iter().all(|a| a.full.is_some());
+    // A dry run ran nothing, so there is no pass to doubt. A narrowed run (--project/--shard) covers only part of the
+    // tree, so a full run of its own projects does not account for an untraced change elsewhere.
+    let unobserved = !dry_run && !sel.unobserved.is_empty() && (partial || !sel.adapters.iter().all(|a| a.full.is_some()));
     crate::signals::exit(uncertain_exit(budget_exit(tally.code, dropped), unobserved));
 }
 
