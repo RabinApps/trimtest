@@ -101,7 +101,7 @@ it. It adds no Python module and no dependencies. `uvx trimtest` runs it without
 
 ## Go
 
-The Go module is a launcher: `go install github.com/RabinApps/trimtest/cmd/trimtest@v0.1.8`, or `go get -tool` and
+The Go module is a launcher: `go install github.com/RabinApps/trimtest/cmd/trimtest@v0.1.8`, or, with Go 1.24 or newer, `go get -tool` and
 `go tool trimtest` in a module. The first run downloads the release archive for your platform, checks it against
 `SHA256SUMS` from the same release, and keeps the binary in your user cache directory. The checksum catches a
 damaged download, not a tampered release, as with the installers. The Go module proxy serves the release tag itself,

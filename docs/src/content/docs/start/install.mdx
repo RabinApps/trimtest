@@ -99,7 +99,8 @@ binary instead of building it.
 </TabItem>
 <TabItem label="Go">
 
-For Linux, macOS and Windows, x86_64 and arm64. Pin it in a Go module, where `go tool` runs it:
+For Linux, macOS and Windows, x86_64 and arm64. Pin it in a Go module, where `go tool` runs it. That needs Go 1.24 or
+newer; with an older Go, use `go install` below:
 
 ```bash
 go get -tool github.com/RabinApps/trimtest/cmd/trimtest@v0.1.8

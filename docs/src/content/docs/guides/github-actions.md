@@ -82,7 +82,8 @@ so a lockfile or manifest pins the version and nothing is fetched from a script:
 | Dart and Flutter | `dart pub add --dev trimtest` | `dart run trimtest run --base ...` |
 | Any runner with Homebrew | none | `brew install rabinapps/tap/trimtest` |
 
-The Go and Dart launchers download the binary on the first run, so the job needs network access then. See
+`go get -tool` needs Go 1.24 or newer; with an older Go, run `go install github.com/RabinApps/trimtest/cmd/trimtest@v0.1.8`
+in the job. The Go and Dart launchers download the binary on the first run, so the job needs network access then. See
 [Install](/start/install/) for every channel.
 
 ## Skipping the job when nothing is affected

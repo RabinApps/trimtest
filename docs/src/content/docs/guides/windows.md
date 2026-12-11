@@ -16,7 +16,7 @@ irm https://raw.githubusercontent.com/RabinApps/trimtest/main/install.ps1 | iex
 
 npm install --save-dev --save-exact @trimtest/cli   # in a JavaScript project, run as npx trimtest
 uv add --dev trimtest                  # in a Python project (or pip install trimtest), run as uv run trimtest
-go get -tool github.com/RabinApps/trimtest/cmd/trimtest   # in a Go module, run as go tool trimtest
+go get -tool github.com/RabinApps/trimtest/cmd/trimtest   # in a Go module (Go 1.24+), run as go tool trimtest
 dart pub add --dev trimtest            # in a Dart project, run as dart run trimtest
 
 cargo install trimtest                 # from crates.io (needs the Rust toolchain and MSVC build tools)
