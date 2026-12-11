@@ -80,7 +80,7 @@ so a lockfile or manifest pins the version and nothing is fetched from a script:
 | JavaScript | `npm install --save-dev --save-exact @trimtest/cli` | `npx trimtest run --base ...` |
 | Go | `go get -tool github.com/RabinApps/trimtest/cmd/trimtest@v0.1.8` | `go tool trimtest run --base ...` |
 | Dart and Flutter | `dart pub add --dev trimtest` | `dart run trimtest run --base ...` |
-| Anything else, on a macOS runner | none | `brew install rabinapps/tap/trimtest` |
+| Any runner with Homebrew | none | `brew install rabinapps/tap/trimtest` |
 
 The Go and Dart launchers download the binary on the first run, so the job needs network access then. See
 [Install](/start/install/) for every channel.
