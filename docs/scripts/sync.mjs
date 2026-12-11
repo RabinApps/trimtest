@@ -10,7 +10,7 @@ const out = resolve(here, '../src/content/docs');
 const changelog = readFileSync(resolve(repo, 'CHANGELOG.md'), 'utf8').replace(/^# Changelog\s*/, '');
 const page = `---
 title: Changelog
-description: What changed in each trimtest release.
+description: "trimtest release notes: new language and runner support, selection and soundness fixes, and changes to CI behaviour in each version."
 ---
 
 ${changelog.replace(/^## /gm, '## ').trim()}

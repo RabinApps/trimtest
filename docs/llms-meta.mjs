@@ -21,6 +21,7 @@ export const sections = [
   ['Languages', ['languages/python', 'languages/javascript', 'languages/rust', 'languages/jvm', 'languages/sql', 'languages/others']],
   ['Guides', ['guides/github-actions', 'guides/sharding', 'guides/monorepos', 'guides/shared-baseline-cache', 'guides/flaky-tests', 'guides/verify', 'guides/editor-integration', 'guides/timeouts', 'guides/windows', 'guides/troubleshooting']],
   ['Reference', ['reference/cli', 'reference/config', 'reference/exit-codes', 'reference/json-output', 'reference/support-matrix']],
+  ['Compare', ['compare/test-impact-analysis', 'compare/pytest', 'compare/jest-vitest', 'compare/monorepo-tools']],
   ['Trust', ['trust/soundness', 'trust/limits', 'trust/changelog']],
   ['Blog', ['blog', 'blog/first-release']],
   ['Project', ['project/support']],

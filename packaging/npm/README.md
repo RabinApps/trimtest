@@ -1,6 +1,8 @@
 # trimtest
 
-Run only the tests a change can reach, across languages. When it cannot trace a change, it runs everything. A
+Run only the tests affected by your code changes: test impact analysis for pytest, Jest, Vitest, Playwright, Mocha,
+cargo test, go test, Gradle, Maven, SwiftPM, Dart and Flutter, Zig, RSpec, PHPUnit, dotnet test, mix test and more.
+When it cannot trace a change, it runs everything. A
 changed file that no test is known to reach is different: by default it is listed in a warning and selects no tests.
 Set `on_unobserved = "full"` in `trimtest.toml`, or pass `--strict`, to run everything for it.
 

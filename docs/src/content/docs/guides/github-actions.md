@@ -1,6 +1,9 @@
 ---
 title: GitHub Actions
 description: A copy-paste GitHub Actions workflow that runs only affected tests on pull requests and everything on main and nightly.
+head:
+  - tag: title
+    content: "Run only affected tests in GitHub Actions | trimtest"
 ---
 
 Pull requests run only the affected tests; `main` and a nightly schedule run everything as the safety net.
@@ -22,7 +25,7 @@ jobs:
       - uses: actions/checkout@v6
         with: { fetch-depth: 0 }
 
-      # Installs the latest release to ~/.local/bin. Pin it with TRIMTEST_VERSION=v0.1.0.
+      # Installs the latest release to ~/.local/bin. Pin it with TRIMTEST_VERSION=v0.1.7.
       - name: Install trimtest
         run: |
           curl -fsSL https://raw.githubusercontent.com/RabinApps/trimtest/main/install.sh | sh
@@ -59,7 +62,7 @@ jobs:
 `TRIMTEST_VERSION` pins only the binary. Fetch the script from the same tag to pin both:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/RabinApps/trimtest/v0.1.6/install.sh | TRIMTEST_VERSION=v0.1.6 sh
+curl -fsSL https://raw.githubusercontent.com/RabinApps/trimtest/v0.1.7/install.sh | TRIMTEST_VERSION=v0.1.7 sh
 echo "$HOME/.local/bin" >> "$GITHUB_PATH"   # the installer does this unless the directory is already on PATH
 ```
 

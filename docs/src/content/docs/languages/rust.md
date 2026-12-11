@@ -1,6 +1,9 @@
 ---
 title: Rust
 description: How trimtest selects cargo tests, records per-test coverage with cargo llvm-cov, and what stays attached.
+head:
+  - tag: title
+    content: "Run only affected cargo tests in Rust | trimtest"
 ---
 
 | | |

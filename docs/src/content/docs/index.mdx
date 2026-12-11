@@ -1,10 +1,13 @@
 ---
-title: Run only the tests a change can reach
-description: Run only the tests a change can reach, across Python, JS/TS, Rust, Go, Java/Kotlin, Swift, Dart and Zig.
+title: Run only the tests your change affects
+description: "Open-source test impact analysis CLI: run only the tests affected by a change, locally and in CI. Python, JS/TS, Rust, Go, JVM, Swift, Ruby and more."
+head:
+  - tag: title
+    content: "trimtest: run only the tests affected by your code changes"
 template: splash
 hero:
-  title: trimtest
-  tagline: Run only the tests a change can reach. When it cannot tell, it runs everything.
+  title: Run only the tests your change affects
+  tagline: trimtest is open-source test impact analysis for local runs and CI. When it cannot trace a change, it runs everything.
   actions:
     - text: Quick start
       link: /start/quick-start/
@@ -22,7 +25,7 @@ import { Card, CardGrid } from '@astrojs/starlight/components';
 <CardGrid stagger>
   <Card title="Language-agnostic" icon="puzzle">
     One core, one adapter per ecosystem: Python (pytest), JS/TS (Jest, Vitest, Playwright), Rust, Go,
-    Java/Kotlin (Gradle, Maven), Swift, Dart/Flutter and Zig. It drives each project's own runner.
+    Java/Kotlin (Gradle, Maven), Swift, Dart/Flutter, Zig, Ruby, PHP, .NET, Elixir and SQL. It drives each project's own runner.
   </Card>
   <Card title="Conservative by design" icon="approve-check">
     A change it cannot trace, a lockfile, a deleted file nothing depends on: trimtest runs the whole suite
@@ -33,7 +36,7 @@ import { Card, CardGrid } from '@astrojs/starlight/components';
     dynamic imports and narrow selection to the functions a test actually ran.
   </Card>
   <Card title="Built for CI and for agents" icon="rocket">
-    `--base origin/main` needs no recording, `--shard` splits the work, exit codes and `--json` are stable, and
+    `--base <commit>` needs no recording, `--shard` splits the work, exit codes and `--json` are stable, and
     every page of these docs is available as plain markdown.
   </Card>
 </CardGrid>
@@ -51,14 +54,25 @@ trimtest run                   # run just those
 
 | Ecosystem | Runner | Graph source |
 |---|---|---|
-| Python | pytest | tree-sitter imports, package `__init__` chain, `conftest.py` scoping |
-| JS/TS | Jest, Vitest, Playwright | imports, `require`, `import()`, `jest.mock`, tsconfig `paths`, barrels |
-| Rust | cargo test | `mod`/`use`/`crate::` paths, workspace crates, inline `#[cfg(test)]` tests |
-| Go | go test | package = directory, module-path imports |
-| Dart/Flutter | flutter test / dart test | `import`/`export`/`part`, `package:` URIs |
-| Java, Kotlin | Gradle / Maven | `import`, wildcard, same-package references |
-| Swift | SwiftPM (`swift test`) | SwiftPM target layout (module level) |
-| Zig | `zig build test` | `@import("x.zig")`, inline `test` blocks |
+| [Python](/languages/python/) | pytest | tree-sitter imports, package `__init__` chain, `conftest.py` scoping |
+| [JS/TS](/languages/javascript/) | Jest, Vitest, Playwright | imports, `require`, `import()`, `jest.mock`, tsconfig `paths`, barrels |
+| [Rust](/languages/rust/) | cargo test | `mod`/`use`/`crate::` paths, workspace crates, inline `#[cfg(test)]` tests |
+| [Go](/languages/others/) | go test | package = directory, module-path imports |
+| [Dart/Flutter](/languages/others/) | flutter test / dart test | `import`/`export`/`part`, `package:` URIs |
+| [Java, Kotlin](/languages/jvm/) | Gradle / Maven | `import`, wildcard, same-package references |
+| [Swift](/languages/others/) | SwiftPM (`swift test`) | SwiftPM target layout (module level) |
+| [Zig](/languages/others/) | `zig build test` | `@import("x.zig")`, inline `test` blocks |
+| [Ruby, PHP, .NET, Elixir](/languages/others/) | RSpec, Minitest, PHPUnit, dotnet test, mix test | each language's own imports and references |
+| [SQL](/languages/sql/) | pgTAP, psql | included files and database objects |
+
+See the [support matrix](/reference/support-matrix/) for how mature each one is.
+
+## How it compares
+
+- [What is test impact analysis?](/compare/test-impact-analysis/)
+- [trimtest and pytest-testmon](/compare/pytest/)
+- [trimtest, `jest --changedSince` and `vitest --changed`](/compare/jest-vitest/)
+- [trimtest, Nx and Turborepo](/compare/monorepo-tools/)
 
 trimtest is inspired by [Ar9av/testscope](https://github.com/Ar9av/testscope) (Python and pytest only),
 generalised to a language-agnostic core plus per-ecosystem adapters. Linux, macOS and Windows.

@@ -84,8 +84,8 @@ write(
   main,
   {
     name: "trimtest",
-    description: "Run only the tests a change can reach, across languages.",
-    keywords: ["testing", "test-selection", "ci", "monorepo", "coverage"],
+    description: "Run only the tests affected by a code change: test impact analysis for Python, JS/TS, Rust, Go, JVM, Swift and more.",
+    keywords: ["testing", "test-selection", "test-impact-analysis", "affected-tests", "jest", "vitest", "playwright", "github-actions", "ci", "monorepo", "coverage"],
     bin: { trimtest: "bin/trimtest.js" },
     engines: { node: ">=16" },
     // Exact versions: the launcher and the binary are one release.

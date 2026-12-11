@@ -1,6 +1,9 @@
 ---
 title: Flaky tests
 description: Retry failing tests, record flakiness, and quarantine known-flaky tests without hiding real failures.
+head:
+  - tag: title
+    content: "Retry and quarantine flaky tests | trimtest"
 ---
 
 A test that sometimes fails for no reason makes a selected run look like a regression. trimtest can retry a failing

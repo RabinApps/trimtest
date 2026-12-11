@@ -1,12 +1,15 @@
 ---
 title: Install
 description: Install a prebuilt trimtest binary, cargo install it, or build it from source, and see which tools each language needs.
+head:
+  - tag: title
+    content: "Install trimtest: curl, PowerShell, npm or cargo"
 ---
 
 ```bash
 # prebuilt binary (Linux and macOS, x86_64 and arm64): verifies the checksum, installs to ~/.local/bin
 curl -fsSL https://raw.githubusercontent.com/RabinApps/trimtest/main/install.sh | sh
-#   TRIMTEST_VERSION=v0.1.0 pins a release; TRIMTEST_INSTALL_DIR=/usr/local/bin changes the target
+#   TRIMTEST_VERSION=v0.1.7 pins a release; TRIMTEST_INSTALL_DIR=/usr/local/bin changes the target
 
 # Windows (PowerShell): verifies the checksum, installs to %LOCALAPPDATA%\trimtest\bin
 irm https://raw.githubusercontent.com/RabinApps/trimtest/main/install.ps1 | iex
@@ -26,7 +29,7 @@ cargo install --path crates/trimtest-cli
 In CI, pin the installer script as well as the binary, so neither changes under you:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/RabinApps/trimtest/v0.1.6/install.sh | TRIMTEST_VERSION=v0.1.6 sh
+curl -fsSL https://raw.githubusercontent.com/RabinApps/trimtest/v0.1.7/install.sh | TRIMTEST_VERSION=v0.1.7 sh
 ```
 
 The installer adds its install directory to the `PATH` of later GitHub Actions steps when `GITHUB_PATH` is set and
