@@ -281,7 +281,11 @@ fn build_output() -> &'static Regex {
             r#"\bBundle\s*\(\s*for\s*:|\bBundle\.all(?:Bundles|Frameworks)\b|\bBundle\.(?:main|module)\.(?:bundle|executable)(?:URL|Path)\b"#,
             r#"|\bproductsDirectory\b|\bBUILT_PRODUCTS_DIR\b|--show-bin-path"#,
             // `.build` in a relative or interpolated path: a hard-coded absolute one is not this checkout.
-            r#"|(?:^|[\s=])\.build/|["'](?:[^/"'\s][^"'\n]*)?/?\.build\b|\bCommandLine\.arguments(?:\[0\]|\.first)|\bswift["']?(?:\s*,\s*["']|\s+)(?:run|build)\b|bin/swift["']"#,
+            r#"|(?:^|[\s=])\.build/|["'](?:[^/"'\s][^"'\n]*)?/?\.build\b|\bswift["']?(?:\s*,\s*["']|\s+)(?:run|build)\b|bin/swift["']"#,
+            // The running test binary's own path, which leads to what was built beside it: element 0 of the arguments, or the
+            // whole array handed on. Reading a flag (`.contains`) is not that.
+            r#"|\b(?:CommandLine|[pP]rocessInfo(?:\(\))?)\.arguments\b\s*(?:\[0\]|\.first\b|[),;}]|$)"#,
+            r#"|\bprocessInfo\]\s*arguments\b|\bCommandLine\.unsafeArgv\b|\b_NSGetExecutablePath\b|/proc/self/exe\b"#,
             r#"|\bprocessInfo\.environment\[\s*"[A-Z0-9_]*(?:BIN|BINARY|EXECUTABLE)[A-Z0-9_]*"\s*\]"#,
         ))
         .unwrap()

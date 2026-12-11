@@ -2,12 +2,15 @@
 
 ## Unreleased
 
-- Builds from `develop` report `0.1.8-dev`.
+- Builds from `develop` report `0.1.9-dev`.
+
+## 0.1.8 - 2026-12-11
+
 - trimtest is packaged for pub.dev: `dart pub add --dev trimtest` then `dart run trimtest`, or `dart pub global activate trimtest`. The first run downloads the release binary and checks its SHA-256.
 - Releases are set up to publish trimtest to PyPI (`pip install trimtest`, `uvx trimtest`), starting with the next stable release.
 - Linux: `install.sh` and, from the next release, `cargo binstall` install the static musl build, so trimtest runs on Debian 12, Ubuntu 22.04 and Alpine. The glibc build they took before needs glibc 2.39. `install.sh` now fails, keeping any earlier install, when the downloaded binary does not run.
 - trimtest can be installed with Go: `go install github.com/RabinApps/trimtest/cmd/trimtest@latest`, or `go get -tool github.com/RabinApps/trimtest/cmd/trimtest` and then `go tool trimtest`. The first run downloads the release binary and checks it against `SHA256SUMS`.
-- SwiftPM: a test that starts processes no longer pulls in edits to test files or to `.executableTarget` code unless its test code looks for build output (`Bundle(for:)`, `productsDirectory`, `.build/`, `swift run`, a script that does one of these). Since 0.1.7 nearly every test in a package with one widely used spawning file was selected for any Swift edit. Library code is still covered. A test that gets the path of a built binary some other way (an environment variable not named like `*BIN*`) is now selected by name links only. (issue #63)
+- SwiftPM: a test that starts processes no longer pulls in edits to test files or to `.executableTarget` code unless its test code looks for build output (`Bundle(for:)`, `productsDirectory`, `.build/`, `swift run`, its own path as in `ProcessInfo.processInfo.arguments[0]`, a script that does one of these). Since 0.1.7 nearly every test in a package with one widely used spawning file was selected for any Swift edit. Library code is still covered. A test that gets the path of a built binary some other way (an environment variable not named like `*BIN*`) is now selected by name links only. (issue #63)
 - Unix: `explain`, `select`, `check`, `detect` and `schema` piped into a reader that stops early (`| head`) no longer panic with `Broken pipe`.
 - Homebrew: from the next stable release, `brew install rabinapps/tap/trimtest` on macOS and Linux.
 - npm on macOS and Linux: an install script puts the native binary where the `trimtest` command points, so under `nohup` SIGHUP stays ignored. Where the script does not run (`--ignore-scripts`, a blocked script, pnpm, Yarn, Bun) and on Windows, the command stays the JavaScript launcher, which cannot keep it ignored. Neither can `nohup npx trimtest`.
