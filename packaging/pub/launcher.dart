@@ -103,7 +103,14 @@ void _place(File from, String to, bool Function() taken) {
       from.renameSync(to);
       return;
     } on FileSystemException {
-      if (taken()) return;
+      // Reading what is there can fail too, while a scanner holds it: that is one more reason to wait.
+      var there = false;
+      try {
+        there = taken();
+      } on FileSystemException {
+        // Tried again below.
+      }
+      if (there) return;
       if (attempt == attempts) rethrow;
       sleep(const Duration(milliseconds: 100));
     }

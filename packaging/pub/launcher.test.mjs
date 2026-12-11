@@ -212,7 +212,8 @@ test("what an interrupted download left behind is removed, but not another run's
 
 // On Windows a file that was just deleted or written can stay busy for a moment (a scanner, a delete that is still
 // pending), and renaming onto it fails. A directory in the way fails the rename on every system, and is cleared
-// shortly after the launcher has unpacked and tried once, so the launcher has to try again.
+// 1.5 s after the launcher has unpacked and tried once. A launcher that gives up at the first failure has exited by
+// then, which the test checks, so the launcher has to try again.
 test("a rename that fails for a moment is tried again", async () => {
   served = pkg.bytes;
   const first = await start(["-e", ""]);
@@ -223,14 +224,22 @@ test("a rename that fails for a moment is tried again", async () => {
   mkdirSync(binary);
   writeFileSync(path.join(binary, "busy"), "");
   const exe = path.basename(binary);
+  let exited = false;
+  let waited = false;
   const waiting = setInterval(() => {
     const unpacked = readdirSync(entry, { withFileTypes: true }).filter((e) => e.isDirectory() && e.name.startsWith(".download-"));
     if (!unpacked.some((d) => existsSync(path.join(entry, d.name, `trimtest-${host}`, exe)))) return;
     clearInterval(waiting);
-    setTimeout(() => rmSync(binary, { recursive: true, force: true }), 500);
+    setTimeout(() => {
+      waited = !exited;
+      rmSync(binary, { recursive: true, force: true });
+    }, 1500);
   }, 20);
   try {
-    const second = await start(["-e", ""], { cache: first.cache });
+    const run = start(["-e", ""], { cache: first.cache });
+    run.then(() => (exited = true));
+    const second = await run;
+    assert.ok(waited, "the launcher gave up before the rename could succeed");
     assert.equal(second.status, 0, second.stderr);
   } finally {
     clearInterval(waiting);
