@@ -4,6 +4,7 @@ use anyhow::{bail, Context, Result};
 use std::path::Path;
 use std::process::Command as Proc;
 use trimtest_core::config::Config;
+use trimtest_core::history::{order_selected, History};
 use trimtest_core::map::load_failed_checked;
 use trimtest_core::select::{full_selection, git_changes, scan, select, Baseline, Tier};
 use trimtest_core::{Adapter, Map, Selection};
@@ -143,6 +144,10 @@ pub(crate) fn compute(root: &Path, base: Option<String>, full: bool, tier: Tier,
             base_id = "full".to_string();
         }
     }
+    // Fail fast: recent and frequent failures from `.trimtest/history.json` run first. Only the order changes;
+    // a missing or corrupt history leaves it as it is.
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    order_selected(&mut sel, &History::load(root), now);
     let (adapters, sel) = narrow(adapters, sel, scope, map.as_ref())?;
     Ok(Computed { adapters, sel, base_id })
 }
