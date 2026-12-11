@@ -130,3 +130,13 @@ fn a_test_that_calls_a_helper_which_runs_cargo_depends_on_the_test_files() {
     write(d.path(), OTHER, "#[test]\nfn other() {\n    assert_eq!(p::one(), 1);\n    assert!(true);\n}\n");
     assert!(selected(d.path()).contains(SHELL), "{:?}", selected(d.path()));
 }
+
+/// A test that launches a program named at runtime (here, from an environment variable) can launch any test binary,
+/// including one built from another integration test. An edit to that test file must select the caller.
+#[test]
+fn a_test_that_launches_a_program_named_at_runtime_depends_on_the_test_files() {
+    let shell = "#[test]\nfn shell() {\n    let _ = std::process::Command::new(std::env::var(\"TEST_HELPER\").unwrap()).status();\n}\n";
+    let d = project(shell);
+    write(d.path(), OTHER, "#[test]\nfn other() {\n    assert_eq!(p::one(), 1);\n    assert!(true);\n}\n");
+    assert_eq!(selected(d.path()), set(&[OTHER, SHELL]));
+}

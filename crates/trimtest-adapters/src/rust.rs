@@ -505,11 +505,13 @@ impl Adapter for Rust {
     }
     /// A test that runs `cargo`, or finds its own binary (`current_exe`, a `target/` path), can run a test binary.
     /// A source file counts when it holds unit tests, or when it starts a process that looks for build output: a
-    /// library helper that runs `cargo` is reached by the tests that call it. Production code that mentions `cargo`
-    /// without starting a process is not a finder.
+    /// library helper that runs `cargo` is reached by the tests that call it. A process whose program is not a string
+    /// literal (named at runtime, say from an environment variable) may be any test binary, so it counts too.
+    /// Production code that mentions `cargo` without starting a process is not a finder.
     fn finds_build_output(&self, rel: &str, src: &str) -> bool {
         static RE: OnceLock<Regex> = OnceLock::new();
-        (self.test_only(rel) || inline_tests(src) || self.spawns_processes(src)) && re(&RE, r"(?i)\bcargo\b|target[/\\]|\bcurrent_exe\b|\bdeps[/\\]|CARGO_TARGET_DIR").is_match(src)
+        (self.test_only(rel) || inline_tests(src) || self.spawns_processes(src))
+            && re(&RE, r#"(?i)\bcargo\b|target[/\\]|\bcurrent_exe\b|\bdeps[/\\]|CARGO_TARGET_DIR|Command::new\(\s*[^"\s)]"#).is_match(src)
     }
     fn tool_version(&self, abs_root: &Path) -> String {
         crate::util::tool_output(&["cargo", "llvm-cov", "--version"], &abs_root.join(&self.root))
