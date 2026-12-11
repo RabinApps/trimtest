@@ -41,6 +41,7 @@ jobs:
           py=$(command -v python3 || command -v python)
           crate=$(cargo metadata --no-deps --format-version 1 | "$py" -c 'import json,sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"]=="trimtest"))')
           [ "v$crate" = "${GITHUB_REF_NAME%%-*}" ] || { echo "tag $GITHUB_REF_NAME does not match crate version $crate"; exit 1; }
+          sh packaging/go/check-version.sh "$GITHUB_REF_NAME"
       # The tree-sitter grammars are C, compiled for musl with its gcc wrapper.
       - name: Install the musl C compiler
         if: endsWith(matrix.target, '-musl')
