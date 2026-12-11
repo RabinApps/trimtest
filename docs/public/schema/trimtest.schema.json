@@ -1,5 +1,17 @@
 {
   "$defs": {
+    "CacheCfg": {
+      "additionalProperties": false,
+      "description": "`[cache]`: remembering passes across runs (see `result_cache`). Off by default.",
+      "properties": {
+        "reuse_results": {
+          "default": false,
+          "description": "Skip a test unit that already passed under the same inputs (its test file, every file it executed and every\nfile the static graph reaches from them, and its runner command). Failures are never remembered or skipped,\nand an unknown input always runs. `run --reuse-results` also enables it. Never applies to `--full`.",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
     "Flaky": {
       "additionalProperties": false,
       "description": "`[flaky]`: retry failing test units and quarantine known-flaky ones. Off by default.",
@@ -89,6 +101,10 @@
   "additionalProperties": false,
   "description": "`trimtest.toml`: every key is optional. Top-level keys must come before the first `[table]`.",
   "properties": {
+    "cache": {
+      "$ref": "#/$defs/CacheCfg",
+      "description": "Result reuse across runs. Off by default; never changes which tests are selected."
+    },
     "flaky": {
       "$ref": "#/$defs/Flaky",
       "description": "Flaky-test handling: retries, quarantine. Never changes which tests are selected."

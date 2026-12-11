@@ -110,3 +110,28 @@ trimtest run
 
 The `|| true` is optional: a failed restore leaves no map, and `trimtest run` then runs the full suite. A GitHub Actions
 version is in the [GitHub Actions guide](/guides/github-actions/#reusing-the-recorded-map-between-runs).
+
+## Skipping units that already passed (opt-in)
+
+`trimtest run` can also skip a test unit that already passed under the same inputs. It is off by default. Turn it on
+with `[cache] reuse_results = true` in `trimtest.toml`, or with `trimtest run --reuse-results` for one run:
+
+```toml
+[cache]
+reuse_results = true
+```
+
+A skipped unit still appears in the selection, reported as `cached (same inputs passed at <commit>)`. Its key is a hash
+of the test file, every file the recording says it executed, every file the static graph reaches from those, and its
+runner command. Passes are kept in `.trimtest/results.json` (at most 5000 entries; the oldest go first).
+
+The safety rules:
+
+- Only recorded-tier selections are keyed: a unit with no recording, a recording made by another coverage tool version, a
+  recording that did not check for spawned processes, or one that may have missed build-output files always runs.
+- Any unknown input runs the unit: a changed, deleted, renamed or unreadable file in its closure changes or voids the key.
+- Failures are never stored and never skipped. A unit that failed in the last run always runs, and a failing batch
+  forgets the keys of the units in it.
+- `--full`, `--dry-run` and `--tier static` never skip. A missing, corrupt or other-version results file means nothing
+  is skipped; it is never an error.
+- Selection itself is unchanged: `trimtest select` output does not depend on this setting.

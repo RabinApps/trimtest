@@ -216,6 +216,9 @@ Options:
       --junit <PATH>
           Write a JUnit XML report of the run to this path: one testsuite per adapter, one testcase per selected test (a failure carries the exit status and the end of the output), for CI dashboards
 
+      --reuse-results
+          Skip a test unit that already passed under the same recorded inputs (its test file, every file it executed, and its runner command), reporting it as cached. Failures are never skipped. Also set by `[cache] reuse_results` in trimtest.toml. Has no effect with --full, --dry-run or --tier static
+
       --tier <TIER>
           Possible values:
           - auto:   Use recorded coverage where a valid recording exists, else the static graph
