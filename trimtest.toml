@@ -1,0 +1,13 @@
+#:schema https://trimtest.dev/schema/trimtest.schema.json
+# trimtest for this repository: the Rust workspace and the Go module at the root.
+# CI runs it with `--project cargo --project go` (see .github/workflows/ci.yml, job `trimtest`).
+
+# A changed file that no test is known to reach forces a full run instead of a smaller selection.
+# The default ("warn") would run fewer tests, which the soundness rule in AGENTS.md does not allow.
+on_unobserved = "full"
+
+# Prose and files that no trimtest test reads never force a full run.
+unobserved_exclude = ["**/*.md", "changelog.d/**", "docs/**", "examples/**", "LICENSE"]
+
+# Build output and the soundness bench's clones are not source.
+ignore = ["target/**", "bench/work/**"]
