@@ -78,19 +78,11 @@ Future<String> _binary() async {
     if (unpacked.exitCode != 0) throw _Failure('could not unpack $archive: ${'${unpacked.stderr}'.trim()}');
     final unpackedBinary = File('${work.path}/$name/$exe');
     final fingerprint = _fingerprint(unpackedBinary);
-    try {
-      unpackedBinary.renameSync(binary.path);
-    } on FileSystemException {
-      // Another run got there first and, on Windows, is already running it.
-      if (!binary.existsSync() || _fingerprint(binary) != fingerprint) rethrow;
-    }
+    // Another run may have got there first and, on Windows, be running it already.
+    _place(unpackedBinary, binary.path, () => binary.existsSync() && _fingerprint(binary) == fingerprint);
     // Written after the binary is in place: a run that stops in between leaves an entry that is downloaded again.
     final written = File('${work.path}/check')..writeAsStringSync(fingerprint, flush: true);
-    try {
-      written.renameSync(check.path);
-    } on FileSystemException {
-      if (!check.existsSync()) rethrow;
-    }
+    _place(written, check.path, check.existsSync);
   } finally {
     try {
       work.deleteSync(recursive: true);
@@ -99,6 +91,30 @@ Future<String> _binary() async {
     }
   }
   return binary.path;
+}
+
+/// Renames [from] to [to], unless [taken] says another run already put the right file there. A rename can fail for
+/// a moment, mostly on Windows, where a file that was just deleted or written stays busy while a scanner looks at it,
+/// so it is tried again for a few seconds before the failure is reported.
+void _place(File from, String to, bool Function() taken) {
+  const attempts = 50;
+  for (var attempt = 1; ; attempt++) {
+    try {
+      from.renameSync(to);
+      return;
+    } on FileSystemException {
+      // Reading what is there can fail too, while a scanner holds it: that is one more reason to wait.
+      var there = false;
+      try {
+        there = taken();
+      } on FileSystemException {
+        // Tried again below.
+      }
+      if (there) return;
+      if (attempt == attempts) rethrow;
+      sleep(const Duration(milliseconds: 100));
+    }
+  }
 }
 
 /// A checksum of an unpacked binary, compared on every run to tell that the cached one is still the one unpacked. A
