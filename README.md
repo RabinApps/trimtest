@@ -4,7 +4,7 @@ Run only the tests affected by your code changes. trimtest is an open-source tes
 JavaScript/TypeScript, Rust, Go, Java/Kotlin, Swift, Dart, Ruby and more, for local runs and CI. When it cannot
 trace a change, it runs everything.
 
-**Documentation: <https://trimtest.dev>** · for AI agents: [`/llms.txt`](https://trimtest.dev/llms.txt)
+**Documentation: <https://trimtest.dev>** · [Issues](https://github.com/RabinApps/trimtest/issues) · [Support the project](https://trimtest.dev/project/support/) · for AI agents: [`/llms.txt`](https://trimtest.dev/llms.txt)
 
 **Sponsored by [SupDesk](https://supdesk.app)**, the feedback and support console for solo founders, devs and small teams.
 Want to become a sponsor? [See how](https://trimtest.dev/project/support/#become-a-sponsor).
@@ -50,6 +50,18 @@ curl -fsSL https://raw.githubusercontent.com/RabinApps/trimtest/main/install.sh 
 # Windows (PowerShell), x86_64 and arm64: verifies the checksum, installs to %LOCALAPPDATA%\trimtest\bin
 irm https://raw.githubusercontent.com/RabinApps/trimtest/main/install.ps1 | iex
 
+# from Homebrew (macOS and Linux)
+brew install rabinapps/tap/trimtest
+
+# from PyPI: add it to a Python project, or run it once with `uvx trimtest`
+uv add --dev trimtest        # or: pip install trimtest
+
+# from Go: the first run downloads the binary
+go install github.com/RabinApps/trimtest/cmd/trimtest@latest
+
+# from pub.dev: add it to a Dart or Flutter project, the first run downloads the binary
+dart pub add --dev trimtest
+
 # from npm: add it to a JavaScript project, or run it once with `npx @trimtest/cli`
 npm install --save-dev --save-exact @trimtest/cli
 
@@ -61,14 +73,16 @@ cargo install --git https://github.com/RabinApps/trimtest trimtest
 cargo install --path crates/trimtest-cli
 ```
 
-In CI, pin the script and the binary: `curl -fsSL https://raw.githubusercontent.com/RabinApps/trimtest/v0.1.8/install.sh | TRIMTEST_VERSION=v0.1.8 sh`
+In CI, pin the script and the binary: `curl -fsSL https://raw.githubusercontent.com/RabinApps/trimtest/v0.1.9/install.sh | TRIMTEST_VERSION=v0.1.9 sh`
 
 Linux, macOS and Windows (see the [Windows guide](https://trimtest.dev/guides/windows/)). trimtest drives your project's own runner and
 coverage tools and installs none of them: see [what each language needs](https://trimtest.dev/start/install/#requirements-per-language).
 
 ## Quick start
 
-If you installed with npm, write `npx trimtest` wherever this says `trimtest`.
+If you installed into a project with npm, write `npx trimtest` wherever this says `trimtest`; with uv, `uv run trimtest`; with
+Dart, `dart run trimtest`; with `go get -tool` (Go 1.24+), `go tool trimtest`. (`pip` into an activated environment, Homebrew, `go install`
+and `dart pub global activate` put `trimtest` itself on your `PATH`, if its directory is on it.)
 
 ```bash
 cd your-repo
@@ -94,9 +108,9 @@ import graph cannot see and narrow selection to the functions a test actually ra
 
 **Safety first:** lockfiles and build configs, untraceable changes, and deleted files nothing depends on force a
 full run; new tests and tests that failed last time always run. The [soundness bench](https://trimtest.dev/trust/soundness/)
-mutates real open-source projects: no misses were observed in the recorded runs (26 open-source repositories plus 3
+mutates real open-source projects: no misses were observed in the recorded runs (24 open-source repositories plus 3
 bundled fixtures, typically 12 to 24 mutations per run, on both tiers where the language has a recorded tier). The samples are small,
-one repository per runner for most, so this is encouraging, not a proof. See the
+one repository per runner for most, so this is encouraging, not a proof. Zero misses in 12 faults still leaves a 95% Wilson interval of 0 to 24% for the miss rate. See the
 [support matrix](https://trimtest.dev/reference/support-matrix/), the [known limits](https://trimtest.dev/trust/limits/)
 and [bench/RESULTS.md](bench/RESULTS.md).
 

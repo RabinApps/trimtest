@@ -707,6 +707,7 @@ impl Swift {
         let argv = vec!["xcrun".into(), "xctest".into(), "-XCTest".into(), filter, bundle.to_str()?.to_string()];
         let env = vec![("LLVM_PROFILE_FILE".to_string(), scratch.join("%m-%p.profraw").to_str()?.to_string())];
         let (root, scratch, test) = (abs_root.to_path_buf(), scratch.to_path_buf(), test.to_string());
+        let swift = self.test_cmd.first().cloned().unwrap_or_else(|| "swift".into());
         Some(CoverageRun {
             before: Box::new(|| {}),
             steps: vec![(Command { cwd: self.root.clone(), argv }, env)],
@@ -717,7 +718,7 @@ impl Swift {
                 merge.args(std::fs::read_dir(&scratch)?.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "profraw")));
                 anyhow::ensure!(merge.status()?.success(), "llvm-profdata could not merge the profile of {test}");
                 let mut cov = Covered::default();
-                add_covered(&mut cov, &root, &export(&profile, &binary)?)?;
+                add_covered(&mut cov, &root, &export(&profile, &binary, &swift)?)?;
                 // `xctest` exits 0 when a filter matches nothing. A test file that did not run was not measured.
                 cov.unmapped = !cov.files.contains(&test);
                 // A profile per measurement adds up to hundreds of megabytes over a large suite.
@@ -733,11 +734,16 @@ impl Swift {
         argv.extend(self.filter_args(&[test.to_string()]));
         let proj = abs_root.join(&self.root);
         let (root, build) = (abs_root.to_path_buf(), proj.join(".build"));
+        let swift = self.test_cmd.first().cloned().unwrap_or_else(|| "swift".into());
         let clean = build.clone();
         // With several test targets there can be a bundle each, and `swift test` writes a report about only one of
         // them. Its merged profile covers them all, so export every bundle from it.
-        let several = cfg!(target_os = "macos") && self.targets.iter().filter(|t| t.test).map(|t| &t.name).collect::<BTreeSet<_>>().len() > 1;
+        let test_targets: BTreeSet<String> = self.targets.iter().filter(|t| t.test).map(|t| t.name.clone()).collect();
+        let several = cfg!(target_os = "macos") && test_targets.len() > 1;
         let binaries: Vec<PathBuf> = if several { self.built_bundles(&proj).map(|bin| bundle_binaries(bin)).unwrap_or_default() } else { Vec::new() };
+        // Linux: SwiftPM 6.4 builds one `<target>.so` per test target next to the codecov directory, and its report
+        // describes only one of them. Every target's library is exported from the same merged profile instead.
+        let split = !cfg!(target_os = "macos") && test_targets.len() > 1;
         Some(CoverageRun {
             // Profiles of earlier runs would be merged into this one.
             before: Box::new(move || {
@@ -749,6 +755,7 @@ impl Swift {
             parse: Box::new(move || {
                 let mut cov = Covered::default();
                 let mut found = false;
+                let mut missing_library = false;
                 for d in codecov_dirs(&build) {
                     for e in std::fs::read_dir(&d)?.flatten() {
                         let p = e.path();
@@ -759,15 +766,18 @@ impl Swift {
                     }
                     let profile = d.join("default.profdata");
                     if profile.is_file() {
-                        for binary in &binaries {
-                            add_covered(&mut cov, &root, &export(&profile, binary)?)?;
+                        let libraries = if split { test_libraries(&d, &test_targets) } else { Vec::new() };
+                        // Some targets' libraries are there and some are not: a layout this code does not know.
+                        missing_library |= !libraries.is_empty() && libraries.len() < test_targets.len();
+                        for binary in binaries.iter().chain(&libraries) {
+                            add_covered(&mut cov, &root, &export(&profile, binary, &swift)?)?;
                         }
                     }
                 }
                 anyhow::ensure!(found, "swift test produced no coverage report");
                 // Bundles we cannot find: what the one report leaves out is unknown.
                 // That holds even more when the report does not include the test file.
-                cov.unmapped = several && binaries.is_empty();
+                cov.unmapped = (several && binaries.is_empty()) || missing_library;
                 Ok(cov)
             }),
         })
@@ -933,8 +943,9 @@ impl Adapter for Swift {
         build_output().is_match(&code) || self.names_launch_script(&code)
     }
     fn tool_version(&self, abs_root: &Path) -> String {
-        // Recordings made before every test bundle was exported can miss files: the suffix retires them.
-        format!("{} (all bundles)", tool_output(&["swift", "--version"], &abs_root.join(&self.root)))
+        // Recordings made before every test bundle (and, on Linux, every test target's library) was exported can miss
+        // files: the suffix retires them.
+        format!("{} (all bundles, every test target)", tool_output(&["swift", "--version"], &abs_root.join(&self.root)))
     }
     fn coverage(&self, test: &str, abs_root: &Path, scratch: &Path) -> Option<CoverageRun> {
         if !self.measurable(test) {
@@ -972,11 +983,50 @@ fn bundle_binaries(bin: &Path) -> Vec<PathBuf> {
     std::fs::read_dir(bin).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "xctest")).filter_map(|p| bundle_binary(&p)).collect()
 }
 
+fn llvm_cov_name() -> &'static str {
+    if cfg!(windows) {
+        "llvm-cov.exe"
+    } else {
+        "llvm-cov"
+    }
+}
+
+/// The llvm-cov that goes with the Swift command the tests run with: the one beside that `swift` (following symlinks),
+/// since the report format changes between LLVM versions. A bare command name is looked up on PATH, as the spawn
+/// itself does. Otherwise whatever `llvm-cov` is on PATH.
+fn llvm_cov_for(swift: &str) -> PathBuf {
+    let resolved = if Path::new(swift).components().count() > 1 {
+        Some(PathBuf::from(swift))
+    } else {
+        std::env::var_os("PATH").iter().flat_map(std::env::split_paths).map(|dir| dir.join(swift)).find(|p| p.is_file())
+    };
+    resolved.and_then(|s| llvm_cov_beside(&s)).unwrap_or_else(|| PathBuf::from(llvm_cov_name()))
+}
+
+fn llvm_cov_beside(swift: &Path) -> Option<PathBuf> {
+    let candidate = swift.canonicalize().ok()?.parent()?.join(llvm_cov_name());
+    candidate.is_file().then_some(candidate)
+}
+
 /// llvm-cov's JSON report of one binary under a merged profile.
-fn export(profile: &Path, binary: &Path) -> anyhow::Result<String> {
-    let out = std::process::Command::new("xcrun").args(["llvm-cov", "export", "-instr-profile"]).arg(profile).arg(binary).output()?;
+fn export(profile: &Path, binary: &Path, swift: &str) -> anyhow::Result<String> {
+    // macOS ships llvm-cov behind `xcrun`; elsewhere it comes with the Swift toolchain that ran the tests.
+    let mut cov = if cfg!(target_os = "macos") {
+        let mut c = std::process::Command::new("xcrun");
+        c.arg("llvm-cov");
+        c
+    } else {
+        std::process::Command::new(llvm_cov_for(swift))
+    };
+    let out = cov.args(["export", "-instr-profile"]).arg(profile).arg(binary).output().map_err(|e| anyhow::anyhow!("could not run llvm-cov: {e}"))?;
     anyhow::ensure!(out.status.success(), "llvm-cov could not export {}: {}", binary.display(), String::from_utf8_lossy(&out.stderr));
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// The `<target>.so` library of each test target that SwiftPM built beside a `codecov` directory.
+fn test_libraries(codecov: &Path, targets: &BTreeSet<String>) -> Vec<PathBuf> {
+    let Some(dir) = codecov.parent() else { return Vec::new() };
+    targets.iter().map(|t| dir.join(format!("{t}.so"))).filter(|p| p.is_file()).collect()
 }
 
 /// Every `codecov` directory under SwiftPM's build directory (its location depends on the build system in use).
@@ -1005,6 +1055,36 @@ fn codecov_dirs(build: &Path) -> Vec<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A toolchain's llvm-cov is found beside its swift even when that directory is not on PATH.
+    #[test]
+    fn llvm_cov_comes_from_the_swift_toolchain_beside_swift() {
+        let dir = tempfile::tempdir().unwrap();
+        let (bin, other) = (dir.path().join("bin"), dir.path().join("other"));
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(bin.join("swift"), "").unwrap();
+        std::fs::write(bin.join(llvm_cov_name()), "").unwrap();
+        std::fs::write(other.join("swift"), "").unwrap();
+        assert_eq!(llvm_cov_beside(&bin.join("swift")), Some(bin.join(llvm_cov_name()).canonicalize().unwrap()));
+        assert_eq!(llvm_cov_beside(&other.join("swift")), None);
+        // The configured command decides, even when another toolchain's llvm-cov is elsewhere.
+        std::fs::write(other.join(llvm_cov_name()), "").unwrap();
+        let configured = bin.join("swift");
+        assert_eq!(llvm_cov_for(configured.to_str().unwrap()), bin.join(llvm_cov_name()).canonicalize().unwrap());
+        assert_eq!(llvm_cov_for(other.join("swift").to_str().unwrap()), other.join(llvm_cov_name()).canonicalize().unwrap());
+        // Without one beside it, the PATH tool is the fallback.
+        let lonely = tempfile::tempdir().unwrap();
+        std::fs::write(lonely.path().join("swift"), "").unwrap();
+        assert_eq!(llvm_cov_for(lonely.path().join("swift").to_str().unwrap()), PathBuf::from(llvm_cov_name()));
+    }
+
+    /// Recordings made before the Linux split was handled name the old marker, so they are measured again.
+    #[test]
+    fn tool_version_marks_recordings_that_export_every_target() {
+        let swift = swift("");
+        assert!(swift.tool_version(Path::new(".")).ends_with(" (all bundles, every test target)"));
+    }
 
     #[test]
     fn dependencies_are_open_only_when_unreadable() {

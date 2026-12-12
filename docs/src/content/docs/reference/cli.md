@@ -3,7 +3,7 @@ title: CLI reference
 description: Every trimtest command and flag, generated from the binary's own --help output.
 ---
 
-This page is generated from `trimtest --help` (version 0.1.8).
+This page is generated from `trimtest --help` (version 0.1.9).
 See also [exit codes](/reference/exit-codes/) and [`trimtest.toml`](/reference/config/).
 
 ## trimtest
@@ -154,6 +154,9 @@ Options:
           
           [default: text]
 
+      --estimate
+          Also print how much recorded test time the selection skips (needs a recording with durations)
+
       --exit-code
           Exit 1 when any test is selected; else 3 when the selection is uncertain (a selected test cannot be run, or a changed file is not known to affect any test); else 0. Like `git diff --exit-code`
 
@@ -204,6 +207,23 @@ Options:
 
       --retries <N>
           Re-run a failing test unit alone up to this many times; one that then passes is reported as FLAKY and counts as passed, one that fails every attempt is a real failure. Overrides `[flaky] retries`; 0 = off
+
+      --jobs <N>
+          Run up to N independent test batches at once (default 1: one at a time, as before). Each batch's output is held and printed in the usual order, and the selection and exit code do not change. Runners that share one build directory may still wait for each other
+          
+          [default: 1]
+
+      --junit <PATH>
+          Write a JUnit XML report of the run to this path: one testsuite per adapter, one testcase per selected test (a failure carries the exit status and the end of the output), for CI dashboards
+
+      --reuse-results
+          Skip a test unit that already passed under the same recorded inputs (its test file, every file it executed, and its runner command), and was selected only by that recording. A test also picked by a `[map]` rule, a directory or name rule, or a static edge always runs. Reported as cached. Failures are never skipped. Also set by `[cache] reuse_results` in trimtest.toml. Has no effect with --full, --dry-run or --tier static
+
+      --budget <DURATION>
+          OPT-IN AND UNSOUND: run the best-ranked selected tests that fit this recorded time (`10m`, `90s`, or a bare number of seconds) and drop the rest. Dropped tests are not run; the run prints NOT SOUND (and writes it to the JUnit report) and never exits 0 because of them. Rank 0 and unskippable tests always run. Needs recorded durations (`record --coverage`)
+
+      --budget-ack
+          Acknowledge an unsound budgeted run under CI (`CI=true`), which `--budget` otherwise refuses
 
       --tier <TIER>
           Possible values:
@@ -363,14 +383,36 @@ Say why a test was (or was not) selected in the last run
 Usage: trimtest explain [OPTIONS] [TEST]
 
 Arguments:
-  [TEST]  A test file (why it was or was not selected) or a changed source file (which tests it pulled in)
+  [TEST]
+          A test file (why it was or was not selected) or a changed source file (which tests it pulled in)
 
 Options:
-      --hubs [<N>]   Instead of one test: the changed files that selected the most tests, and the chain that does it
-      --root <ROOT>  Repository root (default: current directory)
-      --json         Machine-readable output
-      --verbose      Print more: the changed files and per-test timing
-      --base <BASE>  Recompute against this git ref instead of reading the last `select`/`run`
-      --quiet        Print less: only the summary lines
-  -h, --help         Print help
+      --hubs [<N>]
+          Instead of one test: the changed files that selected the most tests, and the chain that does it
+
+      --root <ROOT>
+          Repository root (default: current directory)
+
+      --graph <FORMAT>
+          Draw the edges that selected the test (changed files to the test) as a graph: dot, mermaid or html. Capped at 200 nodes
+
+          Possible values:
+          - dot:     Graphviz DOT (render with `dot -Tsvg`)
+          - mermaid: A Mermaid flowchart, for Markdown and GitHub
+          - html:    One self-contained HTML page with an inline SVG. No scripts, no external resources
+
+      --verbose
+          Print more: the changed files and per-test timing
+
+      --json
+          Machine-readable output
+
+      --quiet
+          Print less: only the summary lines
+
+      --base <BASE>
+          Recompute against this git ref instead of reading the last `select`/`run`
+
+  -h, --help
+          Print help (see a summary with '-h')
 ```

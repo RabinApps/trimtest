@@ -29,33 +29,49 @@ python3 bench/bench.py <chi|semver|click|ufo|logrus|collection|pathe|aho|codec|j
 
 ## Results
 
-**No misses observed in the final runs across the 13 open-source repositories and one bundled fixture** in the table below (Go, Rust, Python, TypeScript/Vitest, JavaScript/Jest,
-Java/Maven, Dart/Flutter and Swift/Objective-C). The other runners (Kotlin, Mocha, Deno, Ruby, PHP, .NET, Elixir and more) are benched on one small repository each; see the [support matrix](/reference/support-matrix/), on both the static and the recorded tier.
+The runs below were made on 2026-12-11 with `bench/bench.py <repo> --mutations 12 --seed 1` (with `--coverage` for the
+recorded tier), except go-chi and the extstate fixture, which ran 8 mutations. **Every completed run had zero misses.**
+The runs were made before the exit-code change for an untraced change (exit `3` on a passing run). That change does not
+alter which tests run, so these verdicts stand; a re-run of go-chi and extstate after it also had zero misses. The sample in each run is small, as the Caveats explain.
+Older runs, and the repositories not repeated here (commons-codec, kcd-scripts, aho-corasick, the Xcode and Flutter
+fixtures), are in [`bench/RESULTS.md`](https://github.com/RabinApps/trimtest/blob/main/bench/RESULTS.md) and are not
+re-checked against this branch.
 
-| Repo | Language / runner | Tier | Mean tests selected |
-|---|---|---|---|
-| go-chi/chi | Go | static | 100% of library mutations |
-| dtolnay/semver | Rust (cargo) | static | about 75% |
-| pallets/click | Python / pytest | static → recorded | 87% → 32% |
-| unjs/ufo | TS / Vitest | static → recorded | about 92% → 42% |
-| sirupsen/logrus | Go | static | 65% |
-| dart-lang/core (collection) | Dart | static | 79% |
-| unjs/pathe | TS / Vitest | recorded | 65% |
-| BurntSushi/aho-corasick | Rust | recorded (cargo-llvm-cov) | 59% |
-| apache/commons-codec | Java / Maven | recorded (JaCoCo) | 12% (87 test classes) |
-| pallets/jinja | Python / pytest | recorded | 35% |
-| kentcdodds/kcd-scripts | JS / Jest | recorded | 33% |
-| apple/swift-algorithms | Swift (SwiftPM) | static | 100% (module-level) |
-| bundled xcodeshop (3 test bundles) | Swift + Objective-C / `xcodebuild test` | static → recorded | 60% → 30% |
-| flutter/samples (compass_app) | Dart / Flutter (`flutter test`) | static → recorded | 12% → 9% (25 test files) |
+| Repo | Language / runner | Tier | Faults caught by the full suite | Misses | Mean tests selected |
+|---|---|---|---|---|---|
+| go-chi/chi | Go | static | 5 | 0 | 77% |
+| pallets/click | Python / pytest | static | 7 | 0 | 100% |
+| pallets/click | Python / pytest | recorded | 7 | 0 | 39% |
+| sirupsen/logrus | Go | static | 7 | 0 | 80% |
+| unjs/pathe | TS / Vitest | static | 12 | 0 | 79% |
+| unjs/pathe | TS / Vitest | recorded | 12 | 0 | 71% |
+| dart-lang/core (collection) | Dart | static | 6 | 0 | 56% |
+| pallets/jinja | Python / pytest | static | 7 | 0 | 92% |
+| pallets/jinja | Python / pytest | recorded | 7 | 0 | 43% |
+| dtolnay/semver | Rust (cargo) | static | 9 | 0 | 86% |
+| unjs/ufo | TS / Vitest | recorded | 12 | 0 | 40% |
 
-The static tier is sound but saves little on tightly coupled code; **recording is where the savings come from**.
-The best case is commons-codec, many small independent classes, at 12% of tests selected on average.
+ufo's static run did not complete: its `npm install` failed on a registry 404 for `eslint-scope@9.1.3`, and the cause is
+not yet known. The fixture `extstate` (two tests, shared state) ran 8 faults with 0 misses, but it is too small to show
+the shared-state case it models.
+
+Recording is where the savings come from: click falls from 100% to 39% selected and jinja from 92% to 43%, with no misses
+in either run.
 
 ## Caveats
 
-- Samples are small (12–15 faults per repository, one repository per tier per language). No misses observed is
-  encouraging, not a proof. Simple operator mutations under-represent faults that only show in rarely run paths.
+- **The samples are small.** A run caught 5 to 12 faults. Zero misses in 12 faults leaves a 95% Wilson interval of 0 to
+  24% for the miss rate; zero in 5 leaves 0 to 43%. `bench.py` prints the interval for each run.
+- **Faults are not independent.** Several mutations hit the same source line, so the number of distinct faults is lower
+  than the number of runs. To support a claim of a 5% miss rate, roughly 60 independent faults would be needed; for 1%,
+  roughly 300, across several repositories and both tiers.
+- Simple operator mutations under-represent faults that only show in rarely run paths.
+- **The default does not run the full suite for an untraced change.** With the default `on_unobserved = "warn"`, a changed
+  file that no test is known to reach runs only the selected tests. A passing run then exits `3`, so a CI job does not
+  go green on it, but a test that reads that file through a computed path can still be left out. `--strict`, or
+  `on_unobserved = "full"`, runs the whole suite in that case. The bench does not cover this case.
+
 - Single machine; selection percentages vary by seed.
 - The full write-up, including every fix the bench led to, is in
   [`bench/RESULTS.md`](https://github.com/RabinApps/trimtest/blob/main/bench/RESULTS.md).
+

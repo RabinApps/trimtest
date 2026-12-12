@@ -4,8 +4,9 @@ use anyhow::{bail, Context, Result};
 use std::path::Path;
 use std::process::Command as Proc;
 use trimtest_core::config::Config;
+use trimtest_core::history::{order_selected, History};
 use trimtest_core::map::load_failed_checked;
-use trimtest_core::select::{full_selection, git_changes, scan, select, Baseline, Tier};
+use trimtest_core::select::{full_selection, git_changes, scan, select, Baseline, Scan, Tier};
 use trimtest_core::{Adapter, Map, Selection};
 
 use crate::{Level, Scope};
@@ -25,6 +26,12 @@ pub(crate) fn narrow(adapters: Vec<Box<dyn Adapter>>, mut sel: Selection, scope:
         if !keep.iter().any(|k| *k) {
             bail!("--project {:?} matches none of: {}", scope.project, adapters.iter().map(|a| a.name()).collect::<Vec<_>>().join(", "));
         }
+        // A narrowed run covers only its selected projects. An untraced change a selected project runs in full is
+        // covered by that run, and one a project it did not select owns is outside its scope: neither is reported as
+        // unobserved. A file no project owns (a shared data file) still is, and keeps the run from passing silently.
+        let outside = |c: &str| adapters.iter().zip(&keep).any(|(a, k)| !*k && a.owns(c));
+        let covered = |c: &str| adapters.iter().zip(&keep).zip(&sel.adapters).any(|((a, k), s)| *k && s.full.is_some() && (a.owns(c) || trimtest_core::select::full_run_covers(a.as_ref(), c)));
+        sel.unobserved.retain(|c| !(outside(c) || covered(c)));
         let mut it = keep.iter();
         adapters.retain(|_| *it.next().unwrap());
         let mut it = keep.iter();
@@ -62,6 +69,12 @@ pub(crate) struct Computed {
     pub(crate) adapters: Vec<Box<dyn Adapter>>,
     pub(crate) sel: Selection,
     pub(crate) base_id: String,
+    /// The scan the selection was made from (snapshot and graphs, aligned with `names`).
+    pub(crate) scan: Scan,
+    /// Adapter names in the order of `scan.graphs` (before `--project` narrowing).
+    pub(crate) names: Vec<String>,
+    /// The recorded map the selection was made against, if any.
+    pub(crate) map: Option<Map>,
 }
 
 pub(crate) fn compute(root: &Path, base: Option<String>, full: bool, tier: Tier, scope: &Scope) -> Result<Computed> {
@@ -73,6 +86,7 @@ pub(crate) fn compute(root: &Path, base: Option<String>, full: bool, tier: Tier,
     let mut map = Map::load(root)?;
     warn_if_stale(root, map.as_ref());
     let mut sc = scan(root, &adapters, &cfg, map.as_ref())?;
+    let names: Vec<String> = adapters.iter().map(|a| a.name()).collect();
     // `select --json > report.json` inside the checkout: the report being written is not part of the change.
     let report = stdout_report(root);
     if let Some(r) = &report {
@@ -143,8 +157,12 @@ pub(crate) fn compute(root: &Path, base: Option<String>, full: bool, tier: Tier,
             base_id = "full".to_string();
         }
     }
+    // Fail fast: recent and frequent failures from `.trimtest/history.json` run first. Only the order changes;
+    // a missing or corrupt history leaves it as it is.
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    order_selected(&mut sel, &History::load(root), now);
     let (adapters, sel) = narrow(adapters, sel, scope, map.as_ref())?;
-    Ok(Computed { adapters, sel, base_id })
+    Ok(Computed { adapters, sel, base_id, scan: sc, names, map })
 }
 
 /// The untracked file under `root` that our standard output is redirected into, if any.
@@ -252,6 +270,145 @@ pub(crate) enum Outcome {
 /// in our process group (Unix) or console (Windows) so Ctrl-C still reaches it.
 pub(crate) fn run_command(argv: &[String], dir: &Path, timeout: Option<std::time::Duration>) -> std::io::Result<Outcome> {
     run_process(&mut trimtest_core::proc::command(argv, dir), timeout)
+}
+
+/// Output of one unit of work. Run alone it prints as it goes; under `--jobs` it is held until its turn, so the
+/// output of a parallel run reads the same as a sequential one.
+#[derive(Default)]
+pub(crate) struct Log {
+    live: bool,
+    parts: Vec<(bool, Vec<u8>)>,
+}
+
+impl Log {
+    pub(crate) fn new(live: bool) -> Log {
+        Log { live, parts: Vec::new() }
+    }
+
+    pub(crate) fn out(&mut self, line: &str) {
+        self.emit(false, format!("{line}\n").as_bytes());
+    }
+
+    pub(crate) fn err(&mut self, line: &str) {
+        self.emit(true, format!("{line}\n").as_bytes());
+    }
+
+    pub(crate) fn emit(&mut self, err: bool, bytes: &[u8]) {
+        if self.live {
+            write_std(err, bytes);
+        } else {
+            self.parts.push((err, bytes.to_vec()));
+        }
+    }
+
+    /// Print what was held, in the order it was produced.
+    pub(crate) fn flush(&mut self) {
+        for (err, bytes) in std::mem::take(&mut self.parts) {
+            write_std(err, &bytes);
+        }
+    }
+}
+
+fn write_std(err: bool, bytes: &[u8]) {
+    use std::io::Write;
+    if err {
+        let _ = std::io::stderr().write_all(bytes);
+    } else {
+        let _ = std::io::stdout().write_all(bytes);
+    }
+    let _ = std::io::stdout().flush();
+}
+
+/// What one runner command did. `code` is its exit status (`None` if it was killed by a signal, or not captured);
+/// `tail` is the end of its output, when captured.
+pub(crate) struct Ran {
+    pub(crate) outcome: Outcome,
+    pub(crate) code: Option<i32>,
+    pub(crate) tail: String,
+}
+
+/// Run one runner command. With `capture`, its output goes through `log` and its exit status and output tail
+/// come back; without, it inherits our standard streams exactly as `run_command` always has.
+pub(crate) fn exec(argv: &[String], dir: &Path, timeout: Option<std::time::Duration>, capture: bool, log: &mut Log) -> std::io::Result<Ran> {
+    if !capture {
+        return Ok(Ran { outcome: run_command(argv, dir, timeout)?, code: None, tail: String::new() });
+    }
+    run_captured(argv, dir, timeout, log)
+}
+
+/// How much of a failing command's output a report keeps.
+const TAIL_BYTES: usize = 16 * 1024;
+const TAIL_LINES: usize = 40;
+
+fn run_captured(argv: &[String], dir: &Path, timeout: Option<std::time::Duration>, log: &mut Log) -> std::io::Result<Ran> {
+    use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
+    use std::time::{Duration, Instant};
+    fn pump<R: std::io::Read + Send + 'static>(mut pipe: R, err: bool, tx: Sender<(bool, Vec<u8>)>) {
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 8192];
+            while let Ok(n) = pipe.read(&mut buf) {
+                if n == 0 || tx.send((err, buf[..n].to_vec())).is_err() {
+                    break;
+                }
+            }
+        });
+    }
+    let mut cmd = trimtest_core::proc::command(argv, dir);
+    cmd.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+    let mut child = trimtest_core::proc::Group::spawn(&mut cmd)?;
+    let (tx, rx) = channel::<(bool, Vec<u8>)>();
+    if let Some(p) = child.take_stdout() {
+        pump(p, false, tx.clone());
+    }
+    if let Some(p) = child.take_stderr() {
+        pump(p, true, tx.clone());
+    }
+    drop(tx);
+    let started = Instant::now();
+    let mut tail: Vec<u8> = Vec::new();
+    let mut outcome: Option<Outcome> = None;
+    let mut code = None;
+    let mut exited: Option<Instant> = None;
+    let mut readers_done = false;
+    loop {
+        if outcome.is_none() {
+            if let Some(status) = child.try_wait()? {
+                code = status.code();
+                outcome = Some(if status.success() { Outcome::Passed } else { Outcome::Failed });
+                exited = Some(Instant::now());
+            } else if timeout.is_some_and(|t| started.elapsed() >= t) {
+                child.kill_tree();
+                outcome = Some(Outcome::TimedOut);
+                exited = Some(Instant::now());
+            }
+        }
+        // Once the command is gone, keep reading what it wrote, but not for long: a grandchild may hold the pipe.
+        if exited.is_some_and(|t| readers_done || t.elapsed() >= Duration::from_secs(2)) {
+            break;
+        }
+        match rx.recv_timeout(Duration::from_millis(20)) {
+            Ok((err, bytes)) => {
+                log.emit(err, &bytes);
+                tail.extend_from_slice(&bytes);
+                if tail.len() > 2 * TAIL_BYTES {
+                    let cut = tail.len() - TAIL_BYTES;
+                    tail.drain(..cut);
+                }
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => {
+                readers_done = true;
+                if outcome.is_none() {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            }
+        }
+    }
+    let outcome = outcome.expect("the loop only ends once the command has finished");
+    let text = String::from_utf8_lossy(&tail[tail.len().saturating_sub(TAIL_BYTES)..]).into_owned();
+    let lines: Vec<&str> = text.lines().collect();
+    let tail = lines[lines.len().saturating_sub(TAIL_LINES)..].join("\n");
+    Ok(Ran { outcome, code, tail })
 }
 
 pub(crate) fn run_process(cmd: &mut Proc, timeout: Option<std::time::Duration>) -> std::io::Result<Outcome> {

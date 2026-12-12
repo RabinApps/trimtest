@@ -72,30 +72,51 @@ pub fn skip_entry(e: &ignore::DirEntry) -> bool {
     e.file_type().map(|t| t.is_dir()).unwrap_or(false) && is_skipped_dir(e.path())
 }
 
-/// Inert = documentation or media that no test can depend on. Anything under a test-data style
-/// directory is never inert (image fixtures, golden files, snapshot text).
-fn is_inert(path: &str) -> bool {
-    let ext = path.rsplit('.').next().unwrap_or("");
-    if !INERT_EXT.contains(&ext) {
-        return false;
-    }
-    !path.split('/').any(|c| matches!(c.to_ascii_lowercase().as_str(), "test" | "tests" | "testdata" | "fixtures" | "__fixtures__" | "__snapshots__" | "snapshots" | "goldens" | "golden" | "spec"))
+/// The extension of a file name, lowercased. A name with no dot (`README`), or a leading dot only
+/// (`.gitignore`), has none.
+fn file_ext(base: &str) -> Option<String> {
+    base.rfind('.').filter(|&i| i > 0).map(|i| base[i + 1..].to_ascii_lowercase())
 }
 
-/// Plainly documentation: an inert file that is a conventional top-level doc (`README.md`,
-/// `CHANGELOG.md`, `LICENSE`) or lives under a `docs`/`doc` directory. These are the only inert
-/// changes that stay silent; other inert files (an image or text file next to code) are reported
-/// as unobserved because a test may load them.
+/// A conventional top-level document name (`README`, `LICENSE.md`, `CHANGELOG-2024.txt`): the name before
+/// any extension, uppercased, is one of these, and is followed by nothing, a dot, or a `-`, `_` separator.
+fn is_doc_name(base: &str) -> bool {
+    let name = base.to_ascii_uppercase();
+    ["README", "CHANGELOG", "CHANGES", "HISTORY", "LICENSE", "LICENCE", "NOTICE", "AUTHORS", "CONTRIBUTING", "CODE_OF_CONDUCT", "SECURITY"]
+        .iter()
+        .any(|n| name.strip_prefix(n).is_some_and(|rest| rest.is_empty() || rest.starts_with('.') || rest.starts_with('-') || rest.starts_with('_')))
+}
+
+/// Inert = documentation or media that no test can depend on. A file is inert when its extension is
+/// in `INERT_EXT`, or when it has no extension and is a conventional document name (`README`, `LICENSE`).
+/// Anything under a test-data style directory is never inert (image fixtures, golden files, snapshot text).
+fn is_inert(path: &str) -> bool {
+    let base = path.rsplit('/').next().unwrap_or("");
+    let inert = match file_ext(base) {
+        Some(ext) => INERT_EXT.contains(&ext.as_str()),
+        None => is_doc_name(base),
+    };
+    inert
+        && !path
+            .split('/')
+            .any(|c| matches!(c.to_ascii_lowercase().as_str(), "test" | "tests" | "testdata" | "fixtures" | "__fixtures__" | "__snapshots__" | "snapshots" | "goldens" | "golden" | "spec"))
+}
+
+/// Plainly documentation: an inert file that is a conventional document name (`README`, `CHANGELOG.md`,
+/// `LICENSE`) anywhere in the tree, or a markup document (`.md`, `.rst`) under a `docs`/`doc` directory.
+/// These are the only inert changes that stay silent. Any other inert file, including a data or text file
+/// under `docs/`, is reported as unobserved, because a test may load it through a path it computes.
 fn is_doc_noise(path: &str) -> bool {
     if !is_inert(path) {
         return false;
     }
     let mut parts: Vec<&str> = path.split('/').collect();
-    let name = parts.pop().unwrap_or("").to_ascii_uppercase();
-    let doc_name = ["README", "CHANGELOG", "CHANGES", "HISTORY", "LICENSE", "LICENCE", "NOTICE", "AUTHORS", "CONTRIBUTING", "CODE_OF_CONDUCT", "SECURITY"]
-        .iter()
-        .any(|n| name.strip_prefix(n).is_some_and(|rest| rest.is_empty() || rest.starts_with('.') || rest.starts_with('-') || rest.starts_with('_')));
-    doc_name || parts.iter().any(|c| matches!(c.to_ascii_lowercase().as_str(), "docs" | "doc"))
+    let base = parts.pop().unwrap_or("");
+    if is_doc_name(base) {
+        return true;
+    }
+    let markup = matches!(file_ext(base).as_deref(), Some("md" | "rst"));
+    markup && parts.iter().any(|c| matches!(c.to_ascii_lowercase().as_str(), "docs" | "doc"))
 }
 
 /// `__snapshots__/Foo.test.ts.snap` belongs to the test `Foo.test.ts` next to that directory.
@@ -589,6 +610,10 @@ pub struct SelectedTest {
     /// name match, previous failure) or `full` (everything runs).
     #[serde(default)]
     pub tier: String,
+    /// True only when every reason this test was picked is a recording (`recorded` tier). Result reuse may skip such
+    /// a test, because its recorded closure is all the selection depends on. Not serialized.
+    #[serde(skip)]
+    pub recorded_only: bool,
     /// Changed files that pulled this test in (empty for `full`, failed-last-run).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<String>,
@@ -634,7 +659,7 @@ pub enum Tier {
 impl SelectedTest {
     /// A test picked because the whole adapter runs (`tier` is `full`).
     fn full(test: &str, reason: &str) -> SelectedTest {
-        SelectedTest { test: test.to_string(), reason: reason.to_string(), rank: 2, reasons: vec![reason.to_string()], tier: "full".into(), files: Vec::new(), units: Vec::new() }
+        SelectedTest { test: test.to_string(), reason: reason.to_string(), rank: 2, reasons: vec![reason.to_string()], tier: "full".into(), recorded_only: false, files: Vec::new(), units: Vec::new() }
     }
 }
 
@@ -649,15 +674,19 @@ impl Chosen<'_> {
         if !self.graph.get(t).map(|e| e.ex.is_test).unwrap_or(false) {
             return;
         }
+        // A pick that only forces a run (failed last run, unskippable) does not depend on any file outside the test's
+        // own recording, so it does not stop a recorded pass from being reused.
+        let neutral = tier == "recorded" || reason == "failed last run" || reason == UNSKIPPABLE_REASON;
         self.picked
             .entry(t.to_string())
             .and_modify(|s| {
                 s.rank = s.rank.min(rank);
+                s.recorded_only &= neutral;
                 if !s.reasons.contains(&reason) {
                     s.reasons.push(reason.clone());
                 }
             })
-            .or_insert(SelectedTest { test: t.to_string(), reason: reason.clone(), rank, reasons: vec![reason], tier: tier.to_string(), files: Vec::new(), units: Vec::new() });
+            .or_insert(SelectedTest { test: t.to_string(), reason: reason.clone(), rank, reasons: vec![reason], tier: tier.to_string(), recorded_only: neutral, files: Vec::new(), units: Vec::new() });
     }
 
     /// Record the changed file (and unit) behind the pick just made for `t`.
@@ -1124,7 +1153,7 @@ impl<'a> Pass<'a> {
     }
 
     /// Stage 5. User-declared path mappings (E2E suites with no import link to app code).
-    fn user_mappings(&self, chosen: &mut Chosen, handled: &mut BTreeSet<String>) {
+    fn user_mappings(&self, chosen: &mut Chosen, handled: &mut BTreeSet<String>, observed: &mut BTreeSet<String>) {
         for c in self.ch.all_changed {
             for (pat, targets) in &self.ch.cfg.map {
                 if glob::matches(pat, c) {
@@ -1133,6 +1162,8 @@ impl<'a> Pass<'a> {
                         if targets.iter().any(|g| glob::matches(g, t)) {
                             chosen.add(t, format!("mapped from {c} via [{pat}]"), 2, "rule");
                             chosen.note(t, c, None);
+                            // A mapped change that selects a test is reached: it is not unobserved.
+                            observed.insert(c.clone());
                         }
                     }
                 }
@@ -1308,6 +1339,8 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
         Baseline::Map(_) => None,
     };
 
+    // `run_full_on_default_branch`: on the default branch every test runs, whatever changed.
+    let default_branch_run = cfg.run_full_on_default_branch && on_default_branch(&scan.root);
     let mut out = Vec::new();
     let mut handled: BTreeSet<String> = BTreeSet::new();
     let mut unobserved: BTreeSet<String> = BTreeSet::new();
@@ -1324,7 +1357,15 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
         let tests = &tests_by_adapter[ai];
         let mut sel = AdapterSelection { adapter: a.name(), full: None, total_tests: tests.len(), selected: Vec::new() };
 
-        if let Some(r) = full_run_reason(&ch, a.as_ref(), &force_full, &mut handled) {
+        let full = match full_run_reason(&ch, a.as_ref(), &force_full, &mut handled) {
+            Some(r) => Some(r),
+            None if default_branch_run => {
+                handled.extend(all_changed.iter().filter(|c| a.owns(c)).cloned());
+                Some(DEFAULT_BRANCH_REASON.to_string())
+            }
+            None => None,
+        };
+        if let Some(r) = full {
             sel.selected = tests.iter().map(|t| SelectedTest::full(t, &r)).collect();
             sel.full = Some(r);
             out.push(sel);
@@ -1348,7 +1389,7 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
         let orphan_deleted = pass.reach(&mut chosen, &mut handled, &mut observed, &mut unobserved);
         pass.narrow_by_recording(&mut chosen);
         pass.new_tests(&mut chosen);
-        pass.user_mappings(&mut chosen, &mut handled);
+        pass.user_mappings(&mut chosen, &mut handled, &mut observed);
         pass.non_code_files(&mut chosen, &mut mentioned);
 
         if let Some(r) = orphan_deleted {
@@ -1377,6 +1418,12 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
         for f in failed {
             if pass.graph.contains_key(f) {
                 chosen.add(f, "failed last run".to_string(), 0, "rule");
+            }
+        }
+        // 8. Unskippable: `unskippable` globs run whatever changed (no import edge needed).
+        for t in pass.tests.iter() {
+            if cfg.unskippable.iter().any(|g| glob::matches(g, t)) {
+                chosen.add(t, UNSKIPPABLE_REASON.to_string(), 0, "rule");
             }
         }
 
@@ -1411,6 +1458,27 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
     Ok(Selection { baseline: label, changed: all_changed, unobserved: unobserved.into_iter().collect(), adapters: out })
 }
 
+/// Reason on every test a `run_full_on_default_branch` full run selects.
+pub const DEFAULT_BRANCH_REASON: &str = "default branch (run_full_on_default_branch)";
+/// Reason on a test picked by an `unskippable` glob.
+pub const UNSKIPPABLE_REASON: &str = "unskippable";
+
+/// Is the checkout at `root` on the repository's default branch? The default is `origin/HEAD` when git knows it;
+/// otherwise `main` or `master`. A detached HEAD (a PR merge ref, for example) is never the default branch.
+pub fn on_default_branch(root: &Path) -> bool {
+    let git = |args: &[&str]| -> Option<String> {
+        let o = Proc::new("git").args(args).current_dir(root).output().ok().filter(|o| o.status.success())?;
+        Some(String::from_utf8_lossy(&o.stdout).trim().to_string()).filter(|s| !s.is_empty())
+    };
+    let Some(current) = git(&["symbolic-ref", "--short", "-q", "HEAD"]) else {
+        return false;
+    };
+    match git(&["symbolic-ref", "--short", "-q", "refs/remotes/origin/HEAD"]).map(|r| r.strip_prefix("origin/").unwrap_or(&r).to_string()) {
+        Some(default) => current == default,
+        None => current == "main" || current == "master",
+    }
+}
+
 fn git_show(root: &Path, rev: &str, rel: &str) -> Option<String> {
     let o = Proc::new("git").args(["show", &format!("{rev}:./{rel}")]).current_dir(root).output().ok().filter(|o| o.status.success())?;
     Some(crate::adapter::normalize_eol(&String::from_utf8_lossy(&o.stdout)).into_owned())
@@ -1436,6 +1504,14 @@ fn ci_scope(changed: &str) -> Option<&str> {
 
 fn trigger_applies(root: &str, changed: &str) -> bool {
     under_root(root, changed) || under_root(crate::adapter::parent(changed), root)
+}
+
+/// Is `changed` covered by a full run of `a`? True when the adapter treats it as a full-run trigger, including a bare
+/// file name such as `Cargo.toml` in any directory below the root (each workspace member's manifest). A full run of the
+/// project runs every one of its tests, so such a change needs no further test.
+pub fn full_run_covers(a: &dyn Adapter, changed: &str) -> bool {
+    let name = changed.rsplit('/').next().unwrap_or(changed);
+    trigger_applies(a.root(), changed) && a.full_run_triggers().iter().any(|g| glob::matches_trigger(g, changed) || (!g.contains('/') && g == name))
 }
 
 /// Files changed relative to `base` (merge-base when available), including untracked files.
@@ -1846,6 +1922,17 @@ mod tests {
         assert!(is_doc_noise("pkg/CHANGELOG.md"));
         assert!(!is_doc_noise("src/assets/logo.png"), "media next to code can be loaded by a test");
         assert!(!is_doc_noise("src/notes.txt"));
+        assert!(!is_doc_noise("docs/rates.txt"), "a data file under docs/ can be read by a test");
+        assert!(!is_doc_noise("docs/data/vat.json"), "a data file under docs/ can be read by a test");
+        assert!(is_doc_noise("doc/intro.rst"));
+        // Extensionless top-level documents, and uppercase extensions, are documentation too.
+        assert!(is_doc_noise("README"), "an extensionless README is documentation");
+        assert!(is_doc_noise("LICENSE"));
+        assert!(is_doc_noise("CHANGELOG"));
+        assert!(is_doc_noise("pkg/README"));
+        assert!(is_doc_noise("README.MD"), "a markup extension in any case is documentation");
+        assert!(is_doc_noise("docs/GUIDE.MD"));
+        assert!(!is_doc_noise("CONTRIBUTING.py"), "a documentation name with a code extension is not documentation");
         let sc = Scan {
             root: std::path::PathBuf::from("."),
             snap: BTreeMap::from([("src/logo.png".into(), "1".into()), ("README.md".into(), "1".into())]),
@@ -2086,5 +2173,84 @@ mod tests {
         assert!(sel.unobserved.iter().any(|c| c == "transcripts/b.json"), "b.json must stay unobserved: {:?}", sel.unobserved);
         assert!(!sel.unobserved.iter().any(|c| c == "transcripts/a.json"), "a.json must be linked by the source path mention: {:?}", sel.unobserved);
         assert!(sel.adapters.iter().flat_map(|a| a.selected.iter()).any(|t| t.test == "test_a.py"), "the test naming a.json must be selected: {:?}", sel.adapters);
+    }
+
+    /// `unskippable` tests run even when nothing they reach changed, and say why.
+    #[test]
+    fn an_unskippable_test_is_selected_even_when_no_change_reaches_it() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path();
+        std::fs::write(p.join("helper.py"), "X = 1\n").unwrap();
+        std::fs::write(p.join("test_a.py"), "X = 2\n").unwrap();
+        std::fs::write(p.join("test_b.py"), "X = 3\n").unwrap();
+        let adapters: Vec<Box<dyn Adapter>> = vec![Box::new(Reader)];
+        let mut cfg = cfg_default();
+        cfg.unskippable = vec!["test_a.py".into()];
+        let sc = scan(p, &adapters, &cfg, None).unwrap();
+        let b = Baseline::Git { changed: vec!["helper.py".into()], deleted: vec![], label: "t".into(), merge_base: "HEAD".into() };
+        let sel = select(&sc, &adapters, &cfg, &b, &[], None, Tier::Static).unwrap();
+        let picked: Vec<&SelectedTest> = sel.adapters[0].selected.iter().collect();
+        assert_eq!(picked.len(), 1, "only the unskippable test: {picked:?}");
+        assert_eq!(picked[0].test, "test_a.py");
+        assert!(picked[0].reasons.iter().any(|r| r == "unskippable"), "the reason names the rule: {:?}", picked[0].reasons);
+        // Without the glob the same change selects nothing.
+        let sel = select(&sc, &adapters, &cfg_default(), &b, &[], None, Tier::Static).unwrap();
+        assert!(sel.adapters[0].selected.is_empty(), "{:?}", sel.adapters[0].selected);
+    }
+
+    /// A git repository whose current branch is `branch`, with `main` as its first branch.
+    fn repo_on_branch(branch: &str) -> tempfile::TempDir {
+        let d = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            let ok = Proc::new("git").args(["-c", "commit.gpgsign=false", "-c", "user.name=t", "-c", "user.email=t@example.invalid"]).args(args).current_dir(d.path()).status().unwrap().success();
+            assert!(ok, "git {args:?}");
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "init"]);
+        if branch != "main" {
+            git(&["checkout", "-q", "-b", branch]);
+        }
+        d
+    }
+
+    /// On the default branch, `run_full_on_default_branch` runs the whole suite, with a reason.
+    #[test]
+    fn the_default_branch_runs_everything_only_when_the_option_is_on() {
+        let d = repo_on_branch("main");
+        let p = d.path();
+        std::fs::write(p.join("helper.py"), "X = 1\n").unwrap();
+        std::fs::write(p.join("test_a.py"), "X = 2\n").unwrap();
+        std::fs::write(p.join("test_b.py"), "X = 3\n").unwrap();
+        let adapters: Vec<Box<dyn Adapter>> = vec![Box::new(Reader)];
+        let b = Baseline::Git { changed: vec!["helper.py".into()], deleted: vec![], label: "t".into(), merge_base: "HEAD".into() };
+
+        let mut on = cfg_default();
+        on.run_full_on_default_branch = true;
+        let sc = scan(p, &adapters, &on, None).unwrap();
+        let sel = select(&sc, &adapters, &on, &b, &[], None, Tier::Static).unwrap();
+        let names: Vec<&str> = sel.adapters[0].selected.iter().map(|t| t.test.as_str()).collect();
+        assert_eq!(names, ["test_a.py", "test_b.py"], "{:?}", sel.adapters[0].selected);
+        assert!(sel.adapters[0].full.as_deref().is_some_and(|r| r.contains("default branch")), "{:?}", sel.adapters[0].full);
+        assert!(sel.adapters[0].selected.iter().all(|t| t.tier == "full" && t.reasons.iter().any(|r| r.contains("default branch"))));
+
+        // Option off (the default): the same change on the same branch selects nothing.
+        let sel = select(&sc, &adapters, &cfg_default(), &b, &[], None, Tier::Static).unwrap();
+        assert!(sel.adapters[0].full.is_none() && sel.adapters[0].selected.is_empty(), "{:?}", sel.adapters[0]);
+    }
+
+    /// Off the default branch, the option does nothing: selection is the normal one.
+    #[test]
+    fn a_feature_branch_is_not_the_default_branch() {
+        let d = repo_on_branch("feature/x");
+        let p = d.path();
+        std::fs::write(p.join("helper.py"), "X = 1\n").unwrap();
+        std::fs::write(p.join("test_a.py"), "X = 2\n").unwrap();
+        let adapters: Vec<Box<dyn Adapter>> = vec![Box::new(Reader)];
+        let mut cfg = cfg_default();
+        cfg.run_full_on_default_branch = true;
+        let sc = scan(p, &adapters, &cfg, None).unwrap();
+        let b = Baseline::Git { changed: vec!["helper.py".into()], deleted: vec![], label: "t".into(), merge_base: "HEAD".into() };
+        let sel = select(&sc, &adapters, &cfg, &b, &[], None, Tier::Static).unwrap();
+        assert!(sel.adapters[0].full.is_none() && sel.adapters[0].selected.is_empty(), "{:?}", sel.adapters[0]);
     }
 }

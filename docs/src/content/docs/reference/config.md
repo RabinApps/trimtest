@@ -18,6 +18,8 @@ line of the file.
 | `respect_gitignore = false` | also track gitignored files |
 | `on_unobserved = "full"` | what to do with a changed file no test is known to reach: `"warn"` (the default) lists it and runs only the selected tests, `"full"` runs everything. It also applies when some projects already run in full: those keep their reason, and every other one reports `strict: not known to affect any test:` with the files |
 | `unobserved_exclude = [globs]` | changed files acknowledged as not test input (agent skills, examples): never reported as `unobserved`, so they never force a strict full run nor `select --exit-code` 3. They stay listed in `changed`, and a test that reaches one still runs; unlike `ignore`, tracking is not turned off |
+| `unskippable = [globs]` | test units (by path) that always run, whatever changed, like a test that failed last run. Each is reported with the reason `unskippable`. Use it for tests with external calls or shared state that no import edge traces. A glob that matches no test is ignored |
+| `run_full_on_default_branch = true` | on the repository's default branch, run the whole suite, with the reason `default branch (run_full_on_default_branch)`. The default branch is `origin/HEAD` when git knows it, otherwise `main` or `master`; a detached HEAD (a PR merge ref) is never the default branch. Default `false` |
 | `timeout = secs` | kill a runner command that runs longer (and its descendants); its tests count as failed. `run --timeout` overrides; 0 = no limit |
 | `total_timeout = secs` | stop the whole run after this long: the running command is killed (with its descendants), the rest are not started, and their tests count as failed. `run --total-timeout` overrides; 0 = no limit |
 | `max_depth = n` | how deep project markers are searched (default 6) |
@@ -29,6 +31,7 @@ line of the file.
 | `[flaky] quarantine_after = n` | print a suggestion to quarantine a test once it has passed only after a retry `n` times (never edits the config) |
 | `[map] "api/**" = ["web/e2e/**"]` | changed glob → test globs (suites with no import link) |
 | `[runner] python = "uv run"` | command prefix per runner (`python`, `js`, `jest`, `vitest`, `playwright`, `sql`, ...); detected from lockfiles otherwise. `swift` replaces `swift test` itself, e.g. `"swift test --build-system swiftbuild --parallel"` |
+| `[playwright] test_dir`, `test_match`, `test_ignore` | what a `playwright.config.*` resolves to when it computes `testDir`, `testMatch` or `projects` (from `process.env`, say) and trimtest cannot read it. With it the runner is no longer uncertain and changes narrow normally. Only an unreadable config is replaced; a glob trimtest cannot use keeps it uncertain; a change to the config file still runs everything it configures |
 | `[[project]] kind = "python"`, `dir = "svc"` | force a project the markers cannot find |
 
 ## Example
@@ -43,6 +46,9 @@ total_timeout = 1800
 
 [full_run]
 extra = ["config/*.yml"]
+
+unskippable = ["tests/e2e/**"]
+run_full_on_default_branch = true
 
 [map]
 "api/**" = ["web/e2e/**"]

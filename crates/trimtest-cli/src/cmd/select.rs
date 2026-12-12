@@ -15,14 +15,15 @@ pub(crate) struct SelectOpts {
     pub(crate) paths: bool,
     pub(crate) tier: TierArg,
     pub(crate) format: Format,
+    pub(crate) estimate: bool,
     pub(crate) exit_code: bool,
     pub(crate) scope: Scope,
 }
 
 pub(crate) fn select_cmd(root: &Path, o: SelectOpts, level: Level) -> Result<()> {
-    let SelectOpts { base, full, json, paths, tier, format, exit_code, scope } = o;
+    let SelectOpts { base, full, json, paths, tier, format, estimate, exit_code, scope } = o;
     let base_ref = base.clone();
-    let Computed { adapters, sel, base_id } = compute(root, base, full, tier.into(), &scope)?;
+    let Computed { adapters, sel, base_id, .. } = compute(root, base, full, tier.into(), &scope)?;
     write_last(root, &sel, &LastCtx { base_ref: base_ref.as_deref().filter(|_| !full), base_id: &base_id, tier: tier.into() });
     let format = if json { Format::Json } else { format };
     let reasons = uncertainty(&adapters, &sel);
@@ -36,6 +37,9 @@ pub(crate) fn select_cmd(root: &Path, o: SelectOpts, level: Level) -> Result<()>
         }
     } else {
         print_selection(&sel, level);
+        if estimate {
+            print_estimate(root, &sel)?;
+        }
         if level != Level::Quiet {
             if let Some(hint) = coverage_hint(&sel, (base_ref.is_some() && !full).then_some(base_id.as_str()), matches!(tier, TierArg::Static)) {
                 eprintln!("{hint}");
@@ -55,6 +59,23 @@ pub(crate) fn select_cmd(root: &Path, o: SelectOpts, level: Level) -> Result<()>
         if code != 0 {
             crate::signals::exit(code);
         }
+    }
+    Ok(())
+}
+
+/// The savings line for `select --estimate`, from the durations in the recorded map.
+fn print_estimate(root: &Path, sel: &Selection) -> Result<()> {
+    let rec = trimtest_core::Map::load(root)?.map(|m| m.rec).unwrap_or_default();
+    let e = trimtest_core::estimate::estimate(sel, &rec);
+    println!("trimtest: selected {} of {} test(s)", e.selected, e.total);
+    match e.saved_percent() {
+        Some(pct) => println!(
+            "trimtest: estimated saving {pct:.0}% of recorded test time ({} of {} timed test(s) selected; {} selected test(s) have no recorded duration)",
+            e.selected_timed,
+            e.total_timed,
+            e.selected - e.selected_timed
+        ),
+        None => println!("trimtest: no recorded durations; run `trimtest record --coverage` to estimate the saving"),
     }
     Ok(())
 }
@@ -142,7 +163,7 @@ pub(crate) fn uncertainty(adapters: &[Box<dyn Adapter>], sel: &Selection) -> Vec
             out.push(format!("{} selected test(s) cannot be run by {}: {}", missing.len(), a.name(), missing.join(", ")));
         }
     }
-    if !sel.unobserved.is_empty() && sel.adapters.iter().all(|a| a.full.is_none()) {
+    if !sel.unobserved.is_empty() && !sel.adapters.iter().all(|a| a.full.is_some()) {
         out.push(format!("{} changed file(s) are not known to affect any test: {}", sel.unobserved.len(), sel.unobserved.join(", ")));
     }
     out
@@ -176,7 +197,7 @@ mod tests {
     use trimtest_core::select::{AdapterSelection, SelectedTest};
 
     fn pick(test: &str, tier: &str) -> SelectedTest {
-        SelectedTest { test: test.into(), reason: "x".into(), rank: 2, reasons: vec![], tier: tier.into(), files: vec![], units: vec![] }
+        SelectedTest { test: test.into(), reason: "x".into(), rank: 2, reasons: vec![], tier: tier.into(), recorded_only: tier == "recorded", files: vec![], units: vec![] }
     }
 
     fn sel(adapter: &str, total: usize, picks: Vec<SelectedTest>, full: Option<&str>) -> Selection {

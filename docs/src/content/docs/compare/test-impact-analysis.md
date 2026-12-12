@@ -32,6 +32,19 @@ trimtest run --base "$BASE_SHA"   # the commit your change started from; needs n
 
 See the [GitHub Actions guide](/guides/github-actions/).
 
+## Hosted CI features
+
+Harness and CircleCI both offer selection inside their CI products. Harness Test Intelligence uses a call graph that its
+Test Runner Agent uploads after tests run, and selects the tests linked to the changed classes and methods. Its docs
+say a change to a build file such as `build.gradle` or `pom.xml` can cause it to select every test, and that Test
+Intelligence applies to unit testing only. CircleCI Test Impact Analysis records per-file coverage on the default
+branch and selects tests on feature branches. Its docs describe a `doctor` command that validates the
+`test-suites.yml` setup. CircleCI's docs list it under its Cloud plans and say impact data is sent to CircleCI; the
+Harness page does not say whether it is SaaS or self-managed. Checked on 2026-12-11 against the
+[Harness](https://developer.harness.io/continuous-integration/use-harness-ci/use-harness-ci/run-tests/ti-overview) and
+[CircleCI](https://circleci.com/docs/guides/test/set-up-test-impact-analysis) documentation. Neither page gives an
+accuracy rate or a time saving, so none is cited.
+
 ## Related tools
 
 - [pytest-testmon and pytest-impacted](/compare/pytest/)
@@ -40,5 +53,5 @@ See the [GitHub Actions guide](/guides/github-actions/).
 - [testtrim](https://codeberg.org/testtrim/testtrim) is a separate project with a similar name. It is a Rust tool
   that selects tests from per-test coverage, and is not related to trimtest.
 - Hosted services such as
-  [Datadog Test Impact Analysis](https://docs.datadoghq.com/tests/test_impact_analysis/) do selection as part of a
-  paid CI platform. trimtest is a local, open-source command line tool.
+  [Datadog Test Impact Analysis](https://docs.datadoghq.com/tests/test_impact_analysis/) store coverage data in
+  Datadog and do selection there. trimtest is a local, open-source command line tool.

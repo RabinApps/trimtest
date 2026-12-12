@@ -364,6 +364,34 @@ func repoFile(t *testing.T, path string) string {
 
 // The version decides which release is downloaded. A wrong one is caught here, before there is a tag: the Go module
 // proxy keeps a tag's contents for good.
+// Where each place that lists the project sends people: the repository, the issues, the site and sponsorship, with
+// SupDesk named. The npm, PyPI and pub.dev builders have their own tests for what they generate.
+func TestPackageMetadataPointsHome(t *testing.T) {
+	repo, issues, site, support := "https://github.com/RabinApps/trimtest", "https://github.com/RabinApps/trimtest/issues", "https://trimtest.dev", "https://trimtest.dev/project/support/"
+	need := func(file string, wants ...string) {
+		t.Helper()
+		text := repoFile(t, file)
+		for _, want := range wants {
+			if !strings.Contains(text, want) {
+				t.Errorf("%s lacks %q", file, want)
+			}
+		}
+	}
+	need("Cargo.toml", `repository = "`+repo+`"`, `homepage = "`+site+`"`)
+	// Cargo warns that a homepage equal to `documentation` is redundant, so only the homepage is set.
+	for _, file := range []string{"Cargo.toml", "crates/trimtest-core/Cargo.toml", "crates/trimtest-graph/Cargo.toml", "crates/trimtest-adapters/Cargo.toml", "crates/trimtest-cli/Cargo.toml"} {
+		if strings.Contains(repoFile(t, file), "documentation") {
+			t.Errorf("%s sets documentation, which cargo calls redundant with homepage", file)
+		}
+	}
+	need("README.md", site, repo, issues, support, "[SupDesk](https://supdesk.app)")
+	need("packaging/winget/RabinApps.trimtest.yaml", "PackageUrl: "+site, "PublisherSupportUrl: "+issues, "DocumentUrl: "+site, "SupDesk (https://supdesk.app)")
+	// The first submission to winget-pkgs is what the package page shows; `wingetcreate update` carries these fields
+	// forward from the published manifest. The root template documents the same fields.
+	need("packaging/winget/first-submission/0.1.1/RabinApps.trimtest.locale.en-US.yaml", "PackageUrl: "+site, "PublisherSupportUrl: "+issues, "DocumentUrl: "+site, "SupDesk (https://supdesk.app)")
+	need("cmd/trimtest/main.go", repo, issues, site, support, "SupDesk (https://supdesk.app)")
+}
+
 func TestVersionMatchesTheCrate(t *testing.T) {
 	m := regexp.MustCompile(`(?m)^version = "([^"]+)"`).FindStringSubmatch(repoFile(t, "Cargo.toml"))
 	// A pre-release tag, such as v1.2.3-rc.1, adds its suffix here only.

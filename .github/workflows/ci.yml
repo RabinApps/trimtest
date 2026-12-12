@@ -120,6 +120,33 @@ jobs:
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
 
+  # trimtest runs only the tests a change can reach (trimtest.toml), with the trimtest built from this commit.
+  # A pull request runs the affected tests against its base. A push runs everything (`--full`), so a selection
+  # that missed something is caught on the branch. The `test` job above still runs the whole workspace on every
+  # commit: this job is how the selection is checked and kept sound, not a replacement for it yet.
+  trimtest:
+    runs-on: ubuntu-latest
+    steps:
+      # The base commit must be in the history for `--base`.
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      # The Maven and Kotlin tests run here too (the runner image has no pinned JDK). Kotlin 2.0 cannot read the
+      # JDK 25 version string of the current runner image, so pin the JDK the real-tools job uses.
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: Build trimtest from this commit
+        run: cargo build -p trimtest --locked
+      - name: Affected tests (pull request)
+        if: github.event_name == 'pull_request'
+        run: ./target/debug/trimtest run --base ${{ github.event.pull_request.base.sha }} --project cargo --project go --timeout 900
+      - name: Full run (push)
+        if: github.event_name != 'pull_request'
+        run: ./target/debug/trimtest run --full --project cargo --project go --timeout 1800
+
   # The npm package's launcher and builder (packaging/npm), and the Homebrew formula generator (packaging/homebrew).
   # Windows is a separate path in the launcher.
   npm-package:
@@ -438,9 +465,13 @@ jobs:
           # The default install directory needs root on a self-hosted Linux runner.
           DOTNET_INSTALL_DIR: ${{ runner.temp }}/dotnet
       # The test restores xunit from nuget.org.
+      # NuGet's default scratch dir is /tmp/NuGetScratch, shared by every account on a kinhin host: another
+      # account's lock file there makes restore fail. A per-job directory avoids it. (`runner` is not available
+      # in a job-level env, so it is set here.)
       - run: cargo test -p trimtest --locked --test dotnet_elixir -- dotnet_real_tool --nocapture
         env:
           TRIMTEST_REQUIRE_TOOLS: dotnet
+          NUGET_SCRATCH: ${{ runner.temp }}/nuget-scratch
 
   real-tools-elixir:
     needs: changes

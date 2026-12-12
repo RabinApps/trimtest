@@ -6,7 +6,7 @@ members = ["crates/trimtest-core", "crates/trimtest-graph", "crates/trimtest-ada
 exclude = ["bench/work", "bench/work/*"]
 
 [workspace.package]
-version = "0.1.8"
+version = "0.1.9"
 edition = "2021"
 # Newest dependency requirement is 1.90 (tree-sitter-language); CI builds on exactly this version. Member
 # crates must opt in with `rust-version.workspace = true` for cargo to enforce it.
@@ -24,11 +24,11 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 schemars = "1"
 dunce = "1"
-which = "8"
 windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_System_IO", "Win32_Security"] }
 ignore = "0.4"
 blake3 = "1"
 regex = "1"
+which = "8"
 clap = { version = "4", features = ["derive"] }
 tree-sitter = "0.27"
 tree-sitter-python = "0.25"

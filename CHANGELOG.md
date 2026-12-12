@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.1.9 - 2026-12-12
+
+- Selected tests run in a history-driven order: a test that failed on the last run comes first, then new and changed tests, and within each group recent and frequent failures from `.trimtest/history.json` run first. The same tests are selected; a missing or corrupt history keeps the old order.
+- `trimtest run --junit <path>` writes a JUnit XML report: one testsuite per adapter, one testcase per selected test, with the exit status and the end of the output on a failure. See the GitHub Actions guide for publishing it.
+- `trimtest run --jobs N` runs up to N independent test batches at once (default 1, unchanged). Output and the selection and exit code match a run with `--jobs 1`.
+- `select --estimate` prints the estimated share of recorded test time the selection saves. It needs durations from `record --coverage`; without them it says so.
+- `trimtest.toml`: `unskippable = [globs]` always runs the matching test files, reported with the reason `unskippable`. `run_full_on_default_branch = true` makes a run on the default branch select the whole suite. A pull request label that forces a full run (`trimtest-full`) is described in the GitHub Actions guide.
+- `[cache] reuse_results = true` (or `trimtest run --reuse-results`) opt-in: skips a test unit that already passed under the same recorded inputs. Failures are never skipped. Never used with `--full`, `--dry-run` or `--tier static`.
+- `trimtest explain <test> --graph dot|mermaid|html` draws the changed files and edges that selected the test. Capped at 200 nodes.
+- A passing `trimtest run` exits `3` when a changed file that no test is known to reach was seen (the default `warn`; the selected tests still run). It was `0`. A CI step that treats any non-zero exit as a failure will now fail on such a change: acknowledge the path with `unobserved_exclude`, or pass `--strict` to run everything.
+- `trimtest run --budget <duration>` (opt-in, unsound; `10m`, `90s` or seconds) runs the best-ranked selected tests that fit the recorded time and drops the rest. The run prints `NOT SOUND` and exits 3 when it drops tests (a failure still exits 1). Under CI (`CI=true`) it is refused unless `--budget-ack` is given. Needs recorded durations.
+- Docs homepage: the logos of every supported language and runner (Python, JavaScript and TypeScript, Rust, Go, Java, Kotlin, Swift, Dart and Flutter, Zig, Ruby, PHP, .NET, Elixir, SQL) sit beside the hero text, each linking to its page. The strip moves under the text on narrow screens.
+- Packages: every package page now links to the repository, the issue tracker, https://trimtest.dev and the ways to support the project, and names SupDesk as the sponsor. This covers the npm packages (`bugs`, `funding`, README), the PyPI project URLs, the pub.dev pubspec (`documentation`, `funding`), the winget manifest and the Go launcher.
+- Playwright: a `playwright.config.*` that computes `testDir`, `testMatch` or `projects` (from `process.env`, say) no longer makes the whole runner uncertain when `trimtest.toml` states the set in a `[playwright]` table (`test_dir`, `test_match`, `test_ignore`). Only an unreadable config is replaced, an unusable glob keeps it uncertain, and a change to the config file itself still runs everything it configures.
+- pub.dev: the launcher tries again, for up to five seconds, when putting the downloaded binary into its cache fails, as it can on Windows while a scanner holds a file. A first run no longer fails for that.
+- Rust: `use super::*` inside an inline module of a test file no longer resolves to the crate root (`main.rs` or `lib.rs`). Before, the test depended on the whole crate, so an edit anywhere under `src/` reached it.
+- Rust: a test that reaches `cargo` through a library helper with no unit tests (for example `p::run_other()` running `cargo test --test other`) now depends on the integration test files it runs. Before, an edit to such a file could skip the calling test.
+- Rust: a test that launches a program named at runtime (for example from an environment variable) now depends on the test files, since that program may be any test binary. Before, an edit to such a test file could skip the calling test.
+- Rust: an edit to one integration test file no longer selects every cargo test that starts a process. Such a test depends on a test file only when it can run one: it runs `cargo`, or finds its own binary through `current_exe` or a `target/` path. Changes under `src/` still select every spawning test. An explicit `[[bin]]` under `examples/` or `tests/` is still a binary, so a test that starts it still depends on it.
+- Swift on Linux: with SwiftPM 6.4 and later, `--coverage` recording now measures every test target. SwiftPM builds one library per test target and its report describes only one, so tests in the other targets used to record no coverage for their own sources, and edits to those sources selected nothing. The libraries are now exported from the same profile.
+
 ## 0.1.8 - 2026-12-11
 
 - trimtest is packaged for pub.dev: `dart pub add --dev trimtest` then `dart run trimtest`, or `dart pub global activate trimtest`. The first run downloads the release binary and checks its SHA-256.
