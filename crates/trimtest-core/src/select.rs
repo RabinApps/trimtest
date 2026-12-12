@@ -1506,6 +1506,14 @@ fn trigger_applies(root: &str, changed: &str) -> bool {
     under_root(root, changed) || under_root(crate::adapter::parent(changed), root)
 }
 
+/// Is `changed` covered by a full run of `a`? True when the adapter treats it as a full-run trigger, including a bare
+/// file name such as `Cargo.toml` in any directory below the root (each workspace member's manifest). A full run of the
+/// project runs every one of its tests, so such a change needs no further test.
+pub fn full_run_covers(a: &dyn Adapter, changed: &str) -> bool {
+    let name = changed.rsplit('/').next().unwrap_or(changed);
+    trigger_applies(a.root(), changed) && a.full_run_triggers().iter().any(|g| glob::matches_trigger(g, changed) || (!g.contains('/') && g == name))
+}
+
 /// Files changed relative to `base` (merge-base when available), including untracked files.
 /// Paths are read NUL-separated so names with spaces, quotes or non-ASCII characters survive.
 pub fn git_changes(root: &Path, base: &str) -> Result<Baseline<'static>> {

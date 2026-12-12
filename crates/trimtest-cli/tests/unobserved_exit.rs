@@ -210,3 +210,30 @@ fn a_narrowed_run_ignores_untraced_files_its_projects_cover_or_exclude() {
     let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     assert_eq!(out.status.code(), Some(0), "a file covered by a full selected project, or outside the selected projects, is not uncertain\n{text}");
 }
+
+/// A workspace whose root manifest is a full-run trigger. Its member manifests are not triggers themselves, but the
+/// cargo project runs every test of the workspace in a full run, so a narrowed run that changes them must not exit 3.
+#[test]
+fn a_narrowed_run_counts_member_manifests_its_full_cargo_run_covers() {
+    let d = tempfile::tempdir().unwrap();
+    let git = |args: &[&str]| {
+        let o = Command::new("git").arg("-C").arg(d.path()).args(args).output().unwrap();
+        assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
+    };
+    git(&["init", "-q"]);
+    git(&["config", "user.email", "t@t"]);
+    git(&["config", "user.name", "t"]);
+    write(d.path(), "Cargo.toml", "[workspace]\nmembers = [\"crates/x\", \"crates/y\"]\nresolver = \"2\"\n");
+    for c in ["x", "y"] {
+        write(d.path(), &format!("crates/{c}/Cargo.toml"), &format!("[package]\nname = \"{c}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"));
+        write(d.path(), &format!("crates/{c}/src/lib.rs"), "#[test]\nfn it_works() {\n    assert!(true);\n}\n");
+    }
+    git(&["add", "-A"]);
+    git(&["commit", "-qm", "base"]);
+    write(d.path(), "Cargo.toml", "[workspace]\nmembers = [\"crates/x\", \"crates/y\"]\nresolver = \"2\"\n# bumped\n");
+    write(d.path(), "crates/x/Cargo.toml", "[package]\nname = \"x\"\nversion = \"0.1.1\"\nedition = \"2021\"\n");
+    write(d.path(), "crates/y/Cargo.toml", "[package]\nname = \"y\"\nversion = \"0.1.1\"\nedition = \"2021\"\n");
+    let out = run(&d, &["--base", "HEAD", "--project", "cargo"]);
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert_eq!(out.status.code(), Some(0), "member manifests are covered by the cargo project's full run\n{text}");
+}
