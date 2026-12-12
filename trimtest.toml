@@ -6,8 +6,8 @@
 # The default ("warn") would run fewer tests, which the soundness rule in AGENTS.md does not allow.
 on_unobserved = "full"
 
-# Prose and files that no trimtest test reads never force a full run.
-unobserved_exclude = ["**/*.md", "changelog.d/**", "docs/**", "examples/**", "LICENSE"]
+# Prose, and files that no test reads (the soundness bench, packaging scripts), never force a full run.
+unobserved_exclude = ["**/*.md", "changelog.d/**", "docs/**", "examples/**", "LICENSE", "bench/**", "packaging/**"]
 
 # Build output and the soundness bench's clones are not source.
 ignore = ["target/**", "bench/work/**"]
