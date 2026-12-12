@@ -1,0 +1,1 @@
+- Packages: the pub.dev package now ships an `example/` folder with a runnable example, which pub.dev shows on the package page. `packaging/pub/build.mjs` writes it next to the `pubspec.yaml` it already generated.
