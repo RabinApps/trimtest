@@ -7,7 +7,7 @@
 on_unobserved = "full"
 
 # Prose, and files that no test reads (the soundness bench, packaging scripts), never force a full run.
-unobserved_exclude = ["**/*.md", "changelog.d/**", "docs/**", "examples/**", "LICENSE", "bench/**", "packaging/**"]
+unobserved_exclude = ["**/*.md", "changelog.d/**", "docs/**", "examples/**", "LICENSE", "bench/**", "packaging/**", "trimtest.toml"]
 
 # Build output and the soundness bench's clones are not source.
 ignore = ["target/**", "bench/work/**"]
