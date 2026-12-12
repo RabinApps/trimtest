@@ -285,11 +285,11 @@ fn patterns(v: &Lit) -> Option<Vec<Pattern>> {
 }
 
 /// Every Playwright config of a directory, the default one first.
-pub fn playwright_configs(root: &Path, dir: &str, names: &[String]) -> Vec<PwRules> {
+pub fn playwright_configs(root: &Path, dir: &str, names: &[String], declared: &trimtest_core::config::Playwright) -> Vec<PwRules> {
     let default = CONFIG_EXTS.iter().map(|e| format!("playwright.config.{e}")).find(|n| names.contains(n));
     let mut files: Vec<&String> = names.iter().filter(|n| is_pw_config(n)).collect();
     files.sort_by_key(|n| (Some(*n) != default.as_ref(), (*n).clone()));
-    let mut rules: Vec<PwRules> = files.into_iter().map(|n| playwright_rules(root, dir, n, Some(n) == default.as_ref())).collect();
+    let mut rules: Vec<PwRules> = files.into_iter().map(|n| playwright_rules(root, dir, n, Some(n) == default.as_ref(), declared)).collect();
     // `playwright.local.config.ts` beside `.js`: both would be `#local`, and one would overwrite the other.
     let labels: Vec<String> = rules.iter().map(|r| r.label.clone()).collect();
     for r in rules.iter_mut().filter(|r| !r.default) {
@@ -300,7 +300,7 @@ pub fn playwright_configs(root: &Path, dir: &str, names: &[String]) -> Vec<PwRul
     rules
 }
 
-fn playwright_rules(root: &Path, dir: &str, name: &str, default: bool) -> PwRules {
+fn playwright_rules(root: &Path, dir: &str, name: &str, default: bool, declared: &trimtest_core::config::Playwright) -> PwRules {
     let value = read_config(root, dir, name);
     let mut readable = matches!(value, Lit::Object(_)) && !value.has_spread();
     let test_dir = |v: &Lit, fallback: &str, readable: &mut bool| match v.get("testDir") {
@@ -345,12 +345,31 @@ fn playwright_rules(root: &Path, dir: &str, name: &str, default: bool) -> PwRule
     };
     let abs = root.to_string_lossy().replace('\\', "/").trim_end_matches('/').to_string();
     let mut rules = PwRules { config: name.to_string(), default, projects, readable, abs, label: short_label(name) };
+    if !rules.readable && declared.declared() {
+        // The owner states what the config resolves to. Globs that cannot be used would narrow wrongly, so
+        // they keep the config unreadable instead.
+        if let Some(p) = declared_project(dir, declared) {
+            rules.projects = vec![p];
+            rules.readable = true;
+        }
+    }
     if !rules.readable {
         eprintln!("trimtest: warning: cannot read which tests `{}` runs (testDir, testMatch or projects needs evaluation); any change here runs everything it configures", join(dir, name));
         // Guess generously so that the tests are at least listed.
         rules.projects = ["e2e", "tests", "playwright"].iter().map(|d| PwProject { dir: join(dir, d), test_match: None, ignore: vec![] }).collect();
     }
     rules
+}
+
+/// The `[playwright]` table as one project, or `None` when a glob or the directory is unusable.
+fn declared_project(dir: &str, d: &trimtest_core::config::Playwright) -> Option<PwProject> {
+    let globs = |gs: &[String]| -> Option<Vec<Pattern>> { gs.iter().map(|g| usable_glob(g).then(|| Pattern::Glob(if g.starts_with("**/") { g.clone() } else { format!("**/{g}") }))).collect() };
+    let test_dir = match &d.test_dir {
+        Some(t) => normalize(t.trim_matches('/'))?,
+        None => dir.to_string(),
+    };
+    let test_match = if d.test_match.is_empty() { None } else { Some(globs(&d.test_match)?) };
+    Some(PwProject { dir: test_dir, test_match, ignore: globs(&d.test_ignore)? })
 }
 
 #[cfg(test)]

@@ -57,6 +57,34 @@ pub struct Config {
     /// Explicit projects, for layouts marker detection cannot see.
     #[serde(default)]
     pub project: Vec<Project>,
+    /// Which tests Playwright runs, for a `playwright.config.*` that trimtest cannot read because it computes
+    /// `testDir`, `testMatch` or `projects` (from `process.env`, say).
+    #[serde(default)]
+    pub playwright: Playwright,
+}
+
+/// `[playwright]`: state what an unreadable Playwright config resolves to, so the runner stops being
+/// uncertain. Only a config trimtest cannot read is replaced; a readable one is still read.
+#[derive(Debug, Default, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Playwright {
+    /// Repo-relative directory the specs live in. Unset = the config's own directory.
+    #[serde(default)]
+    pub test_dir: Option<String>,
+    /// Globs of spec files, like Playwright's `testMatch`. Unset = Playwright's default naming rule
+    /// (`*.spec.*`, `*.test.*`). Declaring `test_dir` or `test_match` is what makes the set known.
+    #[serde(default)]
+    pub test_match: Vec<String>,
+    /// Globs of files Playwright leaves out, like `testIgnore`.
+    #[serde(default)]
+    pub test_ignore: Vec<String>,
+}
+
+impl Playwright {
+    /// Has the owner stated the set?
+    pub fn declared(&self) -> bool {
+        self.test_dir.is_some() || !self.test_match.is_empty()
+    }
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
@@ -93,6 +121,7 @@ impl Default for Config {
             unobserved_exclude: Vec::new(),
             max_depth: None,
             project: Vec::new(),
+            playwright: Playwright::default(),
             full_run: FullRun::default(),
             flaky: Flaky::default(),
             map: BTreeMap::new(),

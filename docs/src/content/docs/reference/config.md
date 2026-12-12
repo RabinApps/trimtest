@@ -29,6 +29,7 @@ line of the file.
 | `[flaky] quarantine_after = n` | print a suggestion to quarantine a test once it has passed only after a retry `n` times (never edits the config) |
 | `[map] "api/**" = ["web/e2e/**"]` | changed glob → test globs (suites with no import link) |
 | `[runner] python = "uv run"` | command prefix per runner (`python`, `js`, `jest`, `vitest`, `playwright`, `sql`, ...); detected from lockfiles otherwise. `swift` replaces `swift test` itself, e.g. `"swift test --build-system swiftbuild --parallel"` |
+| `[playwright] test_dir`, `test_match`, `test_ignore` | what a `playwright.config.*` resolves to when it computes `testDir`, `testMatch` or `projects` (from `process.env`, say) and trimtest cannot read it. With it the runner is no longer uncertain and changes narrow normally. Only an unreadable config is replaced; a glob trimtest cannot use keeps it uncertain; a change to the config file still runs everything it configures |
 | `[[project]] kind = "python"`, `dir = "svc"` | force a project the markers cannot find |
 
 ## Example

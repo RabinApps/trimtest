@@ -67,6 +67,37 @@
       ],
       "type": "string"
     },
+    "Playwright": {
+      "additionalProperties": false,
+      "description": "`[playwright]`: state what an unreadable Playwright config resolves to, so the runner stops being\nuncertain. Only a config trimtest cannot read is replaced; a readable one is still read.",
+      "properties": {
+        "test_dir": {
+          "default": null,
+          "description": "Repo-relative directory the specs live in. Unset = the config's own directory.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "test_ignore": {
+          "default": [],
+          "description": "Globs of files Playwright leaves out, like `testIgnore`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "test_match": {
+          "default": [],
+          "description": "Globs of spec files, like Playwright's `testMatch`. Unset = Playwright's default naming rule\n(`*.spec.*`, `*.test.*`). Declaring `test_dir` or `test_match` is what makes the set known.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
     "Project": {
       "description": "`[[project]]`: force an adapter of `kind` at `dir`.",
       "properties": {
@@ -136,6 +167,10 @@
     "on_unobserved": {
       "$ref": "#/$defs/OnUnobserved",
       "description": "What to do with changed files no test is known to reach: `warn` (default) lists them,\n`full` runs everything (same as `--strict`)."
+    },
+    "playwright": {
+      "$ref": "#/$defs/Playwright",
+      "description": "Which tests Playwright runs, for a `playwright.config.*` that trimtest cannot read because it computes\n`testDir`, `testMatch` or `projects` (from `process.env`, say)."
     },
     "project": {
       "description": "Explicit projects, for layouts marker detection cannot see.",
