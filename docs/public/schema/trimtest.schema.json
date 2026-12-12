@@ -1,5 +1,17 @@
 {
   "$defs": {
+    "CacheCfg": {
+      "additionalProperties": false,
+      "description": "`[cache]`: remembering passes across runs (see `result_cache`). Off by default.",
+      "properties": {
+        "reuse_results": {
+          "default": false,
+          "description": "Skip a test unit that already passed under the same inputs (its test file, every file it executed and every\nfile the static graph reaches from them, and its runner command). Only a test selected by its own recording is\nskipped; one also picked by a `[map]` rule, a directory or name rule or a static edge always runs. Failures are\nnever remembered or skipped, and an unknown input always runs. `run --reuse-results` also enables it. Never applies to `--full`.",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
     "Flaky": {
       "additionalProperties": false,
       "description": "`[flaky]`: retry failing test units and quarantine known-flaky ones. Off by default.",
@@ -120,6 +132,10 @@
   "additionalProperties": false,
   "description": "`trimtest.toml`: every key is optional. Top-level keys must come before the first `[table]`.",
   "properties": {
+    "cache": {
+      "$ref": "#/$defs/CacheCfg",
+      "description": "Result reuse across runs. Off by default; never changes which tests are selected."
+    },
     "flaky": {
       "$ref": "#/$defs/Flaky",
       "description": "Flaky-test handling: retries, quarantine. Never changes which tests are selected."
@@ -184,6 +200,11 @@
       "description": "Honour `.gitignore` when scanning (set to false to track gitignored generated sources).",
       "type": "boolean"
     },
+    "run_full_on_default_branch": {
+      "default": false,
+      "description": "When true, a run on the repository's default branch selects the whole suite, with the reason\n`default branch (run_full_on_default_branch)`. The default branch is `origin/HEAD` when git knows it, otherwise\n`main` or `master`. Default false.",
+      "type": "boolean"
+    },
     "runner": {
       "additionalProperties": {
         "type": "string"
@@ -223,6 +244,14 @@
     "unobserved_exclude": {
       "default": [],
       "description": "Globs of changed files acknowledged as not test input (agent skills, examples, ...):\na change to one never appears in `unobserved`, so it never forces a strict full run nor\n`select --exit-code` 3. A test that does reach such a file still runs: this only silences\nthe uncertainty, it does not stop tracking (unlike `ignore`).",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "unskippable": {
+      "default": [],
+      "description": "Globs of test files (by test unit path) that always run, whatever changed, like a test that failed last run.\nUse them for tests with external calls or shared state that no import edge can trace. Each one is reported\nwith the reason `unskippable`.",
       "items": {
         "type": "string"
       },

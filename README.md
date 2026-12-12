@@ -108,9 +108,9 @@ import graph cannot see and narrow selection to the functions a test actually ra
 
 **Safety first:** lockfiles and build configs, untraceable changes, and deleted files nothing depends on force a
 full run; new tests and tests that failed last time always run. The [soundness bench](https://trimtest.dev/trust/soundness/)
-mutates real open-source projects: no misses were observed in the recorded runs (26 open-source repositories plus 3
+mutates real open-source projects: no misses were observed in the recorded runs (24 open-source repositories plus 3
 bundled fixtures, typically 12 to 24 mutations per run, on both tiers where the language has a recorded tier). The samples are small,
-one repository per runner for most, so this is encouraging, not a proof. See the
+one repository per runner for most, so this is encouraging, not a proof. Zero misses in 12 faults still leaves a 95% Wilson interval of 0 to 24% for the miss rate. See the
 [support matrix](https://trimtest.dev/reference/support-matrix/), the [known limits](https://trimtest.dev/trust/limits/)
 and [bench/RESULTS.md](bench/RESULTS.md).
 

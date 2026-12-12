@@ -29,6 +29,21 @@ Every selected test carries one or more reasons, and `trimtest explain` prints a
 | `failed last run` | the test failed last time, so it always runs again first |
 | a full-run reason | a [safety rule](/concepts/safety-rules/) selected the whole project, and the reason says which |
 
+## Drawing why a test was selected
+
+`trimtest explain <test> --graph dot|mermaid|html` draws the same reasons as a graph. Nodes are the changed files,
+the files between them and the test, and the test; each edge is one reason the selection recorded. Use `dot` with
+Graphviz (`dot -Tsvg`), `mermaid` in Markdown or a GitHub comment, or `html` for one self-contained page you can open
+or attach. The graph is capped at 200 nodes, and says so when it cuts.
+
+```bash
+trimtest select
+trimtest explain tests/test_checkout.py --graph html > why.html
+```
+
+Passing a changed file instead of a test draws the tests that file pulled in. A test that was not selected has no
+graph; `trimtest explain` says why it was not.
+
 ## Evidence tiers
 
 Each selected test also records the *tier* of its evidence: `static` (import graph), `recorded` (coverage
@@ -55,7 +70,22 @@ only recorded tests whose executed functions are identical skip it. `trimtest re
 rename does not force a re-measurement. Anything else (an importer edited to point at the new path, a broken import,
 duplicates, a different adapter owning the new path) behaves as before: the old path is a deletion and more tests run.
 A function moved between files is not matched: its callers' resolution cannot be proven, so it is treated as a deletion
-and an addition. Git baselines (`--base`) do not match renames, because no map holds the old edges.
+and an addition.
+
+With `--base`, git reports a rename as a deletion of the old path plus an addition of the new path (rename detection is
+off for this diff), so nothing is skipped because of it. Importers of the new path are selected as for any added file.
+Importers of the old path are found through the base version's declarations and the current source. Where no map exists
+and the adapter owns the deleted file, that adapter runs in full, because the old edges cannot be traced. A git rename
+therefore costs precision (a full run for that runner), never a test.
+
+## Order within a selection
+
+The selected tests are ordered before they run, so a failure shows up early. The order is a permutation of the
+selection: the same tests are picked with or without history. The rank stays the first key: a test that failed on the
+last run comes first, then new and changed tests, then tests that only import a change. Within a rank, new tests come
+first, then tests that failed in the last seven days, then tests with a higher failure rate in `.trimtest/history.json`,
+then the most recent failure, then the name. A missing, corrupt or other-version history leaves the rank-then-name order.
+`select` shows the same order.
 
 ## When trimtest cannot tell
 
