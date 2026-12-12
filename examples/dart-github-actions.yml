@@ -1,0 +1,40 @@
+# A Dart or Flutter project that gets trimtest from pub.dev. Pull requests run only the affected tests; main and the
+# nightly schedule run everything as the safety net.
+#
+# One-time setup in the project, then commit the result:
+#   dart pub add --dev trimtest      # the launcher, from pub.dev; it downloads the binary on first run
+#   dart run trimtest init           # writes trimtest.toml
+#
+# Copy this to .github/workflows/tests.yml. For a Flutter project, replace setup-dart with
+# subosito/flutter-action and `dart pub get` with `flutter pub get`.
+name: tests
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "0 3 * * *"
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      # The base ref must be in the history, so fetch it all.
+      - uses: actions/checkout@v6
+        with: { fetch-depth: 0 }
+
+      # Installs the Dart SDK. The trimtest launcher needs `dart` on PATH.
+      - uses: dart-lang/setup-dart@v1
+
+      # Resolves the project's dependencies, including the dev dependency on trimtest.
+      - run: dart pub get
+
+      # The first `dart run trimtest` downloads the release binary of the version in pubspec.lock, checks its
+      # SHA-256 against the one built into the package, and caches it. The job needs network access for that.
+      - name: Affected tests (pull request)
+        if: github.event_name == 'pull_request'
+        run: dart run trimtest run --base ${{ github.event.pull_request.base.sha }} --timeout 900
+
+      - name: Full run (main and nightly)
+        if: github.event_name != 'pull_request'
+        run: dart run trimtest run --full --timeout 1800
