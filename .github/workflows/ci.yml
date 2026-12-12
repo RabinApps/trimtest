@@ -455,6 +455,9 @@ jobs:
     env:
       RUSTUP_HOME: /tmp/rustup-${{ github.job }}-${{ github.run_id }}
       CARGO_HOME: /tmp/cargo-${{ github.job }}-${{ github.run_id }}
+      # NuGet's default scratch dir is /tmp/NuGetScratch, shared by every account on a kinhin host: another
+      # account's lock file there makes restore fail. A per-job directory avoids it.
+      NUGET_SCRATCH: ${{ runner.temp }}/nuget-scratch
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
