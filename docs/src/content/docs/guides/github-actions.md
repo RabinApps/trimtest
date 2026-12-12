@@ -25,7 +25,7 @@ jobs:
       - uses: actions/checkout@v6
         with: { fetch-depth: 0 }
 
-      # Installs the latest release to ~/.local/bin. Pin it with TRIMTEST_VERSION=v0.1.8.
+      # Installs the latest release to ~/.local/bin. Pin it with TRIMTEST_VERSION=v0.1.9.
       - name: Install trimtest
         run: |
           curl -fsSL https://raw.githubusercontent.com/RabinApps/trimtest/main/install.sh | sh
@@ -125,7 +125,7 @@ so measure before raising it on a shared runner.
 `TRIMTEST_VERSION` pins only the binary. Fetch the script from the same tag to pin both:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/RabinApps/trimtest/v0.1.8/install.sh | TRIMTEST_VERSION=v0.1.8 sh
+curl -fsSL https://raw.githubusercontent.com/RabinApps/trimtest/v0.1.9/install.sh | TRIMTEST_VERSION=v0.1.9 sh
 echo "$HOME/.local/bin" >> "$GITHUB_PATH"   # the installer does this unless the directory is already on PATH
 ```
 
@@ -141,11 +141,11 @@ so a lockfile or manifest pins the version and nothing is fetched from a script:
 |---|---|---|
 | Python | `uv add --dev trimtest` | `uv run trimtest run --base ...` |
 | JavaScript | `npm install --save-dev --save-exact @trimtest/cli` | `npx trimtest run --base ...` |
-| Go | `go get -tool github.com/RabinApps/trimtest/cmd/trimtest@v0.1.8` | `go tool trimtest run --base ...` |
+| Go | `go get -tool github.com/RabinApps/trimtest/cmd/trimtest@v0.1.9` | `go tool trimtest run --base ...` |
 | Dart and Flutter | `dart pub add --dev trimtest` | `dart run trimtest run --base ...` |
 | Any runner with Homebrew | none | `brew install rabinapps/tap/trimtest` |
 
-`go get -tool` needs Go 1.24 or newer; with an older Go, run `go install github.com/RabinApps/trimtest/cmd/trimtest@v0.1.8`
+`go get -tool` needs Go 1.24 or newer; with an older Go, run `go install github.com/RabinApps/trimtest/cmd/trimtest@v0.1.9`
 in the job. The Go and Dart launchers download the binary on the first run, so the job needs network access then. See
 [Install](/start/install/) for every channel.
 

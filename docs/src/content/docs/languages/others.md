@@ -17,8 +17,8 @@ With `record --coverage` (`go test -coverprofile`), selection is function-level:
 the test never ran selects nothing. Types, `var`/`const`/`import`, `init` and added or removed methods always count.
 Verified end to end against real `go test`.
 
-Install it as a Go tool, which needs Go 1.24 or newer: `go get -tool github.com/RabinApps/trimtest/cmd/trimtest@v0.1.8`,
-then `go tool trimtest`. With an older Go, use `go install github.com/RabinApps/trimtest/cmd/trimtest@v0.1.8`. The first
+Install it as a Go tool, which needs Go 1.24 or newer: `go get -tool github.com/RabinApps/trimtest/cmd/trimtest@v0.1.9`,
+then `go tool trimtest`. With an older Go, use `go install github.com/RabinApps/trimtest/cmd/trimtest@v0.1.9`. The first
 run downloads the binary. See [Install](/start/install/).
 
 ## Swift

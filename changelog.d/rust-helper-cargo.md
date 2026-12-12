@@ -1,1 +1,0 @@
-- Rust: a test that reaches `cargo` through a library helper with no unit tests (for example `p::run_other()` running `cargo test --test other`) now depends on the integration test files it runs. Before, an edit to such a file could skip the calling test.
