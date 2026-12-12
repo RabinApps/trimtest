@@ -48,6 +48,15 @@ test("writes the package with the version and the checksum of each archive", () 
   for (const file of ["bin/trimtest.dart", "README.md", "LICENSE"]) assert.ok(existsSync(path.join(dir, "out", file)), file);
 });
 
+// pub.dev shows the example on the package page and scores a package without one down.
+test("ships a runnable example in example/", () => {
+  const dir = release();
+  assert.equal(run(dir, "--allow-missing").status, 0);
+  const example = read(dir, "example/trimtest_example.dart");
+  assert.match(example, /^void main\(\) async \{$/m);
+  assert.match(example, /trimtest:trimtest/);
+});
+
 // Where the package page sends people: the repository, the issues, the site and the ways to sponsor, with SupDesk named.
 test("the package points to the repository, the issues, the site and sponsorship", () => {
   const dir = release();

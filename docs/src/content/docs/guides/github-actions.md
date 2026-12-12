@@ -69,6 +69,11 @@ on:
 The `schedule` trigger and `github.event_name` checks stay as in the example above. The label name is yours to choose.
 Create it in the repository once, since a `labeled` event for a label that does not exist cannot happen.
 
+## Dart and Flutter
+
+A project that gets trimtest from pub.dev runs it through `dart run trimtest` in the job. The complete workflow is
+[examples/dart-github-actions.yml](https://github.com/RabinApps/trimtest/blob/main/examples/dart-github-actions.yml).
+
 ## Notes
 
 - **`fetch-depth: 0`** is required: `--base` compares against git, so the base commit must exist.
