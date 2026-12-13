@@ -570,13 +570,7 @@ impl Swift {
         if from_target == to_target || self.targets.is_empty() {
             return true;
         }
-        // SwiftPM never lets a non-test target depend on a test target, so no path from it reaches one. Only when each
-        // file is under exactly one declared target path: where they overlap, the file may belong to either.
-        let owners = |rel: &str| {
-            let r = strip_root(&self.root, rel);
-            self.targets.iter().filter(|t| r.starts_with(&format!("{}/", t.path))).count()
-        };
-        if !from_test && to_test && owners(from) == 1 && owners(to) == 1 {
+        if self.test_code_unreachable(from, to, from_test, to_test) {
             return false;
         }
         let (from, to) = (from_target, to_target);
@@ -590,6 +584,24 @@ impl Swift {
             queue.extend(t.deps.iter().map(String::as_str).filter(|d| seen.insert(*d)));
         }
         false
+    }
+
+    /// Can code of a non-test target never name a test target's file? SwiftPM never lets a non-test target depend on a
+    /// test target. Only when each file is under exactly one declared target path: where they overlap, the file may
+    /// belong to either, so nothing is ruled out.
+    fn test_code_unreachable(&self, from: &str, to: &str, from_test: bool, to_test: bool) -> bool {
+        let owners = |rel: &str| {
+            let r = strip_root(&self.root, rel);
+            self.targets.iter().filter(|t| r.starts_with(&format!("{}/", t.path))).count()
+        };
+        !from_test && to_test && owners(from) == 1 && owners(to) == 1
+    }
+
+    /// Can a literal runtime lookup in `from` reach the class in `to`? Not when `to` is a test target's file and `from`
+    /// is not. Code under `Tests/` is exempt, since test support may look up a test class while a test runs.
+    fn runtime_cannot_reach(&self, from: &str, to: &str) -> bool {
+        let (Some((_, _, from_test)), Some((_, _, to_test))) = (self.target_info(from), self.target_info(to)) else { return false };
+        !strip_root(&self.root, from).starts_with("Tests/") && self.test_code_unreachable(from, to, from_test, to_test)
     }
 
     /// Does every declared target have sources where this reading of the manifest puts it, with nothing computed?
@@ -874,7 +886,9 @@ impl Adapter for Swift {
             return self.named(from, name, idx);
         }
         if let Some(name) = spec.strip_prefix("rt:") {
-            return self.looked_up(name, idx);
+            let mut out = self.looked_up(name, idx);
+            out.retain(|f| !self.runtime_cannot_reach(from, f));
+            return out;
         }
         // C-family code is not read for names: it depends, and is depended on, by module.
         if ext(from) != "swift" || spec.starts_with("hdr:") {
@@ -892,7 +906,7 @@ impl Adapter for Swift {
     }
     fn resolve_named(&self, from: &str, spec: &str, idx: &Index) -> Vec<String> {
         match spec.strip_prefix("rt:") {
-            Some(name) => self.looked_up_by_name(name, idx).into_iter().collect(),
+            Some(name) => self.looked_up_by_name(name, idx).into_iter().filter(|f| !self.runtime_cannot_reach(from, f)).collect(),
             None => self.resolve(from, spec, idx),
         }
     }
@@ -1218,6 +1232,18 @@ let package = Package(name: "P", targets: [
         // Overlapping paths: the file may belong to the test target or to the library, so the edge is kept.
         let s = swift(r#".target(name: "Feature", path: "Sources/Feature", dependencies: shared), .testTarget(name: "FeatureTests", path: "Sources/Feature/Tests", dependencies: ["Feature"])"#);
         assert!(s.visible("Sources/Feature/A.swift", "Sources/Feature/Tests/B.swift"));
+    }
+
+    #[test]
+    fn a_runtime_lookup_from_source_does_not_reach_a_test_class() {
+        // A name a non-test file looks up at run time cannot be a class of a test target, but test code may look one up.
+        let a = swift(PKG);
+        let mut idx = Index::default();
+        idx.files.insert("Tests/FeatureTests/W.swift".to_string());
+        idx.provides.insert("n:Worker".to_string(), vec!["Tests/FeatureTests/W.swift".to_string()]);
+        assert!(!a.resolve("Sources/Feature/A.swift", "rt:Worker", &idx).contains(&"Tests/FeatureTests/W.swift".to_string()));
+        assert!(!a.resolve("Sources/Core/A.swift", "rt:Worker", &idx).contains(&"Tests/FeatureTests/W.swift".to_string()));
+        assert!(a.resolve("Tests/FeatureTests/B.swift", "rt:Worker", &idx).contains(&"Tests/FeatureTests/W.swift".to_string()));
     }
 
     #[test]
