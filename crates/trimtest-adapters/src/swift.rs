@@ -150,6 +150,20 @@ fn literal_dependencies(args: &str) -> bool {
     entries.iter().map(|e| e.trim()).all(|e| e.is_empty() || (entry.is_match(e) && whole(e)))
 }
 
+/// The names in a list of plain string literals, `"A", "B"`; anything else (a variable, an escape, an interpolation,
+/// a trailing comma) is not read, so `None`.
+fn literal_names(args: &str) -> Option<Vec<String>> {
+    let mut out = Vec::new();
+    for part in args.split(',') {
+        let inner = part.trim().strip_prefix('"')?.strip_suffix('"')?;
+        if inner.is_empty() || inner.contains(['\\', '"', '(']) {
+            return None;
+        }
+        out.push(inner.to_string());
+    }
+    Some(out)
+}
+
 /// Targets, their directories (default `Sources/<name>`, `Tests/<name>`) and dependencies.
 pub fn parse_package(text: &str) -> Vec<SwiftTarget> {
     let kind = Regex::new(r"\.(target|executableTarget|testTarget|macro|plugin|systemLibrary)\s*\(").unwrap();
@@ -167,17 +181,28 @@ pub fn parse_package(text: &str) -> Vec<SwiftTarget> {
     let looked_up = Regex::new(r#"\.\s*targets\s*\.\s*first\s*(?:\{\s*\$0\.name\s*==\s*"([^"\\]+)"\s*\}|\(\s*where\s*:\s*\{\s*\$0\.name\s*==\s*"([^"\\]+)"\s*\}\s*\))$"#).unwrap();
     let mut all_open = false;
     let mut named_open: BTreeSet<String> = BTreeSet::new();
+    let mut named_added: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for e in edit.find_iter(text) {
         let receiver = text[..e.start()].trim_end().trim_end_matches(['?', '!']).trim_end();
         if package_receiver.is_match(receiver) {
             continue;
         }
         let name = looked_up.captures(receiver).and_then(|c| c.get(1).or(c.get(2)));
-        match name {
-            Some(name) => {
+        // `.append(...)` of a literal list, or `+= [...]`, adds exactly those names: no need to open the target.
+        let rest = text[e.end()..].trim_start();
+        let known = if e.as_str().ends_with("append") {
+            rest.strip_prefix('(').and_then(|r| r.find(')').and_then(|i| literal_names(&r[..i])))
+        } else if e.as_str().ends_with("+=") {
+            rest.strip_prefix('[').and_then(|r| r.find(']').and_then(|i| literal_names(&r[..i])))
+        } else {
+            None
+        };
+        match (name, known) {
+            (Some(name), Some(names)) => named_added.entry(name.as_str().to_string()).or_default().extend(names),
+            (Some(name), None) => {
                 named_open.insert(name.as_str().to_string());
             }
-            None => all_open = true,
+            (None, _) => all_open = true,
         }
     }
     // So can a path or name set on a target after it is declared.
@@ -256,6 +281,7 @@ pub fn parse_package(text: &str) -> Vec<SwiftTarget> {
     let (tests, execs, macros) = (named(|t| t.test), named(|t| t.exec), named(|t| t.is_macro));
     out.into_iter()
         .map(|t| SwiftTarget {
+            deps: t.deps.iter().chain(named_added.get(&t.name).into_iter().flatten()).cloned().collect(),
             test: t.test || tests.contains(&t.name),
             exec: t.exec || execs.contains(&t.name),
             is_macro: t.is_macro || macros.contains(&t.name),
@@ -1086,12 +1112,26 @@ for t in package.targets { t.dependencies.append("B") }"#,
 
     #[test]
     fn a_target_looked_up_by_name_opens_only_that_target() {
-        let by_first = manifest_with(r#"package.targets.first { $0.name == "AppTests" }?.dependencies.append("Lib")"#);
+        let by_first = manifest_with(r#"package.targets.first { $0.name == "AppTests" }?.dependencies.append(extra)"#);
         assert_eq!(open_targets(&by_first), vec!["AppTests"]);
-        let by_where = manifest_with(r#"package.targets.first(where: { $0.name == "LibTests" })!.dependencies += ["App"]"#);
+        let by_where = manifest_with(r#"package.targets.first(where: { $0.name == "LibTests" })!.dependencies += extras"#);
         assert_eq!(open_targets(&by_where), vec!["LibTests"]);
-        let multi_line = manifest_with("package.targets.first { $0.name == \"App\" }?\n    .dependencies.append(\"Lib\")");
+        let multi_line = manifest_with("package.targets.first { $0.name == \"App\" }?\n    .dependencies.append(extra)");
         assert_eq!(open_targets(&multi_line), vec!["App"]);
+    }
+
+    #[test]
+    fn a_literal_dependency_added_to_a_named_target_is_a_known_edge() {
+        // The added names are read exactly, so the target stays closed and reaches what it was given.
+        let known = manifest_with(r#"package.targets.first { $0.name == "AppTests" }?.dependencies.append("Lib")"#);
+        assert!(open_targets(&known).is_empty());
+        let t = parse_package(&known).into_iter().find(|t| t.name == "AppTests").unwrap();
+        assert!(t.deps.contains(&"Lib".to_string()));
+        let list = manifest_with(r#"package.targets.first { $0.name == "LibTests" }?.dependencies += ["App", "Lib"]"#);
+        assert!(open_targets(&list).is_empty());
+        // A computed name, an interpolated or escaped string, or a trailing comma is not read: the target opens.
+        assert_eq!(open_targets(&manifest_with(r#"package.targets.first { $0.name == "AppTests" }?.dependencies.append("a\(b)")"#)), vec!["AppTests"]);
+        assert_eq!(open_targets(&manifest_with(r#"package.targets.first { $0.name == "AppTests" }?.dependencies.append("Lib",)"#)), vec!["AppTests"]);
     }
 
     #[test]
