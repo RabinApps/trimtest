@@ -331,8 +331,6 @@ pub fn parse_package(text: &str) -> Vec<SwiftTarget> {
     // (`package.dependencies`, which is not a target's) or a target named by a literal lookup, which opens only that one.
     // An indexed edit, `t.dependencies[0] = "X"`, is an edit of the same kind.
     let edit = Regex::new(r"\.dependencies\s*(?:\[[^\]\n]*\]\s*)?(?:\.\s*(?:append|insert)|\+=|=[^=])").unwrap();
-    let package_receiver = Regex::new(r"(?:^|[^\w.])package$").unwrap();
-    let looked_up = Regex::new(r#"\.\s*targets\s*\.\s*first\s*(?:\{\s*\$0\.name\s*==\s*"([^"\\]+)"\s*\}|\(\s*where\s*:\s*\{\s*\$0\.name\s*==\s*"([^"\\]+)"\s*\}\s*\))$"#).unwrap();
     let mut all_open = false;
     let mut named_open: BTreeSet<String> = BTreeSet::new();
     let mut named_added: BTreeMap<String, Vec<String>> = BTreeMap::new();
