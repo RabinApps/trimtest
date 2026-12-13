@@ -566,10 +566,20 @@ impl Swift {
         if from != to && (f.is_none() || t.is_none()) && self.complete() {
             return false;
         }
-        let (Some((_, from, _)), Some((_, to, _))) = (f, t) else { return true };
-        if from == to || self.targets.is_empty() {
+        let (Some((_, from_target, from_test)), Some((_, to_target, to_test))) = (f, t) else { return true };
+        if from_target == to_target || self.targets.is_empty() {
             return true;
         }
+        // SwiftPM never lets a non-test target depend on a test target, so no path from it reaches one. Only when each
+        // file is under exactly one declared target path: where they overlap, the file may belong to either.
+        let owners = |rel: &str| {
+            let r = strip_root(&self.root, rel);
+            self.targets.iter().filter(|t| r.starts_with(&format!("{}/", t.path))).count()
+        };
+        if !from_test && to_test && owners(from) == 1 && owners(to) == 1 {
+            return false;
+        }
+        let (from, to) = (from_target, to_target);
         let mut seen = BTreeSet::new();
         let mut queue = vec![from.as_str()];
         while let Some(name) = queue.pop() {
@@ -1152,6 +1162,72 @@ let package = Package(name: "P", targets: [
     }
 
     const PKG: &str = r#".target(name: "Core"), .target(name: "Feature", dependencies: ["Core"]), .testTarget(name: "FeatureTests", dependencies: ["Feature"])"#;
+
+    #[test]
+    fn no_target_can_name_a_test_target_file() {
+        // Open dependencies would let Feature reach anything, but nothing can depend on a test target.
+        let open = swift(r#".target(name: "Core"), .target(name: "Feature", dependencies: shared), .testTarget(name: "FeatureTests", dependencies: ["Feature"])"#);
+        assert!(!open.visible("Sources/Feature/A.swift", "Tests/FeatureTests/B.swift"));
+        assert!(!open.visible("Sources/Core/A.swift", "Tests/FeatureTests/B.swift"));
+        // A non-test target reaching a test target through a declared dependency is just as impossible.
+        let declared = swift(PKG);
+        assert!(!declared.visible("Sources/Core/A.swift", "Tests/FeatureTests/B.swift"));
+        assert!(!declared.visible("Sources/Feature/A.swift", "Tests/FeatureTests/B.swift"));
+    }
+
+    #[test]
+    fn a_test_target_still_sees_non_test_targets() {
+        let open = swift(r#".target(name: "Core"), .target(name: "Feature", dependencies: shared), .testTarget(name: "FeatureTests", dependencies: ["Feature"])"#);
+        assert!(open.visible("Tests/FeatureTests/B.swift", "Sources/Feature/A.swift"));
+        assert!(open.visible("Tests/FeatureTests/B.swift", "Sources/Core/A.swift"));
+        assert!(swift(PKG).visible("Tests/FeatureTests/B.swift", "Sources/Feature/A.swift"));
+        assert!(swift(PKG).visible("Tests/FeatureTests/B.swift", "Sources/Core/A.swift"));
+    }
+
+    #[test]
+    fn non_test_targets_see_each_other_as_before() {
+        let open = swift(r#".target(name: "Core"), .target(name: "Feature", dependencies: shared)"#);
+        assert!(open.visible("Sources/Feature/A.swift", "Sources/Core/B.swift"));
+        assert!(swift(PKG).visible("Sources/Feature/A.swift", "Sources/Core/B.swift"));
+        assert!(!swift(PKG).visible("Sources/Core/A.swift", "Sources/Feature/B.swift"));
+    }
+
+    #[test]
+    fn test_targets_see_test_targets_they_share_helpers_with() {
+        let pkg = r#".target(name: "Core"), .testTarget(name: "TestSupport", dependencies: ["Core"]), .testTarget(name: "CoreTests", dependencies: ["Core", "TestSupport"]), .testTarget(name: "FeatureTests", dependencies: ["TestSupport"])"#;
+        let s = swift(pkg);
+        // Test-to-test edges along declared dependencies stay allowed: a shared helper is reached by both suites.
+        assert!(s.visible("Tests/CoreTests/C.swift", "Tests/TestSupport/S.swift"));
+        assert!(s.visible("Tests/FeatureTests/F.swift", "Tests/TestSupport/S.swift"));
+        // No dependency path between the two suites themselves, so this is still unreachable as before.
+        assert!(!s.visible("Tests/TestSupport/S.swift", "Tests/FeatureTests/F.swift"));
+    }
+
+    #[test]
+    fn executables_and_macros_keep_their_edges_to_tests() {
+        // A test may import an executable's module (it runs the built binary), and a macro's expansions are plain code.
+        let s = swift(r#".target(name: "Core"), .executableTarget(name: "Tool", dependencies: ["Core"]), .macro(name: "Macros"), .testTarget(name: "ToolTests", dependencies: ["Tool", "Macros"])"#);
+        assert!(s.visible("Tests/ToolTests/T.swift", "Sources/Tool/M.swift"));
+        assert!(s.visible("Tests/ToolTests/T.swift", "Sources/Macros/Q.swift"));
+        assert!(s.visible("Sources/Tool/M.swift", "Sources/Core/C.swift"));
+        assert!(!s.visible("Sources/Tool/M.swift", "Tests/ToolTests/T.swift"));
+    }
+
+    #[test]
+    fn a_file_under_two_target_paths_is_not_narrowed() {
+        // Overlapping paths: the file may belong to the test target or to the library, so the edge is kept.
+        let s = swift(r#".target(name: "Feature", path: "Sources/Feature", dependencies: shared), .testTarget(name: "FeatureTests", path: "Sources/Feature/Tests", dependencies: ["Feature"])"#);
+        assert!(s.visible("Sources/Feature/A.swift", "Sources/Feature/Tests/B.swift"));
+    }
+
+    #[test]
+    fn unknown_files_are_unchanged() {
+        let open = swift(r#".target(name: "Feature", dependencies: shared), .testTarget(name: "FeatureTests", dependencies: ["Feature"])"#);
+        assert!(open.visible("Scripts/run.swift", "Tests/FeatureTests/B.swift"));
+        assert!(open.visible("Tests/FeatureTests/B.swift", "Scripts/run.swift"));
+        assert!(open.visible("Sources/Feature/A.swift", "Scripts/run.swift"));
+        assert!(open.visible("Scripts/run.swift", "Sources/Feature/A.swift"));
+    }
 
     #[test]
     fn objc_imports_cover_every_way_to_name_another_target() {
