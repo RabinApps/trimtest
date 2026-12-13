@@ -164,6 +164,65 @@ fn literal_names(args: &str) -> Option<Vec<String>> {
     Some(out)
 }
 
+/// The target a receiver `package.targets[N]` names, read from the one literal `targets:` list when its count is exact:
+/// no `#if` anywhere, no comments, and every entry a whole plain declaration. Otherwise `None`, and the edit opens everything.
+fn target_at_index(text: &str, receiver: &str) -> Option<String> {
+    static POSITION: OnceLock<Regex> = OnceLock::new();
+    static CONDITIONAL: OnceLock<Regex> = OnceLock::new();
+    static LABEL: OnceLock<Regex> = OnceLock::new();
+    static DECL: OnceLock<Regex> = OnceLock::new();
+    let position = POSITION.get_or_init(|| Regex::new(r"(?:^|[^\w.])package\s*\.\s*targets\s*\[\s*(\d+)\s*\]$").unwrap());
+    let n: usize = position.captures(receiver)?[1].parse().ok()?;
+    if CONDITIONAL.get_or_init(|| Regex::new(r"(?m)^[ \t]*#if\b").unwrap()).is_match(text) || text.contains("//") || text.contains("/*") {
+        return None;
+    }
+    // Any change to the list itself, or to one of its positions, moves the declarations the count reads.
+    static CHANGED: OnceLock<Regex> = OnceLock::new();
+    let changed = CHANGED.get_or_init(|| {
+        Regex::new(r"\btargets\s*(?:\[[^\]\n]*\]\s*)?(?:\+=|=[^=]|\.\s*(?:insert|append|remove\w*|sort\w*|reverse\w*|swap\w*|replace\w*|pop\w*|move\w*|shuffle\w*|modify)\b)").unwrap()
+    });
+    if changed.is_match(text) {
+        return None;
+    }
+    let labels: Vec<_> = LABEL.get_or_init(|| Regex::new(r"\btargets\s*:").unwrap()).find_iter(text).collect();
+    let [label] = labels.as_slice() else { return None };
+    let after = text[label.end()..].trim_start();
+    if !after.starts_with('[') {
+        return None;
+    }
+    let open = text.len() - after.len();
+    let close = matching(text, open)?;
+    let body = &text[open + 1..close];
+    // Split the list at its top-level commas, as `literal_dependencies` does.
+    let (mut depth, mut start, mut quoted) = (0i32, 0, false);
+    let mut entries: Vec<&str> = Vec::new();
+    for (i, c) in body.char_indices() {
+        match c {
+            '"' => quoted = !quoted,
+            '(' | '[' if !quoted => depth += 1,
+            ')' | ']' if !quoted => depth -= 1,
+            ',' if !quoted && depth == 0 => {
+                entries.push(body[start..i].trim());
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    entries.push(body[start..].trim());
+    // A trailing comma leaves one empty entry; any other empty entry is not a declaration and fails below.
+    if entries.last() == Some(&"") {
+        entries.pop();
+    }
+    let decl = DECL.get_or_init(|| Regex::new(r#"^\.(?:target|executableTarget|testTarget|macro|plugin|systemLibrary)\s*\(\s*name\s*:\s*"([^"\\]+)"\s*(?:,|\))"#).unwrap());
+    // Every entry must be one whole declaration, or the position of each cannot be trusted.
+    let whole = |e: &str| e.find('(').and_then(|o| matching(e, o)) == Some(e.len() - 1);
+    if !entries.iter().all(|e| decl.is_match(e) && whole(e)) {
+        return None;
+    }
+    let name = decl.captures(entries.get(n)?)?[1].to_string();
+    Some(name)
+}
+
 /// Targets, their directories (default `Sources/<name>`, `Tests/<name>`) and dependencies.
 pub fn parse_package(text: &str) -> Vec<SwiftTarget> {
     let kind = Regex::new(r"\.(target|executableTarget|testTarget|macro|plugin|systemLibrary)\s*\(").unwrap();
@@ -176,7 +235,8 @@ pub fn parse_package(text: &str) -> Vec<SwiftTarget> {
     let mut by_name: BTreeMap<String, SwiftTarget> = BTreeMap::new();
     // A dependency added after the fact can connect any two targets, unless its receiver is the package itself
     // (`package.dependencies`, which is not a target's) or a target named by a literal lookup, which opens only that one.
-    let edit = Regex::new(r"\.dependencies\s*(?:\.\s*(?:append|insert)|\+=|=[^=])").unwrap();
+    // An indexed edit, `t.dependencies[0] = "X"`, is an edit of the same kind.
+    let edit = Regex::new(r"\.dependencies\s*(?:\[[^\]\n]*\]\s*)?(?:\.\s*(?:append|insert)|\+=|=[^=])").unwrap();
     let package_receiver = Regex::new(r"(?:^|[^\w.])package$").unwrap();
     let looked_up = Regex::new(r#"\.\s*targets\s*\.\s*first\s*(?:\{\s*\$0\.name\s*==\s*"([^"\\]+)"\s*\}|\(\s*where\s*:\s*\{\s*\$0\.name\s*==\s*"([^"\\]+)"\s*\}\s*\))$"#).unwrap();
     let mut all_open = false;
@@ -187,10 +247,16 @@ pub fn parse_package(text: &str) -> Vec<SwiftTarget> {
         if package_receiver.is_match(receiver) {
             continue;
         }
-        let name = looked_up.captures(receiver).and_then(|c| c.get(1).or(c.get(2)));
+        // An indexed edit, `t.dependencies[0] = "X"` or `package.targets[1].dependencies += [...]`, opens the target it
+        // names and is never a literal add: it is not traced to a known edge.
+        let positional = target_at_index(text, receiver);
+        let indexed = e.as_str().contains('[') || positional.is_some();
+        let name = looked_up.captures(receiver).and_then(|c| c.get(1).or(c.get(2))).map(|m| m.as_str().to_string()).or(positional);
         // `.append(...)` of a literal list, or `+= [...]`, adds exactly those names: no need to open the target.
         let rest = text[e.end()..].trim_start();
-        let known = if e.as_str().ends_with("append") {
+        let known = if indexed {
+            None
+        } else if e.as_str().ends_with("append") {
             rest.strip_prefix('(').and_then(|r| r.find(')').and_then(|i| literal_names(&r[..i])))
         } else if e.as_str().ends_with("+=") {
             rest.strip_prefix('[').and_then(|r| r.find(']').and_then(|i| literal_names(&r[..i])))
@@ -198,9 +264,9 @@ pub fn parse_package(text: &str) -> Vec<SwiftTarget> {
             None
         };
         match (name, known) {
-            (Some(name), Some(names)) => named_added.entry(name.as_str().to_string()).or_default().extend(names),
+            (Some(name), Some(names)) => named_added.entry(name).or_default().extend(names),
             (Some(name), None) => {
-                named_open.insert(name.as_str().to_string());
+                named_open.insert(name);
             }
             (None, _) => all_open = true,
         }
@@ -603,11 +669,12 @@ impl Swift {
         let mut seen = BTreeSet::new();
         let mut queue = vec![from.as_str()];
         while let Some(name) = queue.pop() {
-            let Some(t) = self.targets.iter().find(|t| t.name == name) else { continue };
-            if t.open_deps || t.deps.contains(&to) {
+            // A name declared more than once (once per `#if` branch, say) has every declaration's edges.
+            let declared: Vec<&SwiftTarget> = self.targets.iter().filter(|t| t.name == name).collect();
+            if declared.iter().any(|t| t.open_deps || t.deps.contains(&to)) {
                 return true;
             }
-            queue.extend(t.deps.iter().map(String::as_str).filter(|d| seen.insert(*d)));
+            queue.extend(declared.iter().flat_map(|t| t.deps.iter().map(String::as_str)).filter(|d| seen.insert(*d)));
         }
         false
     }
@@ -1171,6 +1238,90 @@ for t in package.targets { t.dependencies.append("B") }"#,
     }
 
     #[test]
+    fn an_indexed_dependency_assignment_opens_something() {
+        // An indexed edit used to match no pattern at all, so nothing opened.
+        assert!(!open_targets(&manifest_with(r#"let t = package.targets[0]; t.dependencies[0] = "X""#)).is_empty());
+        assert!(!open_targets(&manifest_with(r#"t.dependencies += ["Y"]"#)).is_empty());
+        assert!(!open_targets(&manifest_with(r#"package.targets[1].dependencies[0] = "X""#)).is_empty());
+        assert!(!open_targets(&manifest_with(r#"package.targets[1].dependencies += ["Y"]"#)).is_empty());
+    }
+
+    #[test]
+    fn a_literal_index_opens_the_declaration_at_that_position() {
+        // Index 1 is `App` in the issue's target list: only that target opens.
+        assert_eq!(open_targets(&manifest_with(r#"package.targets[1].dependencies += ["Y"]"#)), vec!["App"]);
+        assert_eq!(open_targets(&manifest_with(r#"package.targets[3]?.dependencies[0] = "X""#)), vec!["AppTests"]);
+        assert_eq!(open_targets(&manifest_with(r#"package.targets[0].dependencies.append("Y")"#)), vec!["Lib"]);
+        // A list changed after its declaration, or a position replaced, no longer has the counted order: everything opens.
+        // Five: the four of the issue's list plus the `New` declared in the same text, all of them open.
+        assert_eq!(
+            open_targets(&manifest_with(
+                r#"package.targets.insert(.target(name: "New"), at: 0)
+package.targets[1].dependencies += ["Y"]"#
+            ))
+            .len(),
+            5
+        );
+        assert_eq!(
+            open_targets(&manifest_with(
+                r#"package.targets[0] = .target(name: "New")
+package.targets[1].dependencies += ["Y"]"#
+            ))
+            .len(),
+            5
+        );
+        // Past the end of the list, or an index that is not a literal, cannot be resolved: everything opens.
+        assert_eq!(open_targets(&manifest_with(r#"package.targets[9].dependencies.append("Y")"#)).len(), 4);
+        assert_eq!(open_targets(&manifest_with(r#"package.targets[i].dependencies.append("Y")"#)).len(), 4);
+    }
+
+    #[test]
+    fn a_literal_index_is_not_resolved_across_conditional_declarations() {
+        // Which declaration sits at index 1 depends on the branch: every target opens.
+        let pkg = r#"let package = Package(name: "P", targets: [
+  .target(name: "Lib"),
+#if os(Linux)
+  .target(name: "Extra"),
+#endif
+  .testTarget(name: "AppTests", dependencies: ["Lib"]),
+])
+package.targets[1].dependencies += ["Y"]"#;
+        assert_eq!(open_targets(pkg).len(), 3, "{:?}", open_targets(pkg));
+    }
+
+    #[test]
+    fn a_name_declared_twice_uses_the_dependencies_of_every_declaration() {
+        // Each branch declares `Core` at its own path: the Linux one has no dependencies, the macOS one depends on `Util`.
+        let pkg = r#"let package = Package(name: "P", targets: [
+#if os(Linux)
+  .target(name: "Core", path: "Sources/CoreLinux"),
+#else
+  .target(name: "Core", path: "Sources/CoreMac", dependencies: ["Util"]),
+#endif
+  .target(name: "Util"),
+  .target(name: "Feature", dependencies: ["Core"]),
+])"#;
+        let s = swift(pkg);
+        assert!(s.visible("Sources/CoreLinux/A.swift", "Sources/Util/U.swift"));
+        assert!(s.visible("Sources/Feature/F.swift", "Sources/Util/U.swift"));
+        assert!(!s.visible("Sources/Util/U.swift", "Sources/CoreLinux/A.swift"));
+        assert_eq!(s.target_of("Sources/CoreMac/A.swift").unwrap().path, "Sources/CoreMac");
+        assert_eq!(s.target_of("Sources/CoreLinux/A.swift").unwrap().path, "Sources/CoreLinux");
+        // An open dependency list in the second declaration opens the walk from the first one's files too.
+        let open = swift(
+            r#"let package = Package(name: "P", targets: [
+#if os(Linux)
+  .target(name: "Core", path: "Sources/CoreLinux"),
+#else
+  .target(name: "Core", path: "Sources/CoreMac", dependencies: shared),
+#endif
+  .target(name: "Util"), .target(name: "Other"),
+])"#,
+        );
+        assert!(open.visible("Sources/CoreLinux/A.swift", "Sources/Util/U.swift"));
+    }
+
+    #[test]
     fn a_dependency_edit_not_traced_to_one_target_opens_all() {
         let edits = [
             r#"package.targets.first { $0.name == target }?.dependencies.append("Lib")"#,
@@ -1178,7 +1329,6 @@ for t in package.targets { t.dependencies.append("B") }"#,
             r#"package.targets.filter { $0.name != "Lib" }.first?.dependencies.append("Lib")"#,
             r#"for t in package.targets.filter { $0.name == "App" } { t.dependencies.append("Lib") }"#,
             r#"let t = package.targets[0]; t.dependencies.append("Lib")"#,
-            r#"package.targets[1].dependencies += ["Lib"]"#,
             r#"let mine = package.targets.first!; mine.dependencies.append("Lib")"#,
             r##"#if os(Linux)
 let t = package.targets[0]
