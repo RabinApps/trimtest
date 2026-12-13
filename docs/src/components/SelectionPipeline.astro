@@ -1,0 +1,40 @@
+---
+// The same pipeline for every language: change in, tests out. Drawn as inline SVG that follows the Starlight theme.
+---
+
+<figure class="pipeline">
+	<svg viewBox="0 0 760 250" role="img" aria-labelledby="pipeline-title pipeline-desc">
+		<title id="pipeline-title">How trimtest turns a change into a set of tests</title>
+		<desc id="pipeline-desc">A changed file is checked against the safety rules. If none applies, the static import graph selects tests. Where a valid recording exists, it narrows the set. The result is the selected tests, and anything untraceable runs the whole suite.</desc>
+		<defs>
+			<marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="head" /></marker>
+		</defs>
+		<g class="box"><rect x="10" y="85" width="120" height="60" rx="8" /><text x="70" y="112" class="t">Changed file</text><text x="70" y="130" class="s">diff vs map or --base</text></g>
+		<g class="box warn"><rect x="170" y="85" width="130" height="60" rx="8" /><text x="235" y="112" class="t">Safety rules</text><text x="235" y="130" class="s">lockfile, CI, config?</text></g>
+		<g class="box"><rect x="340" y="85" width="130" height="60" rx="8" /><text x="405" y="112" class="t">1. Static trace</text><text x="405" y="130" class="s">reverse import graph</text></g>
+		<g class="box"><rect x="510" y="85" width="120" height="60" rx="8" /><text x="570" y="112" class="t">2. Measured</text><text x="570" y="130" class="s">coverage recording</text></g>
+		<g class="box out"><rect x="660" y="85" width="90" height="60" rx="8" /><text x="705" y="112" class="t">Run</text><text x="705" y="130" class="s">selected tests</text></g>
+		<g class="line"><path d="M130 115H168" /><path d="M300 115H338" /><path d="M470 115H508" /><path d="M630 115H658" /></g>
+		<g class="box warn"><rect x="170" y="195" width="130" height="45" rx="8" /><text x="235" y="223" class="t">Run whole suite</text></g>
+		<g class="line dash"><path d="M235 145V193" /></g>
+		<text x="243" y="172" class="s left">cannot trace</text>
+		<g class="line dash"><path d="M405 85V50H570V83" /></g>
+		<text x="487" y="42" class="s">no recording: static result stands</text>
+		<text x="570" y="175" class="s">narrows only where valid</text>
+	</svg>
+</figure>
+
+<style>
+	.pipeline { margin: 1rem 0; }
+	svg { width: 100%; height: auto; }
+	.box rect { fill: var(--sl-color-bg-nav); stroke: var(--sl-color-accent); stroke-width: 1.5; }
+	.box.warn rect { stroke: var(--sl-color-orange); }
+	.box.out rect { fill: var(--sl-color-accent-low); }
+	text { fill: var(--sl-color-text); font-size: 12px; text-anchor: middle; font-family: var(--sl-font); }
+	.t { font-weight: 600; }
+	.s { fill: var(--sl-color-gray-2); font-size: 10.5px; }
+	.s.left { text-anchor: start; }
+	.line path { fill: none; stroke: var(--sl-color-gray-3); stroke-width: 1.5; marker-end: url(#arr); }
+	.line.dash path { stroke-dasharray: 4 3; }
+	.head { fill: var(--sl-color-gray-3); }
+</style>
