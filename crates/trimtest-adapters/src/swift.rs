@@ -160,14 +160,30 @@ pub fn parse_package(text: &str) -> Vec<SwiftTarget> {
     let path_label = Regex::new(r"\bpath\s*:").unwrap();
     let literal_path = Regex::new(r#"\bpath\s*:\s*"[^"\\]*"\s*(?:,|$)"#).unwrap();
     let mut by_name: BTreeMap<String, SwiftTarget> = BTreeMap::new();
-    // Dependencies added after the fact, or a target whose name is computed, can connect any two targets.
-    let mut all_open = Regex::new(r"\.dependencies\s*(?:\.\s*(?:append|insert)|\+=|=[^=])").unwrap().is_match(text);
+    // A dependency added after the fact can connect any two targets, unless its receiver is the package itself
+    // (`package.dependencies`, which is not a target's) or a target named by a literal lookup, which opens only that one.
+    let edit = Regex::new(r"\.dependencies\s*(?:\.\s*(?:append|insert)|\+=|=[^=])").unwrap();
+    let package_receiver = Regex::new(r"(?:^|[^\w.])package$").unwrap();
+    let looked_up = Regex::new(r#"\.\s*targets\s*\.\s*first\s*(?:\{\s*\$0\.name\s*==\s*"([^"\\]+)"\s*\}|\(\s*where\s*:\s*\{\s*\$0\.name\s*==\s*"([^"\\]+)"\s*\}\s*\))$"#).unwrap();
+    let mut all_open = false;
+    let mut named_open: BTreeSet<String> = BTreeSet::new();
+    for e in edit.find_iter(text) {
+        let receiver = text[..e.start()].trim_end().trim_end_matches(['?', '!']).trim_end();
+        if package_receiver.is_match(receiver) {
+            continue;
+        }
+        let name = looked_up.captures(receiver).and_then(|c| c.get(1).or(c.get(2)));
+        match name {
+            Some(name) => {
+                named_open.insert(name.as_str().to_string());
+            }
+            None => all_open = true,
+        }
+    }
     // So can a path or name set on a target after it is declared.
     all_open |= Regex::new(r"\.(?:path|name)\s*(?:=[^=]|\+=)").unwrap().is_match(text);
-    // Which branch of `#if` is compiled is not known here, so neither is the layout.
-    let conditional = Regex::new(r"(?m)^[ \t]*#if\b").unwrap().is_match(text);
-    all_open |= conditional;
     // Under `#if` a target may be declared once per branch, each somewhere else: every place is kept.
+    let conditional = Regex::new(r"(?m)^[ \t]*#if\b").unwrap().is_match(text);
     let mut declared: Vec<SwiftTarget> = Vec::new();
     for m in kind.captures_iter(text) {
         let whole = m.get(0).unwrap();
@@ -212,9 +228,15 @@ pub fn parse_package(text: &str) -> Vec<SwiftTarget> {
         }
     }
     let mut out: Vec<SwiftTarget> = by_name.into_values().collect();
+    // The same declaration in two branches is one target: its edges are those of both.
     for t in declared {
-        if !out.iter().any(|o| o.name == t.name && o.path == t.path) {
-            out.push(t);
+        match out.iter_mut().find(|o| o.name == t.name && o.path == t.path) {
+            Some(o) => {
+                let new: Vec<String> = t.deps.into_iter().filter(|d| !o.deps.contains(d)).collect();
+                o.deps.extend(new);
+                o.open_deps |= t.open_deps;
+            }
+            None => out.push(t),
         }
     }
     // `.target(name:)` in a dependency list reads as a plain target: it must not hide what the declaration says.
@@ -237,7 +259,7 @@ pub fn parse_package(text: &str) -> Vec<SwiftTarget> {
             test: t.test || tests.contains(&t.name),
             exec: t.exec || execs.contains(&t.name),
             is_macro: t.is_macro || macros.contains(&t.name),
-            open_deps: t.open_deps || all_open,
+            open_deps: t.open_deps || all_open || named_open.contains(&t.name),
             ..t
         })
         .collect()
@@ -1016,6 +1038,95 @@ mod tests {
 for t in package.targets { t.dependencies.append("B") }"#,
         );
         assert!(later[0].open_deps);
+    }
+
+    /// The issue's repro shape, the package's `targets:` list without the `let package` wrapper.
+    const ISSUE_82_TARGETS: &str =
+        r#".target(name: "Lib"), .executableTarget(name: "App", dependencies: ["Lib"]), .testTarget(name: "LibTests", dependencies: ["Lib"]), .testTarget(name: "AppTests", dependencies: ["App"])"#;
+
+    fn manifest_with(edit: &str) -> String {
+        format!("let package = Package(name: \"P\", targets: [{ISSUE_82_TARGETS}])\n{edit}")
+    }
+
+    fn open_targets(pkg: &str) -> Vec<String> {
+        parse_package(pkg).into_iter().filter(|t| t.open_deps).map(|t| t.name).collect()
+    }
+
+    #[test]
+    fn package_level_dependencies_open_no_target() {
+        let add = manifest_with(r#"package.dependencies += [.package(url: "https://example.com/x.git", from: "1.0.0")]"#);
+        assert!(open_targets(&add).is_empty(), "{:?}", open_targets(&add));
+        let append = manifest_with(r#"package.dependencies.append(.package(url: "https://example.com/x.git", from: "1.0.0"))"#);
+        assert!(open_targets(&append).is_empty(), "{:?}", open_targets(&append));
+    }
+
+    #[test]
+    fn a_target_looked_up_by_name_opens_only_that_target() {
+        let by_first = manifest_with(r#"package.targets.first { $0.name == "AppTests" }?.dependencies.append("Lib")"#);
+        assert_eq!(open_targets(&by_first), vec!["AppTests"]);
+        let by_where = manifest_with(r#"package.targets.first(where: { $0.name == "LibTests" })!.dependencies += ["App"]"#);
+        assert_eq!(open_targets(&by_where), vec!["LibTests"]);
+        let multi_line = manifest_with("package.targets.first { $0.name == \"App\" }?\n    .dependencies.append(\"Lib\")");
+        assert_eq!(open_targets(&multi_line), vec!["App"]);
+    }
+
+    #[test]
+    fn a_conditional_declaration_keeps_each_branch_and_opens_only_what_it_needs() {
+        let same_in_both_branches = r#"let package = Package(name: "P", targets: [
+  .target(name: "Lib"),
+#if os(Linux)
+  .executableTarget(name: "App", dependencies: ["Lib"]),
+#else
+  .executableTarget(name: "App", dependencies: ["Lib"]),
+#endif
+  .testTarget(name: "LibTests", dependencies: ["Lib"]),
+])"#;
+        assert!(open_targets(same_in_both_branches).is_empty(), "{:?}", open_targets(same_in_both_branches));
+        let open_in_branch = r#"let package = Package(name: "P", targets: [
+  .target(name: "Lib"),
+#if os(Linux)
+  .testTarget(name: "LinuxTests", dependencies: shared),
+#endif
+  .testTarget(name: "AppTests", dependencies: ["Lib"]),
+])"#;
+        assert_eq!(open_targets(open_in_branch), vec!["LinuxTests"]);
+    }
+
+    #[test]
+    fn a_conditional_declaration_keeps_the_dependencies_of_every_branch() {
+        let pkg = r#"let package = Package(name: "P", targets: [
+#if os(Linux)
+  .target(name: "X", dependencies: ["Y"]),
+#else
+  .target(name: "X", dependencies: ["Z"]),
+#endif
+  .target(name: "Y"), .target(name: "Z"),
+])"#;
+        let deps: Vec<String> = parse_package(pkg).iter().filter(|t| t.name == "X").flat_map(|t| t.deps.clone()).collect();
+        assert!(deps.contains(&"Y".to_string()) && deps.contains(&"Z".to_string()), "{deps:?}");
+    }
+
+    #[test]
+    fn a_dependency_edit_not_traced_to_one_target_opens_all() {
+        let edits = [
+            r#"package.targets.first { $0.name == target }?.dependencies.append("Lib")"#,
+            r#"package.targets.first { $0.name.hasPrefix("App") }?.dependencies.append("Lib")"#,
+            r#"package.targets.filter { $0.name != "Lib" }.first?.dependencies.append("Lib")"#,
+            r#"for t in package.targets.filter { $0.name == "App" } { t.dependencies.append("Lib") }"#,
+            r#"let t = package.targets[0]; t.dependencies.append("Lib")"#,
+            r#"package.targets[1].dependencies += ["Lib"]"#,
+            r#"let mine = package.targets.first!; mine.dependencies.append("Lib")"#,
+            r##"#if os(Linux)
+let t = package.targets[0]
+t.dependencies.append("Lib")
+#endif"##,
+            r#"mypkg.dependencies += [.package(url: "https://example.com/x.git", from: "1.0.0")]"#,
+            r#"package.dependencies += []
+for t in package.targets { t.dependencies.append("Lib") }"#,
+        ];
+        for edit in edits {
+            assert_eq!(open_targets(&manifest_with(edit)).len(), 4, "{edit}");
+        }
     }
 
     #[test]
