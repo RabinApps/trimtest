@@ -240,6 +240,13 @@ pub fn visibility_notes(text: &str) -> Vec<String> {
             EditEffect::Any => out.push(format!("Package.swift:{}: a dependency edit on `{shown}` that is not traced to one named target opens every target", line_of(e.start()))),
         }
     }
+    if let Some(at) = opaque_target_list(text) {
+        let shown = text[line_start(at)..].lines().next().unwrap_or("").trim();
+        out.push(format!(
+            "Package.swift:{}: `{shown}` declares or adds a target that is not a literal `.target(name:)` declaration, so the targets it names are not known; opens every target",
+            line_of(at)
+        ));
+    }
     let assign = Regex::new(r"\.(?:path|name)\s*(?:=[^=]|\+=)").unwrap();
     for a in assign.find_iter(text) {
         let shown = text[line_start(a.start())..].lines().next().unwrap_or("").trim();
@@ -287,6 +294,56 @@ enum EditEffect {
     Any,
 }
 
+/// Does the statement end here? Only then is a literal list the whole of what an edit adds: `["B"] + shared` is not.
+fn ends_statement(rest: &str) -> bool {
+    let t = rest.trim_start_matches([' ', '\t']);
+    t.is_empty() || t.starts_with(['\n', '\r', ';', '}']) || t.starts_with("//")
+}
+
+/// Is some target list (`targets: [...]`, `package.targets += [...]`, `.append(...)`, `.insert(...)`) given an entry
+/// that is not a whole literal declaration? Then the names it declares are not all read, so every target is open.
+fn opaque_target_list(text: &str) -> Option<usize> {
+    static LIST: OnceLock<Regex> = OnceLock::new();
+    static DECL: OnceLock<Regex> = OnceLock::new();
+    let decl = DECL.get_or_init(|| Regex::new(r#"^\.(?:target|executableTarget|testTarget|macro|plugin|systemLibrary)\s*\(\s*name\s*:\s*"([^"\\]+)"\s*(?:,|\))"#).unwrap());
+    let whole = |e: &str| e.find('(').and_then(|o| matching(e, o)) == Some(e.len() - 1);
+    static DIRECTIVE: OnceLock<Regex> = OnceLock::new();
+    let directive = DIRECTIVE.get_or_init(|| Regex::new(r"(?m)^[ \t]*#(?:if|elseif|else|endif)\b[^\n]*").unwrap());
+    let literal = |body: &str| {
+        // `#if` lines are not entries: the branches are read as one list (see `parse_package`).
+        let body = directive.replace_all(body, "");
+        let mut entries: Vec<&str> = Vec::new();
+        let (mut depth, mut start, mut quoted) = (0i32, 0, false);
+        for (i, c) in body.char_indices() {
+            match c {
+                '"' => quoted = !quoted,
+                '(' | '[' if !quoted => depth += 1,
+                ')' | ']' if !quoted => depth -= 1,
+                ',' if !quoted && depth == 0 => {
+                    entries.push(body[start..i].trim());
+                    start = i + 1;
+                }
+                _ => {}
+            }
+        }
+        entries.push(body[start..].trim());
+        if entries.last() == Some(&"") {
+            entries.pop();
+        }
+        entries.iter().all(|e| decl.is_match(e) && whole(e))
+    };
+    let list = LIST.get_or_init(|| Regex::new(r"\btargets\s*(?::\s*\[|\+=\s*\[|\.\s*(?:append|insert)\s*\()").unwrap());
+    list.find_iter(text)
+        .find(|m| {
+            let open = m.end() - 1;
+            match matching(text, open) {
+                Some(close) => !literal(&text[open + 1..close]),
+                None => true,
+            }
+        })
+        .map(|m| m.start())
+}
+
 fn classify_edit(text: &str, at: usize, end: usize, op: &str) -> EditEffect {
     let package_receiver = Regex::new(r"(?:^|[^\w.])package$").unwrap();
     let looked_up = Regex::new(r#"\.\s*targets\s*\.\s*first\s*(?:\{\s*\$0\.name\s*==\s*"([^"\\]+)"\s*\}|\(\s*where\s*:\s*\{\s*\$0\.name\s*==\s*"([^"\\]+)"\s*\}\s*\))$"#).unwrap();
@@ -304,9 +361,9 @@ fn classify_edit(text: &str, at: usize, end: usize, op: &str) -> EditEffect {
     let known = if indexed {
         None
     } else if op.ends_with("append") {
-        rest.strip_prefix('(').and_then(|r| r.find(')').and_then(|i| literal_names(&r[..i])))
+        rest.strip_prefix('(').and_then(|r| r.find(')').and_then(|i| ends_statement(&r[i + 1..]).then(|| literal_names(&r[..i])).flatten()))
     } else if op.ends_with("+=") {
-        rest.strip_prefix('[').and_then(|r| r.find(']').and_then(|i| literal_names(&r[..i])))
+        rest.strip_prefix('[').and_then(|r| r.find(']').and_then(|i| ends_statement(&r[i + 1..]).then(|| literal_names(&r[..i])).flatten()))
     } else {
         None
     };
@@ -331,7 +388,8 @@ pub fn parse_package(text: &str) -> Vec<SwiftTarget> {
     // (`package.dependencies`, which is not a target's) or a target named by a literal lookup, which opens only that one.
     // An indexed edit, `t.dependencies[0] = "X"`, is an edit of the same kind.
     let edit = Regex::new(r"\.dependencies\s*(?:\[[^\]\n]*\]\s*)?(?:\.\s*(?:append|insert)|\+=|=[^=])").unwrap();
-    let mut all_open = false;
+    // A target list given an entry that is not a literal declaration declares targets this reading cannot see.
+    let mut all_open = opaque_target_list(text).is_some();
     let mut named_open: BTreeSet<String> = BTreeSet::new();
     let mut named_added: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for e in edit.find_iter(text) {
@@ -1365,6 +1423,29 @@ for t in package.targets { t.dependencies.append("B") }"#,
     }
 
     #[test]
+    fn a_literal_list_followed_by_more_is_not_a_known_edge() {
+        // `["Lib"] + shared` adds whatever `shared` holds too: the target is open, as it is for any unread edit.
+        assert!(open_targets(&manifest_with(r#"package.targets.first { $0.name == "AppTests" }?.dependencies += ["Lib"] + shared"#)).contains(&"AppTests".to_string()));
+        assert!(open_targets(&manifest_with(r#"package.targets.first { $0.name == "AppTests" }?.dependencies.append("Lib") + shared"#)).contains(&"AppTests".to_string()));
+        // A literal list that ends the statement, even with a comment after it, stays a known edge.
+        assert!(open_targets(&manifest_with("package.targets.first { $0.name == \"AppTests\" }?.dependencies += [\"Lib\"] // note")).is_empty());
+    }
+
+    #[test]
+    fn a_target_list_entry_that_is_not_a_literal_declaration_opens_every_target() {
+        // Under `#if`, a target made by a call declares targets the reading cannot see: no target stays closed.
+        let computed_in_branch = manifest_with("#if os(Linux)\nlet gen = makeTarget()\npackage.targets.append(gen)\n#endif");
+        let all: Vec<String> = parse_package(&computed_in_branch).into_iter().map(|t| t.name).collect();
+        assert_eq!(open_targets(&computed_in_branch), all);
+        assert!(!all.is_empty());
+        // The same in the initial list, outside any `#if`.
+        let computed_in_list = r#"let package = Package(name: "P", targets: [.target(name: "Lib"), makeTarget()])"#;
+        assert!(parse_package(computed_in_list).iter().all(|t| t.open_deps));
+        // A `#if` around literal declarations alone opens nothing (see the test below).
+        assert!(open_targets(&manifest_with("#if os(Linux)\npackage.targets += [.systemLibrary(name: \"CZlib\", path: \"Sources/CZlib\")]\n#endif")).is_empty());
+    }
+
+    #[test]
     fn a_conditional_declaration_keeps_each_branch_and_opens_only_what_it_needs() {
         let same_in_both_branches = r#"let package = Package(name: "P", targets: [
   .target(name: "Lib"),
@@ -1530,7 +1611,8 @@ for t in package.targets { t.dependencies.append("Lib") }"#,
     fn every_construct_that_opens_all_targets_is_noted() {
         let pkg = "let package = Package(name: \"P\", targets: [\n  .target(name: \"Lib\", path: \"Sources/../Lib\"),\n  .target(name: someName),\n  .target(name: \"App\", path: computedPath),\n])\npackage.targets[0].path = \"x\"";
         let notes = visibility_notes(pkg);
-        assert_eq!(note_lines_of(&notes), vec![2, 3, 4, 6], "{notes:?}");
+        // Line 1 is the list itself: it holds an entry (`someName`) that is not a literal declaration.
+        assert_eq!(note_lines_of(&notes), vec![1, 2, 3, 4, 6], "{notes:?}");
     }
 
     #[test]
