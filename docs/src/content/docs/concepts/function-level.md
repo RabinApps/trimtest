@@ -41,4 +41,5 @@ measured with `--pool=threads` because forked workers are killed before they flu
 
 ## Other languages
 
-Rust and Java/Kotlin recordings are file-level: a changed file selects every test that executed it.
+Rust recordings select by the functions a test executed (`cargo llvm-cov` line data), and Java/Kotlin by method or
+function signature. A file with no usable line data stays file-level: a changed file selects every test that executed it.
