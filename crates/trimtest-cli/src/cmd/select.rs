@@ -50,6 +50,12 @@ pub(crate) fn select_cmd(root: &Path, o: SelectOpts, level: Level) -> Result<()>
             eprintln!("trimtest: uncertain: {r}");
         }
     }
+    // Notes are advisory and stderr only: they stay out of stdout and JSON, in every format.
+    for a in &adapters {
+        for line in note_lines(&a.name(), &a.notes()) {
+            eprintln!("{line}");
+        }
+    }
     if exit_code {
         let code = select_exit_code(&sel, !reasons.is_empty());
         if code != 0 {
@@ -122,6 +128,11 @@ pub(crate) fn coverage_hint(sel: &Selection, base_commit: Option<&str>, static_t
             format!("trimtest: {} selects {} of {} tests, {graph} of them from the static graph (name links in one large target). {advice}", a.adapter, a.selected.len(), a.total_tests)
         })
     })
+}
+
+/// The stderr lines for one adapter's notes: `trimtest: {adapter}: {note}`.
+pub(crate) fn note_lines(adapter: &str, notes: &[String]) -> Vec<String> {
+    notes.iter().map(|n| format!("trimtest: {adapter}: {n}")).collect()
 }
 
 /// Why a selection may be missing tests (empty = nothing is in doubt): selected tests no runner can run
@@ -232,5 +243,12 @@ mod tests {
     #[test]
     fn no_hint_for_other_adapters() {
         assert!(coverage_hint(&sel("cargo", 482, many(476, "static"), None), None, false).is_none());
+    }
+
+    #[test]
+    fn each_note_is_printed_once_with_its_adapter() {
+        let notes = vec!["Package.swift:4: a dependency edit opens every target".to_string(), "Package.swift:6: a computed path".to_string()];
+        assert_eq!(note_lines("swiftpm", &notes), vec!["trimtest: swiftpm: Package.swift:4: a dependency edit opens every target", "trimtest: swiftpm: Package.swift:6: a computed path"]);
+        assert!(note_lines("cargo", &[]).is_empty());
     }
 }
