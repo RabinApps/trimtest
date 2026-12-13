@@ -94,5 +94,20 @@ ${hashes.map(([target, hash]) => `  '${target}': '${hash}',\n`).join("")}};
 write("CHANGELOG.md", `## ${version}\n\nSee <https://github.com/RabinApps/trimtest/releases/tag/v${version}>.\n`);
 write("README.md", readFileSync(path.join(here, "README.md")));
 write("bin/trimtest.dart", readFileSync(path.join(here, "launcher.dart")));
+// The example pub.dev shows on the package page: it runs the command the package installs.
+write(
+  "example/trimtest_example.dart",
+  `// Runs the trimtest command of this package. Install it first:
+//   dart pub global activate trimtest
+import 'dart:io';
+
+void main() async {
+  final result = await Process.run('dart', ['pub', 'global', 'run', 'trimtest:trimtest', '--version']);
+  stdout.write(result.stdout);
+  stderr.write(result.stderr);
+  exitCode = result.exitCode;
+}
+`,
+);
 copyFileSync(path.join(repo, "LICENSE"), path.join(out, "LICENSE"));
 console.log(`built trimtest ${version} for ${hashes.map(([target]) => target).join(", ")} in ${out}`);

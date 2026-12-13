@@ -11,3 +11,8 @@ unobserved_exclude = ["**/*.md", "changelog.d/**", "docs/**", "examples/**", "LI
 
 # Build output and the soundness bench's clones are not source.
 ignore = ["target/**", "bench/work/**"]
+
+# The pub.dev package's launcher and builder are tested by `node --test packaging/pub/*.test.mjs` in CI, a runner
+# trimtest does not discover here, so a change to them reaches no test it can see. Name those tests instead.
+[map]
+"packaging/pub/**" = ["packaging/pub/*.test.mjs"]
