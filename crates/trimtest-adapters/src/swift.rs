@@ -300,6 +300,27 @@ fn ends_statement(rest: &str) -> bool {
     t.is_empty() || t.starts_with(['\n', '\r', ';', '}']) || t.starts_with("//")
 }
 
+/// Is the argument at `at` inside a product (`.executable(...)`, `.library(...)`, `.plugin(...)`), whose `targets:` names
+/// existing targets rather than declaring any?
+fn in_product(text: &str, at: usize) -> bool {
+    let bytes = text.as_bytes();
+    let (mut depth, mut i) = (0i32, at);
+    while i > 0 {
+        i -= 1;
+        match bytes[i] {
+            b')' => depth += 1,
+            b'(' if depth == 0 => {
+                let head = text[..i].trim_end();
+                let word: String = head.chars().rev().take_while(|c| c.is_alphanumeric() || *c == '_').collect::<Vec<_>>().into_iter().rev().collect();
+                return matches!(word.as_str(), "executable" | "library" | "plugin" | "product");
+            }
+            b'(' => depth -= 1,
+            _ => {}
+        }
+    }
+    false
+}
+
 /// Is some target list (`targets: [...]`, `package.targets += [...]`, `.append(...)`, `.insert(...)`) given an entry
 /// that is not a whole literal declaration? Then the names it declares are not all read, so every target is open.
 fn opaque_target_list(text: &str) -> Option<usize> {
@@ -310,8 +331,8 @@ fn opaque_target_list(text: &str) -> Option<usize> {
     static DIRECTIVE: OnceLock<Regex> = OnceLock::new();
     let directive = DIRECTIVE.get_or_init(|| Regex::new(r"(?m)^[ \t]*#(?:if|elseif|else|endif)\b[^\n]*").unwrap());
     let literal = |body: &str| {
-        // `#if` lines are not entries: the branches are read as one list (see `parse_package`).
-        let body = directive.replace_all(body, "");
+        // Comments and `#if` lines are not entries: the branches are read as one list (see `parse_package`).
+        let body = directive.replace_all(&blank_c_comments(body), "").into_owned();
         let mut entries: Vec<&str> = Vec::new();
         let (mut depth, mut start, mut quoted) = (0i32, 0, false);
         for (i, c) in body.char_indices() {
@@ -334,6 +355,7 @@ fn opaque_target_list(text: &str) -> Option<usize> {
     };
     let list = LIST.get_or_init(|| Regex::new(r"\btargets\s*(?::\s*\[|\+=\s*\[|\.\s*(?:append|insert)\s*\()").unwrap());
     list.find_iter(text)
+        .filter(|m| !in_product(text, m.start()))
         .find(|m| {
             let open = m.end() - 1;
             match matching(text, open) {
@@ -1443,6 +1465,16 @@ for t in package.targets { t.dependencies.append("B") }"#,
         assert!(parse_package(computed_in_list).iter().all(|t| t.open_deps));
         // A `#if` around literal declarations alone opens nothing (see the test below).
         assert!(open_targets(&manifest_with("#if os(Linux)\npackage.targets += [.systemLibrary(name: \"CZlib\", path: \"Sources/CZlib\")]\n#endif")).is_empty());
+        // A product names existing targets in `targets:`: that list declares nothing, so no target opens.
+        let product = "let package = Package(name: \"P\", products: [.executable(name: \"kinhin\", targets: [\"kinhin\"])], targets: [.target(name: \"Lib\")])";
+        assert!(open_targets(product).is_empty(), "{:?}", open_targets(product));
+    }
+
+    #[test]
+    fn commas_in_comments_inside_a_target_list_are_not_entries() {
+        let pkg = "let package = Package(name: \"P\", targets: [\n  // Doubles shared by all, fake shells, tart, forges.\n  .target(name: \"Lib\"),\n  // More, here.\n  .testTarget(name: \"LibTests\", dependencies: [\"Lib\"]),\n])";
+        assert!(open_targets(pkg).is_empty(), "{:?}", open_targets(pkg));
+        assert!(visibility_notes(pkg).is_empty(), "{:?}", visibility_notes(pkg));
     }
 
     #[test]
