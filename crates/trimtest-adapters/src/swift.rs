@@ -223,6 +223,100 @@ fn target_at_index(text: &str, receiver: &str) -> Option<String> {
     Some(name)
 }
 
+/// Why `parse_package` opens every target: one note per manifest construct that does so, naming its line in
+/// `Package.swift`. It runs the same tests as `parse_package` (which it does not call, and which keeps its result),
+/// so the two must be changed together.
+pub fn visibility_notes(text: &str) -> Vec<String> {
+    let line_of = |at: usize| text[..at].matches('\n').count() + 1;
+    // The statement's text from the start of its line, which names the receiver of an edit.
+    let line_start = |at: usize| text[..at].rfind('\n').map_or(0, |i| i + 1);
+    let mut out = Vec::new();
+    let edit = Regex::new(r"\.dependencies\s*(?:\[[^\]\n]*\]\s*)?(?:\.\s*(?:append|insert)|\+=|=[^=])").unwrap();
+    for e in edit.find_iter(text) {
+        let shown = text[line_start(e.start())..e.start()].trim().trim_end_matches(['?', '!']).trim();
+        match classify_edit(text, e.start(), e.end(), e.as_str()) {
+            EditEffect::Package | EditEffect::Known(..) => {}
+            EditEffect::Named(name) => out.push(format!("Package.swift:{}: a dependency edit on `{shown}` opens target `{name}`, which may then reach any target", line_of(e.start()))),
+            EditEffect::Any => out.push(format!("Package.swift:{}: a dependency edit on `{shown}` that is not traced to one named target opens every target", line_of(e.start()))),
+        }
+    }
+    let assign = Regex::new(r"\.(?:path|name)\s*(?:=[^=]|\+=)").unwrap();
+    for a in assign.find_iter(text) {
+        let shown = text[line_start(a.start())..].lines().next().unwrap_or("").trim();
+        out.push(format!("Package.swift:{}: `{shown}` sets a target's path or name after it is declared, so its files are not known; opens every target", line_of(a.start())));
+    }
+    let kind = Regex::new(r"\.(target|executableTarget|testTarget|macro|plugin|systemLibrary)\s*\(").unwrap();
+    let name_re = Regex::new(r#"^\s*name\s*:\s*"([^"\\]+)"\s*(?:,|$)"#).unwrap();
+    let path_re = Regex::new(r#"\bpath\s*:\s*"([^"]+)""#).unwrap();
+    let path_label = Regex::new(r"\bpath\s*:").unwrap();
+    let literal_path = Regex::new(r#"\bpath\s*:\s*"[^"\\]*"\s*(?:,|$)"#).unwrap();
+    for m in kind.captures_iter(text) {
+        let whole = m.get(0).unwrap();
+        let at = whole.start();
+        let open = whole.end() - 1;
+        let Some(close) = matching(text, open) else { continue };
+        let args = &text[open + 1..close];
+        let Some(name) = name_re.captures(&blank_c_comments(args)).map(|c| c[1].to_string()) else {
+            out.push(format!("Package.swift:{}: a `.{}` declaration whose name is not a string literal opens every target", line_of(at), &m[1]));
+            continue;
+        };
+        if path_label.find_iter(args).count() != literal_path.find_iter(args).count() {
+            out.push(format!("Package.swift:{}: target `{name}` has a computed `path:`, so its files are not known; opens every target", line_of(at)));
+        }
+        let path = path_re
+            .captures(args)
+            .map(|c| c[1].trim_start_matches("./").trim_matches('/').to_string())
+            .unwrap_or_else(|| format!("{}/{}", if &m[1] == "testTarget" { "Tests" } else { "Sources" }, name));
+        if path.split('/').any(|part| matches!(part, "" | "." | "..")) {
+            out.push(format!("Package.swift:{}: target `{name}` has path `{path}` with a `.`, `..` or empty part, which no file path matches; opens every target", line_of(at)));
+        }
+    }
+    out
+}
+
+/// What one dependency edit does to visibility. `parse_package` and `visibility_notes` both use it, so a note always
+/// says what the parse did.
+enum EditEffect {
+    /// The package's own dependencies (`package.dependencies`), which are not a target's.
+    Package,
+    /// A literal list of names added to the target `.0`: those edges are known exactly.
+    Known(String, Vec<String>),
+    /// An edit of the target `.0` that may connect it to anything.
+    Named(String),
+    /// An edit that cannot be traced to one target.
+    Any,
+}
+
+fn classify_edit(text: &str, at: usize, end: usize, op: &str) -> EditEffect {
+    let package_receiver = Regex::new(r"(?:^|[^\w.])package$").unwrap();
+    let looked_up = Regex::new(r#"\.\s*targets\s*\.\s*first\s*(?:\{\s*\$0\.name\s*==\s*"([^"\\]+)"\s*\}|\(\s*where\s*:\s*\{\s*\$0\.name\s*==\s*"([^"\\]+)"\s*\}\s*\))$"#).unwrap();
+    let receiver = text[..at].trim_end().trim_end_matches(['?', '!']).trim_end();
+    if package_receiver.is_match(receiver) {
+        return EditEffect::Package;
+    }
+    // An indexed edit, `t.dependencies[0] = "X"` or `package.targets[1].dependencies += [...]`, opens the target it
+    // names and is never a literal add: it is not traced to a known edge.
+    let positional = target_at_index(text, receiver);
+    let indexed = op.contains('[') || positional.is_some();
+    let name = looked_up.captures(receiver).and_then(|c| c.get(1).or(c.get(2))).map(|m| m.as_str().to_string()).or(positional);
+    // `.append(...)` of a literal list, or `+= [...]`, adds exactly those names.
+    let rest = text[end..].trim_start();
+    let known = if indexed {
+        None
+    } else if op.ends_with("append") {
+        rest.strip_prefix('(').and_then(|r| r.find(')').and_then(|i| literal_names(&r[..i])))
+    } else if op.ends_with("+=") {
+        rest.strip_prefix('[').and_then(|r| r.find(']').and_then(|i| literal_names(&r[..i])))
+    } else {
+        None
+    };
+    match (name, known) {
+        (Some(name), Some(names)) => EditEffect::Known(name, names),
+        (Some(name), None) => EditEffect::Named(name),
+        (None, _) => EditEffect::Any,
+    }
+}
+
 /// Targets, their directories (default `Sources/<name>`, `Tests/<name>`) and dependencies.
 pub fn parse_package(text: &str) -> Vec<SwiftTarget> {
     let kind = Regex::new(r"\.(target|executableTarget|testTarget|macro|plugin|systemLibrary)\s*\(").unwrap();
@@ -243,32 +337,13 @@ pub fn parse_package(text: &str) -> Vec<SwiftTarget> {
     let mut named_open: BTreeSet<String> = BTreeSet::new();
     let mut named_added: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for e in edit.find_iter(text) {
-        let receiver = text[..e.start()].trim_end().trim_end_matches(['?', '!']).trim_end();
-        if package_receiver.is_match(receiver) {
-            continue;
-        }
-        // An indexed edit, `t.dependencies[0] = "X"` or `package.targets[1].dependencies += [...]`, opens the target it
-        // names and is never a literal add: it is not traced to a known edge.
-        let positional = target_at_index(text, receiver);
-        let indexed = e.as_str().contains('[') || positional.is_some();
-        let name = looked_up.captures(receiver).and_then(|c| c.get(1).or(c.get(2))).map(|m| m.as_str().to_string()).or(positional);
-        // `.append(...)` of a literal list, or `+= [...]`, adds exactly those names: no need to open the target.
-        let rest = text[e.end()..].trim_start();
-        let known = if indexed {
-            None
-        } else if e.as_str().ends_with("append") {
-            rest.strip_prefix('(').and_then(|r| r.find(')').and_then(|i| literal_names(&r[..i])))
-        } else if e.as_str().ends_with("+=") {
-            rest.strip_prefix('[').and_then(|r| r.find(']').and_then(|i| literal_names(&r[..i])))
-        } else {
-            None
-        };
-        match (name, known) {
-            (Some(name), Some(names)) => named_added.entry(name).or_default().extend(names),
-            (Some(name), None) => {
+        match classify_edit(text, e.start(), e.end(), e.as_str()) {
+            EditEffect::Package => {}
+            EditEffect::Known(name, names) => named_added.entry(name).or_default().extend(names),
+            EditEffect::Named(name) => {
                 named_open.insert(name);
             }
-            (None, _) => all_open = true,
+            EditEffect::Any => all_open = true,
         }
     }
     // So can a path or name set on a target after it is declared.
@@ -378,6 +453,8 @@ pub struct Swift {
     pub root: String,
     pub abs: PathBuf,
     pub targets: Vec<SwiftTarget>,
+    /// Why visibility is open for the whole package, from `visibility_notes`, read at discovery.
+    pub notes: Vec<String>,
     /// The command filters are appended to: `swift test`, or `[runner] swift`.
     pub test_cmd: Vec<String>,
     /// Where the coverage-instrumented test bundles are, once built; `None` when they cannot be launched directly.
@@ -920,6 +997,10 @@ impl Swift {
 }
 
 impl Adapter for Swift {
+    fn notes(&self) -> Vec<String> {
+        self.notes.clone()
+    }
+
     fn name(&self) -> String {
         if self.root.is_empty() {
             "swiftpm".into()
@@ -1343,6 +1424,45 @@ for t in package.targets { t.dependencies.append("Lib") }"#,
         }
     }
 
+    /// The manifest's own line numbers are the point of each note, so the tests check the `Package.swift:N:` prefixes.
+    fn note_lines_of(notes: &[String]) -> Vec<usize> {
+        let mut lines: Vec<usize> = notes.iter().map(|n| n.strip_prefix("Package.swift:").and_then(|r| r.split(':').next()).and_then(|l| l.parse().ok()).expect(n)).collect();
+        lines.sort_unstable();
+        lines
+    }
+
+    #[test]
+    fn a_dependency_edit_that_opens_every_target_is_noted_with_its_line() {
+        let notes = visibility_notes(&manifest_with(r#"package.targets[1].dependencies += ["Lib"]"#));
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(notes[0].starts_with("Package.swift:2: ") && notes[0].contains("`package.targets[1]`"), "{notes:?}");
+    }
+
+    #[test]
+    fn an_edit_under_a_conditional_is_noted_on_its_own_line() {
+        let notes = visibility_notes(&manifest_with("#if os(Linux)\nlet t = package.targets[0]\nt.dependencies.append(\"Lib\")\n#endif"));
+        assert_eq!(note_lines_of(&notes), vec![4], "{notes:?}");
+    }
+
+    #[test]
+    fn every_construct_that_opens_all_targets_is_noted() {
+        let pkg = "let package = Package(name: \"P\", targets: [\n  .target(name: \"Lib\", path: \"Sources/../Lib\"),\n  .target(name: someName),\n  .target(name: \"App\", path: computedPath),\n])\npackage.targets[0].path = \"x\"";
+        let notes = visibility_notes(pkg);
+        assert_eq!(note_lines_of(&notes), vec![2, 3, 4, 6], "{notes:?}");
+    }
+
+    #[test]
+    fn constructs_that_open_no_target_or_one_named_target_have_no_note() {
+        // A literal name is a known edge, and the package's own dependencies are not a target's: no note.
+        for edit in [r#"package.targets.first { $0.name == "Lib" }?.dependencies.append("App")"#, "package.dependencies += []"] {
+            assert!(visibility_notes(&manifest_with(edit)).is_empty(), "{edit}");
+        }
+        // A computed name opens target `Lib` (as `parse_package` does), so the note names it.
+        let notes = visibility_notes(&manifest_with(r#"package.targets.first { $0.name == "Lib" }?.dependencies.append(target)"#));
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(notes[0].contains("opens target `Lib`"), "{notes:?}");
+    }
+
     #[test]
     fn package_targets() {
         let pkg = r#"
@@ -1362,7 +1482,15 @@ let package = Package(name: "P", targets: [
     }
 
     fn swift(targets: &str) -> Swift {
-        Swift { root: String::new(), abs: PathBuf::new(), targets: parse_package(targets), test_cmd: vec!["swift".into(), "test".into()], bundles: Default::default(), complete: Default::default() }
+        Swift {
+            root: String::new(),
+            abs: PathBuf::new(),
+            targets: parse_package(targets),
+            notes: Vec::new(),
+            test_cmd: vec!["swift".into(), "test".into()],
+            bundles: Default::default(),
+            complete: Default::default(),
+        }
     }
 
     const PKG: &str = r#".target(name: "Core"), .target(name: "Feature", dependencies: ["Core"]), .testTarget(name: "FeatureTests", dependencies: ["Feature"])"#;
