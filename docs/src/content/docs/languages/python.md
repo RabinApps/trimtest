@@ -13,6 +13,11 @@ head:
 | Recorded tier | yes, with `coverage` installed; function-level |
 | Runner prefix | `[runner] python = "uv run"` (detected from lockfiles otherwise) |
 
+## Install
+
+Install it in the environment that has `pytest`, from PyPI: `uv add --dev trimtest` or `pip install trimtest`. With
+uv, run it as `uv run trimtest`. See [Install](/start/install/) for the other ways and for version pinning.
+
 ## Static graph
 
 Imports are parsed with tree-sitter. A package's `__init__.py` chain counts as a dependency, and a changed

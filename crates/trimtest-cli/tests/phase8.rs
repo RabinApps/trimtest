@@ -84,6 +84,9 @@ fn playwright_runs_regex_escaped_paths_in_a_real_browser() {
             ("src/greet.ts", "export const greet = (n: string) => 'hi ' + n;\n"),
             ("e2e/(auth)/login[id].spec.ts", "import { test, expect } from '@playwright/test';\nimport { greet } from '../../src/greet';\ntest('login', async ({ page }) => {\n  await page.setContent('<h1>' + greet('a') + '</h1>');\n  await expect(page.locator('h1')).toHaveText('hi a');\n});\n"),
             ("e2e/plain.spec.ts", "import { test, expect } from '@playwright/test';\ntest('plain', async () => { expect(1 + 1).toBe(2); });\n"),
+            // A failing run writes test-results/ into the project; a real project ignores it, and so must this fixture,
+            // or the second run reports that output as an untraced change and exits 3.
+            (".gitignore", "test-results/\nplaywright-report/\n"),
         ],
     ) else {
         return;

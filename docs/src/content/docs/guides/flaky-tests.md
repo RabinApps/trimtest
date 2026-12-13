@@ -41,7 +41,8 @@ adapter can also show the test really ran.
 Every `run` records per test unit how many times it ran, passed, failed and passed only after a retry in
 `.trimtest/history.json`. A missing, corrupt or old-version file is an empty history, never an error. The file is
 bounded: tests whose file is gone are dropped, and the least recently run beyond 5000 are pruned. It is not read to
-choose tests.
+choose which tests run. It orders them: the selected tests run with recent and frequent failures first (see
+[how it works](/concepts/how-it-works/#order-within-a-selection)). It never adds or drops a test.
 
 ## Quarantine
 

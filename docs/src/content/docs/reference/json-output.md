@@ -72,6 +72,31 @@ matrix={"include":[{"adapter":"pytest","command":"python3 -m pytest tests/test_a
 `any` is `true` when something would run, `count` is the number of tests (the whole project's count for a full
 run), and `matrix` has one entry per runner command. Projects with no tests are left out.
 
+## `run --junit`
+
+Writes a JUnit XML report of the run, for CI dashboards and test-report actions:
+
+```bash
+trimtest run --junit trimtest-junit.xml
+```
+
+- One `testsuite` per adapter (named as in the output, such as `pytest` or `node-test@web`), and one `testcase` per
+  selected test, named by its test id (for example `tests/test_a.py::test_add`).
+- A test that passed has no children. A test whose batch command failed has a `failure` whose message is the exit
+  status and the command, and whose text is the last 40 lines of that command's output.
+- A test that could not be run (timed out, could not start, or out of the whole-run limit) is an `error`.
+- A test that failed and then passed on a retry (`--retries`) counts as passed, with a `system-out` note saying so.
+- A test that failed under `[flaky] quarantine` is a `failure` whose message says it does not fail the run.
+- A selected test the adapter cannot run, and a `--dry-run`, are `skipped`.
+
+The root `testsuites` element carries the totals (`tests`, `failures`, `errors`, `skipped`) and the time.
+
+A runner command runs a whole batch of tests at once and has one exit status, so when a batch fails every test in it
+is reported as failed with that same message. Tests that were re-run alone (`--retries`) get their own status.
+
+The report is written even when tests fail (the exit code is still `1`). `select` does not write one, since it runs
+nothing.
+
 ## `explain`
 
 ```bash

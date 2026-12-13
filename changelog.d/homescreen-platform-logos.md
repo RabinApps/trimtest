@@ -1,0 +1,1 @@
+- Docs homepage: the logos of every supported language and runner (Python, JavaScript and TypeScript, Rust, Go, Java, Kotlin, Swift, Dart and Flutter, Zig, Ruby, PHP, .NET, Elixir, SQL) sit beside the hero text, each linking to its page. The strip moves under the text on narrow screens.

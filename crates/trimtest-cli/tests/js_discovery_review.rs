@@ -383,3 +383,52 @@ fn a_root_ci_file_runs_every_project_even_beside_a_root_project() {
     }
     assert_eq!(v["adapters"].as_array().unwrap().len(), 2, "{v}");
 }
+
+const DYNAMIC_PW_CONFIG: &str = "export default { testDir: process.env.E2E_DIR ?? './e2e' };\n";
+
+#[test]
+fn a_declared_playwright_set_replaces_an_unreadable_config() {
+    let toml = "[playwright]\ntest_dir = \"e2e\"\ntest_match = [\"**/*.spec.ts\"]\ntest_ignore = [\"e2e/visual/**\"]\n";
+    let d = project(
+        PW,
+        &[("playwright.config.ts", DYNAMIC_PW_CONFIG), ("trimtest.toml", toml), ("e2e/a.spec.ts", PT), ("e2e/b.spec.ts", PT), ("e2e/visual/v.spec.ts", PT), ("src/x.ts", "export const x = 1;\n")],
+    );
+    let p = d.path();
+    // The declaration silences the warning and lists exactly the declared set.
+    let o = tm(p, &["select", "--full"]);
+    assert!(!String::from_utf8_lossy(&o.stderr).contains("cannot read which tests"), "{}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(listed(p, "playwright"), ["e2e/a.spec.ts", "e2e/b.spec.ts"]);
+    // The runner is no longer uncertain, so an unrelated change does not run everything.
+    commit(p);
+    write(p, "e2e/a.spec.ts", &format!("{PT}// edit\n"));
+    let v = json(p, &["select", "--base", "HEAD", "--json"]);
+    let a = v["adapters"].as_array().unwrap().iter().find(|a| a["adapter"] == "playwright").unwrap();
+    assert!(a["full"].is_null(), "{v}");
+    assert_eq!(tests(&v, "playwright"), ["e2e/a.spec.ts"]);
+}
+
+#[test]
+fn an_undeclared_unreadable_playwright_config_still_runs_everything() {
+    let d = project(PW, &[("playwright.config.ts", DYNAMIC_PW_CONFIG), ("e2e/a.spec.ts", PT)]);
+    let o = tm(d.path(), &["select", "--full"]);
+    assert!(String::from_utf8_lossy(&o.stderr).contains("cannot read which tests"));
+}
+
+#[test]
+fn a_declared_playwright_set_with_an_unusable_glob_stays_uncertain() {
+    let toml = "[playwright]\ntest_dir = \"e2e\"\ntest_match = [\"**/@(a|b).spec.ts\"]\n";
+    let d = project(PW, &[("playwright.config.ts", DYNAMIC_PW_CONFIG), ("trimtest.toml", toml), ("e2e/a.spec.ts", PT)]);
+    let o = tm(d.path(), &["select", "--full"]);
+    assert!(String::from_utf8_lossy(&o.stderr).contains("cannot read which tests"));
+}
+
+#[test]
+fn a_change_to_a_declared_playwright_config_still_runs_everything_it_configures() {
+    let toml = "[playwright]\ntest_dir = \"e2e\"\n";
+    let d = project(PW, &[("playwright.config.ts", DYNAMIC_PW_CONFIG), ("trimtest.toml", toml), ("e2e/a.spec.ts", PT), ("e2e/b.spec.ts", PT)]);
+    let p = d.path();
+    commit(p);
+    write(p, "playwright.config.ts", "export default { testDir: process.env.E2E_DIR ?? './e2e', retries: 1 };\n");
+    let v = json(p, &["select", "--base", "HEAD", "--json"]);
+    assert_eq!(tests(&v, "playwright"), ["e2e/a.spec.ts", "e2e/b.spec.ts"], "{v}");
+}

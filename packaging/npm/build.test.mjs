@@ -38,10 +38,34 @@ test("writes the launcher package and a platform package", { skip }, () => {
   // npm refuses the name `trimtest` as too similar to `trim-test`.
   assert.equal(manifest(dir, "cli").name, "@trimtest/cli");
   assert.deepEqual(manifest(dir, "cli").bin, { trimtest: "bin/trimtest.js" });
+  assert.deepEqual(manifest(dir, "cli").scripts, { postinstall: "node install.js" });
+  assert.equal(existsSync(path.join(dir, "out", "cli", "install.js")), true);
   assert.deepEqual(manifest(dir, "cli").optionalDependencies, { "@trimtest/darwin-arm64": "1.2.3" });
   assert.deepEqual(manifest(dir, "darwin-arm64").os, ["darwin"]);
   assert.deepEqual(manifest(dir, "darwin-arm64").cpu, ["arm64"]);
   assert.equal(statSync(path.join(dir, "out", "darwin-arm64", "bin", "trimtest")).mode & 0o777, 0o755);
+});
+
+// Where each package page sends people: the repository, the issues, the site and the ways to sponsor, with SupDesk named.
+test("every package points to the repository, the issues, the site and sponsorship", { skip }, () => {
+  const dir = release();
+  assert.equal(run(dir, "--allow-missing").status, 0);
+  for (const name of ["cli", "darwin-arm64"]) {
+    const m = manifest(dir, name);
+    assert.equal(m.homepage, "https://trimtest.dev", name);
+    assert.equal(m.repository.url, "git+https://github.com/RabinApps/trimtest.git", name);
+    assert.equal(m.bugs.url, "https://github.com/RabinApps/trimtest/issues", name);
+    assert.deepEqual(
+      m.funding.map((f) => f.url),
+      ["https://github.com/sponsors/RabinApps", "https://trimtest.dev/project/support/"],
+      name,
+    );
+    const readme = readFileSync(path.join(dir, "out", name, "README.md"), "utf8");
+    for (const link of ["https://trimtest.dev", "https://github.com/RabinApps/trimtest", "https://github.com/RabinApps/trimtest/issues", "https://trimtest.dev/project/support/"]) {
+      assert.ok(readme.includes(link), `${name} README lacks ${link}`);
+    }
+    assert.match(readme, /Sponsored by \[SupDesk\]\(https:\/\/supdesk\.app\)/, name);
+  }
 });
 
 test("a release missing an archive is not packaged", { skip }, () => {

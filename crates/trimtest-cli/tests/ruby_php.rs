@@ -307,6 +307,9 @@ fn php_real_phpunit_phar() {
     let d = tempfile::tempdir().unwrap();
     let r = d.path();
     write(r, "composer.json", "{\"require-dev\": {\"phpunit/phpunit\": \"^11\"}}\n");
+    // PHPUnit writes .phpunit.result.cache into the project. A real project ignores it, and so must this one, or the
+    // cache written by the first run is reported as an untraced change on the second.
+    write(r, ".gitignore", ".phpunit.result.cache\n");
     write(r, "phpunit.xml", "<phpunit bootstrap=\"tests/bootstrap.php\"><testsuites><testsuite name=\"t\"><directory>tests</directory></testsuite></testsuites></phpunit>\n");
     write(r, "tests/bootstrap.php", "<?php\nspl_autoload_register(function ($c) { $f = __DIR__ . '/../src/' . str_replace('App\\\\', '', $c) . '.php'; if (is_file($f)) require $f; });\n");
     write(r, "src/User.php", "<?php\nnamespace App;\nclass User { public function name(): string { return 'a'; } }\n");

@@ -1,0 +1,93 @@
+---
+// The supported-language and runner logos shown beside the homepage hero. Each mark links to its docs page and
+// takes its brand colour on hover and focus. On narrow screens the strip sits under the hero text.
+import { platforms } from '../data/platforms';
+---
+
+<nav class="platform-logos-nav" aria-label="Supported languages and runners">
+	<ul class="platform-logos">
+		{
+			platforms.map((platform) => (
+				<li>
+					<a href={platform.href} title={platform.name} aria-label={platform.name} style={`--brand: ${platform.hex}`}>
+						<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+							<path d={platform.path} />
+						</svg>
+					</a>
+				</li>
+			))
+		}
+	</ul>
+</nav>
+
+<style>
+	@layer starlight.core {
+		.platform-logos-nav {
+			order: 2;
+			width: min(100%, 22rem);
+			margin-inline: auto;
+		}
+
+		.platform-logos {
+			display: grid;
+			grid-template-columns: repeat(auto-fill, minmax(3.5rem, 1fr));
+			gap: 0.75rem;
+			margin: 0;
+			padding: 0;
+			list-style: none;
+		}
+
+		.platform-logos a {
+			display: flex;
+			align-items: center;
+			justify-content: center;
+			aspect-ratio: 1;
+			border: 1px solid var(--sl-color-gray-5);
+			border-radius: 0.75rem;
+			background: var(--sl-color-gray-6);
+			color: var(--sl-color-gray-2);
+			transition:
+				color 0.15s ease,
+				border-color 0.15s ease,
+				transform 0.15s ease;
+		}
+
+		.platform-logos a:hover,
+		.platform-logos a:focus-visible {
+			color: var(--brand);
+			border-color: var(--brand);
+			transform: translateY(-2px);
+		}
+
+		.platform-logos a:focus-visible {
+			outline: 2px solid var(--sl-color-accent-high);
+			outline-offset: 2px;
+		}
+
+		.platform-logos svg {
+			width: 45%;
+			height: 45%;
+			fill: currentColor;
+		}
+
+		@media (min-width: 50rem) {
+			.platform-logos-nav {
+				order: 2;
+				width: min(100%, 25rem);
+				margin-inline: 0;
+				justify-self: end;
+			}
+		}
+
+		@media (prefers-reduced-motion: reduce) {
+			.platform-logos a {
+				transition: none;
+			}
+
+			.platform-logos a:hover,
+			.platform-logos a:focus-visible {
+				transform: none;
+			}
+		}
+	}
+</style>

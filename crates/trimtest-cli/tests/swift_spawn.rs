@@ -92,6 +92,32 @@ fn a_spawning_test_that_looks_for_the_binary_depends_on_the_executable() {
     }
 }
 
+/// The running test binary's own path leads to the executables built next to it.
+#[test]
+fn a_spawning_test_that_reads_its_own_path_depends_on_the_executable() {
+    for lookup in [
+        "ProcessInfo.processInfo.arguments[0]",
+        "ProcessInfo.processInfo.arguments.first!",
+        "ProcessInfo().arguments[0]",
+        "Array(CommandLine.arguments)[0]",
+        "{ let args = ProcessInfo.processInfo.arguments\n return args[0] }()",
+        "CommandLine.unsafeArgv[0]",
+        "[[NSProcessInfo processInfo] arguments][0]",
+        "\"/proc/self/exe\"",
+        "_NSGetExecutablePath(&buffer, &size)",
+    ] {
+        let test = case("Lib", "Shell", &format!("let s = Shell(); _ = {lookup}; s.run()"));
+        assert_eq!(after(&[(SHELL, &test)], COMMAND_SRC.0, COMMAND_SRC.1), set(&[SHELL, COMMAND]), "{lookup}");
+    }
+}
+
+/// Reading a flag is not asking where the test binary is.
+#[test]
+fn a_test_that_only_reads_a_flag_does_not_find_the_binary() {
+    let test = case("Lib", "Shell", "let s = Shell(); _ = ProcessInfo.processInfo.arguments.contains(\"--update\"); s.run()");
+    assert_eq!(after(&[(SHELL, &test)], COMMAND_SRC.0, COMMAND_SRC.1), set(&[COMMAND]));
+}
+
 /// A resource bundle's own location and a made-up path in test data do not lead to what was built here.
 #[test]
 fn a_path_that_is_only_test_data_does_not_find_the_binary() {

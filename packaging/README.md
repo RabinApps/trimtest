@@ -9,6 +9,8 @@ macOS and Windows, x86_64 and arm64. Windows archives are `trimtest-<target>.zip
 | Shell installer (Linux, macOS) | `install.sh` |
 | PowerShell installer (Windows) | `install.ps1` |
 | npm (`npx @trimtest/cli`) | `packaging/npm`; the `npm` job in `release.yml` publishes on a stable `v*` tag, see below |
+| pub.dev (`trimtest`) | `packaging/pub`; the `pub` job in `release.yml` publishes on a stable `v*` tag, see below |
+| PyPI (`trimtest`) | `packaging/pypi`; the `pypi` job in `release.yml` publishes on a stable `v*` tag, see below |
 | Go (`go install`, `go get -tool`) | `cmd/trimtest` in the root module; a `v*` tag is the release, see below |
 | Homebrew (macOS, Linux) | `brew install rabinapps/tap/trimtest`; `packaging/homebrew`, pushed by the `homebrew` job in `release.yml` on a stable tag, see below |
 | cargo-binstall | `[package.metadata.binstall]` in `crates/trimtest-cli/Cargo.toml` |
@@ -35,7 +37,8 @@ and naming it in full trusts that formula.
 
 `@trimtest/cli` is a small JavaScript launcher (its command is `trimtest`) with one optional dependency per platform (`@trimtest/<os>-<cpu>`), each
 holding the binary from that release archive; Linux uses the musl builds. `packaging/npm/build.mjs` writes the
-packages. Nothing is downloaded at install time.
+packages. Nothing is downloaded at install time. On macOS and Linux the `postinstall` script (`install.js`) replaces
+the launcher with the binary when npm runs it, because Node does not keep a signal ignored (`nohup`).
 
 One-time setup, which needs a published package, so the first publish is by hand:
 
@@ -47,6 +50,38 @@ One-time setup, which needs a published package, so the first publish is by hand
    `release.yml`, environment `release`.
 
 After that the `npm` job publishes every stable tag.
+
+## pub.dev
+
+`trimtest` on pub.dev is a Dart launcher. The first run downloads the release archive of the same version (static musl
+on Linux), checks it against the SHA-256 that `packaging/pub/build.mjs` wrote into the package, caches it and runs it.
+
+One-time setup, which needs a published package, so the first publish is by hand:
+
+1. Download the `pub-package` artifact of a stable tag's release run into an empty directory, and run
+   `dart pub publish` there with the Google account that should own the package. The GitHub release of that tag must
+   exist, as the package downloads from it.
+2. On <https://pub.dev/packages/trimtest/admin>, under "Publishing from GitHub Actions":
+   enable publishing from GitHub Actions; repository `RabinApps/trimtest`; tag pattern `v{{version}}`; enable
+   publishing from `workflow_dispatch` events (`tag-release.yml` starts `release.yml` that way, on the tag) and from
+   `push` events (for a tag pushed by hand); require the GitHub Actions environment `release`.
+
+After that the `pub` job publishes every stable tag. Without the `workflow_dispatch` setting pub.dev rejects releases
+made by `tag-release.yml`.
+
+## PyPI
+
+`packaging/pypi/build.py` repacks the release archives into one wheel per platform; each holds that archive's binary and
+no Python code, and the static Linux builds are tagged for both glibc (`manylinux`) and musl (`musllinux`). `pip install
+trimtest`, `uv add --dev trimtest` and `uvx trimtest` use them. Tests: `python3 -m unittest discover -s packaging/pypi`.
+
+One-time setup, before the first stable release: on pypi.org, signed in with two-factor authentication, open
+[Publishing](https://pypi.org/manage/account/publishing/) and add a pending GitHub publisher with project name
+`trimtest`, owner `RabinApps`, repository `trimtest`, workflow `release.yml` and environment `release`. The first
+publish creates the project. A pending publisher does not reserve the name, so release soon after adding it.
+
+Until then the `pypi` job warns and passes. Re-run it after adding the publisher to publish that tag. PyPI answers a
+publisher with a mistyped field as it does a missing one, so after the first release check that it appears on PyPI.
 
 ## Go
 

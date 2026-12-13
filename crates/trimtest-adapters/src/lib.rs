@@ -434,7 +434,7 @@ pub(crate) fn detect_with(root: &Path, cfg: &trimtest_core::config::Config, ws: 
             }
             let extra_dirs: Vec<String> = workspace.iter().filter(|p| !under_root(dir, &p.dir)).map(|p| p.dir.clone()).collect();
             let rc = jsconfig::runner_config(root, dir, names);
-            let pw_configs = jsdiscovery::playwright_configs(root, dir, names);
+            let pw_configs = jsdiscovery::playwright_configs(root, dir, names, &cfg.playwright);
             // Readable configs say exactly which files are Playwright's. Otherwise whole folders are set aside.
             // A guess made for an unreadable config must not take `tests/` away from the unit runners, and a
             // config whose testDir is the project itself must not take everything.

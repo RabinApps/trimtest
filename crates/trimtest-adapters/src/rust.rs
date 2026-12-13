@@ -19,6 +19,8 @@ pub struct CrateInfo {
     pub autotests: bool,
     /// Explicit `[[test]]` targets.
     pub tests: Vec<TestTarget>,
+    /// Explicit `[[bin]]` source paths (crate-relative). Such a file is a binary, whatever directory it sits in.
+    pub bins: Vec<String>,
     /// `[lib] proc-macro = true`: its expansion is invisible to line coverage.
     pub proc_macro: bool,
     /// Names of every dependency (any table), as written in the manifest.
@@ -122,19 +124,18 @@ fn adjust_relative(path: &str, depth: usize) -> Option<String> {
             None
         });
     }
-    let mut supers = 0;
-    let mut rest = path;
-    while let Some(r) = rest.strip_prefix("super::") {
-        supers += 1;
-        rest = r;
-    }
+    // A `super` can be the last segment too: `use super::*` expands to the bare path `super`.
+    let segs: Vec<&str> = path.split("::").collect();
+    let supers = segs.iter().take_while(|s| **s == "super").count();
     if supers == 0 {
         return Some(path.to_string());
     }
     if supers <= depth {
         return None;
     }
-    Some(format!("{}{}", "super::".repeat(supers - depth), rest))
+    let mut out = vec!["super"; supers - depth];
+    out.extend(segs[supers..].iter().copied());
+    Some(out.join("::"))
 }
 
 /// `#[test]`, `#[cfg(test)]`, `#[tokio::test]`...
@@ -233,6 +234,19 @@ impl Rust {
                 Arc::new(set)
             })
             .clone()
+    }
+
+    /// Test-only code: an integration test, a file under `tests/`, `benches/` or `examples/` (examples are built
+    /// executables), or an explicit `[[test]]` target. Only the build makes these, so a process runs them only from
+    /// build output (see `runs_only_when_built`). An explicit `[[bin]]` is never test-only, even under `examples/`:
+    /// a test starts it with `CARGO_BIN_EXE_*`, which needs no build output lookup.
+    fn test_only(&self, rel: &str) -> bool {
+        let Some((dir, info)) = self.crate_of(rel) else { return false };
+        let in_crate = strip_root(dir, rel);
+        if info.bins.iter().any(|b| b == in_crate) {
+            return false;
+        }
+        self.test_target(rel).is_some() || in_crate.split('/').next().is_some_and(|c| matches!(c, "tests" | "benches" | "examples"))
     }
 
     fn src_dir(dir: &str) -> String {
@@ -482,6 +496,23 @@ impl Adapter for Rust {
         static RE: OnceLock<Regex> = OnceLock::new();
         re(&RE, r"CARGO_BIN_EXE|cargo_bin|assert_cmd|process::Command|\bCommand::new\(").is_match(src)
     }
+    fn runs_only_when_built(&self, rel: &str) -> bool {
+        self.test_only(rel)
+    }
+    /// Test-only files, and crate source files: a source file can hold unit tests that run `cargo` or a test binary.
+    fn test_side(&self, rel: &str) -> bool {
+        self.test_only(rel) || self.crate_of(rel).is_some_and(|(dir, _)| strip_root(dir, rel).starts_with("src/"))
+    }
+    /// A test that runs `cargo`, or finds its own binary (`current_exe`, a `target/` path), can run a test binary.
+    /// A source file counts when it holds unit tests, or when it starts a process that looks for build output: a
+    /// library helper that runs `cargo` is reached by the tests that call it. A process whose program is not a string
+    /// literal (named at runtime, say from an environment variable) may be any test binary, so it counts too.
+    /// Production code that mentions `cargo` without starting a process is not a finder.
+    fn finds_build_output(&self, rel: &str, src: &str) -> bool {
+        static RE: OnceLock<Regex> = OnceLock::new();
+        (self.test_only(rel) || inline_tests(src) || self.spawns_processes(src))
+            && re(&RE, r#"(?i)\bcargo\b|target[/\\]|\bcurrent_exe\b|\bdeps[/\\]|CARGO_TARGET_DIR|Command::new\(\s*[^"\s)]"#).is_match(src)
+    }
     fn tool_version(&self, abs_root: &Path) -> String {
         crate::util::tool_output(&["cargo", "llvm-cov", "--version"], &abs_root.join(&self.root))
     }
@@ -587,7 +618,8 @@ pub fn parse_crate(cargo_toml: &str) -> Option<CrateInfo> {
             }
         }
     }
-    Some(CrateInfo { name, lib_name, autotests, tests, proc_macro, deps })
+    let bins = v.get("bin").and_then(|b| b.as_array()).into_iter().flatten().filter_map(|b| b.get("path").and_then(|p| p.as_str()).and_then(normalize)).collect();
+    Some(CrateInfo { name, lib_name, autotests, tests, bins, proc_macro, deps })
 }
 
 #[cfg(test)]
@@ -608,6 +640,20 @@ mod tests {
     }
 
     use super::*;
+    /// `use super::*` inside an inline module only reaches the file itself. It used to resolve to the
+    /// crate root (`main.rs`), which tied every integration test that does this to the binary: any
+    /// change under `src/` then selected the whole suite.
+    #[test]
+    fn bare_super_inside_inline_module_stays_in_file() {
+        assert_eq!(adjust_relative("super", 1), None);
+        assert_eq!(adjust_relative("super::x", 1), None);
+        assert_eq!(adjust_relative("super::super", 1).as_deref(), Some("super"));
+        assert_eq!(adjust_relative("super", 0).as_deref(), Some("super"));
+        assert_eq!(adjust_relative("super::a::b", 0).as_deref(), Some("super::a::b"));
+        assert_eq!(adjust_relative("super::super::a", 1).as_deref(), Some("super::a"));
+        assert_eq!(adjust_relative("crate::a", 1).as_deref(), Some("crate::a"));
+    }
+
     #[test]
     fn use_trees() {
         let mut got = expand_use("crate::a::{b::C, d as e, self, f::*}");

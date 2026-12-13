@@ -5,9 +5,14 @@ Publisher: RabinApps
 PublisherUrl: https://github.com/RabinApps
 PackageName: trimtest
 PackageUrl: https://trimtest.dev
+PublisherSupportUrl: https://github.com/RabinApps/trimtest/issues
 License: Apache-2.0
 LicenseUrl: https://github.com/RabinApps/trimtest/blob/main/LICENSE
 ShortDescription: Run only the tests a change can reach, across languages.
+Description: Test impact analysis for local runs and CI. When it cannot trace a change, it runs everything. Issues - https://github.com/RabinApps/trimtest/issues. Support the project - https://trimtest.dev/project/support/. Sponsored by SupDesk (https://supdesk.app).
+Documentations:
+  - DocumentLabel: Documentation
+    DocumentUrl: https://trimtest.dev
 Moniker: trimtest
 Tags:
   - testing

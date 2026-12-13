@@ -15,10 +15,12 @@ Playwright end-to-end links.
 
 If a changed file is one that no test is known to reach, `trimtest select` and `trimtest run` report it as
 `unobserved` and, unless you pass `--strict` or set `on_unobserved = "full"`, only print a warning: those tests are
-not added and no full run is triggered. That is the default because most such files (docs, scripts, examples) are
-genuinely untested, but it means an edit to a file linked to tests only in a way trimtest cannot see (reflection,
+not added and no full run is triggered; a passing `run` exits `3` so the step is not a silent pass. That is the default
+because most such files (scripts, examples, documentation pages) are genuinely untested, but it means an edit to a file linked to tests only in a way trimtest cannot see (reflection,
 generated code, a file whose name is computed at run time) will not be caught by the selection. In CI, use `--strict` so an unobserved change
-runs everything. See [safety rules](/concepts/safety-rules/#unobserved-changes).
+runs everything. Documentation is treated as not test input: markup (`.md`, `.rst`) under a `docs/` directory, and
+the usual document names (`README`, `CHANGELOG`, `LICENSE` and similar) anywhere in the tree. A data or text file
+under `docs/` is reported like any other. See [safety rules](/concepts/safety-rules/#unobserved-changes).
 
 If a path is genuinely never test input (agent skill definitions, examples), `unobserved_exclude = [globs]`
 acknowledges it: matching edits and deletions are dropped from `unobserved` entirely. Unlike `ignore` — which

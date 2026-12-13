@@ -1,0 +1,1 @@
+- Rust: a test that launches a program named at runtime (for example from an environment variable) now depends on the test files, since that program may be any test binary. Before, an edit to such a test file could skip the calling test.

@@ -118,6 +118,9 @@ enum Cmd {
         tier: TierArg,
         #[arg(long, value_enum, default_value = "text")]
         format: Format,
+        /// Also print how much recorded test time the selection skips (needs a recording with durations).
+        #[arg(long)]
+        estimate: bool,
         /// Exit 1 when any test is selected; else 3 when the selection is uncertain (a selected test cannot
         /// be run, or a changed file is not known to affect any test); else 0. Like `git diff --exit-code`.
         #[arg(long)]
@@ -146,6 +149,30 @@ enum Cmd {
         /// counts as passed, one that fails every attempt is a real failure. Overrides `[flaky] retries`; 0 = off.
         #[arg(long, value_name = "N")]
         retries: Option<u32>,
+        /// Run up to N independent test batches at once (default 1: one at a time, as before). Each batch's output
+        /// is held and printed in the usual order, and the selection and exit code do not change. Runners that
+        /// share one build directory may still wait for each other.
+        #[arg(long, value_name = "N", default_value_t = 1, value_parser = clap::builder::RangedU64ValueParser::<usize>::new().range(1..))]
+        jobs: usize,
+        /// Write a JUnit XML report of the run to this path: one testsuite per adapter, one testcase per selected
+        /// test (a failure carries the exit status and the end of the output), for CI dashboards.
+        #[arg(long, value_name = "PATH")]
+        junit: Option<std::path::PathBuf>,
+        /// Skip a test unit that already passed under the same recorded inputs (its test file, every file it
+        /// executed, and its runner command), and was selected only by that recording. A test also picked by a
+        /// `[map]` rule, a directory or name rule, or a static edge always runs. Reported as cached. Failures are never skipped. Also set by
+        /// `[cache] reuse_results` in trimtest.toml. Has no effect with --full, --dry-run or --tier static.
+        #[arg(long)]
+        reuse_results: bool,
+        /// OPT-IN AND UNSOUND: run the best-ranked selected tests that fit this recorded time (`10m`, `90s`, or a
+        /// bare number of seconds) and drop the rest. Dropped tests are not run; the run prints NOT SOUND (and writes
+        /// it to the JUnit report) and never exits 0 because of them. Rank 0 and unskippable tests always run.
+        /// Needs recorded durations (`record --coverage`).
+        #[arg(long, value_name = "DURATION")]
+        budget: Option<String>,
+        /// Acknowledge an unsound budgeted run under CI (`CI=true`), which `--budget` otherwise refuses.
+        #[arg(long, requires = "budget")]
+        budget_ack: bool,
         #[arg(long, value_enum, default_value = "auto")]
         tier: TierArg,
         #[command(flatten)]
@@ -187,6 +214,9 @@ enum Cmd {
         /// Instead of one test: the changed files that selected the most tests, and the chain that does it.
         #[arg(long, value_name = "N", num_args = 0..=1, default_missing_value = "10")]
         hubs: Option<usize>,
+        /// Draw the edges that selected the test (changed files to the test) as a graph: dot, mermaid or html. Capped at 200 nodes.
+        #[arg(long, value_name = "FORMAT", value_enum, conflicts_with_all = ["hubs", "json"])]
+        graph: Option<cmd::explain_graph::GraphFormat>,
         /// Machine-readable output.
         #[arg(long)]
         json: bool,
@@ -250,15 +280,18 @@ fn real_main() -> Result<()> {
         Cmd::Record { run, coverage, lenient, remeasure, update_if_green, timeout } => {
             cmd::record::record(&root, RecordOpts { run_first: run, coverage, lenient, remeasure, update_if_green, timeout }, level)
         }
-        Cmd::Select { base, full, json, paths, tier, format, exit_code, scope } => cmd::select::select_cmd(&root, SelectOpts { base, full, json, paths, tier, format, exit_code, scope }, level),
-        Cmd::Run { base, full, dry_run, timeout, total_timeout, retries, tier, scope } => {
-            cmd::run::run_cmd(&root, RunCmdOpts { base, full, dry_run, timeout, total_timeout, tier, scope, retries }, level)
+        Cmd::Select { base, full, json, paths, tier, format, estimate, exit_code, scope } => {
+            cmd::select::select_cmd(&root, SelectOpts { base, full, json, paths, tier, format, estimate, exit_code, scope }, level)
+        }
+        Cmd::Run { base, full, dry_run, timeout, total_timeout, retries, jobs, junit, reuse_results, budget, budget_ack, tier, scope } => {
+            cmd::run::run_cmd(&root, RunCmdOpts { base, full, dry_run, timeout, total_timeout, tier, scope, retries, jobs, junit, reuse_results, budget, budget_ack }, level)
         }
         Cmd::Verify { base, mutations, seed, timeout, json, tier, scope } => cmd::verify::verify_cmd(&root, VerifyOpts { base, mutations, seed, timeout, json, tier, scope }, level),
         Cmd::Cache { cmd } => cmd::cache::cache_cmd(&root, cmd),
-        Cmd::Explain { test, hubs, json, base } => match hubs {
-            Some(n) => cmd::explain::hubs(&root, n, json, base),
-            None => cmd::explain::explain(&root, test.as_deref().unwrap_or_default(), json, base),
+        Cmd::Explain { test, hubs, graph, json, base } => match (graph, hubs) {
+            (Some(format), _) => cmd::explain_graph::graph(&root, test.as_deref().unwrap_or_default(), format, base),
+            (None, Some(n)) => cmd::explain::hubs(&root, n, json, base),
+            (None, None) => cmd::explain::explain(&root, test.as_deref().unwrap_or_default(), json, base),
         },
     }
 }

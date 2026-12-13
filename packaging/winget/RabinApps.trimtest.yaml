@@ -1,14 +1,21 @@
 # winget manifest template. The release workflow (or `wingetcreate update`) fills in the version, URLs and
 # hashes and submits it to microsoft/winget-pkgs; see packaging/README.md.
+# `wingetcreate update` copies the other fields (support URL, documentation, description) from the published
+# manifest, so keep first-submission/ in step with this file until the first version is accepted.
 PackageIdentifier: RabinApps.trimtest
 PackageVersion: 0.1.1
 PackageName: trimtest
 Publisher: RabinApps
 PublisherUrl: https://github.com/RabinApps
 PackageUrl: https://trimtest.dev
+PublisherSupportUrl: https://github.com/RabinApps/trimtest/issues
 License: Apache-2.0
 LicenseUrl: https://github.com/RabinApps/trimtest/blob/main/LICENSE
 ShortDescription: Run only the tests a change can reach, across languages.
+Description: Test impact analysis for local runs and CI. When it cannot trace a change, it runs everything. Issues - https://github.com/RabinApps/trimtest/issues. Support the project - https://trimtest.dev/project/support/. Sponsored by SupDesk (https://supdesk.app).
+Documentations:
+  - DocumentLabel: Documentation
+    DocumentUrl: https://trimtest.dev
 Moniker: trimtest
 Tags: [testing, test-selection, ci, cli]
 InstallerType: zip

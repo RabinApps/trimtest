@@ -15,8 +15,6 @@ anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 schemars.workspace = true
-dunce.workspace = true
-which.workspace = true
 ignore.workspace = true
 blake3.workspace = true
 toml.workspace = true
@@ -27,8 +25,11 @@ libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys.workspace = true
+# Windows looks programs up on PATH (proc.rs, `which_windows`); nothing else in the core needs it.
+which.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
 
 proptest = { version = "1.12", default-features = false, features = ["std"] }
+

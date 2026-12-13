@@ -1,0 +1,212 @@
+//! `run` with a changed file that no test is known to reach. Under the default `warn` the selected tests run, but the
+//! run must not look like a pass: it exits 3 (selection uncertain), as `select --exit-code` does. A failure still exits
+//! 1, and `--strict` runs everything and keeps its own exit code.
+mod common;
+
+use std::path::Path;
+use std::process::Command;
+use tempfile::TempDir;
+
+fn bin() -> Command {
+    Command::new(env!("CARGO_BIN_EXE_trimtest"))
+}
+
+fn write(dir: &Path, rel: &str, content: &str) {
+    let p = dir.join(rel);
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    std::fs::write(p, content).unwrap();
+}
+
+/// A recorded Python project with one passing unittest and an unrelated data file, then the data file is edited.
+/// Nothing imports `data/rates.json`, so the change is unobserved.
+fn repo() -> TempDir {
+    let d = tempfile::tempdir().unwrap();
+    write(d.path(), "pyproject.toml", "[project]\nname='x'\n");
+    write(d.path(), "data/rates.json", "{\"eur\": 1}\n");
+    write(d.path(), "tests/__init__.py", "");
+    write(d.path(), "tests/test_plain.py", "import unittest\n\nclass T(unittest.TestCase):\n    def test_plain(self):\n        self.assertTrue(True)\n");
+    let out = bin().arg("--root").arg(d.path()).arg("record").output().unwrap();
+    assert!(out.status.success(), "record failed: {}", String::from_utf8_lossy(&out.stderr));
+    write(d.path(), "data/rates.json", "{\"eur\": 2}\n");
+    d
+}
+
+fn run(d: &TempDir, extra: &[&str]) -> std::process::Output {
+    bin().arg("--root").arg(d.path()).arg("run").args(extra).output().unwrap()
+}
+
+#[test]
+fn passing_run_with_an_unobserved_change_exits_3() {
+    let d = repo();
+    let out = run(&d, &[]);
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert_eq!(out.status.code(), Some(3), "an untraced change must not look like a clean pass\n{text}");
+    assert!(text.contains("data/rates.json"), "the unobserved file is still reported\n{text}");
+}
+
+#[test]
+fn strict_runs_everything_and_keeps_its_own_exit_code() {
+    let d = repo();
+    let out = run(&d, &["--strict"]);
+    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+}
+
+#[test]
+fn a_failing_test_still_exits_1_when_a_change_is_unobserved() {
+    let d = repo();
+    write(d.path(), "tests/test_plain.py", "import unittest\n\nclass T(unittest.TestCase):\n    def test_plain(self):\n        self.assertTrue(False)\n");
+    let out = run(&d, &[]);
+    assert_eq!(out.status.code(), Some(1), "a failure outranks uncertainty\n{}", String::from_utf8_lossy(&out.stderr));
+}
+
+/// Two Python projects. `b` is fully run by an edit to its config, so one adapter runs everything while `a` still
+/// has an untraced change: `a`'s test reads its data file through a computed path, so nothing links them.
+/// The run must not exit 0 just because another adapter ran in full.
+#[test]
+fn an_untraced_change_still_exits_3_when_another_adapter_runs_in_full() {
+    let d = tempfile::tempdir().unwrap();
+    write(d.path(), "trimtest.toml", "[[project]]\nkind = \"python\"\ndir = \"a\"\n\n[[project]]\nkind = \"python\"\ndir = \"b\"\n");
+    for p in ["a", "b"] {
+        write(d.path(), &format!("{p}/pyproject.toml"), "[project]\nname='x'\n");
+        write(d.path(), &format!("{p}/tests/__init__.py"), "");
+        write(d.path(), &format!("{p}/tests/test_{p}.py"), "import unittest\n\nclass T(unittest.TestCase):\n    def test_it(self):\n        self.assertTrue(True)\n");
+    }
+    write(d.path(), "shared/data/rates.json", "{\"eur\": 1}\n");
+    let out = bin().arg("--root").arg(d.path()).arg("record").output().unwrap();
+    assert!(out.status.success(), "record failed: {}", String::from_utf8_lossy(&out.stderr));
+    write(d.path(), "b/pyproject.toml", "[project]\nname='y'\n");
+    write(d.path(), "shared/data/rates.json", "{\"eur\": 2}\n");
+    let out = run(&d, &[]);
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert_eq!(out.status.code(), Some(3), "an untraced change must not look like a clean pass even when another adapter runs in full\n{text}");
+}
+
+/// A data file under `docs/` that a test reads through a computed path is not documentation: nothing links the test
+/// to it, and `--strict` must still run it, so a broken value fails the run.
+#[test]
+fn a_data_file_under_docs_is_not_silent_when_a_test_reads_it() {
+    let d = tempfile::tempdir().unwrap();
+    write(d.path(), "pyproject.toml", "[project]\nname='x'\n");
+    write(d.path(), "docs/rates.txt", "1\n");
+    write(d.path(), "tests/__init__.py", "");
+    // The path is built at runtime, so no import or literal links the test to docs/rates.txt.
+    write(
+        d.path(),
+        "tests/test_rates.py",
+        "import os, unittest\n\nclass T(unittest.TestCase):\n    def test_rate(self):\n        root = os.path.dirname(os.path.dirname(__file__))\n        d = os.path.join(root, ''.join(map(chr, [100, 111, 99, 115])))\n        p = os.path.join(d, sorted(os.listdir(d))[0])\n        self.assertEqual(open(p).read().strip(), '1')\n",
+    );
+    let out = bin().arg("--root").arg(d.path()).arg("record").output().unwrap();
+    assert!(out.status.success(), "record failed: {}", String::from_utf8_lossy(&out.stderr));
+    write(d.path(), "docs/rates.txt", "2\n");
+    let out = run(&d, &["--strict"]);
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert_eq!(out.status.code(), Some(1), "--strict must run the test that reads the changed data file, and it fails\n{text}");
+}
+
+/// A `[map]` rule that selects a test for a file means the file is reached: it is not reported as unobserved. The
+/// test here is a Node test with a recording, the case where the listing used to include the mapped file.
+#[test]
+fn a_mapped_file_that_selects_a_test_is_not_unobserved() {
+    let node = Command::new("node").arg("--version").output().ok().and_then(|o| String::from_utf8_lossy(&o.stdout).trim().trim_start_matches('v').split('.').next()?.parse::<u32>().ok());
+    if node.map(|m| m < 22).unwrap_or(true) {
+        common::skip_or_fail("node22", "node 22+ not available");
+        return;
+    }
+    let d = tempfile::tempdir().unwrap();
+    write(d.path(), "trimtest.toml", "[map]\n\"lib/**\" = [\"test/a.test.js\"]\n");
+    write(d.path(), "package.json", "{\"name\":\"n\",\"private\":true,\"scripts\":{\"test\":\"node --test\"}}");
+    write(d.path(), "src/math.js", "function add(a, b) { return a + b; }\nmodule.exports = { add };\n");
+    write(d.path(), "lib/other.js", "module.exports = 1;\n");
+    write(
+        d.path(),
+        "test/a.test.js",
+        "const test = require('node:test');\nconst assert = require('node:assert');\nconst { add } = require('../src/math');\ntest('add', () => assert.ok(add(1, 2) === 3));\n",
+    );
+    let out = bin().arg("--root").arg(d.path()).args(["record", "--coverage"]).output().unwrap();
+    assert!(out.status.success(), "record failed: {}", String::from_utf8_lossy(&out.stderr));
+    write(d.path(), "lib/other.js", "module.exports = 2;\n");
+    let out = bin().arg("--root").arg(d.path()).args(["select", "--json"]).output().unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let unobserved: Vec<&str> = v["unobserved"].as_array().unwrap().iter().filter_map(|s| s.as_str()).collect();
+    assert!(!unobserved.contains(&"lib/other.js"), "the mapped file reaches test/a.test.js, so it is not unobserved: {v}");
+}
+
+/// A top-level document with no extension (`README`, `LICENSE`) is documentation, so editing it is silent and a
+/// passing run does not exit 3.
+#[test]
+fn an_extensionless_top_level_doc_does_not_make_a_passing_run_uncertain() {
+    let d = tempfile::tempdir().unwrap();
+    write(d.path(), "pyproject.toml", "[project]\nname='x'\n");
+    write(d.path(), "tests/__init__.py", "");
+    write(d.path(), "tests/test_plain.py", "import unittest\n\nclass T(unittest.TestCase):\n    def test_plain(self):\n        self.assertTrue(True)\n");
+    write(d.path(), "README", "old\n");
+    let out = bin().arg("--root").arg(d.path()).arg("record").output().unwrap();
+    assert!(out.status.success(), "record failed: {}", String::from_utf8_lossy(&out.stderr));
+    write(d.path(), "README", "new\n");
+    let out = run(&d, &[]);
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert_eq!(out.status.code(), Some(0), "a README edit is documentation, not an untraced change\n{text}");
+}
+
+/// `--project a` narrows the run to `a`. When `a` runs in full, the untraced change in `shared/` is outside every
+/// project this run covers, so a passing narrowed run must still exit 3 rather than look like a clean pass.
+#[test]
+fn a_narrowed_run_with_a_full_project_still_exits_3_for_an_untraced_change() {
+    let d = tempfile::tempdir().unwrap();
+    write(d.path(), "trimtest.toml", "[[project]]\nkind = \"python\"\ndir = \"a\"\n\n[[project]]\nkind = \"python\"\ndir = \"b\"\n");
+    for p in ["a", "b"] {
+        write(d.path(), &format!("{p}/pyproject.toml"), "[project]\nname='x'\n");
+        write(d.path(), &format!("{p}/tests/__init__.py"), "");
+        write(d.path(), &format!("{p}/tests/test_{p}.py"), "import unittest\n\nclass T(unittest.TestCase):\n    def test_it(self):\n        self.assertTrue(True)\n");
+    }
+    write(d.path(), "shared/data/rates.json", "{\"eur\": 1}\n");
+    let out = bin().arg("--root").arg(d.path()).arg("record").output().unwrap();
+    assert!(out.status.success(), "record failed: {}", String::from_utf8_lossy(&out.stderr));
+    write(d.path(), "a/pyproject.toml", "[project]\nname='y'\n");
+    write(d.path(), "shared/data/rates.json", "{\"eur\": 2}\n");
+    let out = run(&d, &["--project", "a"]);
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert_eq!(out.status.code(), Some(3), "a narrowed run must not hide an untraced change outside its projects\n{text}");
+}
+
+/// A file the project ignores (a test runner's result cache) is not test input, so changing it is not an untraced change
+/// and a passing run exits 0. The ignore rule is recorded before the baseline, as in a real project.
+#[test]
+fn a_gitignored_file_is_not_an_untraced_change() {
+    let d = tempfile::tempdir().unwrap();
+    write(d.path(), "pyproject.toml", "[project]\nname='x'\n");
+    write(d.path(), ".gitignore", ".cache-test\n");
+    write(d.path(), "tests/__init__.py", "");
+    write(d.path(), "tests/test_plain.py", "import unittest\n\nclass T(unittest.TestCase):\n    def test_plain(self):\n        self.assertTrue(True)\n");
+    write(d.path(), ".cache-test", "old\n");
+    let out = bin().arg("--root").arg(d.path()).arg("record").output().unwrap();
+    assert!(out.status.success(), "record failed: {}", String::from_utf8_lossy(&out.stderr));
+    write(d.path(), ".cache-test", "new\n");
+    let out = run(&d, &[]);
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert_eq!(out.status.code(), Some(0), "an ignored file is not an untraced change\n{text}");
+}
+
+/// A narrowed run covers only its selected projects. An untraced file that a selected project runs in full is covered
+/// by that run, and one that belongs to a project the run did not select is out of its scope: both exit 0. This is the
+/// shape of the repo's own dogfood job (`run --project cargo --project go`).
+#[test]
+fn a_narrowed_run_ignores_untraced_files_its_projects_cover_or_exclude() {
+    let d = tempfile::tempdir().unwrap();
+    write(d.path(), "trimtest.toml", "[[project]]\nkind = \"python\"\ndir = \"a\"\n\n[[project]]\nkind = \"python\"\ndir = \"b\"\n");
+    for p in ["a", "b"] {
+        write(d.path(), &format!("{p}/pyproject.toml"), "[project]\nname='x'\n");
+        write(d.path(), &format!("{p}/tests/__init__.py"), "");
+        write(d.path(), &format!("{p}/tests/test_{p}.py"), "import unittest\n\nclass T(unittest.TestCase):\n    def test_it(self):\n        self.assertTrue(True)\n");
+        write(d.path(), &format!("{p}/tools/helper.py"), "x = 1\n");
+    }
+    write(d.path(), "b/tools/other.py", "y = 1\n");
+    let out = bin().arg("--root").arg(d.path()).arg("record").output().unwrap();
+    assert!(out.status.success(), "record failed: {}", String::from_utf8_lossy(&out.stderr));
+    write(d.path(), "a/pyproject.toml", "[project]\nname='y'\n");
+    write(d.path(), "a/tools/helper.py", "x = 2\n");
+    write(d.path(), "b/tools/other.py", "y = 2\n");
+    let out = run(&d, &["--project", "a"]);
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert_eq!(out.status.code(), Some(0), "a file covered by a full selected project, or outside the selected projects, is not uncertain\n{text}");
+}

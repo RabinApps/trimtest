@@ -1,6 +1,6 @@
 // Turn the release archives into the npm packages:
 //   node packaging/npm/build.mjs <archive-dir> <version> <out-dir> [--allow-missing]
-// Writes <out-dir>/cli (the launcher, `@trimtest/cli`) and <out-dir>/<platform>-<arch> (one binary each). Every archive must
+// Writes <out-dir>/cli (the launcher and its install step, `@trimtest/cli`) and <out-dir>/<platform>-<arch> (one binary each). Every archive must
 // be present and match its .sha256; --allow-missing, for trying this out locally, packages only those present.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -35,7 +35,24 @@ const common = {
   homepage: "https://trimtest.dev",
   // npm trusted publishing rejects a package whose repository is not the one that published it.
   repository: { type: "git", url: "git+https://github.com/RabinApps/trimtest.git" },
+  bugs: { url: "https://github.com/RabinApps/trimtest/issues" },
+  // `npm fund` lists these.
+  funding: [
+    { type: "github", url: "https://github.com/sponsors/RabinApps" },
+    { type: "individual", url: "https://trimtest.dev/project/support/" },
+  ],
 };
+
+// What the platform packages' pages say besides what they are; the launcher's README (README.md) has its own.
+const links = `## Links
+
+- Documentation: <https://trimtest.dev>
+- Source: <https://github.com/RabinApps/trimtest>
+- Issues: <https://github.com/RabinApps/trimtest/issues>
+- Support the project: <https://trimtest.dev/project/support/>
+
+Sponsored by [SupDesk](https://supdesk.app), the feedback and support console for solo founders, devs and small teams.
+`;
 
 function write(dir, manifest, readme) {
   writeFileSync(path.join(dir, "package.json"), JSON.stringify({ ...manifest, ...common }, null, 2) + "\n");
@@ -67,7 +84,7 @@ for (const { os, cpu, target } of PLATFORMS) {
     write(
       dir,
       { name: `@trimtest/${os}-${cpu}`, description: `The trimtest binary for ${os} ${cpu}.`, os: [os], cpu: [cpu] },
-      `# @trimtest/${os}-${cpu}\n\nThe [trimtest](https://www.npmjs.com/package/@trimtest/cli) binary for ${os} ${cpu}. Install \`@trimtest/cli\` instead.\n`,
+      `# @trimtest/${os}-${cpu}\n\nThe [trimtest](https://www.npmjs.com/package/@trimtest/cli) binary for ${os} ${cpu}. Install \`@trimtest/cli\` instead.\n\n${links}`,
     );
     built.push(`@trimtest/${os}-${cpu}`);
   } finally {
@@ -80,6 +97,7 @@ const main = path.join(out, "cli");
 mkdirSync(path.join(main, "bin"), { recursive: true });
 copyFileSync(path.join(here, "launcher.js"), path.join(main, "bin", "trimtest.js"));
 chmodSync(path.join(main, "bin", "trimtest.js"), 0o755);
+copyFileSync(path.join(here, "install.js"), path.join(main, "install.js"));
 write(
   main,
   {
@@ -88,6 +106,7 @@ write(
     description: "Run only the tests affected by a code change: test impact analysis for Python, JS/TS, Rust, Go, JVM, Swift and more.",
     keywords: ["testing", "test-selection", "test-impact-analysis", "affected-tests", "jest", "vitest", "playwright", "github-actions", "ci", "monorepo", "coverage"],
     bin: { trimtest: "bin/trimtest.js" },
+    scripts: { postinstall: "node install.js" },
     engines: { node: ">=16" },
     // Exact versions: the launcher and the binary are one release.
     optionalDependencies: Object.fromEntries(built.map((name) => [name, version])),

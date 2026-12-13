@@ -13,6 +13,11 @@ head:
 | Recorded tier | Jest and Vitest, function-level by name; Playwright (Chromium), file-level, adds to the static graph |
 | Runner prefix | `[runner] js`, `jest`, `vitest` or `playwright` (detected from lockfiles otherwise) |
 
+## Install
+
+Pin it in the project from npm: `npm install --save-dev --save-exact @trimtest/cli`, then run `npx trimtest`. See
+[Install](/start/install/) for the other ways and for version pinning.
+
 ## Which files are tests
 
 | Runner | Rule |

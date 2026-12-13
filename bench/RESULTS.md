@@ -9,6 +9,34 @@ catch say nothing about selection and are reported as "survived".
 Run it yourself: `python3 bench/bench.py <chi|semver|click|ufo|logrus|collection|dargs|dpath|pathe|aho|codec|jinja|dryinf|fastroute|markdown|xcodeshop|xcodeshopios> [--coverage] [--mutations N] [--seed S]`
 (needs the toolchain for the repo; clones go to `bench/work/`, which is git-ignored).
 
+## Runs of 2026-12-11 (current branch)
+
+Made with `python3 bench/bench.py <repo> --mutations 12 --seed 1`, plus `--coverage` for the recorded tier. The logs
+are not kept in the repository; the numbers below are copied from them. Every completed run had zero misses.
+
+| Repo | Tier | Faults caught by the full suite | Misses | Miss-rate 95% Wilson interval | Mean selected |
+|---|---|---|---|---|---|
+| go-chi/chi | static | 5 | 0 | 0–43% | 77.1% |
+| pallets/click | static | 7 | 0 | 0–35% | 100.0% |
+| pallets/click | recorded | 7 | 0 | 0–35% | 39.0% |
+| sirupsen/logrus | static | 7 | 0 | 0–35% | 79.8% |
+| unjs/pathe | static | 12 | 0 | 0–24% | 79.2% |
+| unjs/pathe | recorded | 12 | 0 | 0–24% | 70.8% |
+| dart-lang/core (collection) | static | 6 | 0 | 0–39% | 55.6% |
+| pallets/jinja | static | 7 | 0 | 0–35% | 92.0% |
+| pallets/jinja | recorded | 7 | 0 | 0–35% | 43.1% |
+| dtolnay/semver | static | 9 | 0 | 0–30% | 86.1% |
+| unjs/ufo | recorded | 12 | 0 | 0–24% | 40.4% |
+
+- **unjs/ufo static did not run:** `npm install` returned a registry 404 for `eslint-scope@9.1.3`, and the cause is not
+  known. The recorded run passed the same install, so this is unexplained.
+- **Fixture `extstate`** (two tests, shared state): 8 faults, 0 misses, mean selected 100%. Too small to test the
+  shared-state case it models.
+- **Sample size:** runs catch 5–12 faults, and mutations repeat source lines, so the distinct-fault count is lower. A
+  miss-rate claim of 5% needs about 60 independent faults; 1% needs about 300.
+
+Earlier runs follow. They were made on older code and are not re-checked against this branch.
+
 ## Results (single machine, small samples)
 
 | Repo | Language / runner | Tier | Mutations | Caught by full suite | **Misses** | Mean tests selected |
@@ -45,7 +73,7 @@ for this clone, hence 100%. The old 32% recorded figure was likewise a different
 
 ## What this shows
 
-- **No misses in any final run.** Across the 15 rows above (13 distinct repositories; ufo and click appear on both tiers: Go, Rust, Python, TS/Vitest, JS/Jest, Java/Maven, Kotlin/Maven, Dart, Swift) the selected subset caught every fault the
+- **No misses in the earlier runs below.** Across the 15 rows above (13 distinct repositories; ufo and click appear on both tiers: Go, Rust, Python, TS/Vitest, JS/Jest, Java/Maven, Kotlin/Maven, Dart, Swift) the selected subset caught every fault the
   full suite caught.
 - **The static tier is sound but gives little saving on tightly coupled code** (chi, click, ufo all
   select 75-100%): one hub module imports everything, so most changes reach most tests.
@@ -56,6 +84,13 @@ for this clone, hence 100%. The old 32% recorded figure was likewise a different
 
 ## Caveats
 
+- **Registry and counts.** `bench/bench.py` registers 24 open-source repositories (26 entries: three `dart-lang/core`
+  packages share one repository) and 3 bundled fixtures (`sqlshop`, `xcodeshop`, `xcodeshopios`). Each of the 24 appears in
+  this file. The `extstate` fixture (a competitor-equivalent scenario, see `bench/fixtures/extstate/README.md`) is not
+  counted: it has no recorded run here yet.
+- **Interval.** With 12 faults and no misses, the 95% Wilson interval for the miss rate is 0 to 24%. Each run prints the
+  interval and the pooled figure over its repos (`bench/bench.py`, `wilson_interval`). A miss rate from a few dozen faults
+  says little more than that.
 - A first jinja run was invalid: `trio` (needed by its `conftest.py`) was not installed, so the full
   suite failed on every mutation and `record --coverage --lenient` tolerated it. The harness now
   requires the full suite to pass on the unmodified tree before injecting faults. The numbers above

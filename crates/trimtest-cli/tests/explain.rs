@@ -148,3 +148,108 @@ fn explain_with_base_recomputes_without_a_previous_run() {
     assert_eq!(v["selected"], true);
     assert_eq!(strs(&v["changed_files"]), vec!["m.py"]);
 }
+
+/// A static import chain: pkg/util.py <- pkg/mid.py <- tests/test_chain.py.
+fn chain_repo() -> TempDir {
+    let d = repo(&[
+        ("pyproject.toml", "[project]\nname='x'\n"),
+        ("pkg/__init__.py", ""),
+        ("pkg/util.py", "def f():\n    return 1\n"),
+        ("pkg/mid.py", "from pkg.util import f\n\ndef g():\n    return f()\n"),
+        ("tests/test_chain.py", "from pkg.mid import g\n\ndef test_g():\n    assert g() == 1\n"),
+    ]);
+    write(d.path(), "pkg/util.py", "def f():\n    return 2\n");
+    assert_eq!(selected(&d), set(&["tests/test_chain.py"]));
+    d
+}
+
+fn explain_graph(d: &TempDir, args: &[&str]) -> std::process::Output {
+    bin().arg("--root").arg(d.path()).arg("explain").args(args).output().unwrap()
+}
+
+#[test]
+fn graph_dot_snapshot_for_static_chain() {
+    let d = chain_repo();
+    let out = explain_graph(&d, &["tests/test_chain.py", "--graph", "dot"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let expected = r##"digraph trimtest {
+  rankdir=LR;
+  node [shape=box];
+  "pkg/util.py" [style=filled, fillcolor="#fde68a"];
+  "pkg/mid.py";
+  "tests/test_chain.py" [style="bold,filled", fillcolor="#bbf7d0"];
+  "pkg/util.py" -> "pkg/mid.py" [label="static import chain"];
+  "pkg/mid.py" -> "tests/test_chain.py" [label="static import chain"];
+}
+"##;
+    assert_eq!(String::from_utf8_lossy(&out.stdout), expected);
+}
+
+#[test]
+fn graph_mermaid_contains_expected_edge() {
+    let d = chain_repo();
+    let out = explain_graph(&d, &["tests/test_chain.py", "--graph", "mermaid"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    assert!(text.starts_with("flowchart LR\n"), "{text}");
+    assert!(text.contains("n0[\"pkg/util.py\"]"), "{text}");
+    assert!(text.contains("n2[\"tests/test_chain.py\"]"), "{text}");
+    // The changed file feeds the middle module, which feeds the test.
+    assert!(text.lines().any(|l| l.trim() == "n0 -->|static import chain| n1"), "{text}");
+    assert!(text.lines().any(|l| l.trim() == "n1 -->|static import chain| n2"), "{text}");
+}
+
+#[test]
+fn graph_html_is_one_self_contained_svg_page() {
+    let d = chain_repo();
+    let out = explain_graph(&d, &["tests/test_chain.py", "--graph", "html"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    assert!(text.starts_with("<!DOCTYPE html>"), "{text}");
+    assert!(text.contains("<svg"), "{text}");
+    assert!(text.contains("pkg/mid.py"), "{text}");
+    // No external resources: no scripts, stylesheets or links to other hosts.
+    assert!(!text.contains("<script"), "{text}");
+    assert!(!text.contains("<link"), "{text}");
+    assert!(!text.contains("http"), "{text}");
+}
+
+#[test]
+fn graph_caps_nodes_and_says_it_was_truncated() {
+    // A changed file that 250 tests import: the graph would have 251 nodes, the cap is 200.
+    let mut files: Vec<(String, String)> =
+        vec![("pyproject.toml".into(), "[project]\nname='x'\n".into()), ("pkg/__init__.py".into(), String::new()), ("pkg/util.py".into(), "def f():\n    return 1\n".into())];
+    for i in 0..250 {
+        files.push((format!("tests/test_{i:03}.py"), "from pkg.util import f\n\ndef test_f():\n    assert f() == 1\n".into()));
+    }
+    let refs: Vec<(&str, &str)> = files.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
+    let d = repo(&refs);
+    write(d.path(), "pkg/util.py", "def f():\n    return 2\n");
+    assert_eq!(selected(&d).len(), 250);
+    let out = explain_graph(&d, &["pkg/util.py", "--graph", "dot"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    assert!(text.contains("truncated"), "{text}");
+    let nodes = text.lines().filter(|l| l.trim_start().starts_with('"') && !l.contains("->")).count();
+    assert!(nodes <= 200, "{nodes} nodes\n{text}");
+}
+
+#[test]
+fn graph_refuses_a_test_that_was_not_selected() {
+    let d = chain_repo();
+    let out = explain_graph(&d, &["tests/test_nope.py", "--graph", "dot"]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("not selected"), "{}", String::from_utf8_lossy(&out.stderr));
+}
+
+#[test]
+fn graph_recorded_selection_draws_the_changed_file_edge() {
+    // The recording shows test_a executed `f` in pkg/util.py: that execution is the edge that selected it.
+    let d = explain_repo();
+    write(d.path(), "pkg/util.py", &UTIL.replacen("    return 1\n", "    return 2\n", 1));
+    assert_eq!(selected(&d), set(&["tests/test_a.py"]));
+    let out = explain_graph(&d, &["tests/test_a.py", "--graph", "dot"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    assert!(text.contains("\"pkg/util.py\" -> \"tests/test_a.py\" [label=\"recorded coverage edge\"];"), "{text}");
+}
