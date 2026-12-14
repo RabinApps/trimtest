@@ -211,7 +211,16 @@ fn dart_member_dirs(root: &Path, dir: &str) -> Vec<String> {
             continue;
         }
         let dirs = walked.get_or_insert_with(|| {
-            WalkBuilder::new(root.join(dir)).hidden(false).require_git(false).max_depth(Some(8)).filter_entry(|e| !trimtest_core::select::skip_entry(e)).build().flatten().filter(|e| e.file_name() == "pubspec.yaml").filter_map(|e| e.path().parent().and_then(|p| p.strip_prefix(root).ok()).map(|p| p.to_string_lossy().replace('\\', "/"))).collect()
+            WalkBuilder::new(root.join(dir))
+                .hidden(false)
+                .require_git(false)
+                .max_depth(Some(8))
+                .filter_entry(|e| !trimtest_core::select::skip_entry(e))
+                .build()
+                .flatten()
+                .filter(|e| e.file_name() == "pubspec.yaml")
+                .filter_map(|e| e.path().parent().and_then(|p| p.strip_prefix(root).ok()).map(|p| p.to_string_lossy().replace('\\', "/")))
+                .collect()
         });
         // `*` stays inside one directory unless the pattern says `**`.
         out.extend(dirs.iter().filter(|d| trimtest_core::glob::matches(&pat, d) && (pat.contains("**") || d.matches('/').count() == pat.matches('/').count())).cloned());
@@ -1059,16 +1068,28 @@ mod dart_workspace {
     #[test]
     fn a_nested_pubspec_the_workspace_does_not_list_gets_its_own_adapter() {
         let d = tree(&[
-            ("pubspec.yaml", "name: outer
+            (
+                "pubspec.yaml",
+                "name: outer
 workspace:
   - packages/a
-"),
-            ("packages/a/pubspec.yaml", "name: a
-"),
-            ("example/pubspec.yaml", "name: example
-"),
-            ("tools/gen/pubspec.yaml", "name: gen
-"),
+",
+            ),
+            (
+                "packages/a/pubspec.yaml",
+                "name: a
+",
+            ),
+            (
+                "example/pubspec.yaml",
+                "name: example
+",
+            ),
+            (
+                "tools/gen/pubspec.yaml",
+                "name: gen
+",
+            ),
         ]);
         let n = names(d.path());
         assert!(n.contains(&"dart@example".to_string()), "{n:?}");
@@ -1078,25 +1099,46 @@ workspace:
 
     #[test]
     fn a_nested_pubspec_without_any_workspace_is_its_own_project() {
-        let d = tree(&[("pubspec.yaml", "name: outer
-"), ("packages/a/pubspec.yaml", "name: a
-")]);
+        let d = tree(&[
+            (
+                "pubspec.yaml",
+                "name: outer
+",
+            ),
+            (
+                "packages/a/pubspec.yaml",
+                "name: a
+",
+            ),
+        ]);
         assert!(names(d.path()).contains(&"dart@packages/a".to_string()));
     }
 
     #[test]
     fn melos_packages_globs_are_members() {
         let d = tree(&[
-            ("pubspec.yaml", "name: ws
-"),
-            ("melos.yaml", "name: ws
+            (
+                "pubspec.yaml",
+                "name: ws
+",
+            ),
+            (
+                "melos.yaml",
+                "name: ws
 packages:
   - \"packages/*\"
-"),
-            ("packages/a/pubspec.yaml", "name: a
-"),
-            ("other/b/pubspec.yaml", "name: b
-"),
+",
+            ),
+            (
+                "packages/a/pubspec.yaml",
+                "name: a
+",
+            ),
+            (
+                "other/b/pubspec.yaml",
+                "name: b
+",
+            ),
         ]);
         let n = names(d.path());
         assert!(!n.contains(&"dart@packages/a".to_string()), "{n:?}");
@@ -1121,10 +1163,7 @@ packages:
 
     #[test]
     fn a_path_dependency_cycle_terminates() {
-        let d = tree(&[
-            ("a/pubspec.yaml", "name: a\ndependencies:\n  b:\n    path: ../b\n"),
-            ("b/pubspec.yaml", "name: b\ndependencies:\n  a:\n    path: ../a\n"),
-        ]);
+        let d = tree(&[("a/pubspec.yaml", "name: a\ndependencies:\n  b:\n    path: ../b\n"), ("b/pubspec.yaml", "name: b\ndependencies:\n  a:\n    path: ../a\n")]);
         let spec = std::fs::read_to_string(d.path().join("a/pubspec.yaml")).unwrap();
         let got = dart_local_packages(d.path(), "a", &spec);
         assert!(got.iter().any(|(n, _)| n == "b"), "{got:?}");
@@ -1143,10 +1182,7 @@ packages:
 
     #[test]
     fn path_dependency_assets_and_pubspecs_are_full_run_triggers() {
-        let d = tree(&[
-            ("app/pubspec.yaml", "name: app\ndependencies:\n  core:\n    path: ../core\n"),
-            ("core/pubspec.yaml", "name: core\nflutter:\n  assets:\n    - res/\n"),
-        ]);
+        let d = tree(&[("app/pubspec.yaml", "name: app\ndependencies:\n  core:\n    path: ../core\n"), ("core/pubspec.yaml", "name: core\nflutter:\n  assets:\n    - res/\n")]);
         let a = detect(d.path(), &trimtest_core::config::Config::default());
         let app = a.iter().find(|x| x.name() == "dart@app").expect("app adapter");
         let t = app.full_run_triggers();
