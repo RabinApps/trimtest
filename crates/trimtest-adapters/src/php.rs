@@ -1262,7 +1262,7 @@ mod tests {
         let cfg = trimtest_core::config::Config::default();
         let sc = trimtest_core::select::scan(d.path(), &adapters, &cfg, None).unwrap();
         // `.php` is a configured suffix, so the fixture is "named" but is not a test: the widened dependency must keep it.
-        let base = trimtest_core::select::Baseline::Git { changed: vec!["tests/fixtures/data.php".into()], deleted: vec![], label: "fixture".into(), merge_base: String::new() };
+        let base = trimtest_core::select::Baseline::Git { changed: vec!["tests/fixtures/data.php".into()], deleted: vec![], ancestors: vec![], label: "fixture".into(), merge_base: String::new() };
         let sel = trimtest_core::select::select(&sc, &adapters, &cfg, &base, &[], None, trimtest_core::select::Tier::Static).unwrap();
         assert!(sel.adapters[0].selected.iter().any(|t| t.test == "tests/ATest.php"), "a fixture loaded by a computed path must select the test that loads it: {:?}", sel.adapters[0].selected);
     }

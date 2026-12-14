@@ -73,6 +73,13 @@ fn scope_chain<'a>(graph: &'a BTreeMap<String, CacheEntry>, test: &str, scope: &
     graph.iter().filter(|(p, _)| scope(p).map(|d| under_root(&d, test)).unwrap_or(false)).map(|(p, e)| (p.as_str(), e.fp.as_str())).collect()
 }
 
+/// A package `__init__.py`. A move may land on one: it only adds scope beneath the package, and the changed file's
+/// scope then selects every test there that has no valid recording. Leaving one is still blocked, because that
+/// removes scope from tests that may be selected only through it.
+fn is_package_init(p: &str) -> bool {
+    p.rsplit('/').next() == Some("__init__.py")
+}
+
 /// Keep the candidates (old path -> new path) whose move provably leaves resolution unchanged; see the module docs.
 pub fn valid_moves(old: &BTreeMap<String, CacheEntry>, new: &BTreeMap<String, CacheEntry>, mut cand: BTreeMap<String, String>, scope: &dyn Fn(&str) -> Option<String>) -> BTreeMap<String, String> {
     cand.retain(|from, to| {
@@ -81,7 +88,7 @@ pub fn valid_moves(old: &BTreeMap<String, CacheEntry>, new: &BTreeMap<String, Ca
         o.fp == n.fp
             && o.ex.is_test == n.ex.is_test
             && scope(from).is_none()
-            && scope(to).is_none()
+            && (scope(to).is_none() || is_package_init(to))
             && !opaque(o)
             && !opaque(n)
             && (!o.ex.is_test || scope_chain(old, from, scope) == scope_chain(new, to, scope))
@@ -265,6 +272,29 @@ mod tests {
         // The importer is gone.
         let gone = graph(&[("pkg/lib.py", entry("L", &[], false))]);
         assert!(valid_moves(&old, &gone, pair("lib.py", "pkg/lib.py"), &no_scope).is_empty());
+    }
+
+    #[test]
+    fn a_module_may_move_into_a_package_init() {
+        // `pkg/util.py` -> `pkg/util/__init__.py`: identical content, importers unchanged, and the new scope is the package.
+        let scope = |p: &str| (p == "pkg/util/__init__.py").then(|| "pkg/util".to_string());
+        let old = graph(&[("pkg/util.py", entry("U", &[], false)), ("app.py", entry("A", &["pkg/util.py"], false))]);
+        let new = graph(&[("pkg/util/__init__.py", entry("U", &[], false)), ("app.py", entry("A", &["pkg/util/__init__.py"], false))]);
+        assert_eq!(valid_moves(&old, &new, pair("pkg/util.py", "pkg/util/__init__.py"), &scope), pair("pkg/util.py", "pkg/util/__init__.py"));
+    }
+
+    #[test]
+    fn a_conftest_moving_in_and_a_package_init_leaving_still_do_not_move() {
+        // A conftest brings its scope to a new directory: still a full run, not a rename.
+        let scope = |p: &str| (p == "tests/conftest.py").then(|| "tests".to_string());
+        let old = graph(&[("helpers.py", entry("H", &[], false))]);
+        let new = graph(&[("tests/conftest.py", entry("H", &[], false))]);
+        assert!(valid_moves(&old, &new, pair("helpers.py", "tests/conftest.py"), &scope).is_empty());
+        // A package init leaving its package removes scope from the tests beneath it.
+        let scope = |p: &str| (p == "pkg/util/__init__.py").then(|| "pkg/util".to_string());
+        let old = graph(&[("pkg/util/__init__.py", entry("U", &[], false))]);
+        let new = graph(&[("pkg/util.py", entry("U", &[], false))]);
+        assert!(valid_moves(&old, &new, pair("pkg/util/__init__.py", "pkg/util.py"), &scope).is_empty());
     }
 
     #[test]
