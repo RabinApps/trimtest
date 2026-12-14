@@ -50,6 +50,64 @@ pub enum SingleQuote {
     Str,
     /// `'a'` is a character but `'a` is a lifetime (Rust).
     RustChar,
+    /// C#: `'x'` is a character, and `@"..."`, `$"..."`, `$@"..."`, `@$"..."` are verbatim / interpolated strings
+    /// (a backslash does not escape in a verbatim string, `""` does; `{...}` holds code in an interpolated one).
+    CSharp,
+}
+
+/// End (exclusive) of a C# string literal whose prefix (`@`, `$`, `$@`, `@$`) starts at `i`, or `None` when `i` does
+/// not start one. An interpolation hole `{...}` may hold strings of its own; `{{` and `}}` are literal braces.
+fn csharp_string_end(b: &[u8], i: usize) -> Option<usize> {
+    let n = b.len();
+    let (mut verbatim, mut interp, mut j) = (false, false, i);
+    while j < n && j < i + 2 && (b[j] == b'@' || b[j] == b'$') {
+        if b[j] == b'@' {
+            verbatim = true;
+        } else {
+            interp = true;
+        }
+        j += 1;
+    }
+    if j == i || j >= n || b[j] != b'"' || (j - i == 2 && !(verbatim && interp)) || (!interp && !verbatim) {
+        return None;
+    }
+    // `$"""` raw strings are handled by the triple-quote rule.
+    if interp && !verbatim && b[j..].starts_with(b"\"\"\"") {
+        return None;
+    }
+    j += 1;
+    while j < n {
+        match b[j] {
+            b'\\' if !verbatim => j += 2,
+            b'"' if verbatim && j + 1 < n && b[j + 1] == b'"' => j += 2,
+            b'"' => return Some(j + 1),
+            b'{' if interp && j + 1 < n && b[j + 1] == b'{' => j += 2,
+            b'{' if interp => {
+                // A hole: skip to its matching `}`, stepping over nested string and char literals.
+                let mut depth = 1;
+                j += 1;
+                while j < n && depth > 0 {
+                    match b[j] {
+                        b'{' => depth += 1,
+                        b'}' => depth -= 1,
+                        b'"' => {
+                            j += 1;
+                            while j < n && b[j] != b'"' {
+                                j += if b[j] == b'\\' { 2 } else { 1 };
+                            }
+                        }
+                        b'\'' if j + 2 < n && (b[j + 2] == b'\'' || b[j + 1] == b'\\') => {
+                            j += if b[j + 1] == b'\\' { 3 } else { 2 };
+                        }
+                        _ => {}
+                    }
+                    j += 1;
+                }
+            }
+            _ => j += 1,
+        }
+    }
+    Some(n)
 }
 
 /// Fingerprint of C-like source that ignores comments and whitespace but never looks inside a
@@ -155,11 +213,19 @@ pub fn fp_clike(src: &str, st: &Style) -> String {
             i = end;
             continue;
         }
+        // C# verbatim / interpolated string
+        if st.single_quote == SingleQuote::CSharp && (c == b'@' || c == b'$') {
+            if let Some(end) = csharp_string_end(b, i) {
+                copy(&mut out, i, end);
+                i = end;
+                continue;
+            }
+        }
         // ordinary string / char literal
         let is_dq = c == b'"';
         let is_sq = c == b'\''
             && match st.single_quote {
-                SingleQuote::Char | SingleQuote::Str => true,
+                SingleQuote::Char | SingleQuote::Str | SingleQuote::CSharp => true,
                 // `'a'` / `'\n'` are characters; `'a` is a lifetime and stays plain text.
                 SingleQuote::RustChar => (i + 2 < n && b[i + 1] != b'\\' && b[i + 2] == b'\'') || (i + 1 < n && b[i + 1] == b'\\'),
             };
