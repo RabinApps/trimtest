@@ -262,6 +262,51 @@ impl Jvm {
         Some(TestRef { module, source_set, classes })
     }
 
+    /// What to run for the selected test file `rel`. An abstract class carrying `@Test` is never run by the build
+    /// tool (surefire and Gradle skip it, so a `-Dtest` pattern naming it matches nothing and the run is reported
+    /// uncertain); its tests run through its concrete subclasses. So an abstract test class is replaced by its
+    /// concrete subclasses where any are found. Their test files are selected anyway (they inherit the base's
+    /// edges), so naming them only avoids the vacuous pattern. With none found the abstract class is kept and the
+    /// run stays uncertain.
+    pub(crate) fn test_refs(&self, rel: &str) -> Vec<TestRef> {
+        let Some(own) = self.test_ref(rel) else { return Vec::new() };
+        let r = strip_root(&self.root, rel);
+        let src = std::fs::read_to_string(self.abs.join(r)).unwrap_or_default();
+        let kt = r.ends_with(".kt");
+        if self.abs.as_os_str().is_empty() || !is_abstract_class(&src, kt) {
+            return vec![own];
+        }
+        // Transitive closure: names of the abstract class and of everything extending it, abstract or not.
+        let mut files: Vec<(String, Vec<String>, Vec<String>, bool)> = Vec::new();
+        for f in self.repo_files(&self.abs).iter().filter(|f| test_path_re().is_match(f) && !is_android_test(f)) {
+            let fsrc = std::fs::read_to_string(self.abs.join(f)).unwrap_or_default();
+            let fkt = f.ends_with(".kt");
+            files.push((f.clone(), declared_types(&fsrc, fkt), supertypes(&fsrc, fkt), is_abstract_class(&fsrc, fkt)));
+        }
+        let mut names: BTreeSet<String> = declared_types(&src, kt).into_iter().collect();
+        let mut subs: BTreeSet<String> = BTreeSet::new();
+        loop {
+            let before = names.len();
+            for (f, declared, supers, abstract_) in &files {
+                if f != r && supers.iter().any(|s| names.contains(s)) {
+                    names.extend(declared.iter().cloned());
+                    if !*abstract_ {
+                        subs.insert(f.clone());
+                    }
+                }
+            }
+            if names.len() == before {
+                break;
+            }
+        }
+        let refs: Vec<TestRef> = subs.iter().filter_map(|f| self.test_ref(&format!("{}{f}", if self.root.is_empty() { String::new() } else { format!("{}/", self.root) }))).collect();
+        if refs.is_empty() {
+            vec![own]
+        } else {
+            refs
+        }
+    }
+
     /// Does this Maven run build modules besides the one holding the test? Then surefire must tolerate them
     /// matching nothing, at the cost of a run whose pattern matches no test anywhere still exiting 0.
     fn maven_needs_lenient_match(&self, module: &str) -> bool {
@@ -294,6 +339,12 @@ impl Jvm {
     }
 }
 
+/// Does `src` declare an abstract class (or an interface, which no runner instantiates either)?
+fn is_abstract_class(src: &str, kotlin: bool) -> bool {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| Regex::new(r"(?m)^\s*(?:(?:public|internal|protected|private|static|sealed)\s+)*abstract\s+class\s").unwrap());
+    re.is_match(&strip_jvm_comments(src, kotlin, Literals::Blank))
+}
 
 /// Simple names of the supertypes every class, object and interface in `src` declares.
 fn supertypes(src: &str, kotlin: bool) -> Vec<String> {
@@ -630,6 +681,23 @@ fn scan_jvm_template(b: &[u8], i: usize, dollars: usize, out: &mut Vec<u8>) -> u
     i
 }
 
+/// A `reads` glob no project path matches. Any non-empty `reads` stops rename detection from proving a move.
+const SPRING_MANAGED_READS: &str = "\0spring-managed";
+
+/// Does the file declare a class Spring finds by scanning (a stereotype, `@Configuration`, a controller, the
+/// application class)? Annotations inside comments or strings do not count.
+fn spring_managed(src: &str, kotlin: bool) -> bool {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| {
+        Regex::new(
+            r"@(?:[\w.]+\.)?(?:Configuration|Component|Service|Repository|Controller|RestController|ControllerAdvice|RestControllerAdvice|SpringBootApplication|ConfigurationProperties|Named)\b",
+        )
+        .unwrap()
+    });
+    let code = strip_jvm_comments(src, kotlin, Literals::Blank);
+    re.is_match(&code) || !spring_bean_names(src, kotlin).0.is_empty()
+}
+
 fn spring_bean_names(src: &str, kotlin: bool) -> (Vec<String>, Vec<String>) {
     let stripped = strip_jvm_comments(src, kotlin, Literals::Keep);
     // An annotation written inside a string (`val sample = """@Service("mailer")"""`) declares nothing.
@@ -929,7 +997,10 @@ impl Adapter for Jvm {
         if is_kt {
             static TOP: OnceLock<Regex> = OnceLock::new();
             let top = TOP.get_or_init(|| {
-                Regex::new(r"(?m)^(?:(?:@[\w.]+(?::\w+)?(?:\([^)\n]*\))?|public|internal|private|inline|suspend|const|tailrec|operator|infix|lateinit|external|actual|expect)\s+)*(?:fun|val|var|typealias)\b").unwrap()
+                Regex::new(
+                    r"(?m)^(?:(?:@[\w.]+(?::\w+)?(?:\([^)\n]*\))?|public|internal|private|inline|suspend|const|tailrec|operator|infix|lateinit|external|actual|expect)\s+)*(?:fun|val|var|typealias)\b",
+                )
+                .unwrap()
             });
             if top.is_match(src) {
                 provides.push(format!("kt-top:{package}"));
@@ -988,12 +1059,16 @@ impl Adapter for Jvm {
         });
         // Runners and generated component classes that load a container the source never names.
         static CONTAINER_TEST: OnceLock<Regex> = OnceLock::new();
-        let container_test = CONTAINER_TEST
-            .get_or_init(|| Regex::new(r"\b(?:SpringExtension|SpringRunner|SpringJUnit4ClassRunner|Dagger[A-Z]\w*Component|WeldInitiator|WeldJunit5Extension|KoinTest)\b").unwrap());
+        let container_test =
+            CONTAINER_TEST.get_or_init(|| Regex::new(r"\b(?:SpringExtension|SpringRunner|SpringJUnit4ClassRunner|Dagger[A-Z]\w*Component|WeldInitiator|WeldJunit5Extension|KoinTest)\b").unwrap());
         if spring_context_test.is_match(src) || (in_test_dir && container_test.is_match(src)) {
             imports.push(trimtest_core::adapter::ANY_SPEC.to_string());
         }
-        Extracted { imports, provides, is_test, reads: vec![] }
+        // A Spring-managed class is found by component scanning, not by name, so a recording made before it moved
+        // (or before it existed) says nothing about it. `reads` makes rename detection treat the file as opaque:
+        // a rename stays a deletion plus an addition, which widens. The glob can never match a project path.
+        let reads = if spring_managed(src, is_kt) { vec![SPRING_MANAGED_READS.to_string()] } else { vec![] };
+        Extracted { imports, provides, is_test, reads }
     }
     fn units(&self, rel: &str, src: &str) -> Option<Vec<Unit>> {
         let raw = match ext(rel) {
@@ -1094,7 +1169,7 @@ impl Adapter for Jvm {
         // (module, source set) -> classes
         let mut groups: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
         for t in tests {
-            if let Some(tr) = self.test_ref(t) {
+            for tr in self.test_refs(t) {
                 groups.entry((tr.module, tr.source_set)).or_default().extend(tr.classes);
             }
         }
@@ -1138,8 +1213,13 @@ impl Adapter for Jvm {
     // nothing fails the build, but a `test` task skipped as UP-TO-DATE or FROM-CACHE passes having run nothing, so a
     // fresh XML result must name the test's class.
     fn verify_ran(&self, tests: &[String], started: std::time::SystemTime) -> Vec<String> {
-        let checked: Vec<(&String, Vec<String>)> =
-            tests.iter().filter_map(|t| self.test_ref(t).filter(|tr| self.gradle || self.maven_needs_lenient_match(&tr.module)).map(|tr| (t, tr.classes))).collect();
+        let checked: Vec<(&String, Vec<String>)> = tests
+            .iter()
+            .filter_map(|t| {
+                let refs: Vec<TestRef> = self.test_refs(t).into_iter().filter(|tr| self.gradle || self.maven_needs_lenient_match(&tr.module)).collect();
+                (!refs.is_empty()).then(|| (t, refs.into_iter().flat_map(|tr| tr.classes).collect()))
+            })
+            .collect();
         if checked.is_empty() {
             return Vec::new();
         }
@@ -1817,6 +1897,38 @@ mod tests {
         assert!(e.imports.contains(&any), "the context dependency was dropped with the base: {:?}", e.imports);
     }
 
+    /// A renamed Spring-managed class is not a proven move. The recording predates the new path, and Spring
+    /// component-scans it into every context that loads (the `springshop` bench fixture: renaming an imported-by-
+    /// nobody `@Configuration` selected 0 of 3 tests). Rename detection must leave it a deletion plus an addition,
+    /// which widens; a plain class with the same shape still moves.
+    #[test]
+    fn a_renamed_spring_managed_class_is_not_a_proven_move() {
+        use std::collections::BTreeMap;
+        use trimtest_core::map::CacheEntry;
+        let j = jvm();
+        let entry = |rel: &str, src: &str| CacheEntry { fp: src.to_string(), ex: j.extract(rel, src), edges: vec![], units: None };
+        let moves = |old: &str, new: &str, src: &str| {
+            let (o, n) = (entry(old, src), entry(new, src));
+            let cand = BTreeMap::from([(old.to_string(), new.to_string())]);
+            let old_g = BTreeMap::from([(old.to_string(), o)]);
+            let new_g = BTreeMap::from([(new.to_string(), n)]);
+            trimtest_core::rename::valid_moves(&old_g, &new_g, cand, &|_| None).len()
+        };
+        let managed = [
+            "package p;\n@Configuration\npublic class ShopConfig {\n  @Bean TaxPolicy taxPolicy() { return null; }\n}\n",
+            "package p;\n@Configuration\npublic class Empty {}\n",
+            "package p;\n@Service\npublic class Svc {}\n",
+            "package p;\n@RestController\npublic class Api {}\n",
+            "package p\n\n@Component\nclass Handler\n",
+        ];
+        for src in managed {
+            let ext = if src.starts_with("package p;") { "java" } else { "kt" };
+            assert_eq!(moves(&format!("src/main/{ext}/p/A.{ext}"), &format!("src/main/{ext}/p/B.{ext}"), src), 0, "{src}");
+        }
+        let plain = "package p;\npublic class Util {}\n";
+        assert_eq!(moves("src/main/java/p/A.java", "src/main/java/p/B.java", plain), 1, "a plain class still moves");
+    }
+
     /// A source declaration of a bean name does not settle a `bean:` spec either: XML can declare another bean
     /// with the same `id`, and no Java or Kotlin file declares that one. The reference must widen.
     #[test]
@@ -2049,6 +2161,35 @@ class Caller {
         let ok = effective_pom_runs_agent(fake.to_str().unwrap(), d.path(), &d.path().join("eff.xml"), std::time::Duration::from_millis(500));
         assert!(!ok);
         assert!(t.elapsed() < std::time::Duration::from_secs(20), "probe was not bounded: {:?}", t.elapsed());
+    }
+
+    /// An abstract class carrying `@Test` is never run by the build tool, so naming it makes a vacuous pattern.
+    /// With concrete subclasses present they run instead (transitively, through abstract intermediates); with none
+    /// the abstract class stays named and the run stays uncertain (`maven_vacuous.rs`).
+    #[test]
+    fn an_abstract_test_base_runs_through_its_concrete_subclasses() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("pom.xml"), "<project><modules><module>m</module></modules></project>").unwrap();
+        let t = d.path().join("src/test/java/p");
+        std::fs::create_dir_all(&t).unwrap();
+        std::fs::write(t.join("Base.java"), "package p;\npublic abstract class Base { @Test void t() {} }\n").unwrap();
+        std::fs::write(t.join("Mid.java"), "package p;\nabstract class Mid extends Base {}\n").unwrap();
+        std::fs::write(t.join("LeafA.java"), "package p;\nclass LeafA extends Mid {}\n").unwrap();
+        std::fs::write(t.join("LeafB.java"), "package p;\nclass LeafB extends Base {}\n").unwrap();
+        std::fs::write(t.join("Lonely.java"), "package p;\npublic abstract class Lonely { @Test void t() {} }\n").unwrap();
+        let j = maven_at(d.path());
+        let argv = |test: &str| j.run_commands(&[test.to_string()], false).remove(0).argv.join(" ");
+        let base = argv("src/test/java/p/Base.java");
+        assert!(base.contains("p.LeafA") && base.contains("p.LeafB"), "{base}");
+        assert!(!base.contains("p.Base") && !base.contains("p.Mid"), "the abstract classes are not named: {base}");
+        // No concrete subclass anywhere: the abstract class stays named, so the run is still reported uncertain.
+        assert!(argv("src/test/java/p/Lonely.java").contains("p.Lonely"));
+        // A concrete test is unchanged.
+        assert!(argv("src/test/java/p/LeafA.java").contains("p.LeafA"));
+        // The run is verified against the subclasses' reports.
+        report(d.path(), "", "TEST-p.LeafA.xml", "<testsuite name=\"p.LeafA\" tests=\"1\"/>", 0);
+        let tests = vec!["src/test/java/p/Base.java".to_string(), "src/test/java/p/Lonely.java".to_string()];
+        assert_eq!(j.verify_ran(&tests, started()), vec!["src/test/java/p/Lonely.java".to_string()]);
     }
 
     fn report(abs: &Path, module: &str, name: &str, xml: &str, age_secs: u64) {
