@@ -105,7 +105,13 @@ impl Elixir {
         }
         let name = file_name(rel);
         self.app_of(rel)
-            .map(|a| if a.any_exs { !is_config_file(rel) && !matches!(name, "mix.exs" | "test_helper.exs") } else { a.test_paths.iter().any(|t| under_root(t, rel)) && trimtest_core::glob::matches(&a.pattern, name) })
+            .map(|a| {
+                if a.any_exs {
+                    !is_config_file(rel) && !matches!(name, "mix.exs" | "test_helper.exs")
+                } else {
+                    a.test_paths.iter().any(|t| under_root(t, rel)) && trimtest_core::glob::matches(&a.pattern, name)
+                }
+            })
             .unwrap_or(false)
     }
 
@@ -160,7 +166,7 @@ fn code_only(src: &str) -> String {
     let n = b.len();
     let mut out = String::with_capacity(n);
     let mut i = 0;
-    let push_interp =|out: &mut String, from: usize, to: usize| {
+    let push_interp = |out: &mut String, from: usize, to: usize| {
         let mut j = from;
         while let Some(p) = src[j..to].find("#{") {
             let start = j + p + 2;
@@ -534,11 +540,8 @@ impl Adapter for Elixir {
             }
         }
         // `FooController` renders `FooHTML` / `FooJSON` / `FooView`, which no source line names.
-        let views: Vec<String> = chains
-            .iter()
-            .filter_map(|c| c.strip_suffix("Controller").map(|stem| ["HTML", "JSON", "View"].iter().map(|v| format!("{stem}{v}")).collect::<Vec<_>>()))
-            .flatten()
-            .collect();
+        let views: Vec<String> =
+            chains.iter().filter_map(|c| c.strip_suffix("Controller").map(|stem| ["HTML", "JSON", "View"].iter().map(|v| format!("{stem}{v}")).collect::<Vec<_>>())).flatten().collect();
         chains.extend(views);
 
         let mut imports: BTreeSet<String> = BTreeSet::new();
@@ -598,10 +601,25 @@ impl Adapter for Elixir {
         }
     }
     fn full_run_triggers(&self) -> Vec<String> {
-        ["mix.exs", "mix.lock", "**/config/*.exs", "test_helper.exs", "**/priv/repo/migrations/*.exs", "**/priv/repo/structure.sql", "**/*.erl", "**/*.hrl", "**/*.xrl", "**/*.yrl", "**/c_src/**", "rebar.config", "rebar.lock", ".tool-versions"]
-            .iter()
-            .map(|s| s.to_string())
-            .collect()
+        [
+            "mix.exs",
+            "mix.lock",
+            "**/config/*.exs",
+            "test_helper.exs",
+            "**/priv/repo/migrations/*.exs",
+            "**/priv/repo/structure.sql",
+            "**/*.erl",
+            "**/*.hrl",
+            "**/*.xrl",
+            "**/*.yrl",
+            "**/c_src/**",
+            "rebar.config",
+            "rebar.lock",
+            ".tool-versions",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect()
     }
     fn run_commands(&self, tests: &[String], all: bool) -> Vec<Command> {
         let mix = |cwd: &str, files: &[String]| Command { cwd: cwd.to_string(), argv: ["mix".to_string(), "test".to_string()].into_iter().chain(files.iter().map(|f| safe_arg(f))).collect() };

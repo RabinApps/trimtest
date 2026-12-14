@@ -329,7 +329,10 @@ fn provided_objects(cleaned: &str, is_test: bool) -> BTreeSet<String> {
     static DROP: OnceLock<Regex> = OnceLock::new();
     static RENAME: OnceLock<Regex> = OnceLock::new();
     static ALLIN: OnceLock<Regex> = OnceLock::new();
-    let drop = re(&DROP, r"(?i)\bdrop\s+(?:(?:materialized|foreign|event|aggregate)\s+)*(?:function|procedure|table|view|type|trigger|index|schema|extension|sequence|domain|operator|role|policy|rule|publication|subscription|collation|language|cast|aggregate|database|user|group|server|statistics)\s+(?:concurrently\s+)?(?:if\s+exists\s+)?([^;]*)");
+    let drop = re(
+        &DROP,
+        r"(?i)\bdrop\s+(?:(?:materialized|foreign|event|aggregate)\s+)*(?:function|procedure|table|view|type|trigger|index|schema|extension|sequence|domain|operator|role|policy|rule|publication|subscription|collation|language|cast|aggregate|database|user|group|server|statistics)\s+(?:concurrently\s+)?(?:if\s+exists\s+)?([^;]*)",
+    );
     let rename = re(&RENAME, &format!(r"(?i)\brename\s+to\s+{NAME}"));
     let allin = re(&ALLIN, &format!(r"(?i)\ball\s+(?:tables|sequences|functions|procedures|routines)\s+in\s+schema\s+{NAME}"));
     const STOP: &[&str] = &["set", "of", "nowait", "skip", "only", "from", "all", "to", "table", "select", "values", "locked", "cascade", "restrict", "no", "default", "null"];
@@ -404,7 +407,10 @@ fn dynamic(cleaned: &str) -> bool {
 /// (`tables_are(..)`)? The answer depends on every object any file creates.
 fn introspects(cleaned: &str) -> bool {
     static R: OnceLock<Regex> = OnceLock::new();
-    let r = re(&R, r"(?i)\bpg_(?:catalog|class|proc|type|namespace|attribute|attrdef|index|indexes|tables|views|matviews|trigger|constraint|extension|roles|policies|policy|depend|description|rewrite|sequence|sequences|stat_\w+|get_\w+|enum|language|operator|opclass|inherits|settings|available_extensions|publication\w*|subscription|database|authid|user|namespace|am|cast|collation|conversion|foreign_\w+|statistic\w*|locks|prepared_\w+)\b|\binformation_schema\b|\b[a-z_]+_are\s*\(");
+    let r = re(
+        &R,
+        r"(?i)\bpg_(?:catalog|class|proc|type|namespace|attribute|attrdef|index|indexes|tables|views|matviews|trigger|constraint|extension|roles|policies|policy|depend|description|rewrite|sequence|sequences|stat_\w+|get_\w+|enum|language|operator|opclass|inherits|settings|available_extensions|publication\w*|subscription|database|authid|user|namespace|am|cast|collation|conversion|foreign_\w+|statistic\w*|locks|prepared_\w+)\b|\binformation_schema\b|\b[a-z_]+_are\s*\(",
+    );
     r.is_match(cleaned)
 }
 
@@ -512,7 +518,24 @@ impl Adapter for Sql {
         }
         // Migration tools keep their scripts in directories of their own at any depth: Flyway (`db/migration`,
         // `V1__x.sql`), Liquibase (changelogs, `liquibase.properties`), and generic `migrations/` folders.
-        for g in ["**/migrations/**", "**/migration/**", "**/db/migrate/**", "**/V*__*.sql", "**/R__*.sql", "**/U*__*.sql", "**/db.changelog*", "**/changelog*.sql", "**/changelog*.xml", "**/changelog*.yaml", "**/changelog*.yml", "**/changelog*.json", "**/liquibase/**", "**/liquibase.properties", "**/flyway.conf", "**/flyway.toml"] {
+        for g in [
+            "**/migrations/**",
+            "**/migration/**",
+            "**/db/migrate/**",
+            "**/V*__*.sql",
+            "**/R__*.sql",
+            "**/U*__*.sql",
+            "**/db.changelog*",
+            "**/changelog*.sql",
+            "**/changelog*.xml",
+            "**/changelog*.yaml",
+            "**/changelog*.yml",
+            "**/changelog*.json",
+            "**/liquibase/**",
+            "**/liquibase.properties",
+            "**/flyway.conf",
+            "**/flyway.toml",
+        ] {
             t.push(join(&self.root, g));
         }
         t
@@ -707,12 +730,9 @@ mod tests {
 
     #[test]
     fn catalog_introspection_widens() {
-        for src in [
-            "select * from pg_class where relname = 'x';",
-            "select * from information_schema.tables;",
-            "select tables_are(ARRAY['users']);",
-            "select has_table('t'), pg_get_viewdef('v'::regclass);",
-        ] {
+        for src in
+            ["select * from pg_class where relname = 'x';", "select * from information_schema.tables;", "select tables_are(ARRAY['users']);", "select has_table('t'), pg_get_viewdef('v'::regclass);"]
+        {
             assert!(any("test/c_test.sql", src), "{src}");
         }
         assert!(!any("test/c_test.sql", "select pg_sleep(1); select 1;"));
@@ -783,7 +803,16 @@ mod tests {
     fn migration_tools_trigger_full_runs_anywhere() {
         let t = sql().full_run_triggers();
         let hit = |p: &str| t.iter().any(|g| trimtest_core::glob::matches(g, p));
-        for p in ["app/migrations/0001.sql", "db/migration/V1__init.sql", "svc/db/migration/R__views.sql", "db/changelog/db.changelog-master.xml", "changelog.sql", "liquibase.properties", "flyway.conf", "src/main/resources/db/migration/V2__x.sql"] {
+        for p in [
+            "app/migrations/0001.sql",
+            "db/migration/V1__init.sql",
+            "svc/db/migration/R__views.sql",
+            "db/changelog/db.changelog-master.xml",
+            "changelog.sql",
+            "liquibase.properties",
+            "flyway.conf",
+            "src/main/resources/db/migration/V2__x.sql",
+        ] {
             assert!(hit(p), "{p}");
         }
         assert!(!hit("sql/users.sql"));

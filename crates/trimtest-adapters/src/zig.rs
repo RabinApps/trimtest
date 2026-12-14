@@ -295,7 +295,10 @@ mod tests {
     fn files_build_zig_names_make_it_selected() {
         // `zig build test` runs the whole suite, so the only question is whether anything runs: build.zig is a test
         // that reads every file it names.
-        let e = zig().extract("build.zig", "pub fn build(b: *std.Build) void {\n    const m = b.createModule(.{ .root_source_file = b.path(\"src/lib.zig\") });\n    exe.addCSourceFile(.{ .file = b.path(\"c/a.c\") });\n}\n");
+        let e = zig().extract(
+            "build.zig",
+            "pub fn build(b: *std.Build) void {\n    const m = b.createModule(.{ .root_source_file = b.path(\"src/lib.zig\") });\n    exe.addCSourceFile(.{ .file = b.path(\"c/a.c\") });\n}\n",
+        );
         assert!(e.is_test);
         assert!(e.reads.contains(&"src/lib.zig".to_string()) && e.reads.contains(&"c/a.c".to_string()), "{:?}", e.reads);
         let d = zig().extract("build.zig", "const p = b.path(dir);\n");
