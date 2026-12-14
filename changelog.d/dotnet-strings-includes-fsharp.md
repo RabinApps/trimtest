@@ -1,0 +1,3 @@
+- .NET: C# verbatim and interpolated strings (`@"C:\dir\"`, `$"..."`, `$@"..."`) are now lexed as strings, so a backslash before the closing quote no longer flips quote parity and lets a later `"http://..."` hide a real edit from the fingerprint.
+- .NET: `;`-separated `Include=` lists in `ProjectReference`, `Compile` and `Using` items are split into separate entries instead of being read as one path.
+- .NET: F# and VB projects are read. A referenced `.fsproj`/`.vbproj` depends on all of its files, `.fs`/`.vb` files are tracked, and the tests of an F# or VB test project run (the source is not parsed, so a project is run whole).

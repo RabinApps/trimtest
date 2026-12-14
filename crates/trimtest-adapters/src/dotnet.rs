@@ -27,7 +27,7 @@ const CS_STYLE: Style = Style {
     triple_quotes: true,
     rust_raw: false,
     zig_multiline: false,
-    single_quote: SingleQuote::Char,
+    single_quote: SingleQuote::CSharp,
     keep_comment: keep_nothing,
 };
 
@@ -36,7 +36,7 @@ const CS_STYLE: Style = Style {
 pub struct Proj {
     /// Directory of the project file (repo-relative, "" = repo root).
     pub dir: String,
-    /// Referenced project files (repo-relative). Anything that is not a `.csproj` is opaque to us.
+    /// Referenced project files (repo-relative). One that is not among the parsed project files is opaque to us.
     pub refs: Vec<String>,
     /// Looks like a test project (a test SDK or framework package).
     pub test: bool,
@@ -48,6 +48,11 @@ pub struct Proj {
     pub usings: Vec<String>,
 }
 
+/// The items of an MSBuild `Include=` value: `;`-separated, whitespace around an item ignored.
+fn include_list(v: &str) -> impl Iterator<Item = &str> {
+    v.split(';').map(str::trim).filter(|x| !x.is_empty())
+}
+
 /// Parse a project file at repo-relative `rel`.
 pub fn parse_proj(rel: &str, text: &str) -> Proj {
     static REF: OnceLock<Regex> = OnceLock::new();
@@ -57,26 +62,28 @@ pub fn parse_proj(rel: &str, text: &str) -> Proj {
     let dir = parent(rel).to_string();
     let mut p = Proj { dir: dir.clone(), ..Default::default() };
     for c in re(&REF, r#"(?is)<ProjectReference\b[^>]*?\bInclude\s*=\s*["']([^"']+)["']"#).captures_iter(text) {
-        let inc = &c[1];
-        match normalize(&join(&dir, inc)) {
-            Some(t) if !inc.contains("$(") => p.refs.push(t),
-            _ => p.opaque = true,
+        for inc in include_list(&c[1]) {
+            match normalize(&join(&dir, inc)) {
+                Some(t) if !inc.contains("$(") => p.refs.push(t),
+                _ => p.opaque = true,
+            }
         }
     }
     for c in re(&COMPILE, r#"(?is)<Compile\b[^>]*?\bInclude\s*=\s*["']([^"']+)["']"#).captures_iter(text) {
-        let inc = &c[1];
-        if inc.contains("$(") {
-            p.opaque = true;
-            continue;
-        }
-        match normalize(&join(&dir, inc)) {
-            Some(t) if !under_root(&dir, &t) => p.linked.push(t),
-            Some(_) => {}
-            None => p.opaque = true,
+        for inc in include_list(&c[1]) {
+            if inc.contains("$(") {
+                p.opaque = true;
+                continue;
+            }
+            match normalize(&join(&dir, inc)) {
+                Some(t) if !under_root(&dir, &t) => p.linked.push(t),
+                Some(_) => {}
+                None => p.opaque = true,
+            }
         }
     }
     for c in re(&USING, r#"(?is)<Using\b[^>]*?\bInclude\s*=\s*["']([^"']+)["']"#).captures_iter(text) {
-        p.usings.push(c[1].to_string());
+        p.usings.extend(include_list(&c[1]).map(String::from));
     }
     let low = text.to_ascii_lowercase();
     if low.contains(".projitems") || low.contains(".shproj") {
@@ -192,7 +199,7 @@ impl Dotnet {
             }
             for n in names {
                 let rel = join(dir, n);
-                if n.to_ascii_lowercase().ends_with(".csproj") {
+                if is_proj_file(n) {
                     if let Ok(t) = std::fs::read_to_string(repo.join(&rel)) {
                         files.push((rel, t));
                     }
@@ -248,12 +255,11 @@ impl Dotnet {
                     // Paths in the props file are relative to it; those outside this project are linked sources.
                     p.linked.extend(q.linked.into_iter().filter(|l| !under_root(&p.dir, l)));
                     for c in re_compile().captures_iter(pt) {
-                        if c[1].contains("$(") {
-                            continue;
-                        }
-                        if let Some(t) = normalize(&join(parent(pr), &c[1])) {
-                            if !under_root(&p.dir, &t) {
-                                p.linked.push(t);
+                        for inc in include_list(&c[1]).filter(|i| !i.contains("$(")) {
+                            if let Some(t) = normalize(&join(parent(pr), inc)) {
+                                if !under_root(&p.dir, &t) {
+                                    p.linked.push(t);
+                                }
                             }
                         }
                     }
@@ -301,7 +307,7 @@ impl Dotnet {
     fn files_of(&self, key: &str, idx: &Index) -> Vec<String> {
         let Some(p) = self.projects.get(key) else { return vec![] };
         let prefix = if p.dir.is_empty() { String::new() } else { format!("{}/", p.dir) };
-        let mut out: Vec<String> = idx.files.range(prefix.clone()..).take_while(|f| f.starts_with(&prefix)).filter(|f| ext(f) != "csproj" && self.project_of(f) == Some(key)).cloned().collect();
+        let mut out: Vec<String> = idx.files.range(prefix.clone()..).take_while(|f| f.starts_with(&prefix)).filter(|f| !is_proj_file(f) && self.project_of(f) == Some(key)).cloned().collect();
         if !p.linked.is_empty() {
             out.extend(idx.files.iter().filter(|f| p.linked.iter().any(|g| trimtest_core::glob::matches(g, f))).cloned());
         }
@@ -319,6 +325,9 @@ impl Dotnet {
         static CLS: OnceLock<Regex> = OnceLock::new();
         static NS: OnceLock<Regex> = OnceLock::new();
         static ABS: OnceLock<Regex> = OnceLock::new();
+        if ext(rel) != "cs" {
+            return None;
+        }
         let text = std::fs::read_to_string(self.abs.join(strip_root(&self.root, rel))).ok()?;
         let cls: Vec<String> = re(&CLS, r"\bclass\s+([A-Za-z_]\w*)").captures_iter(&text).map(|c| c[1].to_string()).collect();
         if cls.is_empty() {
@@ -393,8 +402,9 @@ impl Adapter for Dotnet {
             return false;
         }
         match ext(rel).to_ascii_lowercase().as_str() {
-            "csproj" => true,
-            "cs" | "razor" | "cshtml" | "xaml" | "axaml" | "resx" => !self.is_build_output(rel),
+            "csproj" | "fsproj" | "vbproj" => true,
+            // F# and VB sources are only hashed and traced per project (see `extract`).
+            "cs" | "fs" | "fsi" | "fsx" | "vb" | "razor" | "cshtml" | "xaml" | "axaml" | "resx" => !self.is_build_output(rel),
             _ => false,
         }
     }
@@ -412,8 +422,16 @@ impl Adapter for Dotnet {
         static CLASS: OnceLock<Regex> = OnceLock::new();
         static IDENT: OnceLock<Regex> = OnceLock::new();
         let e = ext(rel).to_ascii_lowercase();
-        if e == "csproj" {
+        if is_proj_file(rel) {
             return Extracted { imports: vec!["@files".into(), "@refs".into()], ..Default::default() };
+        }
+        // Limit: F# and VB sources are not parsed (no namespaces, no test attributes). Such a file depends on every
+        // file of its own project and on the projects that project references; every file of a test project counts
+        // as a test and runs the whole project. A C# project depends on a referenced `.fsproj`/`.vbproj` through its
+        // hub, which points at all of that project's files. This over-selects on purpose.
+        if matches!(e.as_str(), "fs" | "fsi" | "fsx" | "vb") {
+            let is_test = self.project_of(rel).and_then(|k| self.projects.get(k)).map(|p| p.test).unwrap_or(false);
+            return Extracted { imports: vec!["@files".into(), "@proj".into(), "@linked".into()], provides: vec![], is_test, reads: vec![] };
         }
         let mut imports: BTreeSet<String> = BTreeSet::new();
         let mut provides: Vec<String> = Vec::new();
@@ -500,7 +518,7 @@ impl Adapter for Dotnet {
                 None => vec![],
             },
             "@refs" => self.ref_hubs(from, idx, true),
-            "@proj" if ext(from) == "csproj" => vec![],
+            "@proj" if is_proj_file(from) => vec![],
             "@proj" => self.ref_hubs(from, idx, false),
             "@linked" => proj.map(|_| self.projects_of(from).iter().filter(|k| Some(**k) != proj).flat_map(|k| self.files_of(k, idx)).collect()).unwrap_or_default(),
             "@global" | "@res" => {
@@ -723,7 +741,7 @@ impl Dotnet {
         }
         let mut out = Vec::new();
         for r in &p.refs {
-            // A reference to something that is not a `.csproj` we parsed (F#, VB, a missing file) cannot be traced.
+            // A reference to a project file we did not parse (a missing file, a shared project) cannot be traced.
             if self.projects.contains_key(r) && idx.has(r) {
                 out.push(r.clone());
             } else {
@@ -848,8 +866,8 @@ mod tests {
     }
 
     #[test]
-    fn reference_to_a_non_csproj_project_depends_on_everything() {
-        let a = Dotnet::from_texts("", &[("t/T.csproj".into(), r#"<Project><ProjectReference Include="..\fs\Core.fsproj" /></Project>"#.into()), ("fs/Core.fsproj".into(), "<Project/>".into())]);
+    fn reference_to_an_unparsed_project_depends_on_everything() {
+        let a = Dotnet::from_texts("", &[("t/T.csproj".into(), r#"<Project><ProjectReference Include="..\fs\Core.fsproj" /></Project>"#.into())]);
         let files = [("t/T.csproj", "x"), ("t/A.cs", "class A {}"), ("fs/Core.fsproj", "x")];
         let e = edges(&a, &files, "t/A.cs");
         assert!(e.contains("t/T.csproj"), "{e:?}");
@@ -1110,10 +1128,7 @@ mod tests {
     #[test]
     fn a_namespace_is_reachable_through_its_dot_suffixes() {
         let a = adapter();
-        let files = [
-            ("src/Lib/A.cs", "namespace Acme.Core;\nclass A { void F() { Util.Help(); } }\n"),
-            ("src/Lib/H.cs", "namespace Acme.Core.Util;\nstatic class Help { }\n"),
-        ];
+        let files = [("src/Lib/A.cs", "namespace Acme.Core;\nclass A { void F() { Util.Help(); } }\n"), ("src/Lib/H.cs", "namespace Acme.Core.Util;\nstatic class Help { }\n")];
         assert!(edges(&a, &files, "src/Lib/A.cs").contains("src/Lib/H.cs"), "`Util.` inside Acme.Core means Acme.Core.Util");
     }
 
@@ -1170,11 +1185,7 @@ mod tests {
     #[test]
     fn directory_build_props_apply_to_every_project_below_them() {
         let props = r#"<Project><ItemGroup><PackageReference Include="xunit" /><ProjectReference Include="src/Lib/Lib.csproj" /><Using Include="Acme.Common" /></ItemGroup></Project>"#;
-        let a = Dotnet::from_texts_and_props(
-            "",
-            &[("src/Lib/Lib.csproj".into(), LIB.into()), ("tests/T/T.csproj".into(), LIB.into())],
-            &[("Directory.Build.props".into(), props.into())],
-        );
+        let a = Dotnet::from_texts_and_props("", &[("src/Lib/Lib.csproj".into(), LIB.into()), ("tests/T/T.csproj".into(), LIB.into())], &[("Directory.Build.props".into(), props.into())]);
         let t = &a.projects["tests/T/T.csproj"];
         assert!(t.test, "xunit from Directory.Build.props makes a test project");
         assert!(t.refs.contains(&"src/Lib/Lib.csproj".to_string()), "{:?}", t.refs);
@@ -1189,5 +1200,99 @@ mod tests {
         let argv: Vec<String> = a.run_commands(&[], true).iter().flat_map(|c| c.argv.clone()).collect();
         assert!(argv.iter().any(|x| x.contains("B.Tests")), "an unflagged test project must still run: {argv:?}");
         assert!(!argv.iter().any(|x| x.contains("src/Lib")), "{argv:?}");
+    }
+
+    #[test]
+    fn verbatim_and_interpolated_strings_do_not_flip_quote_parity() {
+        let a = adapter();
+        // `@"C:\dir\"` ends at the quote: a later `"http://..."` must not be read as a comment hiding `Foo()`.
+        for lit in [r#"@"C:\dir\""#, r#"$@"C:\{d}\""#, r#"@$"C:\{d}\""#, r#"$"a{x}\\""#, r#"@"say ""hi"" \""#, r#"$"{(c ? "a" : "b")}\\""#] {
+            let src = |call: &str| format!("class C {{ void F() {{ var a = {lit}; var b = \"http://x\"; {call}(); }} }}");
+            assert_ne!(a.fingerprint("a.cs", &src("Foo")), a.fingerprint("a.cs", &src("Bar")), "{lit}");
+        }
+        // Inside a verbatim string `//` and a backslash are text; an edit to them changes the fingerprint.
+        assert_ne!(a.fingerprint("a.cs", r#"var s = @"a // b";"#), a.fingerprint("a.cs", r#"var s = @"a";"#));
+        // Comments after the string are still ignored.
+        assert_eq!(a.fingerprint("a.cs", r#"var s = @"C:\d\"; // c"#), a.fingerprint("a.cs", "var s = @\"C:\\d\\\";\n"));
+        // An identifier with an `@` prefix is not a string.
+        assert_eq!(a.fingerprint("a.cs", "var @class = 1; // c"), a.fingerprint("a.cs", "var @class = 1;"));
+    }
+
+    #[test]
+    fn semicolon_separated_includes_are_split() {
+        let p = parse_proj(
+            "t/T.csproj",
+            r#"<Project><ItemGroup><ProjectReference Include="..\A\A.csproj;..\B\B.csproj" /><Compile Include="..\S1\*.cs; ..\S2\X.cs" /><Using Include="Acme.A;Acme.B" /></ItemGroup></Project>"#,
+        );
+        assert_eq!(p.refs, vec!["A/A.csproj".to_string(), "B/B.csproj".to_string()]);
+        assert_eq!(p.linked, vec!["S1/*.cs".to_string(), "S2/X.cs".to_string()]);
+        assert_eq!(p.usings, vec!["Acme.A".to_string(), "Acme.B".to_string()]);
+        let props = r#"<Project><ItemGroup><Compile Include="..\S1\*.cs;..\S2\X.cs" /></ItemGroup></Project>"#;
+        let a = Dotnet::from_texts_and_props("", &[("t/T.csproj".into(), LIB.into())], &[("t/Directory.Build.props".into(), props.into())]);
+        assert_eq!(a.projects["t/T.csproj"].linked, vec!["S1/*.cs".to_string(), "S2/X.cs".to_string()]);
+    }
+
+    /// Limit: F# and VB sources are not parsed. A `.fs`/`.vb` file depends on every file of its own project and on the
+    /// projects it references; a project that references one depends on all of its files.
+    #[test]
+    fn fsharp_and_vb_projects_are_traced_and_their_tests_run() {
+        let fs_tests = r#"<Project Sdk="Microsoft.NET.Sdk"><ItemGroup><PackageReference Include="xunit" Version="2" /><ProjectReference Include="..\Lib\Lib.csproj" /></ItemGroup></Project>"#;
+        let a = Dotnet::from_texts(
+            "",
+            &[
+                ("src/Lib/Lib.csproj".into(), LIB.into()),
+                ("tests/Fs.Tests/Fs.Tests.fsproj".into(), fs_tests.replace("..\\Lib", "..\\..\\src\\Lib")),
+                ("tests/Vb.Tests/Vb.Tests.vbproj".into(), fs_tests.replace("..\\Lib", "..\\..\\src\\Lib")),
+            ],
+        );
+        for f in ["tests/Fs.Tests/Fs.Tests.fsproj", "tests/Fs.Tests/Tests.fs", "tests/Vb.Tests/Tests.vb", "src/Lib/Calc.cs"] {
+            assert!(a.owns(f), "{f}");
+        }
+        let files = [
+            ("src/Lib/Lib.csproj", LIB),
+            ("src/Lib/Calc.cs", "namespace Lib; public class Calc {}"),
+            ("tests/Fs.Tests/Fs.Tests.fsproj", &fs_tests.replace("..\\Lib", "..\\..\\src\\Lib")),
+            ("tests/Fs.Tests/Tests.fs", "module Tests\nlet ``adds`` () = ()"),
+            ("tests/Fs.Tests/Helper.fs", "module Helper"),
+            ("tests/Vb.Tests/Vb.Tests.vbproj", &fs_tests.replace("..\\Lib", "..\\..\\src\\Lib")),
+            ("tests/Vb.Tests/Tests.vb", "Public Class T\nEnd Class"),
+        ];
+        // The F# test file reaches the C# project it references, and its own project's other files.
+        let e = edges(&a, &files, "tests/Fs.Tests/Tests.fs");
+        assert!(e.contains("src/Lib/Lib.csproj") && e.contains("tests/Fs.Tests/Helper.fs"), "{e:?}");
+        let hub = edges(&a, &files, "tests/Fs.Tests/Fs.Tests.fsproj");
+        assert!(hub.contains("tests/Fs.Tests/Tests.fs") && hub.contains("tests/Fs.Tests/Helper.fs"), "{hub:?}");
+        assert!(a.extract("tests/Fs.Tests/Tests.fs", "module Tests").is_test && a.extract("tests/Vb.Tests/Tests.vb", "").is_test, "files of a test project are tests");
+        assert!(!a.extract("src/Lib/Calc.cs", "namespace Lib; public class Calc {}").is_test);
+        // A C# project referenced by an F# project reaches the F# tests through the hub chain.
+        let hub = edges(&a, &files, "src/Lib/Lib.csproj");
+        assert!(hub.contains("src/Lib/Calc.cs"));
+        // An F# project referenced from C# no longer means "depends on everything".
+        let cs_tests = r#"<Project><ItemGroup><PackageReference Include="xunit" /><ProjectReference Include="..\Core\Core.fsproj" /></ItemGroup></Project>"#;
+        let b = Dotnet::from_texts("", &[("t/T.csproj".into(), cs_tests.into()), ("Core/Core.fsproj".into(), "<Project/>".into())]);
+        let fl = [("t/T.csproj", "x"), ("t/A.cs", "class A {}"), ("Core/Core.fsproj", "x"), ("Core/Lib.fs", "module Lib"), ("Other/O.cs", "class O {}")];
+        let e = edges(&b, &fl, "t/A.cs");
+        assert!(e.contains("Core/Core.fsproj") && !e.contains("Other/O.cs"), "{e:?}");
+        assert!(edges(&b, &fl, "Core/Core.fsproj").contains("Core/Lib.fs"));
+        // Running the F# tests: the project is run whole, not filtered by a class name.
+        let cmds = a.run_commands(&["tests/Fs.Tests/Tests.fs".to_string()], false);
+        assert_eq!(cmds[0].argv, ["dotnet", "test", "tests/Fs.Tests/Fs.Tests.fsproj"]);
+        assert_eq!(a.run_commands(&[], true).len(), 2, "both F# and VB test projects run in a full run");
+    }
+
+    #[test]
+    fn tunit_and_expecto_projects_are_test_projects() {
+        for pkg in ["TUnit", "Expecto"] {
+            let p = parse_proj("t/T.csproj", &format!(r#"<Project><ItemGroup><PackageReference Include="{pkg}" Version="1" /></ItemGroup></Project>"#));
+            assert!(p.test, "{pkg}");
+        }
+    }
+
+    #[test]
+    fn a_props_file_links_sources_below_its_own_directory_that_the_project_does_not_hold() {
+        // `shared/` is inside the props file's directory but outside the project's: only the props file names it.
+        let props = r#"<Project><ItemGroup><Compile Include="shared/*.cs" /></ItemGroup></Project>"#;
+        let a = Dotnet::from_texts_and_props("", &[("src/App/App.csproj".into(), LIB.into())], &[("Directory.Build.props".into(), props.into())]);
+        assert_eq!(a.projects["src/App/App.csproj"].linked, vec!["shared/*.cs".to_string()]);
     }
 }
