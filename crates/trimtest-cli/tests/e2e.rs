@@ -997,3 +997,21 @@ fn incomplete_v8_coverage_is_measured_again_and_never_recorded() {
     assert!(map["rec"]["jest"].get("src/flaky.test.js").is_some(), "{map}\n{err}");
     assert!(err.contains("src/broken.test.js") && err.contains("static graph"), "{err}");
 }
+
+/// A `conftest.py` added after the recording was made is not in the recording, so the valid recording cannot
+/// speak for it: it applies to every test below it (fixtures, autouse hooks, import-time patches).
+#[test]
+fn a_new_conftest_applies_to_recorded_tests_below_it() {
+    let d = repo(&[
+        ("pyproject.toml", "[project]\nname='x'\n"),
+        ("pkg/__init__.py", ""),
+        ("pkg/core.py", "def g():\n    return 1\n"),
+        ("tests/test_core.py", "from pkg.core import g\n\ndef test_g():\n    assert g() == 1\n"),
+        ("tests/other/test_o.py", "def test_o():\n    assert True\n"),
+    ]);
+    inject_rec(&d, "pytest", "tests/test_core.py", &["pkg/core.py", "tests/test_core.py"], false);
+    assert_eq!(selected_tier(&d, "auto"), set(&[]));
+    write(d.path(), "tests/conftest.py", "import pytest\n\n@pytest.fixture(autouse=True)\ndef boom():\n    raise RuntimeError\n");
+    let got = selected_tier(&d, "auto");
+    assert!(got.contains("tests/test_core.py"), "{got:?}");
+}

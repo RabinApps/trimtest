@@ -1092,8 +1092,9 @@ impl<'a> Pass<'a> {
                 if let Some(dir) = a.scope_dir(r) {
                     for t in tests {
                         // A valid recording already includes everything conftest-style files ran for
-                        // this test, so the measured set decides (see 3b).
-                        if under_root(&dir, t) && self.valid_rec(t).is_none() {
+                        // this test, so the measured set decides (see 3b). A scope file the recording never
+                        // listed (added since) cannot be ruled out by it: it applies as if unrecorded.
+                        if under_root(&dir, t) && self.valid_rec(t).is_none_or(|e| !e.files.iter().any(|f| f == r)) {
                             chosen.add(t, if r == seed.as_str() { format!("{seed} changed (applies to {dir}/)") } else { format!("{r} imports a changed file (applies to {dir}/)") }, 1, "static");
                         }
                     }
