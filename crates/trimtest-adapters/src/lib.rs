@@ -1,8 +1,8 @@
 //! Per-ecosystem adapters and project detection.
 mod android_instr;
+mod cov;
 #[cfg(test)]
 mod pw_cov_test;
-mod cov;
 pub use cov::IncompleteCoverage;
 mod dart;
 mod detox;

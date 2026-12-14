@@ -314,7 +314,11 @@ impl Js {
                 let comp = |t: &String| self.peers.cy_component.iter().any(|g| trimtest_core::glob::matches(g, t)) || t.contains("/component/") || t.starts_with("cypress/component/");
                 let mut cmds = Vec::new();
                 let groups: Vec<(bool, Vec<String>)> = if all {
-                    if self.peers.cy_component.is_empty() { vec![(false, vec![])] } else { vec![(false, vec![]), (true, vec![])] }
+                    if self.peers.cy_component.is_empty() {
+                        vec![(false, vec![])]
+                    } else {
+                        vec![(false, vec![]), (true, vec![])]
+                    }
                 } else {
                     let (c, e): (Vec<String>, Vec<String>) = tests.iter().cloned().partition(comp);
                     [(false, e), (true, c)].into_iter().filter(|(_, v)| !v.is_empty()).collect()
