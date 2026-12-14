@@ -525,7 +525,8 @@ impl Adapter for Rust {
         // `extern crate foo;`, `#[path = "x.rs"] mod y;`.
         let expr = self.expr.get_or_init(|| {
             // A renamed dependency is written under its new name.
-            let names: Vec<String> = self.crates.values().flat_map(|c| std::iter::once(c.lib_name.clone()).chain(c.renames.keys().cloned())).collect::<BTreeSet<_>>().iter().map(|n| regex::escape(n)).collect();
+            let names: Vec<String> =
+                self.crates.values().flat_map(|c| std::iter::once(c.lib_name.clone()).chain(c.renames.keys().cloned())).collect::<BTreeSet<_>>().iter().map(|n| regex::escape(n)).collect();
             (!names.is_empty()).then(|| Regex::new(&format!(r"\b({})::((?:\w+::)*\w+)", names.join("|"))).unwrap())
         });
         if let Some(e) = expr {
