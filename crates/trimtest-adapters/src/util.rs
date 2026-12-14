@@ -50,6 +50,40 @@ pub enum SingleQuote {
     Str,
     /// `'a'` is a character but `'a` is a lifetime (Rust).
     RustChar,
+    /// Like `Char`, and a `"` string may hold `${ ... }` templates whose expressions contain strings of their own
+    /// (`"${f("//")} x"`), so the string ends at its real closing quote (Kotlin).
+    KotlinChar,
+}
+
+/// End (exclusive) of the Kotlin string literal that opens at `b[i] == b'"'`, skipping `${ ... }` templates.
+fn kotlin_string_end(b: &[u8], i: usize) -> usize {
+    let n = b.len();
+    let mut j = i + 1;
+    while j < n {
+        match b[j] {
+            b'\\' => j += 2,
+            b'"' => return j + 1,
+            b'$' if b.get(j + 1) == Some(&b'{') => {
+                let mut depth = 1;
+                j += 2;
+                while j < n && depth > 0 {
+                    match b[j] {
+                        b'{' => depth += 1,
+                        b'}' => depth -= 1,
+                        b'"' => {
+                            j = kotlin_string_end(b, j);
+                            continue;
+                        }
+                        b'\'' if b.get(j + 2) == Some(&b'\'') => j += 2,
+                        _ => {}
+                    }
+                    j += 1;
+                }
+            }
+            _ => j += 1,
+        }
+    }
+    n
 }
 
 /// Fingerprint of C-like source that ignores comments and whitespace but never looks inside a
@@ -159,10 +193,16 @@ pub fn fp_clike(src: &str, st: &Style) -> String {
         let is_dq = c == b'"';
         let is_sq = c == b'\''
             && match st.single_quote {
-                SingleQuote::Char | SingleQuote::Str => true,
+                SingleQuote::Char | SingleQuote::Str | SingleQuote::KotlinChar => true,
                 // `'a'` / `'\n'` are characters; `'a` is a lifetime and stays plain text.
                 SingleQuote::RustChar => (i + 2 < n && b[i + 1] != b'\\' && b[i + 2] == b'\'') || (i + 1 < n && b[i + 1] == b'\\'),
             };
+        if is_dq && st.single_quote == SingleQuote::KotlinChar {
+            let end = kotlin_string_end(b, i);
+            copy(&mut out, i, end);
+            i = end;
+            continue;
+        }
         if is_dq || is_sq {
             let quote = c;
             let mut j = i + 1;

@@ -82,7 +82,7 @@ pub fn parse_proj(rel: &str, text: &str) -> Proj {
     if low.contains(".projitems") || low.contains(".shproj") {
         p.opaque = true;
     }
-    p.test = re(&TEST, r"(?i)Microsoft\.NET\.Test\.Sdk|xunit|nunit|mstest|<IsTestProject>\s*true|Microsoft\.Testing\.Platform").is_match(text);
+    p.test = re(&TEST, r"(?i)Microsoft\.NET\.Test\.Sdk|xunit|nunit|mstest|tunit|expecto|<IsTestProject>\s*true|Microsoft\.Testing\.Platform").is_match(text);
     p.refs.sort();
     p.refs.dedup();
     p
@@ -201,14 +201,71 @@ impl Dotnet {
                 }
             }
         }
-        let mut d = Dotnet::from_texts(root, &files);
+        // `Directory.Build.props/targets` of every directory above a project (even above the adapter root) feed it.
+        let mut props: Vec<(String, String)> = Vec::new();
+        let mut seen: BTreeSet<String> = BTreeSet::new();
+        for (rel, _) in &files {
+            let mut d = parent(rel).to_string();
+            loop {
+                for n in ["Directory.Build.props", "Directory.Build.targets"] {
+                    let f = join(&d, n);
+                    if seen.insert(f.clone()) {
+                        if let Ok(t) = std::fs::read_to_string(repo.join(&f)) {
+                            props.push((f, t));
+                        }
+                    }
+                }
+                if d.is_empty() {
+                    break;
+                }
+                d = parent(&d).to_string();
+            }
+        }
+        let mut d = Dotnet::from_texts_and_props(root, &files, &props);
         d.abs = repo.join(root);
         d.solutions = solutions;
         d
     }
 
+    #[cfg(test)]
     pub fn from_texts(root: &str, files: &[(String, String)]) -> Dotnet {
-        Dotnet { root: root.to_string(), abs: PathBuf::new(), projects: files.iter().map(|(r, t)| (r.clone(), parse_proj(r, t))).collect(), solutions: vec![] }
+        Dotnet::from_texts_and_props(root, files, &[])
+    }
+
+    /// Like `from_texts`, with the `Directory.Build.props/targets` files (repo-relative path, text) that apply to the
+    /// projects at or below their directory.
+    pub fn from_texts_and_props(root: &str, files: &[(String, String)], props: &[(String, String)]) -> Dotnet {
+        let projects = files
+            .iter()
+            .map(|(r, t)| {
+                let mut p = parse_proj(r, t);
+                for (pr, pt) in props.iter().filter(|(pr, _)| under_root(parent(pr), r)) {
+                    let q = parse_proj(pr, pt);
+                    p.refs.extend(q.refs);
+                    p.usings.extend(q.usings);
+                    p.opaque |= q.opaque;
+                    p.test |= q.test;
+                    // Paths in the props file are relative to it; those outside this project are linked sources.
+                    p.linked.extend(q.linked.into_iter().filter(|l| !under_root(&p.dir, l)));
+                    for c in re_compile().captures_iter(pt) {
+                        if c[1].contains("$(") {
+                            continue;
+                        }
+                        if let Some(t) = normalize(&join(parent(pr), &c[1])) {
+                            if !under_root(&p.dir, &t) {
+                                p.linked.push(t);
+                            }
+                        }
+                    }
+                }
+                p.refs.sort();
+                p.refs.dedup();
+                p.linked.sort();
+                p.linked.dedup();
+                (r.clone(), p)
+            })
+            .collect();
+        Dotnet { root: root.to_string(), abs: PathBuf::new(), projects, solutions: vec![] }
     }
 
     /// Is `rel` build output (`bin/`, `obj/`) of a project?
@@ -277,9 +334,25 @@ impl Dotnet {
     }
 }
 
+fn re_compile() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    re(&R, r#"(?is)<Compile\b[^>]*?\bInclude\s*=\s*["']([^"']+)["']"#)
+}
+
+/// Code a coverage report may leave out or never show lines for: records, attribute and exception types, assembly
+/// attributes, abstract bases, source generators and analyzers (they run at compile time, not in the test).
+fn inert_cs(src: &str) -> bool {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    re(
+        &RE,
+        r"\bconst\b|\benum\b|\binterface\b|\bstruct\b|\bdelegate\b|\brecord\b|\babstract\b|\[\s*assembly\s*:|:\s*(?:[\w.]+\.)?(?:\w*Attribute|\w*Exception)\b|ISourceGenerator|IIncrementalGenerator|DiagnosticAnalyzer|\[\s*Generator\b|ExcludeFromCodeCoverage|GeneratedCode|auto-generated",
+    )
+    .is_match(src)
+}
+
 fn test_attr() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
-    re(&R, r"[\[,]\s*(?:global::)?(?:\w+\.)*(?:Fact|Theory|SkippableFact|SkippableTheory|Test|TestCase|TestCaseSource|TestFixture|TestMethod|DataTestMethod|TestClass|Property)(?:Attribute)?\s*[\](,]")
+    re(&R, r"[\[,]\s*(?:global::)?(?:\w+\.)*(?:\w*(?:Fact|Theory)|\w*Test(?:Method|Case|CaseSource|Fixture|Class)?|Property)(?:Attribute)?\s*[\](,]")
 }
 
 fn opaque_re() -> &'static Regex {
@@ -363,6 +436,11 @@ impl Adapter for Dotnet {
                 imports.insert(format!("ns:{acc}"));
             }
             provides.push(format!("ns:{n}"));
+            // Inside `namespace A.B`, `C.X` names `A.B.C.X`: a dotted name is written relative to its parents.
+            let parts: Vec<&str> = n.split('.').collect();
+            for i in 1..parts.len() {
+                provides.push(format!("ns:{}", parts[i..].join(".")));
+            }
         }
         for c in re(&CHAIN, r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+").find_iter(src) {
             let mut acc = String::new();
@@ -472,7 +550,11 @@ impl Adapter for Dotnet {
         if all {
             // Explicit test projects first: `dotnet test X.sln` exits 0 with only a warning when the solution file
             // lists nothing it can restore, which would read as a green run of zero tests.
-            let flagged: Vec<&String> = self.projects.iter().filter(|(_, p)| p.test).map(|(k, _)| k).collect();
+            // A project that no package marks as a test project still runs when its path says it is one.
+            let mut flagged: Vec<&String> = self.projects.iter().filter(|(_, p)| p.test).map(|(k, _)| k).collect();
+            if !flagged.is_empty() {
+                flagged.extend(self.projects.iter().filter(|(k, p)| !p.test && Self::ancestors_dirs_contain_tests(strip_root(&self.root, k))).map(|(k, _)| k));
+            }
             if !flagged.is_empty() {
                 return flagged.into_iter().map(|k| dotnet(&[safe_arg(strip_root(&self.root, k))])).collect();
             }
@@ -589,28 +671,38 @@ impl Adapter for Dotnet {
                     cov.unmapped = true;
                     return Ok(cov);
                 }
+                let mut resolved = false;
+                let mut listed = false;
                 for r in reports {
                     let (sources, files) = crate::cov::cobertura_files(&std::fs::read_to_string(&r)?)?;
                     for (f, lines, _) in files {
                         if lines.is_empty() {
                             continue;
                         }
+                        listed = true;
                         let cands: Vec<String> =
                             if Path::new(&f).is_absolute() || sources.is_empty() { vec![f.clone()] } else { sources.iter().map(|s| format!("{}/{}", s.trim_end_matches(['/', '\\']), f)).collect() };
                         // A relative name is joined to the one `<source>` under which the file exists.
-                        let rel = cands.iter().find(|c| Path::new(c.as_str()).is_file()).or(cands.first()).and_then(|c| crate::cov::to_repo_rel(&root, &root, c));
+                        let found = cands.iter().find(|c| Path::new(c.as_str()).is_file());
+                        resolved |= found.is_some();
+                        let rel = found.or(cands.first()).and_then(|c| crate::cov::to_repo_rel(&root, &root, c));
                         if let Some(rel) = rel {
                             cov.files.insert(rel);
                         }
                     }
+                }
+                if listed && !resolved {
+                    // Deterministic builds report `/_/src/...`: no path names a file here, so nothing was measured.
+                    cov.files.clear();
+                    cov.unmapped = true;
+                    return Ok(cov);
                 }
                 // The test assembly is never instrumented: the test file and its project's helpers always count.
                 cov.files.insert(test.clone());
                 let mut opaque = (*crate::cov::untraceable_files(&root, "dotnet", &["cs"], &|_, src| {
                     // Constants and enum members are inlined at compile time, interfaces and structs may carry no
                     // executable line, and excluded or generated code is left out of the report on purpose.
-                    static RE: OnceLock<Regex> = OnceLock::new();
-                    re(&RE, r"\bconst\b|\benum\b|\binterface\b|\bstruct\b|\bdelegate\b|ExcludeFromCodeCoverage|GeneratedCode|auto-generated").is_match(src)
+                    inert_cs(src)
                 }))
                 .clone();
                 opaque.extend(crate::cov::project_files(&root).iter().filter(|f| f.ends_with(".cs") && under_root(&proj_dir, f)).cloned());
@@ -712,7 +804,7 @@ mod tests {
         assert!(e.imports.contains(&"ns:Acme.Core".to_string()));
         assert!(e.imports.contains(&"ns:Acme.App".to_string()), "parent namespaces are visible");
         assert!(e.imports.contains(&"ns:Other.Deep".to_string()), "a fully qualified name needs no using");
-        assert_eq!(e.provides, vec!["ns:Acme.App.Web".to_string()]);
+        assert_eq!(e.provides, vec!["ns:Acme.App.Web".to_string(), "ns:App.Web".to_string(), "ns:Web".to_string()], "a namespace is also known by its dot-suffixes");
     }
 
     #[test]
@@ -1013,5 +1105,82 @@ mod tests {
             assert!(c.opaque.contains(f), "{f} cannot be proven by coverage: {:?}", c.opaque);
         }
         assert!(!c.opaque.contains("src/Lib.cs"));
+    }
+
+    #[test]
+    fn a_namespace_is_reachable_through_its_dot_suffixes() {
+        let a = adapter();
+        let files = [("src/Lib/A.cs", "namespace Acme.Core;\nclass A { void F() { Util.Help(); } }\n"), ("src/Lib/H.cs", "namespace Acme.Core.Util;\nstatic class Help { }\n")];
+        assert!(edges(&a, &files, "src/Lib/A.cs").contains("src/Lib/H.cs"), "`Util.` inside Acme.Core means Acme.Core.Util");
+    }
+
+    #[test]
+    fn custom_test_attributes_make_a_test_file() {
+        let a = adapter();
+        for attr in ["LinuxFact", "ConditionalFact", "RetryTheory", "AutoDataTest", "MyTestMethod", "SomeTestCase", "Xunit.ConditionalFactAttribute"] {
+            let src = format!("class P {{ [{attr}] public void T() {{}} }}");
+            assert!(a.extract("tests/Lib.Tests/P.cs", &src).is_test, "{attr}");
+        }
+        assert!(!a.extract("src/Lib/P.cs", "class P { [Obsolete] [TestInitialize] void T() {} }").is_test);
+    }
+
+    #[test]
+    fn types_that_coverage_cannot_see_are_inert() {
+        for src in [
+            "public record Point(int X, int Y);",
+            "class MyAttr : Attribute { }",
+            "class MyAttr : System.Attribute { }",
+            "class Boom : Exception { public Boom(string m) : base(m) {} }",
+            "class Boom : ArgumentException { }",
+            "[assembly: InternalsVisibleTo(\"X.Tests\")]",
+            "abstract class Base { }",
+            "[Generator] class G : ISourceGenerator { }",
+            "class G : IIncrementalGenerator { }",
+            "class An : DiagnosticAnalyzer { }",
+        ] {
+            assert!(inert_cs(src), "{src}");
+        }
+        assert!(!inert_cs("class Lib { void F() { } }"));
+    }
+
+    fn cobertura_with(file: &str) -> (tempfile::TempDir, tempfile::TempDir, CoverageRun) {
+        let (d, scratch) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let text = "<Project Sdk=\"Microsoft.NET.Sdk\"><ItemGroup><PackageReference Include=\"coverlet.collector\" Version=\"6\" /></ItemGroup></Project>";
+        std::fs::create_dir_all(d.path().join("tests")).unwrap();
+        std::fs::write(d.path().join("tests/T.csproj"), text).unwrap();
+        let a = Dotnet { abs: d.path().to_path_buf(), ..Dotnet::from_texts("", &[("tests/T.csproj".to_string(), text.to_string())]) };
+        let run = a.coverage("tests/CalcTests.cs", d.path(), scratch.path()).unwrap();
+        (run.before)();
+        let report = scratch.path().join("dotnet/g/coverage.cobertura.xml");
+        std::fs::create_dir_all(report.parent().unwrap()).unwrap();
+        std::fs::write(&report, format!("<coverage><sources><source>/_/</source></sources><packages><package><classes><class name=\"Lib\" filename=\"{file}\"><lines><line number=\"1\" hits=\"3\"/></lines></class></classes></package></packages></coverage>")).unwrap();
+        (d, scratch, run)
+    }
+
+    #[test]
+    fn a_report_whose_paths_resolve_to_nothing_is_untraceable() {
+        // Deterministic builds rewrite source paths to `/_/src/...`: none exists here, so nothing was measured.
+        let (_d, _s, run) = cobertura_with("src/Lib.cs");
+        assert!((run.parse)().unwrap().unmapped, "no report path resolved to a file of the repo");
+    }
+
+    #[test]
+    fn directory_build_props_apply_to_every_project_below_them() {
+        let props = r#"<Project><ItemGroup><PackageReference Include="xunit" /><ProjectReference Include="src/Lib/Lib.csproj" /><Using Include="Acme.Common" /></ItemGroup></Project>"#;
+        let a = Dotnet::from_texts_and_props("", &[("src/Lib/Lib.csproj".into(), LIB.into()), ("tests/T/T.csproj".into(), LIB.into())], &[("Directory.Build.props".into(), props.into())]);
+        let t = &a.projects["tests/T/T.csproj"];
+        assert!(t.test, "xunit from Directory.Build.props makes a test project");
+        assert!(t.refs.contains(&"src/Lib/Lib.csproj".to_string()), "{:?}", t.refs);
+        assert!(t.usings.contains(&"Acme.Common".to_string()));
+        let elsewhere = Dotnet::from_texts_and_props("", &[("x/Y/Y.csproj".into(), LIB.into())], &[("other/Directory.Build.props".into(), props.into())]);
+        assert!(!elsewhere.projects["x/Y/Y.csproj"].test, "a props file applies only below its own directory");
+    }
+
+    #[test]
+    fn a_full_run_includes_test_projects_with_no_recognised_package() {
+        let a = Dotnet::from_texts("", &[("src/Lib/Lib.csproj".into(), LIB.into()), ("tests/A.Tests/A.Tests.csproj".into(), TESTS.into()), ("tests/B.Tests/B.Tests.csproj".into(), LIB.into())]);
+        let argv: Vec<String> = a.run_commands(&[], true).iter().flat_map(|c| c.argv.clone()).collect();
+        assert!(argv.iter().any(|x| x.contains("B.Tests")), "an unflagged test project must still run: {argv:?}");
+        assert!(!argv.iter().any(|x| x.contains("src/Lib")), "{argv:?}");
     }
 }

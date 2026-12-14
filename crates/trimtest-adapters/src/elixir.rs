@@ -31,6 +31,8 @@ pub struct App {
     pub test_paths: Vec<String>,
     /// Basename glob of test files (`test_pattern`, default `*_test.exs`).
     pub pattern: String,
+    /// `test_paths` / `test_pattern` is set but not a literal we can read: any `.exs` may be a test.
+    pub any_exs: bool,
 }
 
 pub struct Elixir {
@@ -44,6 +46,7 @@ fn parse_app(dir: &str, mix: &str) -> App {
     static PATTERN: OnceLock<Regex> = OnceLock::new();
     static STR: OnceLock<Regex> = OnceLock::new();
     let mut test_paths: Vec<String> = Vec::new();
+    let mut any_exs = false;
     if let Some(c) = re(&PATHS, r"test_paths:\s*\[([^\]]*)\]").captures(mix) {
         for s in re(&STR, r#""([^"]+)""#).captures_iter(&c[1]) {
             if let Some(p) = trimtest_core::adapter::normalize(&join(dir, &s[1])) {
@@ -51,11 +54,23 @@ fn parse_app(dir: &str, mix: &str) -> App {
             }
         }
     }
+    static KEY: OnceLock<Regex> = OnceLock::new();
+    static ARR: OnceLock<Regex> = OnceLock::new();
+    // A `test_paths:` whose value is not a list of plain string literals (a call, `<>`, a variable).
+    let paths_key = re(&KEY, r"\btest_paths:").is_match(mix);
+    let plain = re(&ARR, r##"test_paths:\s*\[(?:\s*"[^"]+"\s*,?)*\s*\]"##).is_match(mix);
+    if paths_key && (!plain || test_paths.is_empty()) {
+        any_exs = true;
+    }
     if test_paths.is_empty() {
         test_paths.push(join(dir, "test"));
     }
-    let pattern = re(&PATTERN, r#"test_pattern:\s*"([^"]+)""#).captures(mix).map(|c| c[1].to_string()).unwrap_or_else(|| "*_test.exs".into());
-    App { dir: dir.to_string(), test_paths, pattern }
+    let pattern = re(&PATTERN, r#"test_pattern:\s*"([^"]+)""#).captures(mix).map(|c| c[1].to_string());
+    if pattern.is_none() && mix.contains("test_pattern:") {
+        any_exs = true;
+    }
+    let pattern = pattern.unwrap_or_else(|| "*_test.exs".into());
+    App { dir: dir.to_string(), test_paths, pattern, any_exs }
 }
 
 impl Elixir {
@@ -85,7 +100,19 @@ impl Elixir {
     }
 
     fn is_test_path(&self, rel: &str) -> bool {
-        ext(rel) == "exs" && self.app_of(rel).map(|a| a.test_paths.iter().any(|t| under_root(t, rel)) && trimtest_core::glob::matches(&a.pattern, file_name(rel))).unwrap_or(false)
+        if ext(rel) != "exs" {
+            return false;
+        }
+        let name = file_name(rel);
+        self.app_of(rel)
+            .map(|a| {
+                if a.any_exs {
+                    !is_config_file(rel) && !matches!(name, "mix.exs" | "test_helper.exs")
+                } else {
+                    a.test_paths.iter().any(|t| under_root(t, rel)) && trimtest_core::glob::matches(&a.pattern, name)
+                }
+            })
+            .unwrap_or(false)
     }
 
     /// Chains resolved through `provides` entries of the given kind (`cfgref:` / `bootref:`).
@@ -125,6 +152,89 @@ fn config_re() -> &'static Regex {
 fn io_re() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     re(&R, r"\bFile\.|priv_dir|app_dir|\bEEx\b|embed_templates|@external_resource|\bGettext\b|Phoenix\.Template|__DIR__")
+}
+
+fn template_re() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    re(&R, r"\bPhoenix\.(?:View|LiveView|LiveComponent|Component)\b|~H\b|\bPhoenix\.Template")
+}
+
+/// Source with comments removed and string / sigil / heredoc text blanked. Code inside `#{..}` interpolation is kept,
+/// since `"#{apply(m, :f, [])}"` is a call.
+fn code_only(src: &str) -> String {
+    let b = src.as_bytes();
+    let n = b.len();
+    let mut out = String::with_capacity(n);
+    let mut i = 0;
+    let push_interp = |out: &mut String, from: usize, to: usize| {
+        let mut j = from;
+        while let Some(p) = src[j..to].find("#{") {
+            let start = j + p + 2;
+            let mut depth = 1;
+            let mut k = start;
+            while k < to && depth > 0 {
+                match b[k] {
+                    b'{' => depth += 1,
+                    b'}' => depth -= 1,
+                    _ => {}
+                }
+                k += 1;
+            }
+            out.push(' ');
+            out.push_str(&code_only(&src[start..k.saturating_sub(1).max(start)]));
+            j = k;
+        }
+    };
+    while i < n {
+        let c = b[i];
+        match c {
+            b'#' => {
+                while i < n && b[i] != b'\n' {
+                    i += 1;
+                }
+            }
+            b'"' | b'\'' => {
+                let end = if src[i..].starts_with("\"\"\"") || src[i..].starts_with("'''") { skip_heredoc(src, i) } else { skip_quoted(b, i, c, true) }.min(n);
+                push_interp(&mut out, i, end);
+                out.push(' ');
+                i = end;
+            }
+            b'~' if i + 1 < n && b[i + 1].is_ascii_alphabetic() => {
+                let mut j = i + 1;
+                while j < n && b[j].is_ascii_alphabetic() {
+                    j += 1;
+                }
+                if j < n && matches!(b[j], b'/' | b'|' | b'"' | b'\'' | b'(' | b'[' | b'{' | b'<') {
+                    let end = if src[j..].starts_with("\"\"\"") || src[j..].starts_with("'''") {
+                        skip_heredoc(src, j)
+                    } else {
+                        let close = match b[j] {
+                            b'(' => b')',
+                            b'[' => b']',
+                            b'{' => b'}',
+                            b'<' => b'>',
+                            d => d,
+                        };
+                        skip_quoted(b, j, close, false)
+                    }
+                    .min(n);
+                    // `~H` templates and lowercase sigils may hold code; keep their interpolations.
+                    push_interp(&mut out, j, end);
+                    out.push(' ');
+                    i = end;
+                } else {
+                    out.push('~');
+                    i += 1;
+                }
+            }
+            _ => {
+                let len = src[i..].chars().next().map(|ch| ch.len_utf8()).unwrap_or(1);
+                out.push_str(&src[i..i + len]);
+                i += len;
+            }
+        }
+    }
+    out
 }
 
 const DATA_EXT: &[&str] = &["eex", "heex", "leex", "sface", "po", "pot", "json", "csv", "txt", "md", "yml", "yaml", "xml", "html", "sql", "bin", "dat"];
@@ -303,6 +413,7 @@ impl Adapter for Elixir {
         let mut provides: BTreeSet<String> = BTreeSet::new();
         let mut stack: Vec<(usize, String)> = Vec::new();
         // `__MODULE__` is the enclosing module; it is only known when the file declares exactly one module.
+        let mut impls: Vec<(String, Vec<String>)> = Vec::new();
         let mut decls = 0usize;
         let mut sole: Option<String> = None;
         for line in src.lines() {
@@ -329,11 +440,14 @@ impl Adapter for Elixir {
                 decls += 1;
                 sole = None;
                 provides.insert(format!("impl:{proto}"));
+                let mut targets = Vec::new();
                 if let Some(f) = c.get(2) {
                     for t in chain_re().find_iter(f.as_str()) {
                         provides.insert(format!("m:{proto}.{}", t.as_str()));
+                        targets.push(t.as_str().to_string());
                     }
                 }
+                impls.push((proto, targets));
             }
         }
 
@@ -388,6 +502,47 @@ impl Adapter for Elixir {
             }
         }
         chains.extend(expanded);
+        // `alias MyApp.Proto` then `defimpl Proto, for: X` implements `MyApp.Proto`.
+        let expand = |c: &str| -> String {
+            let (first, rest) = c.split_once('.').map(|(a, b)| (a, Some(b))).unwrap_or((c, None));
+            match (aliases.get(first), rest) {
+                (Some(full), Some(r)) => format!("{full}.{r}"),
+                (Some(full), None) => full.clone(),
+                _ => c.to_string(),
+            }
+        };
+        for (proto, targets) in &impls {
+            let full = expand(proto);
+            provides.insert(format!("impl:{full}"));
+            for t in targets {
+                provides.insert(format!("m:{full}.{t}"));
+                provides.insert(format!("m:{full}.{}", expand(t)));
+            }
+        }
+        // Phoenix: `scope "/x", Prefix do` prefixes every controller / LiveView named inside (nested scopes concatenate).
+        static SCOPE: OnceLock<Regex> = OnceLock::new();
+        let mut prefixes: BTreeSet<String> = BTreeSet::new();
+        for c in re(&SCOPE, r#"\bscope\b[^\n]*?,\s*(?:alias:\s*)?([A-Z][\w.]*)"#).captures_iter(src) {
+            prefixes.insert(expand(&c[1]));
+        }
+        if !prefixes.is_empty() {
+            let base: Vec<String> = prefixes.iter().cloned().collect();
+            for p in &base {
+                for q in &base {
+                    prefixes.insert(format!("{p}.{q}"));
+                }
+            }
+            let current: Vec<String> = chains.iter().cloned().collect();
+            for p in &prefixes {
+                for c in &current {
+                    chains.insert(format!("{p}.{c}"));
+                }
+            }
+        }
+        // `FooController` renders `FooHTML` / `FooJSON` / `FooView`, which no source line names.
+        let views: Vec<String> =
+            chains.iter().filter_map(|c| c.strip_suffix("Controller").map(|stem| ["HTML", "JSON", "View"].iter().map(|v| format!("{stem}{v}")).collect::<Vec<_>>())).flatten().collect();
+        chains.extend(views);
 
         let mut imports: BTreeSet<String> = BTreeSet::new();
         for c in &chains {
@@ -401,21 +556,27 @@ impl Adapter for Elixir {
                 provides.insert(format!("{kind}{c}"));
             }
         }
+        let code = code_only(src);
         let is_test = self.is_test_path(rel);
+        // Every module may be dispatched to implicitly through a protocol the project does not own.
+        imports.insert("@foreign".into());
         if is_test {
             imports.insert("@boot".into());
         }
-        if config_re().is_match(src) {
+        if config_re().is_match(&code) {
             imports.insert("@config".into());
         }
-        if opaque_re().is_match(src) || widen_self {
+        if opaque_re().is_match(&code) || widen_self {
             imports.insert("@all".into());
         }
-        let reads = if io_re().is_match(src) {
-            let base = if self.root.is_empty() { String::new() } else { format!("{}/", self.root.trim_end_matches('/')) };
+        let base = if self.root.is_empty() { String::new() } else { format!("{}/", self.root.trim_end_matches('/')) };
+        let reads = if io_re().is_match(&code) {
             let mut v: Vec<String> = DATA_EXT.iter().map(|x| format!("{base}**/*.{x}")).collect();
             v.push(format!("{base}**/priv/**"));
             v
+        } else if template_re().is_match(&code) {
+            // Colocated templates (`page.html.heex` beside `page.ex`) are compiled into the module.
+            ["eex", "heex", "leex", "sface"].iter().map(|x| format!("{base}**/*.{x}")).collect()
         } else {
             vec![]
         };
@@ -426,14 +587,39 @@ impl Adapter for Elixir {
             "@all" => idx.files.iter().cloned().collect(),
             "@config" => self.referenced("cfgref:", idx),
             "@boot" => self.referenced("bootref:", idx),
+            "@foreign" => {
+                // Files implementing a protocol that no file of the project declares: callers never name them.
+                let mut v = Vec::new();
+                for (k, files) in idx.provides.range("impl:".to_string()..).take_while(|(k, _)| k.starts_with("impl:")) {
+                    if idx.provided(&format!("m:{}", &k["impl:".len()..])).is_empty() {
+                        v.extend(files.iter().cloned());
+                    }
+                }
+                v
+            }
             s => s.strip_prefix("m:").map(|c| module_files(c, idx)).unwrap_or_default(),
         }
     }
     fn full_run_triggers(&self) -> Vec<String> {
-        ["mix.exs", "mix.lock", "**/config/*.exs", "test_helper.exs", "**/priv/repo/migrations/*.exs", "**/priv/repo/structure.sql", "rebar.config", "rebar.lock", ".tool-versions"]
-            .iter()
-            .map(|s| s.to_string())
-            .collect()
+        [
+            "mix.exs",
+            "mix.lock",
+            "**/config/*.exs",
+            "test_helper.exs",
+            "**/priv/repo/migrations/*.exs",
+            "**/priv/repo/structure.sql",
+            "**/*.erl",
+            "**/*.hrl",
+            "**/*.xrl",
+            "**/*.yrl",
+            "**/c_src/**",
+            "rebar.config",
+            "rebar.lock",
+            ".tool-versions",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect()
     }
     fn run_commands(&self, tests: &[String], all: bool) -> Vec<Command> {
         let mix = |cwd: &str, files: &[String]| Command { cwd: cwd.to_string(), argv: ["mix".to_string(), "test".to_string()].into_iter().chain(files.iter().map(|f| safe_arg(f))).collect() };
@@ -679,5 +865,91 @@ mod tests {
         // Independent nested projects need one run each.
         let sep = Elixir::from_texts("", &[("a".into(), String::new()), ("b".into(), String::new())]);
         assert_eq!(sep.run_commands(&[], true).len(), 2);
+    }
+
+    #[test]
+    fn phoenix_scope_alias_prefixes_router_modules() {
+        let a = app();
+        let files = [
+            ("lib/my_app_web/router.ex", "defmodule MyAppWeb.Router do\n  scope \"/\", MyAppWeb do\n    get \"/\", PageController, :index\n    scope \"/admin\", Admin do\n      live \"/u\", UserLive.Index\n    end\n  end\nend\n"),
+            ("lib/my_app_web/controllers/page_controller.ex", "defmodule MyAppWeb.PageController do\nend\n"),
+            ("lib/my_app_web/live/admin/user_live/index.ex", "defmodule MyAppWeb.Admin.UserLive.Index do\nend\n"),
+            ("lib/other.ex", "defmodule Other do\nend\n"),
+        ];
+        let e = edges(&a, &files, "lib/my_app_web/router.ex");
+        assert!(e.contains("lib/my_app_web/controllers/page_controller.ex"), "{e:?}");
+        assert!(e.contains("lib/my_app_web/live/admin/user_live/index.ex"), "nested scope prefixes concatenate: {e:?}");
+        assert!(!e.contains("lib/other.ex"));
+    }
+
+    #[test]
+    fn defimpl_of_a_foreign_protocol_is_reachable_without_naming_it() {
+        let a = app();
+        let files = [
+            ("lib/user.ex", "defmodule M.User do\n  defstruct [:id]\nend\n"),
+            ("lib/user_json.ex", "defimpl Jason.Encoder, for: M.User do\n  def encode(u, o), do: 1\nend\n"),
+            ("lib/render.ex", "defmodule M.Render do\n  def go(u), do: Jason.encode!(u)\nend\n"),
+        ];
+        let e = edges(&a, &files, "lib/render.ex");
+        assert!(e.contains("lib/user_json.ex"), "a foreign protocol's impl is called implicitly: {e:?}");
+    }
+
+    #[test]
+    fn defimpl_protocol_name_is_alias_expanded() {
+        let a = app();
+        let e = a.extract("lib/i.ex", "alias MyApp.Proto\ndefimpl Proto, for: MyApp.Thing do\nend\n");
+        assert!(e.provides.contains(&"impl:MyApp.Proto".to_string()), "{:?}", e.provides);
+        let files = [
+            ("lib/proto.ex", "defprotocol MyApp.Proto do\n  def f(x)\nend\n"),
+            ("lib/i.ex", "alias MyApp.Proto\ndefimpl Proto, for: MyApp.Thing do\nend\n"),
+            ("test/p_test.exs", "defmodule PTest do\n  use ExUnit.Case\n  test \"p\", do: MyApp.Proto.f(1)\nend\n"),
+        ];
+        assert!(edges(&a, &files, "test/p_test.exs").contains("lib/i.ex"));
+    }
+
+    #[test]
+    fn controller_reaches_its_view_and_templates() {
+        let a = app();
+        let files = [
+            ("lib/w/page_controller.ex", "defmodule W.PageController do\n  use W, :controller\n  def index(conn, _), do: render(conn, :index)\nend\n"),
+            ("lib/w/page_html.ex", "defmodule W.PageHTML do\n  use W, :html\n  embed_templates \"page_html/*\"\nend\n"),
+            ("lib/w/page_json.ex", "defmodule W.PageJSON do\nend\n"),
+            ("lib/w/page_view.ex", "defmodule W.PageView do\nend\n"),
+        ];
+        let e = edges(&a, &files, "lib/w/page_controller.ex");
+        for f in ["lib/w/page_html.ex", "lib/w/page_json.ex", "lib/w/page_view.ex"] {
+            assert!(e.contains(f), "{f}: {e:?}");
+        }
+        let v = a.extract("lib/w/live.ex", "defmodule W.L do\n  use Phoenix.LiveView\nend\n");
+        assert!(v.reads.iter().any(|g| g.ends_with("**/*.heex")), "colocated .heex: {:?}", v.reads);
+        assert!(!v.reads.iter().any(|g| g.ends_with("**/*.json")));
+    }
+
+    #[test]
+    fn unparsed_test_paths_or_pattern_treat_every_exs_as_a_test() {
+        for mix in ["def project, do: [test_paths: test_paths()]", "def project, do: [test_pattern: pattern()]", "def project, do: [test_paths: [\"a\" <> b]]"] {
+            let a = Elixir::from_texts("", &[(String::new(), mix.into())]);
+            assert!(a.extract("anywhere/x.exs", "x").is_test, "{mix}");
+        }
+        let a = Elixir::from_texts("", &[(String::new(), "def project, do: [test_paths: [\"spec\"]]".into())]);
+        assert!(!a.extract("anywhere/x.exs", "x").is_test);
+    }
+
+    #[test]
+    fn erlang_and_native_sources_are_full_run_triggers() {
+        let t = app().full_run_triggers();
+        let hit = |p: &str| t.iter().any(|g| trimtest_core::glob::matches(g, p));
+        for p in ["src/a.erl", "apps/x/src/a.erl", "include/a.hrl", "c_src/nif.c", "apps/x/c_src/nif.h"] {
+            assert!(hit(p), "{p}");
+        }
+    }
+
+    #[test]
+    fn opaque_and_io_patterns_ignore_comments_and_strings() {
+        let a = app();
+        let quiet = a.extract("lib/q.ex", "defmodule Q do\n  # we do not apply File.read here\n  @doc \"Does not apply; File.read is not used\"\n  def f, do: 1\nend\n");
+        assert!(!quiet.imports.contains(&"@all".to_string()) && quiet.reads.is_empty(), "{quiet:?}");
+        let live = a.extract("lib/l.ex", "defmodule L do\n  def f(m), do: \"x#{apply(m, :a, [])}\"\nend\n");
+        assert!(live.imports.contains(&"@all".to_string()), "interpolated code still counts");
     }
 }

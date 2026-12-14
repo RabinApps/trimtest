@@ -94,9 +94,21 @@ function instrumentContext(ctx) {
   if (!ctx || ctx.__ttCov) return ctx;
   try {
     Object.defineProperty(ctx, '__ttCov', { value: true });
-    ctx.on('page', (p) => void start(p));
+    ctx.on('page', (p) => {
+      // A popup is already loading when its `page` event fires, so scripts that ran before coverage started are lost.
+      Promise.resolve()
+        .then(() => p.opener())
+        .then((o) => { if (o) write('mark', { mark: 'incomplete', detail: 'popup page' }); }, () => {});
+      void start(p);
+    });
     ctx.on('serviceworker', () => write('mark', { mark: 'worker' }));
-    for (const p of ctx.pages()) void start(p);
+    for (const p of ctx.pages()) {
+      // A page that existed before the hook was installed may already have run scripts.
+      let u = 'about:blank';
+      try { u = p.url(); } catch (_) {}
+      if (u !== 'about:blank') write('mark', { mark: 'incomplete', detail: 'page existed before recording' });
+      void start(p);
+    }
     const newPage = ctx.newPage;
     ctx.newPage = async function (...a) {
       const p = await newPage.apply(this, a);

@@ -48,6 +48,12 @@ fn has_header(src: &str) -> bool {
     head.lines().any(|l| l.starts_with("appId:") || l.starts_with("url:"))
 }
 
+/// A web flow starts with `url:` and has no `appId:`: Maestro runs it in a browser.
+fn is_web_flow(src: &str) -> bool {
+    let head = src.split("\n---").next().unwrap_or(src);
+    head.lines().any(|l| l.starts_with("url:")) && !head.lines().any(|l| l.starts_with("appId:"))
+}
+
 impl Adapter for Maestro {
     fn name(&self) -> String {
         if self.root.is_empty() {
@@ -62,9 +68,11 @@ impl Adapter for Maestro {
     fn owns(&self, rel: &str) -> bool {
         matches!(ext(rel), "yaml" | "yml" | "js") && under_root(&self.flow_dir(), rel) && rel.len() > self.flow_dir().len() + 1
     }
-    fn fingerprint(&self, _rel: &str, src: &str) -> String {
-        // YAML comments and blank lines carry no meaning; everything else (indentation included) does.
-        let body: Vec<&str> = src.lines().map(str::trim_end).filter(|l| !l.trim_start().is_empty() && !l.trim_start().starts_with('#')).collect();
+    fn fingerprint(&self, rel: &str, src: &str) -> String {
+        // YAML comments and blank lines carry no meaning; everything else (indentation included) does. A `#` line in
+        // a `.js` script can be a private field or a shebang-like line of code, so scripts only drop blank lines.
+        let yaml = ext(rel) != "js";
+        let body: Vec<&str> = src.lines().map(str::trim_end).filter(|l| !l.trim_start().is_empty() && !(yaml && l.trim_start().starts_with('#'))).collect();
         hash_str(&body.join("\n"))
     }
     fn extract(&self, rel: &str, src: &str) -> Extracted {
@@ -127,7 +135,10 @@ impl Adapter for Maestro {
     }
     fn full_run_triggers(&self) -> Vec<String> {
         // The workspace config picks flows, tags and run order; it applies to every flow.
-        ["config.yaml", "config.yml"].iter().map(|f| join(&self.flow_dir(), f)).collect()
+        let mut t: Vec<String> = ["config.yaml", "config.yml"].iter().map(|f| join(&self.flow_dir(), f)).collect();
+        // The app under test is built from the native projects and its manifest.
+        t.extend(["android/**", "ios/**", "app.json", "app.config.*", "eas.json"].iter().map(|f| join(&self.root, f)));
+        t
     }
     fn run_commands(&self, tests: &[String], all: bool) -> Vec<Command> {
         let mut argv: Vec<String> = vec!["maestro".into(), "test".into()];
@@ -139,11 +150,11 @@ impl Adapter for Maestro {
         vec![Command { cwd: self.root.clone(), argv }]
     }
     fn unrunnable(&self, tests: &[String]) -> Vec<String> {
-        if crate::mobile::device_available() {
-            Vec::new()
-        } else {
-            tests.to_vec()
+        if tests.is_empty() || crate::mobile::device_available() {
+            return Vec::new();
         }
+        // Web flows (`url:` header, no `appId:`) drive a browser and need no device.
+        tests.iter().filter(|t| !std::fs::read_to_string(t).is_ok_and(|s| is_web_flow(&s))).cloned().collect()
     }
 }
 
@@ -249,11 +260,40 @@ mod tests {
     }
 
     #[test]
+    fn hash_lines_in_scripts_are_code_but_in_yaml_are_comments() {
+        let a = m("");
+        assert_ne!(a.fingerprint(".maestro/s.js", "class A { #x = 1 }\n#x\n"), a.fingerprint(".maestro/s.js", "class A { #x = 1 }\n"));
+        assert_eq!(a.fingerprint(".maestro/f.yaml", "a: 1\n# c\n"), a.fingerprint(".maestro/f.yaml", "a: 1\n"));
+    }
+
+    #[test]
+    fn web_flows_need_no_device() {
+        assert!(is_web_flow("url: https://x.com\n---\n- launchApp\n"));
+        assert!(!is_web_flow("appId: com.x\n---\n- launchApp\n"));
+        let dir = std::env::temp_dir().join(format!("tt-maestro-web-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("w.yaml");
+        std::fs::write(&f, "url: https://x.com\n---\n- launchApp\n").unwrap();
+        let path = f.to_string_lossy().to_string();
+        // With no device attached the web flow stays runnable (when a device exists nothing is unrunnable anyway).
+        assert!(!m("").unrunnable(std::slice::from_ref(&path)).contains(&path));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn native_projects_and_manifest_are_full_run_triggers() {
+        let t = m("app").full_run_triggers();
+        for f in ["app/android/app/build.gradle", "app/ios/Podfile", "app/app.json"] {
+            assert!(t.iter().any(|g| trimtest_core::glob::matches(g, f)), "{f}: {t:?}");
+        }
+    }
+
+    #[test]
     fn run_commands_and_triggers() {
         let a = m("app");
         assert_eq!(a.run_commands(&["app/.maestro/a.yaml".into(), "app/.maestro/b.yaml".into()], false)[0].argv, ["maestro", "test", ".maestro/a.yaml", ".maestro/b.yaml"]);
         assert_eq!(a.run_commands(&[], true)[0].argv, ["maestro", "test", ".maestro"]);
         assert_eq!(a.run_commands(&[], true)[0].cwd, "app");
-        assert_eq!(a.full_run_triggers(), ["app/.maestro/config.yaml", "app/.maestro/config.yml"]);
+        assert_eq!(a.full_run_triggers()[..2], ["app/.maestro/config.yaml", "app/.maestro/config.yml"]);
     }
 }

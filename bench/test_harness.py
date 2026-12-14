@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Regression test for the bench harness: a timeout must kill descendants that started their own
 session (swift-test -> xctest does), not just the process group. Run: python3 bench/test_harness.py"""
-import csv, io, json, os, shutil, subprocess, sys, tempfile, threading, time
+import csv, io, json, os, re, shutil, subprocess, sys, tempfile, threading, time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -233,6 +233,46 @@ def extstate_fixture_checks():
     print("ok: extstate fixture loads, offers mutations, and its clean tree passes offline", flush=True)
 
 
+def evidence_fixture_checks():
+    # The Phase 5 fixtures are bundled projects with named edits. Each must materialize without build output, every edit must
+    # still match a line of its file and change it (an edit that stops matching would silently turn into a clean result),
+    # no edit may target a no-op, and a machine without the tool must skip the repo instead of failing.
+    keys = ["phoenixshop", "uvworkspace", "pnpmworkspace", "dartmonorepo", "springshop", "railsengine", "phpunitshop", "dotnetshop"]
+    for key in keys:
+        cfg = bench.REPOS[key]
+        assert cfg.get("fixture") and cfg.get("edits") and cfg.get("tool"), key
+        assert bench.missing_tool(cfg, {"PATH": ""}) == f"{cfg['tool']} is not installed", key
+        with tempfile.TemporaryDirectory() as d:
+            dest = Path(d) / key
+            bench.materialize_fixture(cfg["fixture"], dest, dict(os.environ))
+            tracked = subprocess.run(["git", "ls-files"], cwd=dest, capture_output=True, text=True).stdout.split()
+            junk = [t for t in tracked if re.search(r"(^|/)(deps|_build|node_modules|vendor|\.venv|\.dart_tool|bin|obj|build|\.gradle)/|lock\.(yaml|json)$|\.lock$", t)]
+            assert not junk, (key, junk)
+            seen = set()
+            for edit in cfg["edits"]:
+                f, lines, i, rx, rep = bench.named_edit(dest, edit)
+                assert edit[0] in tracked, (key, edit[0])
+                assert re.sub(rx, rep, lines[i], count=1) != lines[i], (key, edit)
+                assert edit not in seen, (key, edit)
+                seen.add(edit)
+    # An edit that matches nothing stops the bench instead of being skipped.
+    with tempfile.TemporaryDirectory() as d:
+        (Path(d) / "f.txt").write_text("a = 1\n")
+        assert bench.named_edit(Path(d), ("f.txt", "a = 1", "a = 2"))[2] == 0
+        try:
+            bench.named_edit(Path(d), ("f.txt", "b = 1", "b = 2"))
+        except SystemExit as e:
+            assert "does not match" in str(e)
+        else:
+            raise AssertionError("an edit with no matching line must fail loudly")
+        # A replacement with a backslash is literal, not a regex group reference.
+        f, lines, i, rx, rep = bench.named_edit(Path(d), ("f.txt", "1", "\\d"))
+        assert re.sub(rx, rep, lines[i], count=1) == "a = \\d"
+    # The dart fixture's full-run oracle runs every package's tests, not trimtest's own full run (see RESULTS.md).
+    assert bench.REPOS["dartmonorepo"]["oracle"][0] == "sh"
+    print("ok: evidence fixtures materialize clean, every named edit matches, missing tools skip", flush=True)
+
+
 def main():
     source_selection_checks()
     sql_checks()
@@ -242,6 +282,7 @@ def main():
     output_decoding_check()
     wilson_checks()
     extstate_fixture_checks()
+    evidence_fixture_checks()
     # Without the fix run() blocks forever on the orphaned child; fail instead of hanging.
     def hung():
         print("FAIL: run() hung after the timeout", flush=True)

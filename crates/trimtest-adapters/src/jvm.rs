@@ -44,11 +44,12 @@ const KOTLIN_STYLE: Style = Style {
     line_comment: "//",
     block_comments: true,
     nested_blocks: true,
-    backtick_strings: false,
+    // `fun \`a // b\`()`: a backtick name is an identifier that may hold comment markers.
+    backtick_strings: true,
     triple_quotes: true,
     rust_raw: false,
     zig_multiline: false,
-    single_quote: SingleQuote::Char,
+    single_quote: SingleQuote::KotlinChar,
     keep_comment: keep_nothing,
 };
 const JAVA_STYLE: Style = Style {
@@ -124,7 +125,7 @@ pub(crate) fn test_marker_re() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     R.get_or_init(|| {
         Regex::new(concat!(
-            r"@(?:\w+\.)*(?:Test|ParameterizedTest|RepeatedTest|TestFactory)\b",
+            r"@(?:\w+\.)*(?:Test|ParameterizedTest|RepeatedTest|TestFactory|TestTemplate)\b",
             r"|extends\s+TestCase",
             r"|(?P<spec>\b(?:class|object)\s+\w+\s*(?:<[^{;()]*>)?\s*(?:constructor\s*)?(?:\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\))?\s*:\s*(?:(?P<q>[\w.]+)\.)?(?P<spec_name>[A-Za-z_]\w*)\b)",
         ))
@@ -204,9 +205,14 @@ impl Jvm {
             .get_or_init(|| {
                 // Statement-less declarations (interfaces, abstract/sealed types, enums, annotations)
                 // and inlined constants never show up as executed lines.
-                let re = regex::Regex::new(r"\bconst\s+val\b|\binline\s+(?:fun|class|val)\b|\bstatic\s+final\b|\btypealias\b|\binterface\s+\w|@interface\b|\babstract\s+class\b|\bsealed\s+(?:class|interface)\b|\benum\s+(?:class\s+)?\w").unwrap();
+                let re = regex::Regex::new(r"\bconst\s+val\b|\binline\b|\bstatic\s+final\b|\btypealias\b|\binterface\s+\w|@interface\b|\babstract\s+class\b|\bsealed\s+(?:class|interface)\b|\benum\s+(?:class\s+)?\w").unwrap();
                 // Types a test mocks or spies on are never executed, only referenced.
-                let mock = regex::Regex::new(r"\b(?:mock|spy|mockk|spyk|mock-maker)\s*(?:<\s*|\(\s*)([A-Z]\w*)|@(?:Mock|MockBean|Spy|SpyBean|MockK|SpyK)\b[^\n;]*?\b([A-Z]\w*)\s+\w+\s*[;=]").unwrap();
+                let mock = regex::Regex::new(concat!(
+                    r"\b(?:mock|spy|mockk|spyk|mockStatic|mockConstruction|mockkStatic|mockkObject|mockkClass|mockkConstructor)\s*(?:<\s*|\(\s*)(?:[a-z]\w*\.)*([A-Z]\w*)",
+                    // Annotated fields: Java `@Mock private Foo foo;` and Kotlin `@MockK lateinit var foo: Foo`, the annotation possibly on its own line.
+                    r"|@(?:Mock|MockBean|Spy|SpyBean|MockK|SpyK|InjectMockKs|RelaxedMockK)\b(?:\s*\([^)]*\))?\s*(?:@\w+(?:\([^)]*\))?\s+)*(?:(?:private|public|protected|internal|final|static|lateinit)\s+)*(?:(?:var|val)\s+\w+\s*:\s*|(?:[a-z]\w*\.)*)([A-Z]\w*)",
+                ))
+                .unwrap();
                 let mut mocked: BTreeSet<String> = BTreeSet::new();
                 let mut set: BTreeSet<String> = BTreeSet::new();
                 for f in files {
@@ -270,9 +276,162 @@ impl Jvm {
         }
     }
 
+    /// Does the module's plugin set make `gradle <source set>` the wrong task? Android modules run unit tests
+    /// through `test<Variant>UnitTest` (`test` is a lifecycle task that takes no `--tests`), and Kotlin
+    /// Multiplatform has no `test` or `commonTest` task. Their tests cannot be addressed by name here, so they
+    /// are unrunnable and the run widens instead of failing or running nothing.
+    fn gradle_task_unknown(&self, tr: &TestRef) -> bool {
+        let dir = self.abs.join(&tr.module);
+        let build: String = ["build.gradle.kts", "build.gradle"].iter().filter_map(|f| std::fs::read_to_string(dir.join(f)).ok()).collect();
+        let android = build.contains("com.android.") || build.contains("\"android\"") || build.contains("'android'") || dir.join("src/main/AndroidManifest.xml").exists();
+        let kmp = build.contains("multiplatform") || dir.join("src/commonMain").exists();
+        android || (kmp && tr.source_set != "jvmTest")
+    }
+
     /// Gradle task for a test source set: `src/test` -> `test`, `src/integrationTest` -> `integrationTest`.
     fn gradle_task(source_set: &str) -> String {
         source_set.to_string()
+    }
+}
+
+/// Simple names of the supertypes every class, object and interface in `src` declares.
+fn supertypes(src: &str, kotlin: bool) -> Vec<String> {
+    static HEAD: OnceLock<Regex> = OnceLock::new();
+    let head = HEAD.get_or_init(|| Regex::new(r"\b(?:class|object|interface|record|enum)\s+[A-Za-z_]\w*").unwrap());
+    let code = strip_jvm_comments(src, kotlin, Literals::Blank);
+    let mut out = Vec::new();
+    for m in head.find_iter(&code) {
+        let rest = &code[m.end()..];
+        let mut list = String::new();
+        if kotlin {
+            // `<T>`, then a primary constructor, then `: A(), B`.
+            let (mut depth, mut seen_colon, mut prev) = (0i32, false, ' ');
+            for ch in rest.chars() {
+                match ch {
+                    '(' | '<' => depth += 1,
+                    ')' | '>' if !(ch == '>' && prev == '-') => depth -= 1,
+                    _ => {}
+                }
+                if depth == 0 {
+                    if ch == '{' || ch == '=' {
+                        break;
+                    }
+                    if ch == ':' && !seen_colon {
+                        seen_colon = true;
+                        prev = ch;
+                        continue;
+                    }
+                    if ch == '\n' && seen_colon && !list.trim_end().ends_with(',') && !list.trim().is_empty() {
+                        break;
+                    }
+                }
+                if seen_colon {
+                    list.push(ch);
+                }
+                if !ch.is_whitespace() {
+                    prev = ch;
+                }
+            }
+        } else {
+            let header: &str = rest.split(['{', ';']).next().unwrap_or("");
+            for kw in ["extends", "implements"] {
+                if let Some(i) = header.find(&format!("{kw} ")) {
+                    let tail = &header[i + kw.len()..];
+                    let end = ["implements", "permits", "extends"].iter().filter_map(|k| tail.find(k)).min().unwrap_or(tail.len());
+                    list.push_str(&tail[..end]);
+                    list.push(',');
+                }
+            }
+        }
+        // Split on top-level commas, drop generics, constructor arguments and delegation.
+        let mut depth = 0i32;
+        let mut cur = String::new();
+        let mut parts: Vec<String> = Vec::new();
+        for ch in list.chars() {
+            match ch {
+                '<' | '(' => depth += 1,
+                '>' | ')' => depth -= 1,
+                ',' if depth == 0 => parts.push(std::mem::take(&mut cur)),
+                _ if depth == 0 => cur.push(ch),
+                _ => {}
+            }
+        }
+        parts.push(cur);
+        for p in parts {
+            let name = p.split_whitespace().next().unwrap_or("").rsplit('.').next().unwrap_or("").to_string();
+            if !name.is_empty() && name.chars().all(|c| c.is_alphanumeric() || c == '_') {
+                out.push(name);
+            }
+        }
+    }
+    out
+}
+
+fn declared_types(src: &str, kotlin: bool) -> Vec<String> {
+    static T: OnceLock<Regex> = OnceLock::new();
+    let t = T.get_or_init(|| Regex::new(r"\b(?:class|object|interface|record)\s+([A-Za-z_]\w*)").unwrap());
+    let code = strip_jvm_comments(src, kotlin, Literals::Blank);
+    t.captures_iter(&code).map(|c| c[1].to_string()).collect()
+}
+
+/// Per project directory: names of test classes and interfaces a subclass inherits tests from.
+fn test_bases_cache() -> &'static std::sync::Mutex<HashMap<std::path::PathBuf, Arc<BTreeSet<String>>>> {
+    static C: OnceLock<std::sync::Mutex<HashMap<std::path::PathBuf, Arc<BTreeSet<String>>>>> = OnceLock::new();
+    C.get_or_init(Default::default)
+}
+
+/// A conventional test-base name: `AbstractFooTest`, `BaseIT`, `FooTestCase`.
+fn test_base_name(name: &str) -> bool {
+    ["Test", "Tests", "TestCase", "IT", "ITCase", "TestBase", "Spec"].iter().any(|s| name.ends_with(s))
+}
+
+impl Jvm {
+    /// Names of the types under a test source set that carry tests, directly or by inheriting them.
+    fn test_bases(&self) -> Arc<BTreeSet<String>> {
+        if self.abs.as_os_str().is_empty() {
+            return Default::default();
+        }
+        if let Some(hit) = test_bases_cache().lock().ok().and_then(|c| c.get(&self.abs).cloned()) {
+            return hit;
+        }
+        let files = self.repo_files(&self.abs);
+        let mut classes: Vec<(Vec<String>, Vec<String>)> = Vec::new();
+        let mut bases: BTreeSet<String> = BTreeSet::new();
+        for f in files.iter().filter(|f| test_path_re().is_match(f) && !is_android_test(f)) {
+            let src = std::fs::read_to_string(self.abs.join(f)).unwrap_or_default();
+            let kt = f.ends_with(".kt");
+            let names = declared_types(&src, kt);
+            if is_test_marker(&src, kt) {
+                bases.extend(names.iter().cloned());
+            }
+            classes.push((names, supertypes(&src, kt)));
+        }
+        loop {
+            let before = bases.len();
+            for (names, supers) in &classes {
+                if supers.iter().any(|s| bases.contains(s)) {
+                    bases.extend(names.iter().cloned());
+                }
+            }
+            if bases.len() == before {
+                break;
+            }
+        }
+        let bases = Arc::new(bases);
+        if let Ok(mut c) = test_bases_cache().lock() {
+            c.insert(self.abs.clone(), bases.clone());
+        }
+        bases
+    }
+
+    /// Does a class in `src` extend or implement a type that carries tests? It runs them without a marker of its own.
+    fn inherits_tests(&self, src: &str, kotlin: bool) -> bool {
+        let supers = supertypes(src, kotlin);
+        if supers.is_empty() {
+            return false;
+        }
+        let bases = self.test_bases();
+        supers.iter().any(|s| test_base_name(s) || bases.contains(s))
     }
 }
 
@@ -769,10 +928,18 @@ impl Adapter for Jvm {
         if is_kt {
             static TOP: OnceLock<Regex> = OnceLock::new();
             let top = TOP.get_or_init(|| {
-                Regex::new(r"(?m)^(?:(?:public|internal|private|inline|suspend|const|tailrec|operator|infix|lateinit|external|actual|expect)\s+)*(?:fun|val|var|typealias)\b").unwrap()
+                Regex::new(
+                    r"(?m)^(?:(?:@[\w.]+(?::\w+)?(?:\([^)\n]*\))?|public|internal|private|inline|suspend|const|tailrec|operator|infix|lateinit|external|actual|expect)\s+)*(?:fun|val|var|typealias)\b",
+                )
+                .unwrap()
             });
             if top.is_match(src) {
                 provides.push(format!("kt-top:{package}"));
+                // Java sees top-level members as static members of `<File>Kt` (or the `@file:JvmName`).
+                static JVM_NAME: OnceLock<Regex> = OnceLock::new();
+                let jvm_name = JVM_NAME.get_or_init(|| Regex::new(r#"@file:\s*JvmName\s*\(\s*"(\w+)"\s*\)"#).unwrap());
+                let facade = jvm_name.captures(src).map(|c| c[1].to_string()).unwrap_or_else(|| format!("{}Kt", stem(rel)));
+                provides.push(format!("fq:{}", if package.is_empty() { facade } else { format!("{package}.{facade}") }));
             }
         }
         let mut types: BTreeSet<String> = ty.captures_iter(src).map(|c| c[1].to_string()).collect();
@@ -800,7 +967,8 @@ impl Adapter for Jvm {
         imports.extend(referenced);
         imports.sort();
         imports.dedup();
-        let is_test = test_path_re().is_match(rel) && !is_android_test(rel) && is_test_marker(src, is_kt);
+        let in_test_dir = test_path_re().is_match(rel) && !is_android_test(rel);
+        let is_test = in_test_dir && (is_test_marker(src, is_kt) || self.inherits_tests(src, is_kt));
         // A test that loads a class by a name only known at run time may use any project file.
         if is_test && computed_class_load(src) {
             imports.push(trimtest_core::adapter::ANY_SPEC.to_string());
@@ -814,11 +982,17 @@ impl Adapter for Jvm {
             Regex::new(concat!(
                 r"@(?:[\w.]+\.)?(?:SpringBootTest|WebMvcTest|WebFluxTest|DataJpaTest|DataJdbcTest|JdbcTest|JooqTest|JsonTest",
                 r"|RestClientTest|WebClientTest|WebServiceClientTest|GraphQlTest|DataMongoTest|DataRedisTest|DataLdapTest",
-                r"|DataNeo4jTest|DataCassandraTest|DataCouchbaseTest|DataElasticsearchTest|DataR2dbcTest)\b",
+                r"|DataNeo4jTest|DataCassandraTest|DataCouchbaseTest|DataElasticsearchTest|DataR2dbcTest",
+                r"|SpringJUnitConfig|SpringJUnitWebConfig|ContextConfiguration|WebAppConfiguration|AutoConfigureMockMvc",
+                r"|QuarkusTest|QuarkusIntegrationTest|QuarkusMainTest|MicronautTest|EnableWeld|HiltAndroidTest|UninstallModules|TestInstallIn)\b",
             ))
             .unwrap()
         });
-        if spring_context_test.is_match(src) {
+        // Runners and generated component classes that load a container the source never names.
+        static CONTAINER_TEST: OnceLock<Regex> = OnceLock::new();
+        let container_test =
+            CONTAINER_TEST.get_or_init(|| Regex::new(r"\b(?:SpringExtension|SpringRunner|SpringJUnit4ClassRunner|Dagger[A-Z]\w*Component|WeldInitiator|WeldJunit5Extension|KoinTest)\b").unwrap());
+        if spring_context_test.is_match(src) || (in_test_dir && container_test.is_match(src)) {
             imports.push(trimtest_core::adapter::ANY_SPEC.to_string());
         }
         Extracted { imports, provides, is_test, reads: vec![] }
@@ -932,7 +1106,12 @@ impl Adapter for Jvm {
             if self.gradle {
                 argv.push(NO_VFS_WATCH.into());
                 let task = Self::gradle_task(&set);
-                argv.push(if module.is_empty() { task } else { format!("{}:{task}", self.gradle_path(&module)) });
+                // `cleanTest` first: otherwise Gradle may skip `test` as UP-TO-DATE and a selected test "passes" unrun.
+                let mut chars = task.chars();
+                let clean = format!("clean{}{}", chars.next().map(|c| c.to_ascii_uppercase()).unwrap_or('T'), chars.as_str());
+                let prefix = if module.is_empty() { String::new() } else { format!("{}:", self.gradle_path(&module)) };
+                argv.push(format!("{prefix}{clean}"));
+                argv.push(format!("{prefix}{task}"));
                 for cl in classes {
                     // `Outer*` also matches nested classes (`Outer$Inner`).
                     argv.push("--tests".into());
@@ -955,15 +1134,14 @@ impl Adapter for Jvm {
         cmds
     }
     fn unrunnable(&self, tests: &[String]) -> Vec<String> {
-        tests.iter().filter(|t| self.test_ref(t).is_none()).cloned().collect()
+        tests.iter().filter(|t| self.test_ref(t).is_none_or(|tr| self.gradle && self.gradle_task_unknown(&tr))).cloned().collect()
     }
-    // Gradle needs no check here: `--tests` that matches nothing fails the build ("No tests found for given
-    // includes"), so a vacuous pass cannot happen. Only a Maven run relaxed by LENIENT_MATCH can.
+    // Maven: only a run relaxed by LENIENT_MATCH can pass without running the test. Gradle: `--tests` that matches
+    // nothing fails the build, but a `test` task skipped as UP-TO-DATE or FROM-CACHE passes having run nothing, so a
+    // fresh XML result must name the test's class.
     fn verify_ran(&self, tests: &[String], started: std::time::SystemTime) -> Vec<String> {
-        if self.gradle {
-            return Vec::new();
-        }
-        let checked: Vec<(&String, Vec<String>)> = tests.iter().filter_map(|t| self.test_ref(t).filter(|tr| self.maven_needs_lenient_match(&tr.module)).map(|tr| (t, tr.classes))).collect();
+        let checked: Vec<(&String, Vec<String>)> =
+            tests.iter().filter_map(|t| self.test_ref(t).filter(|tr| self.gradle || self.maven_needs_lenient_match(&tr.module)).map(|tr| (t, tr.classes))).collect();
         if checked.is_empty() {
             return Vec::new();
         }
@@ -1005,7 +1183,7 @@ impl Adapter for Jvm {
             let p = if module.is_empty() { String::new() } else { format!("{}:", self.gradle_path(&module)) };
             // JaCoCo's plugin only creates a report task for the default `test` task; other source
             // sets (integrationTest, jvmTest) keep using the static graph.
-            if set != "test" {
+            if set != "test" || self.gradle_task_unknown(&TestRef { module: module.clone(), source_set: set.clone(), classes: vec![] }) {
                 return None;
             }
             let mut argv = vec![tool.to_string(), NO_VFS_WATCH.into(), "-I".into(), init.display().to_string(), "--console=plain".into(), format!("{p}cleanTest"), format!("{p}test")];
@@ -1068,7 +1246,8 @@ impl Adapter for Jvm {
             parse: Box::new(move || {
                 let reports = find_reports(&proj, &glob);
                 if reports.is_empty() {
-                    anyhow::bail!("no JaCoCo report ({glob}) under {}; is the java plugin applied?", proj.display());
+                    // Not an abort of the whole recording: this test keeps using the static graph.
+                    return Err(crate::IncompleteCoverage(proj.join(&glob)).into());
                 }
                 // "<package>/<SourceFile>" -> repo files
                 let mut by_key: HashMap<String, Vec<&String>> = HashMap::new();
@@ -1088,6 +1267,17 @@ impl Adapter for Jvm {
                     let key = if jf.package.is_empty() { jf.name.clone() } else { format!("{}/{}", jf.package, jf.name) };
                     let suffix = format!("/{key}");
                     let paths: Vec<&String> = by_key.get(&key).cloned().unwrap_or_else(|| files.iter().filter(|f| f.ends_with(&suffix) || **f == key).collect());
+                    // Executed code in a file whose package does not match its directory: the report's path
+                    // names no file, so coverage cannot say which one ran and the test may depend on any. The
+                    // same-named files are still credited.
+                    let paths = if paths.is_empty() {
+                        if !jf.covered.is_empty() {
+                            cov.unmapped = true;
+                        }
+                        files.iter().filter(|f| f.rsplit('/').next() == Some(jf.name.as_str())).collect()
+                    } else {
+                        paths
+                    };
                     for p in paths {
                         if !jf.covered.is_empty() {
                             cov.files.insert(p.clone());
@@ -1143,7 +1333,9 @@ fn walk_reports(dir: &Path, depth: usize, since: std::time::SystemTime, out: &mu
     const MAX_DEPTH: usize = 12;
     let Ok(rd) = std::fs::read_dir(dir) else { return };
     let name = dir.file_name().and_then(|n| n.to_str()).unwrap_or("");
-    if name == "surefire-reports" || name == "failsafe-reports" {
+    // Gradle writes `build/test-results/<task>/TEST-*.xml`.
+    let gradle_results = dir.parent().and_then(|p| p.file_name()).and_then(|n| n.to_str()) == Some("test-results");
+    if name == "surefire-reports" || name == "failsafe-reports" || gradle_results {
         for e in rd.flatten() {
             let p = e.path();
             let f = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
@@ -1953,14 +2145,213 @@ class Caller {
     }
 
     #[test]
-    fn verify_ran_does_nothing_for_gradle_and_for_strict_single_module_maven() {
+    fn verify_ran_does_nothing_for_strict_single_module_maven() {
         let d = tempfile::tempdir().unwrap();
         std::fs::write(d.path().join("pom.xml"), "<project/>").unwrap();
         maven_test(d.path(), "");
         let t = "src/test/java/p/ATest.java".to_string();
         assert!(maven_at(d.path()).verify_ran(std::slice::from_ref(&t), started()).is_empty());
-        let mut g = maven_at(d.path());
-        g.gradle = true;
-        assert!(g.verify_ran(&[t], started()).is_empty());
+    }
+
+    fn any() -> String {
+        trimtest_core::adapter::ANY_SPEC.to_string()
+    }
+
+    /// A subclass of a test base declares no `@Test` itself, yet it runs the inherited tests.
+    #[test]
+    fn a_subclass_of_a_test_base_is_a_test() {
+        let j = jvm();
+        let by_name = "package p;\nclass ChildTest extends AbstractServiceTest {}\n";
+        assert!(j.extract("src/test/java/p/ChildTest.java", by_name).is_test);
+        let kt = "package p\n\nclass ChildTest : AbstractServiceTest()\n";
+        assert!(j.extract("src/test/kotlin/p/ChildTest.kt", kt).is_test);
+        // Resolved through the repository: the base has an unremarkable name.
+        let d = tempfile::tempdir().unwrap();
+        let t = d.path().join("src/test/java/p");
+        std::fs::create_dir_all(&t).unwrap();
+        std::fs::write(t.join("Base.java"), "package p;\nabstract class Base { @Test void t() {} }\n").unwrap();
+        std::fs::write(t.join("Mid.java"), "package p;\nabstract class Mid extends Base {}\n").unwrap();
+        let src = "package p;\nclass Leaf extends Mid {}\n";
+        std::fs::write(t.join("Leaf.java"), src).unwrap();
+        let j = maven_at(d.path());
+        assert!(j.extract("src/test/java/p/Leaf.java", src).is_test);
+        // A helper that extends nothing test-like is no test.
+        assert!(!j.extract("src/test/java/p/Helper.java", "package p;\nclass Helper extends Other {}\n").is_test);
+    }
+
+    #[test]
+    fn a_test_template_and_an_interface_default_are_tests() {
+        let j = jvm();
+        let tpl = "package p;\nclass ATest {\n  @TestTemplate void t() {}\n}\n";
+        assert!(j.extract("src/test/java/p/ATest.java", tpl).is_test);
+        let d = tempfile::tempdir().unwrap();
+        let t = d.path().join("src/test/java/p");
+        std::fs::create_dir_all(&t).unwrap();
+        std::fs::write(t.join("Contract.java"), "package p;\ninterface Contract { @Test default void t() {} }\n").unwrap();
+        let imp = "package p;\nclass Impl implements Contract {}\n";
+        assert!(maven_at(d.path()).extract("src/test/java/p/Impl.java", imp).is_test);
+    }
+
+    #[test]
+    fn a_context_test_annotation_depends_on_every_file() {
+        let j = jvm();
+        for ann in [
+            "@SpringJUnitConfig(Cfg.class)",
+            "@SpringJUnitWebConfig",
+            "@ContextConfiguration(classes = Cfg.class)",
+            "@ExtendWith(SpringExtension.class)",
+            "@RunWith(SpringRunner.class)",
+            "@QuarkusTest",
+            "@QuarkusIntegrationTest",
+            "@MicronautTest",
+            "@EnableWeld",
+            "@HiltAndroidTest",
+            "@UninstallModules(M.class)",
+        ] {
+            let src = format!("package p;\n{ann}\nclass ATest {{\n  @Test void t() {{}}\n}}\n");
+            assert!(j.extract("src/test/java/p/ATest.java", &src).imports.contains(&any()), "{ann}");
+        }
+        let dagger = "package p;\nclass ATest {\n  @Test void t() { DaggerAppComponent.create(); }\n}\n";
+        assert!(j.extract("src/test/java/p/ATest.java", dagger).imports.contains(&any()));
+    }
+
+    #[test]
+    fn a_gradle_run_cleans_the_test_task_so_it_cannot_pass_up_to_date() {
+        let d = tempfile::tempdir().unwrap();
+        maven_test(d.path(), "m");
+        let mut j = maven_at(d.path());
+        j.gradle = true;
+        let cmds = j.run_commands(&["m/src/test/java/p/ATest.java".into()], false);
+        let a = &cmds[0].argv;
+        let clean = a.iter().position(|x| x == ":m:cleanTest").unwrap_or_else(|| panic!("{a:?}"));
+        let test = a.iter().position(|x| x == ":m:test").unwrap();
+        assert!(clean < test, "{a:?}");
+    }
+
+    fn gradle_results(abs: &Path, name: &str, xml: &str) {
+        let dir = abs.join("build/test-results/test");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(name), xml).unwrap();
+    }
+
+    #[test]
+    fn verify_ran_checks_gradle_test_results() {
+        let d = tempfile::tempdir().unwrap();
+        maven_test(d.path(), "");
+        let mut j = maven_at(d.path());
+        j.gradle = true;
+        let t = "src/test/java/p/ATest.java".to_string();
+        assert_eq!(j.verify_ran(std::slice::from_ref(&t), started()), vec![t.clone()], "no results at all");
+        gradle_results(d.path(), "TEST-p.ATest.xml", SUITE);
+        assert!(j.verify_ran(&[t], started()).is_empty());
+    }
+
+    #[test]
+    fn a_missing_jacoco_report_is_incomplete_coverage_not_an_abort() {
+        let d = tempfile::tempdir().unwrap();
+        maven_test(d.path(), "");
+        let mut j = maven_at(d.path());
+        j.gradle = true;
+        let scratch = d.path().join("scratch");
+        std::fs::create_dir_all(&scratch).unwrap();
+        let run = j.coverage("src/test/java/p/ATest.java", d.path(), &scratch).unwrap();
+        let e = (run.parse)().err().expect("no report");
+        assert!(e.is::<crate::IncompleteCoverage>(), "{e:#}");
+    }
+
+    fn gradle_with_report(src_path: &str, xml: &str) -> (tempfile::TempDir, Covered) {
+        let d = tempfile::tempdir().unwrap();
+        maven_test(d.path(), "");
+        let f = d.path().join(src_path);
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::write(&f, "package com.x;\nclass Bar {}\n").unwrap();
+        let rep = d.path().join("build/reports/jacoco/test");
+        std::fs::create_dir_all(&rep).unwrap();
+        std::fs::write(rep.join("jacocoTestReport.xml"), xml).unwrap();
+        let mut j = maven_at(d.path());
+        j.gradle = true;
+        let scratch = d.path().join("scratch");
+        std::fs::create_dir_all(&scratch).unwrap();
+        let run = j.coverage("src/test/java/p/ATest.java", d.path(), &scratch).unwrap();
+        let cov = (run.parse)().unwrap();
+        (d, cov)
+    }
+
+    const REPORT: &str = r#"<report name="r"><package name="com/x"><sourcefile name="Bar.java"><line nr="2" mi="0" ci="1"/></sourcefile></package></report>"#;
+
+    #[test]
+    fn a_source_file_outside_its_package_directory_is_unmapped() {
+        let (_d, cov) = gradle_with_report("src/main/java/elsewhere/Bar.java", REPORT);
+        assert!(cov.unmapped, "executed code of a file coverage could not place must widen");
+        let (_d, cov) = gradle_with_report("src/main/java/com/x/Bar.java", REPORT);
+        assert!(!cov.unmapped);
+        assert!(cov.files.contains("src/main/java/com/x/Bar.java"));
+    }
+
+    #[test]
+    fn inline_and_mock_forms_make_a_file_opaque() {
+        let d = tempfile::tempdir().unwrap();
+        let w = |p: &str, s: &str| {
+            let f = d.path().join(p);
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(f, s).unwrap();
+        };
+        w("src/main/kotlin/p/A.kt", "package p\ninline infix fun Int.f(x: Int) = x\n");
+        w("src/main/kotlin/p/B.kt", "package p\nclass B { fun g() = 1 }\n");
+        w("src/main/kotlin/p/C.kt", "package p\nclass C { fun g() = 1 }\n");
+        w("src/main/java/p/D.java", "package p;\npublic class D { void g() {} }\n");
+        w("src/main/java/p/E.java", "package p;\npublic class E { void g() {} }\n");
+        w("src/main/java/p/F.java", "package p;\npublic class F { void g() {} }\n");
+        w("src/test/kotlin/p/T.kt", "package p\nclass T {\n  @MockK\n  lateinit var b: B\n  val c = mockk<C>()\n}\n");
+        w("src/test/java/p/U.java", "package p;\nclass U {\n  @Mock\n  private D d;\n  Object e = mock(p.E.class);\n  Object f = Mockito.mockStatic(F.class);\n}\n");
+        let j = maven_at(d.path());
+        let files = j.repo_files(d.path());
+        let opaque = j.opaque_files(d.path(), &files);
+        for f in ["A.kt", "B.kt", "C.kt"] {
+            assert!(opaque.contains(&format!("src/main/kotlin/p/{f}")), "{f}: {opaque:?}");
+        }
+        for f in ["D.java", "E.java", "F.java"] {
+            assert!(opaque.contains(&format!("src/main/java/p/{f}")), "{f}: {opaque:?}");
+        }
+    }
+
+    #[test]
+    fn kotlin_top_level_declarations_are_found_after_annotations_and_through_the_facade_class() {
+        let j = jvm();
+        let same_line = "package p\n\n@Suppress(\"x\") fun helper() = 1\n";
+        assert!(j.extract("src/main/kotlin/p/Util.kt", same_line).provides.contains(&"kt-top:p".to_string()));
+        let plain = "package p\n\nfun helper() = 1\n";
+        let e = j.extract("src/main/kotlin/p/Util.kt", plain);
+        assert!(e.provides.contains(&"fq:p.UtilKt".to_string()), "{:?}", e.provides);
+        let named = "@file:JvmName(\"Tools\")\npackage p\n\nfun helper() = 1\n";
+        assert!(j.extract("src/main/kotlin/p/Util.kt", named).provides.contains(&"fq:p.Tools".to_string()));
+    }
+
+    #[test]
+    fn a_kotlin_backtick_name_and_a_nested_template_string_are_fingerprinted_whole() {
+        let j = jvm();
+        let fp = |s: &str| j.fingerprint("src/main/kotlin/p/A.kt", s);
+        assert_ne!(fp("fun `a // b`() = 1\n"), fp("fun `a // c`() = 1\n"));
+        assert_ne!(fp("val s = \"${f(\"//\")} x\"; val y = 1\n"), fp("val s = \"${f(\"//\")} x\"; val y = 2\n"));
+        assert_eq!(fp("val s = \"${f(\"//\")} x\" // c\n"), fp("val s = \"${f(\"//\")} x\"\n"));
+    }
+
+    #[test]
+    fn android_and_multiplatform_modules_are_unrunnable_by_task_name() {
+        let d = tempfile::tempdir().unwrap();
+        maven_test(d.path(), "droid");
+        std::fs::write(d.path().join("droid/build.gradle.kts"), "plugins { id(\"com.android.library\") }\n").unwrap();
+        maven_test(d.path(), "plain");
+        std::fs::write(d.path().join("plain/build.gradle.kts"), "plugins { java }\n").unwrap();
+        let mut j = maven_at(d.path());
+        j.gradle = true;
+        let (a, p) = ("droid/src/test/java/p/ATest.java".to_string(), "plain/src/test/java/p/ATest.java".to_string());
+        assert_eq!(j.unrunnable(&[a.clone(), p]), vec![a]);
+        let k = d.path().join("kmp/src/commonTest/kotlin/p");
+        std::fs::create_dir_all(&k).unwrap();
+        std::fs::write(k.join("KTest.kt"), "package p\nclass KTest { @Test fun t() {} }\n").unwrap();
+        std::fs::write(d.path().join("kmp/build.gradle.kts"), "plugins { kotlin(\"multiplatform\") }\n").unwrap();
+        let t = "kmp/src/commonTest/kotlin/p/KTest.kt".to_string();
+        assert_eq!(j.unrunnable(std::slice::from_ref(&t)), vec![t]);
     }
 }

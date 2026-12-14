@@ -39,7 +39,8 @@ fn dir_parts(rel: &str) -> impl Iterator<Item = &str> {
 /// A pgTAP script: `select plan(n)`, `select * from runtests()` or `select * from finish()`.
 pub fn is_pgtap(src: &str) -> bool {
     static R: OnceLock<Regex> = OnceLock::new();
-    re(&R, r"(?i)\bselect\s+(?:\*\s+from\s+)?(?:plan|no_plan|runtests|finish)\s*\(").is_match(src)
+    // Comments are not code (`-- select plan(1);`); `select tap.plan(1)` names the pgTAP schema.
+    re(&R, r"(?i)\bselect\s+(?:\*\s+from\s+)?(?:\w+\.)?(?:plan|no_plan|runtests|finish)\s*\(").is_match(&clean(src))
 }
 
 fn test_stem(stem: &str) -> bool {
@@ -280,7 +281,7 @@ fn identifiers(cleaned: &str) -> BTreeSet<String> {
     out
 }
 
-const NAME: &str = r#"("?[A-Za-z_][\w$]*"?(?:\."?[A-Za-z_][\w$]*"?)?)"#;
+const NAME: &str = r#"("?[A-Za-z_\u{80}-\u{10FFFF}][\w$]*"?(?:\."?[A-Za-z_\u{80}-\u{10FFFF}][\w$]*"?)?)"#;
 
 fn obj_names(raw: &str) -> Vec<String> {
     let t = raw.trim_matches(|c| c == '"' || c == '(' || c == ')');
@@ -305,6 +306,8 @@ fn rolls_back(cleaned: &str) -> bool {
     starts && ends && !re(&COMMIT, r"\b(?:commit|savepoint|rollback\s+to)\b").is_match(&low) && low.matches("rollback").count() == 1
 }
 
+static NAME_AT: OnceLock<Regex> = OnceLock::new();
+
 fn provided_objects(cleaned: &str, is_test: bool) -> BTreeSet<String> {
     if is_test && rolls_back(cleaned) {
         return BTreeSet::new();
@@ -316,13 +319,22 @@ fn provided_objects(cleaned: &str, is_test: bool) -> BTreeSet<String> {
     let ddl = re(
         &DDL,
         &format!(
-            r"(?i)\b(?:create(?:\s+or\s+replace)?|alter|drop)\s+((?:(?:temp|temporary|unlogged|global|local|materialized|recursive|trusted|procedural|unique|constraint|event|foreign|aggregate)\s+)*)(function|procedure|table|view|type|trigger|index|schema|extension|sequence|domain|operator|role|policy|rule|publication|subscription|collation|language|cast)\s+(?:concurrently\s+)?(?:if\s+(?:not\s+)?exists\s+)?{NAME}"
+            r"(?i)\b(?:create(?:\s+or\s+replace)?|alter|drop)\s+((?:(?:temp|temporary|unlogged|global|local|materialized|recursive|trusted|procedural|unique|constraint|event|foreign|aggregate)\s+)*)(function|procedure|table|view|type|trigger|index|schema|extension|sequence|domain|operator|role|policy|rule|publication|subscription|collation|language|cast|aggregate|tablespace|conversion|database|user|group|server|statistics|data\s+wrapper|text\s+search\s+(?:configuration|dictionary|parser|template)|access\s+method)\s+(?:concurrently\s+)?(?:if\s+(?:not\s+)?exists\s+)?(?:only\s+)?{NAME}"
         ),
     );
     let dml = re(&DML, &format!(r"(?i)\b(?:insert\s+into|delete\s+from|truncate(?:\s+table)?|copy|merge\s+into|update)\s+(?:only\s+)?{NAME}"));
     // `create index i on t`, `create trigger g .. on t`, `create policy p on t`, `comment on table t`
     let on = re(&ON, &format!(r"(?i)\b(?:create\s+(?:unique\s+)?(?:index|trigger|policy|rule)|alter\s+(?:table|policy)|comment\s+on\s+\w+(?:\s+\w+)?)\b[^;]*?\bon\s+(?:only\s+)?{NAME}"));
     let grant = re(&GRANT, &format!(r"(?i)\b(?:grant|revoke)\b[^;]*?\bon\s+(?:table\s+|function\s+|sequence\s+|schema\s+|type\s+)?{NAME}"));
+    static DROP: OnceLock<Regex> = OnceLock::new();
+    static RENAME: OnceLock<Regex> = OnceLock::new();
+    static ALLIN: OnceLock<Regex> = OnceLock::new();
+    let drop = re(
+        &DROP,
+        r"(?i)\bdrop\s+(?:(?:materialized|foreign|event|aggregate)\s+)*(?:function|procedure|table|view|type|trigger|index|schema|extension|sequence|domain|operator|role|policy|rule|publication|subscription|collation|language|cast|aggregate|database|user|group|server|statistics)\s+(?:concurrently\s+)?(?:if\s+exists\s+)?([^;]*)",
+    );
+    let rename = re(&RENAME, &format!(r"(?i)\brename\s+to\s+{NAME}"));
+    let allin = re(&ALLIN, &format!(r"(?i)\ball\s+(?:tables|sequences|functions|procedures|routines)\s+in\s+schema\s+{NAME}"));
     const STOP: &[&str] = &["set", "of", "nowait", "skip", "only", "from", "all", "to", "table", "select", "values", "locked", "cascade", "restrict", "no", "default", "null"];
     let mut out = BTreeSet::new();
     let mut add = |raw: &str| {
@@ -338,7 +350,34 @@ fn provided_objects(cleaned: &str, is_test: bool) -> BTreeSet<String> {
             add(&c[3]);
         }
     }
-    for r in [dml, on, grant] {
+    // `drop table a, b, c` and `drop function f(int), g(text)`: every comma-separated name at paren depth 0.
+    let mut drops: Vec<String> = Vec::new();
+    for c in drop.captures_iter(cleaned) {
+        let (mut depth, mut start) = (0i32, 0usize);
+        let list = &c[1];
+        let mut parts: Vec<&str> = Vec::new();
+        for (i, ch) in list.char_indices() {
+            match ch {
+                '(' => depth += 1,
+                ')' => depth -= 1,
+                ',' if depth == 0 => {
+                    parts.push(&list[start..i]);
+                    start = i + 1;
+                }
+                _ => {}
+            }
+        }
+        parts.push(&list[start..]);
+        for p in parts {
+            if let Some(m) = re(&NAME_AT, &format!(r"\A\s*{NAME}")).captures(p) {
+                drops.push(m[1].to_string());
+            }
+        }
+    }
+    for d in &drops {
+        add(d);
+    }
+    for r in [dml, on, grant, rename, allin] {
         for c in r.captures_iter(cleaned) {
             add(&c[1]);
         }
@@ -364,10 +403,21 @@ fn dynamic(cleaned: &str) -> bool {
     exec.find_iter(cleaned).any(|m| !benign(&m)) || gexec.is_match(cleaned) || varinc.is_match(cleaned)
 }
 
+/// Does the script read the system catalogs (`pg_class`, `information_schema`) or ask pgTAP what exists
+/// (`tables_are(..)`)? The answer depends on every object any file creates.
+fn introspects(cleaned: &str) -> bool {
+    static R: OnceLock<Regex> = OnceLock::new();
+    let r = re(
+        &R,
+        r"(?i)\bpg_(?:catalog|class|proc|type|namespace|attribute|attrdef|index|indexes|tables|views|matviews|trigger|constraint|extension|roles|policies|policy|depend|description|rewrite|sequence|sequences|stat_\w+|get_\w+|enum|language|operator|opclass|inherits|settings|available_extensions|publication\w*|subscription|database|authid|user|namespace|am|cast|collation|conversion|foreign_\w+|statistic\w*|locks|prepared_\w+)\b|\binformation_schema\b|\b[a-z_]+_are\s*\(",
+    );
+    r.is_match(cleaned)
+}
+
 /// `\i path` / `\ir path` includes, literal.
 fn includes(cleaned: &str) -> Vec<String> {
     static R: OnceLock<Regex> = OnceLock::new();
-    let r = re(&R, r#"(?m)^\\(i|ir|include|include_relative)\s+(?:'([^']+)'|"([^"]+)"|([^\s:'"][^\s]*))\s*$"#);
+    let r = re(&R, r#"(?m)^\\(i|ir|include|include_relative)\s+(?:'([^']+)'|"([^"]+)"|([^\s:'"][^\s]*))(?:[ \t].*)?$"#);
     r.captures_iter(cleaned)
         .map(|c| {
             let rel = matches!(&c[1], "ir" | "include_relative");
@@ -418,27 +468,44 @@ impl Adapter for Sql {
         let is_test = is_test_file(rel, src);
         let mut imports: BTreeSet<String> = identifiers(&cleaned).into_iter().map(|t| format!("obj:{t}")).collect();
         imports.extend(includes(&cleaned));
-        if dynamic(&cleaned) {
+        // `\i x.sql -- note`: psql reads the first argument, but trailing text is a shape we do not model.
+        static TRAIL: OnceLock<Regex> = OnceLock::new();
+        let trailing = re(&TRAIL, r#"(?m)^\\(?:i|ir|include|include_relative)\s+(?:'[^']+'|"[^"]+"|[^\s:'"][^\s]*)[ \t]+\S"#).is_match(&cleaned);
+        if trailing || dynamic(&cleaned) || introspects(&cleaned) {
             imports.insert(ANY_SPEC.to_string());
+        }
+        // `runtests()` runs every function the database holds, including the ones other test files define.
+        static RUNTESTS: OnceLock<Regex> = OnceLock::new();
+        if re(&RUNTESTS, r"(?i)\bruntests\s*\(").is_match(&cleaned) {
+            imports.insert("@all".to_string());
         }
         let provides: Vec<String> = provided_objects(&cleaned, is_test).into_iter().map(|o| format!("obj:{o}")).collect();
         let reads = copy_reads(&cleaned).into_iter().filter(|p| !p.starts_with('/')).filter_map(|p| normalize(&join(&self.root, &p))).collect();
         Extracted { imports: imports.into_iter().collect(), provides, is_test, reads }
     }
     fn resolve(&self, from: &str, spec: &str, idx: &Index) -> Vec<String> {
+        if spec == "@all" {
+            return idx.files.iter().cloned().collect();
+        }
         let Some((kind, v)) = spec.split_once(':') else { return vec![] };
         match kind {
             "obj" => idx.provided(spec),
             "inc" | "ir" => {
                 if v.starts_with('/') {
-                    return vec![];
+                    return idx.files.iter().cloned().collect();
                 }
                 // `\i` is relative to the directory psql runs in (the project root); `\ir` to the including file.
                 let mut cands = vec![normalize(&join(parent(from), v))];
                 if kind == "inc" {
                     cands.push(normalize(&join(&self.root, v)));
                 }
-                cands.into_iter().flatten().filter(|c| idx.has(c)).collect()
+                let found: Vec<String> = cands.into_iter().flatten().filter(|c| idx.has(c)).collect();
+                // A path that names no known file (a generated or external script) could stand for any of them.
+                if found.is_empty() {
+                    idx.files.iter().cloned().collect()
+                } else {
+                    found
+                }
             }
             _ => vec![],
         }
@@ -448,6 +515,28 @@ impl Adapter for Sql {
         // Migrations and sqitch change scripts reshape every object: rerun everything.
         for d in ["migrations", "migrate", "db/migrate", "deploy", "revert", "verify", "flyway", "liquibase"] {
             t.push(format!("{}/**", join(&self.root, d)));
+        }
+        // Migration tools keep their scripts in directories of their own at any depth: Flyway (`db/migration`,
+        // `V1__x.sql`), Liquibase (changelogs, `liquibase.properties`), and generic `migrations/` folders.
+        for g in [
+            "**/migrations/**",
+            "**/migration/**",
+            "**/db/migrate/**",
+            "**/V*__*.sql",
+            "**/R__*.sql",
+            "**/U*__*.sql",
+            "**/db.changelog*",
+            "**/changelog*.sql",
+            "**/changelog*.xml",
+            "**/changelog*.yaml",
+            "**/changelog*.yml",
+            "**/changelog*.json",
+            "**/liquibase/**",
+            "**/liquibase.properties",
+            "**/flyway.conf",
+            "**/flyway.toml",
+        ] {
+            t.push(join(&self.root, g));
         }
         t
     }
@@ -610,8 +699,10 @@ mod tests {
         assert!(a.resolve("test/a_test.sql", "obj:nothing", &i).is_empty());
         assert_eq!(a.resolve("test/a_test.sql", "inc:sql/lib.sql", &i), vec!["sql/lib.sql"]);
         assert_eq!(a.resolve("test/a_test.sql", "ir:../sql/lib.sql", &i), vec!["sql/lib.sql"]);
-        assert!(a.resolve("test/a_test.sql", "ir:sql/lib.sql", &i).is_empty(), "\\ir is relative to the including file");
-        assert!(a.resolve("test/a_test.sql", "inc:/etc/x.sql", &i).is_empty());
+        // `\ir` is relative to the including file, so `sql/lib.sql` is not found there; an include that finds nothing widens.
+        let miss = a.resolve("test/a_test.sql", "ir:sql/lib.sql", &i);
+        assert_eq!(miss.len(), 3, "{miss:?}");
+        assert_eq!(a.resolve("test/a_test.sql", "inc:/etc/x.sql", &i).len(), 3, "an absolute include is outside the graph, so it widens");
     }
 
     #[test]
@@ -627,5 +718,112 @@ mod tests {
     fn execute_function_in_a_trigger_is_not_dynamic_sql() {
         let ex = sql().extract("sql/trg.sql", "create trigger g after insert on t for each row execute function f();\ncreate trigger h after insert on t for each row execute procedure f();");
         assert!(!ex.imports.contains(&ANY_SPEC.to_string()), "{:?}", ex.imports);
+    }
+
+    fn prov(src: &str) -> BTreeSet<String> {
+        sql().extract("sql/a.sql", src).provides.into_iter().collect()
+    }
+
+    fn any(rel: &str, src: &str) -> bool {
+        sql().extract(rel, src).imports.contains(&ANY_SPEC.to_string())
+    }
+
+    #[test]
+    fn catalog_introspection_widens() {
+        for src in
+            ["select * from pg_class where relname = 'x';", "select * from information_schema.tables;", "select tables_are(ARRAY['users']);", "select has_table('t'), pg_get_viewdef('v'::regclass);"]
+        {
+            assert!(any("test/c_test.sql", src), "{src}");
+        }
+        assert!(!any("test/c_test.sql", "select pg_sleep(1); select 1;"));
+        assert!(!any("test/c_test.sql", "select has_table('users');"));
+    }
+
+    #[test]
+    fn runtests_links_every_sql_file_including_tests() {
+        let a = sql();
+        let ex = a.extract("test/all_test.sql", "select * from runtests();");
+        assert!(ex.imports.contains(&"@all".to_string()), "{:?}", ex.imports);
+        let i = idx(&[("sql/a.sql", "select 1;"), ("test/x_test.sql", "select 1;"), ("test/all_test.sql", "select 1;")]);
+        let r = a.resolve("test/all_test.sql", "@all", &i);
+        assert!(r.contains(&"sql/a.sql".to_string()) && r.contains(&"test/x_test.sql".to_string()), "{r:?}");
+        assert!(a.extract("test/all_test.sql", "select * from runtests('app'::name);").imports.contains(&"@all".to_string()));
+        assert!(!a.extract("test/t.sql", "select 1;").imports.contains(&"@all".to_string()));
+    }
+
+    #[test]
+    fn ddl_variants_provide_their_objects() {
+        assert!(prov("alter table only public.orders add constraint c primary key (id);").contains("obj:orders"));
+        assert!(prov("alter table if exists only orders drop column x;").contains("obj:orders"));
+        let d = prov("drop table a, b, if_not_this;");
+        assert!(d.contains("obj:a") && d.contains("obj:b") && d.contains("obj:if_not_this"), "{d:?}");
+        let f = prov("drop function if exists f(int), g(text) cascade;");
+        assert!(f.contains("obj:f") && f.contains("obj:g"), "{f:?}");
+        assert!(prov("alter table old rename to fresh;").contains("obj:fresh"));
+        assert!(prov("alter table old rename to fresh;").contains("obj:old"));
+        assert!(prov("grant select on all tables in schema reporting to app;").contains("obj:reporting"));
+        for (src, name) in [
+            ("create aggregate agg(int) (sfunc = f, stype = int);", "obj:agg"),
+            ("create tablespace ts location '/x';", "obj:ts"),
+            ("create server s foreign data wrapper w;", "obj:s"),
+            ("create statistics st on a, b from t;", "obj:st"),
+            ("create text search configuration cfg (copy = english);", "obj:cfg"),
+            ("create database d;", "obj:d"),
+            ("create user u;", "obj:u"),
+            ("create foreign data wrapper w;", "obj:w"),
+        ] {
+            assert!(prov(src).contains(name), "{src}: {:?}", prov(src));
+        }
+    }
+
+    #[test]
+    fn unicode_identifiers_are_objects() {
+        let p = prov("create table \"Straße\" (id int);\ncreate table café (id int);\ncreate table 表 (id int);");
+        for n in ["obj:straße", "obj:café", "obj:表"] {
+            assert!(p.contains(n), "{n}: {p:?}");
+        }
+    }
+
+    #[test]
+    fn unresolved_or_comment_trailed_include_widens() {
+        let a = sql();
+        let ex = a.extract("test/t_test.sql", "\\i sql/a.sql -- the schema\n");
+        assert!(ex.imports.contains(&ANY_SPEC.to_string()) && ex.imports.contains(&"inc:sql/a.sql".to_string()), "{:?}", ex.imports);
+        let i = idx(&[("sql/a.sql", "select 1;"), ("sql/b.sql", "select 1;")]);
+        let r = a.resolve("test/t_test.sql", "inc:sql/missing.sql", &i);
+        assert!(r.contains(&"sql/a.sql".to_string()) && r.contains(&"sql/b.sql".to_string()), "an include that names no known file widens: {r:?}");
+    }
+
+    #[test]
+    fn an_include_followed_by_another_statement_line_does_not_widen() {
+        assert!(!any("test/t_test.sql", "\\ir ../sql/a.sql\nselect plan(1);\n"));
+    }
+
+    #[test]
+    fn migration_tools_trigger_full_runs_anywhere() {
+        let t = sql().full_run_triggers();
+        let hit = |p: &str| t.iter().any(|g| trimtest_core::glob::matches(g, p));
+        for p in [
+            "app/migrations/0001.sql",
+            "db/migration/V1__init.sql",
+            "svc/db/migration/R__views.sql",
+            "db/changelog/db.changelog-master.xml",
+            "changelog.sql",
+            "liquibase.properties",
+            "flyway.conf",
+            "src/main/resources/db/migration/V2__x.sql",
+        ] {
+            assert!(hit(p), "{p}");
+        }
+        assert!(!hit("sql/users.sql"));
+    }
+
+    #[test]
+    fn pgtap_detection_handles_schema_qualified_plan_and_comments() {
+        assert!(is_pgtap("select tap.plan(1);"));
+        assert!(is_pgtap("SELECT * FROM tap.finish();"));
+        assert!(!is_pgtap("-- select plan(1);\nselect 1;"));
+        assert!(!is_pgtap("/* select * from finish(); */ select 1;"));
+        assert!(is_pgtap("-- c\nselect plan(1);"));
     }
 }
