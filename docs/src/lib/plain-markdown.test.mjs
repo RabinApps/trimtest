@@ -39,3 +39,8 @@ test('prose that starts with "import" is kept', () => {
   const md = 'import edges are read from source.';
   assert.equal(plainMarkdown(md), md);
 });
+
+test('diagram components are dropped from the plain markdown', () => {
+  const mdx = ["import TraceFlow from '../../../components/TraceFlow.astro';", '', '## Python', '', '<TraceFlow id="python" />', '', 'Text.'].join('\n');
+  assert.equal(plainMarkdown(mdx), ['## Python', '', 'Text.'].join('\n'));
+});

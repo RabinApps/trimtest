@@ -10,8 +10,6 @@ pub fn python_imports(src: &str) -> Vec<String> {
     let bytes = src.as_bytes();
     static DOTTED: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     let dotted = DOTTED.get_or_init(|| regex::Regex::new(r"^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+$").unwrap());
-    static WORD: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-    let word = WORD.get_or_init(|| regex::Regex::new(r"^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*$").unwrap());
     let mut strings = 0usize;
     let mut capped = false;
     walk(tree.root_node(), &mut |node| match node.kind() {
@@ -44,10 +42,9 @@ pub fn python_imports(src: &str) -> Vec<String> {
                 let mut c = arg.walk();
                 let content: Vec<Node> = arg.children(&mut c).filter(|n| n.kind() == "string_content").collect();
                 if let [only] = content.as_slice() {
-                    let t = text(*only, bytes);
-                    if t.len() < 200 && word.is_match(t) {
-                        out.push(format!("load:{t}"));
-                    }
+                    // Any literal can name a module: importlib accepts `my-mod` or `.sibling` as a plain string, and
+                    // `load:` is resolved by the adapter, which widens when no project file matches.
+                    out.push(format!("load:{}", text(*only, bytes)));
                 }
             }
         }
