@@ -867,7 +867,13 @@ impl Adapter for Php {
     }
     fn scope_dir(&self, rel: &str) -> Option<String> {
         // Pest's `uses(...)->in(...)` file configures every test beside and below it.
-        (file_name(rel) == "Pest.php").then(|| parent(rel).to_string())
+        if file_name(rel) == "Pest.php" {
+            return Some(parent(rel).to_string());
+        }
+        // A framework loads its classes by scanning (containers, routes, config), so a `.php` file that appears,
+        // vanishes or moves since the recording changes what any test may load: the core widens every test of the
+        // project for such a file, while an existing one stays decided by the recording.
+        (self.framework && self.owns(rel) && !self.rules().named(rel)).then(|| self.root.clone())
     }
     fn run_commands(&self, tests: &[String], all: bool) -> Vec<Command> {
         let bin = if self.pest { self.binary("pest") } else { self.binary("phpunit") };
@@ -1376,5 +1382,17 @@ mod tests {
         assert!(parse(Some(r#"<testsuites><testsuite tests="0" skipped="0"/></testsuites>"#)), "zero tests");
         assert!(parse(Some(r#"<testsuites><testsuite tests="2" skipped="2"/></testsuites>"#)), "all skipped");
         assert!(!parse(Some(r#"<testsuites><testsuite tests="2" skipped="1"/></testsuites>"#)));
+    }
+
+    #[test]
+    fn a_framework_php_file_is_a_scope_file_for_the_whole_project() {
+        assert_eq!(php(true).scope_dir("app/Models/User.php"), Some(String::new()), "added/deleted framework files widen recorded tests");
+        let mut sub = php(true);
+        sub.root = "svc".into();
+        assert_eq!(sub.scope_dir("svc/app/User.php"), Some("svc".into()));
+        assert_eq!(php(false).scope_dir("app/Models/User.php"), None, "without a framework classes resolve by name");
+        assert_eq!(php(true).scope_dir("tests/UserTest.php"), None, "a test file is not a scope file");
+        assert_eq!(php(true).scope_dir("vendor/x/A.php"), None);
+        assert_eq!(php(true).scope_dir("tests/Pest.php"), Some("tests".into()));
     }
 }

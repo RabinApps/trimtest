@@ -1110,10 +1110,7 @@ mod tests {
     #[test]
     fn a_namespace_is_reachable_through_its_dot_suffixes() {
         let a = adapter();
-        let files = [
-            ("src/Lib/A.cs", "namespace Acme.Core;\nclass A { void F() { Util.Help(); } }\n"),
-            ("src/Lib/H.cs", "namespace Acme.Core.Util;\nstatic class Help { }\n"),
-        ];
+        let files = [("src/Lib/A.cs", "namespace Acme.Core;\nclass A { void F() { Util.Help(); } }\n"), ("src/Lib/H.cs", "namespace Acme.Core.Util;\nstatic class Help { }\n")];
         assert!(edges(&a, &files, "src/Lib/A.cs").contains("src/Lib/H.cs"), "`Util.` inside Acme.Core means Acme.Core.Util");
     }
 
@@ -1170,11 +1167,7 @@ mod tests {
     #[test]
     fn directory_build_props_apply_to_every_project_below_them() {
         let props = r#"<Project><ItemGroup><PackageReference Include="xunit" /><ProjectReference Include="src/Lib/Lib.csproj" /><Using Include="Acme.Common" /></ItemGroup></Project>"#;
-        let a = Dotnet::from_texts_and_props(
-            "",
-            &[("src/Lib/Lib.csproj".into(), LIB.into()), ("tests/T/T.csproj".into(), LIB.into())],
-            &[("Directory.Build.props".into(), props.into())],
-        );
+        let a = Dotnet::from_texts_and_props("", &[("src/Lib/Lib.csproj".into(), LIB.into()), ("tests/T/T.csproj".into(), LIB.into())], &[("Directory.Build.props".into(), props.into())]);
         let t = &a.projects["tests/T/T.csproj"];
         assert!(t.test, "xunit from Directory.Build.props makes a test project");
         assert!(t.refs.contains(&"src/Lib/Lib.csproj".to_string()), "{:?}", t.refs);
