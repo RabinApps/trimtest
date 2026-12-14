@@ -29,6 +29,15 @@ fn is_native(e: &str) -> bool {
     NATIVE.contains(&e.to_ascii_lowercase().as_str())
 }
 
+/// Does this Go file run code when its package loads, outside any instrumented statement? Package-level `var`
+/// initializers, `init` functions and blank imports run for every test of an importing package, yet a coverage
+/// profile shows them as zero executed blocks. A file the profile saw but never executed is opaque only when it does.
+fn runs_at_load(path: &std::path::Path) -> bool {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| Regex::new(r#"(?m)^(?:var\b|func\s+init\s*\(|import\s+_\s|\s+_\s+")"#).unwrap());
+    std::fs::read_to_string(path).map(|t| re.is_match(&t)).unwrap_or(true)
+}
+
 /// Does the file `import "C"` (alone or inside an import block)?
 fn has_cgo_import(src: &str) -> bool {
     static RE: OnceLock<Regex> = OnceLock::new();
@@ -285,7 +294,7 @@ impl Adapter for Go {
                         let n = e.file_name().to_string_lossy().to_string();
                         let rel = join(d, &n);
                         let x = ext(&n);
-                        if (x == "go" && (n.ends_with("_test.go") || !cov.files.contains(&rel))) || is_native(x) {
+                        if (x == "go" && (n.ends_with("_test.go") || !seen.contains(&rel) || (!cov.files.contains(&rel) && runs_at_load(&e.path())))) || is_native(x) {
                             cov.opaque.insert(rel);
                         }
                     }
@@ -670,7 +679,8 @@ mod tests {
     fn a_seen_file_with_no_executed_block_is_opaque() {
         let repo = tempfile::tempdir().unwrap();
         write(repo.path(), "a/a.go", "package a\nfunc A() { println(1) }\n");
-        write(repo.path(), "a/b.go", "package a\nfunc B() { println(2) }\n");
+        write(repo.path(), "a/b.go", "package a\nvar X = B()\nfunc B() int { println(2); return 1 }\n");
+        write(repo.path(), "a/c.go", "package a\nfunc C() { println(3) }\n");
         let scratch = tempfile::tempdir().unwrap();
         let run = go_adapter().coverage("a/a_test.go", repo.path(), scratch.path());
         // a_test.go has no tests, so coverage() declines; give it one.
@@ -678,9 +688,11 @@ mod tests {
         write(repo.path(), "a/a_test.go", "package a\nfunc TestA(t *testing.T) { A() }\n");
         let run = go_adapter().coverage("a/a_test.go", repo.path(), scratch.path()).unwrap();
         // The profile lists b.go (instrumented) but no block of it ran: the test may still depend on it.
-        std::fs::write(scratch.path().join("cover.out"), "mode: set\nex.com/m/a/a.go:2.12,2.30 1 1\nex.com/m/a/b.go:2.12,2.30 1 0\n").unwrap();
+        std::fs::write(scratch.path().join("cover.out"), "mode: set\nex.com/m/a/a.go:2.12,2.30 1 1\nex.com/m/a/b.go:3.12,3.30 1 0\nex.com/m/a/c.go:2.12,2.30 1 0\n").unwrap();
         let cov = (run.parse)().unwrap();
         assert!(cov.opaque.contains("a/b.go"), "{:?}", cov.opaque);
+        // A function-only file the test never ran stays precise: nothing of it can have run.
+        assert!(!cov.opaque.contains("a/c.go"), "{:?}", cov.opaque);
     }
 
     #[test]

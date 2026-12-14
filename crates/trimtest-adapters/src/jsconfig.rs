@@ -121,10 +121,43 @@ fn load_file(root: &Path, rel: &str, depth: u32) -> Option<Loaded> {
 /// Jest configs added: they decide what a bare specifier resolves to just as `paths` does.
 pub fn load_tsconfig(root: &Path, dir: &str) -> TsConfig {
     let mut cfg = TsConfig::default();
+    let mut primary = None;
     for name in ["tsconfig.json", "jsconfig.json"] {
         if let Some(l) = load_file(root, &join(dir, name), 0) {
             cfg = TsConfig { aliases: l.paths.into_iter().collect(), base_url: l.base_url };
+            primary = Some(join(dir, name));
             break;
+        }
+    }
+    // Solution-style projects keep `paths` in `tsconfig.app.json` and friends, reached through `references`
+    // or just sitting next to the main file: an alias from any of them may be what an import means.
+    let mut pending: Vec<String> = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(root.join(dir)) {
+        for e in rd.flatten() {
+            let n = e.file_name().to_string_lossy().to_string();
+            if (n.starts_with("tsconfig") || n.starts_with("jsconfig")) && n.ends_with(".json") {
+                pending.push(join(dir, &n));
+            }
+        }
+    }
+    pending.extend(primary.clone());
+    let mut seen: std::collections::BTreeSet<String> = Default::default();
+    while let Some(rel) = pending.pop() {
+        if !seen.insert(rel.clone()) || seen.len() > 64 {
+            continue;
+        }
+        if primary.as_deref() != Some(rel.as_str()) {
+            if let Some(l) = load_file(root, &rel, 0) {
+                cfg.aliases.extend(l.paths);
+            }
+        }
+        let Some(v) = std::fs::read_to_string(root.join(&rel)).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&strip_jsonc(&t)).ok()) else { continue };
+        for r in v["references"].as_array().into_iter().flatten().filter_map(|r| r["path"].as_str()) {
+            let Some(mut p) = normalize(&join(parent(&rel), r)) else { continue };
+            if !p.ends_with(".json") {
+                p = join(&p, "tsconfig.json");
+            }
+            pending.push(p);
         }
     }
     cfg.aliases.extend(bundler_aliases(root, dir));
@@ -321,13 +354,12 @@ pub fn package_imports(root: &Path, dir: &str) -> Vec<(String, Vec<String>)> {
     let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else { return vec![] };
     let mut out = Vec::new();
     for (k, val) in v["imports"].as_object().into_iter().flatten() {
-        let target = match val {
-            serde_json::Value::String(s) => Some(s.clone()),
-            serde_json::Value::Object(o) => o.values().find_map(|x| x.as_str().map(String::from)),
-            _ => None,
-        };
-        if let Some(t) = target.and_then(|t| normalize(&join(dir, t.trim_end_matches('*')))) {
-            out.push((k.trim_end_matches('*').to_string(), vec![t]));
+        // Conditions nest (`{"node": {"import": ...}, "default": ...}`): every leaf is a candidate target.
+        let mut targets = Vec::new();
+        collect_strings(val, &mut targets);
+        let dirs: Vec<String> = targets.iter().filter_map(|t| normalize(&join(dir, t.trim_end_matches('*')))).collect();
+        if !dirs.is_empty() {
+            out.push((k.trim_end_matches('*').to_string(), dirs));
         }
     }
     out
@@ -382,7 +414,27 @@ pub fn workspace_packages(root: &Path, dir: &str) -> Vec<WsPkg> {
     let mut members: Vec<String> = Vec::new();
     for p in patterns.iter().filter(|p| !p.starts_with('!')) {
         let p = p.trim_start_matches("./").trim_end_matches('/');
-        if let Some(base) = p.strip_suffix("/*").or_else(|| p.strip_suffix("/**")) {
+        if p.contains('*') && p.strip_suffix("/*").is_none_or(|b| b.contains('*')) {
+            // Any other glob (`packages/*/plugins/*`, `apps/**`): match it against every directory below.
+            let pat = join(&ws_root, p);
+            let mut stack = vec![ws_root.clone()];
+            let mut visited = 0usize;
+            while let Some(d) = stack.pop() {
+                let Ok(rd) = std::fs::read_dir(root.join(&d)) else { continue };
+                for e in rd.flatten() {
+                    let n = e.file_name().to_string_lossy().to_string();
+                    if !e.path().is_dir() || n == "node_modules" || n.starts_with('.') || visited > 20_000 {
+                        continue;
+                    }
+                    visited += 1;
+                    let rel = join(&d, &n);
+                    if trimtest_core::glob::matches(&pat, &rel) {
+                        members.push(rel.clone());
+                    }
+                    stack.push(rel);
+                }
+            }
+        } else if let Some(base) = p.strip_suffix("/*").or_else(|| p.strip_suffix("/**")) {
             if let Ok(rd) = std::fs::read_dir(root.join(join(&ws_root, base))) {
                 for e in rd.flatten() {
                     if e.path().is_dir() {
@@ -723,7 +775,14 @@ pub fn runner_config(root: &Path, dir: &str, names: &[String]) -> RunnerConfig {
             Some(globs) => {
                 for g in globs {
                     let g = clean(&g);
-                    if !g.starts_with('!') {
+                    if g.starts_with('!') {
+                        continue;
+                    }
+                    // Extglobs (`@(spec|test)`) are not understood by our glob engine: silently matching
+                    // nothing would classify real tests as source files.
+                    if !crate::jsdiscovery::usable_glob(&g) {
+                        cfg.test_globs.push(UNREADABLE_TESTS.to_string());
+                    } else {
                         cfg.test_globs.push(if g.contains('/') && !dir.is_empty() { join(dir, &g) } else { g });
                     }
                 }
@@ -877,5 +936,59 @@ mod tests {
         let d = project(&[("vite.config.ts", "export default { resolve: { alias: { '@': makeDir() } } }\n")]);
         let t = load_tsconfig(d.path(), "");
         assert!(t.aliases.contains(&("@".to_string(), vec![UNREADABLE.to_string()])), "{:?}", t.aliases);
+    }
+
+    fn tree(files: &[(&str, &str)]) -> tempfile::TempDir {
+        let d = tempfile::tempdir().unwrap();
+        for (rel, text) in files {
+            let p = d.path().join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, text).unwrap();
+        }
+        d
+    }
+
+    #[test]
+    fn jest_test_match_with_an_extglob_is_unreadable() {
+        let d = project(&[("jest.config.js", "module.exports = { testMatch: ['**/*.@(spec|test).js'] };")]);
+        let c = runner_config(d.path(), "", &["jest.config.js".to_string()]);
+        assert!(c.test_globs.contains(&UNREADABLE_TESTS.to_string()), "{:?}", c.test_globs);
+    }
+
+    #[test]
+    fn package_imports_read_nested_conditions() {
+        let d = tree(&[("package.json", r##"{"imports":{"#db":{"node":{"import":"./src/db-node.js","default":"./src/db.js"},"browser":"./src/db-web.js"}}}"##)]);
+        let got = package_imports(d.path(), "");
+        let targets: Vec<&String> = got.iter().filter(|(k, _)| k == "#db").flat_map(|(_, v)| v).collect();
+        for t in ["src/db-node.js", "src/db.js", "src/db-web.js"] {
+            assert!(targets.iter().any(|x| *x == t), "{t} missing from {targets:?}");
+        }
+    }
+
+    #[test]
+    fn tsconfig_references_and_sibling_configs_contribute_aliases() {
+        let d = tree(&[
+            ("tsconfig.json", r#"{"files":[],"references":[{"path":"./tsconfig.app.json"},{"path":"./packages/lib"}]}"#),
+            ("tsconfig.app.json", r##"{"compilerOptions":{"paths":{"@app/*":["src/app/*"]}}}"##),
+            ("packages/lib/tsconfig.json", r##"{"compilerOptions":{"paths":{"@lib/*":["src/*"]}}}"##),
+            ("tsconfig.node.json", r##"{"compilerOptions":{"paths":{"@node/*":["tools/*"]}}}"##),
+        ]);
+        let cfg = load_tsconfig(d.path(), "");
+        let keys: Vec<&str> = cfg.aliases.iter().map(|(k, _)| k.as_str()).collect();
+        for k in ["@app/", "@lib/", "@node/"] {
+            assert!(keys.contains(&k), "{k} missing from {keys:?}");
+        }
+    }
+
+    #[test]
+    fn workspace_globs_with_a_star_in_the_middle_are_expanded() {
+        let d = tree(&[
+            ("package.json", r#"{"workspaces":["packages/*/plugins/*","apps/**"]}"#),
+            ("packages/a/plugins/p1/package.json", r#"{"name":"p1","main":"index.js"}"#),
+            ("apps/web/deep/package.json", r#"{"name":"deep","main":"index.js"}"#),
+        ]);
+        let names: Vec<String> = workspace_packages(d.path(), "").into_iter().map(|p| p.name).collect();
+        assert!(names.contains(&"p1".to_string()), "{names:?}");
+        assert!(names.contains(&"deep".to_string()), "{names:?}");
     }
 }
