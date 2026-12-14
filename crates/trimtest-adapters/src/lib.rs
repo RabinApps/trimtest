@@ -143,6 +143,23 @@ fn dart_local_packages(root: &Path, dir: &str, spec: &str) -> Vec<(String, Strin
     out
 }
 
+/// Where a full run of a workspace runs its tests: the root and each member that has a `test/` folder, each with its
+/// own tool. Empty for a lone package, which runs once at its root.
+fn dart_full_runs(root: &Path, dir: &str, flutter: bool, members: &[String]) -> Vec<(String, bool)> {
+    if members.is_empty() {
+        return Vec::new();
+    }
+    let has_tests = |d: &str| root.join(d).join("test").is_dir();
+    let mut out: Vec<(String, bool)> = Vec::new();
+    if has_tests(dir) {
+        out.push((dir.to_string(), flutter));
+    }
+    for m in members.iter().filter(|m| has_tests(m)) {
+        out.push((m.clone(), read(root, m, "pubspec.yaml").contains("sdk: flutter")));
+    }
+    out
+}
+
 /// Repo-relative directories of the packages a pub workspace (`workspace:` in the pubspec at `dir`) or a melos
 /// workspace (`packages:` in its `melos.yaml`) lists. An entry may be a glob; each must hold a `pubspec.yaml`.
 fn dart_member_dirs(root: &Path, dir: &str) -> Vec<String> {
@@ -638,7 +655,9 @@ pub(crate) fn detect_with(root: &Path, cfg: &trimtest_core::config::Config, ws: 
                 }
                 assets.sort();
                 assets.dedup();
-                let dart = dart::Dart { root: dir.clone(), package, flutter, local_packages, members: dart_member_dirs(root, dir), assets, patrol: patrol.clone() };
+                let members = dart_member_dirs(root, dir);
+                let full_runs = dart_full_runs(root, dir, flutter, &members);
+                let dart = dart::Dart { root: dir.clone(), package, flutter, local_packages, members, assets, patrol: patrol.clone(), full_runs };
                 out.push(Box::new(dart.clone()));
                 if patrol.is_some() {
                     // Patrol tests run on a device through `patrol test`: a separate adapter over the same sources.
@@ -893,7 +912,7 @@ mod arg_safety {
         assert_safe(&go.run_commands(&s(&["-dashx/a_test.go"]), false), "go");
 
         for flutter in [false, true] {
-            let d = dart::Dart { root: String::new(), package: "p".into(), flutter, local_packages: vec![], members: vec![], assets: vec![], patrol: None };
+            let d = dart::Dart { root: String::new(), package: "p".into(), flutter, local_packages: vec![], members: vec![], assets: vec![], patrol: None, full_runs: vec![] };
             assert_safe(&d.run_commands(&s(&["-dashx_test.dart"]), false), "dart");
             let p = dart::DartPatrol { dart: d, prefix: vec![] };
             assert_safe(&p.run_commands(&s(&["-dashx_test.dart"]), false), "patrol");
@@ -958,7 +977,7 @@ mod arg_safety {
             all.push(Box::new(py(r)));
         }
         all.push(Box::new(go::Go { root: "g".into(), module: "m".into(), local_modules: vec![], work_dirs: vec![] }));
-        all.push(Box::new(dart::Dart { root: "d".into(), package: "p".into(), flutter: true, local_packages: vec![], members: vec![], assets: vec!["assets/**".into()], patrol: None }));
+        all.push(Box::new(dart::Dart { root: "d".into(), package: "p".into(), flutter: true, local_packages: vec![], members: vec![], assets: vec!["assets/**".into()], patrol: None, full_runs: vec![] }));
         all.push(Box::new(ruby::Ruby { root: "r".into(), rspec: true, minitest: true, rails: false, has_rakefile: true, prefix: vec![], implicit: vec![] }));
         all.push(Box::new(php::Php { root: "x".into(), abs: d.path().into(), pest: false, framework: false, prefix: vec![], extra_triggers: vec![], rules: Default::default() }));
         all.push(Box::new(elixir::Elixir::from_texts("e", &[("e".into(), "def project, do: [app: :m]".into())])));
@@ -1041,6 +1060,34 @@ workspace:
         assert!(n.contains(&"dart@example".to_string()), "{n:?}");
         assert!(n.contains(&"dart@tools/gen".to_string()), "{n:?}");
         assert!(!n.contains(&"dart@packages/a".to_string()), "a listed member is absorbed: {n:?}");
+    }
+
+    #[test]
+    fn a_full_run_runs_each_member_that_has_tests_and_skips_a_root_without_any() {
+        let d = tree(&[
+            ("pubspec.yaml", "name: ws\nworkspace:\n  - packages/a\n  - packages/b\n  - packages/c\n"),
+            ("packages/a/pubspec.yaml", "name: a\n"),
+            ("packages/a/test/a_test.dart", "void main() {}\n"),
+            ("packages/b/pubspec.yaml", "name: b\ndependencies:\n  flutter:\n    sdk: flutter\n"),
+            ("packages/b/test/b_test.dart", "void main() {}\n"),
+            ("packages/c/pubspec.yaml", "name: c\n"),
+        ]);
+        let all = detect(d.path(), &trimtest_core::config::Config::default());
+        let dart = all.iter().find(|a| a.name() == "dart@example" || a.name().starts_with("dart")).unwrap();
+        let got: Vec<(String, String)> = dart.run_commands(&[], true).into_iter().map(|c| (c.cwd, c.argv.join(" "))).collect();
+        assert_eq!(got, vec![("packages/a".to_string(), "dart test".to_string()), ("packages/b".to_string(), "flutter test".to_string())]);
+    }
+
+    #[test]
+    fn an_unlisted_package_is_its_own_project_and_sees_its_path_dependency() {
+        let d = tree(&[
+            ("pubspec.yaml", "name: ws\nworkspace:\n  - packages/core\n"),
+            ("packages/core/pubspec.yaml", "name: core\n"),
+            ("packages/legacy/pubspec.yaml", "name: legacy\ndependencies:\n  core:\n    path: ../core\n"),
+        ]);
+        assert!(names(d.path()).contains(&"dart@packages/legacy".to_string()));
+        let spec = read(d.path(), "packages/legacy", "pubspec.yaml");
+        assert_eq!(dart_local_packages(d.path(), "packages/legacy", &spec), vec![("core".to_string(), "packages/core".to_string())]);
     }
 
     #[test]
