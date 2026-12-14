@@ -1121,10 +1121,13 @@ impl<'a> Pass<'a> {
             // they changed themselves or something they import did.
             for &r in &seen {
                 if let Some(dir) = a.scope_dir(r) {
+                    // A recording only knows the files that existed when it was made: a scope file added or
+                    // removed since changes what every test below it loads, so it cannot narrow them.
+                    let appeared_or_gone = deleted.iter().any(|d| d == r) || self.ch.recorded.is_some_and(|m| !m.snap.contains_key(r));
                     for t in tests {
-                        // A valid recording already includes everything conftest-style files ran for
-                        // this test, so the measured set decides (see 3b).
-                        if under_root(&dir, t) && self.valid_rec(t).is_none() {
+                        // A valid recording already includes everything an existing conftest-style file ran
+                        // for this test, so the measured set decides (see 3b).
+                        if under_root(&dir, t) && (self.valid_rec(t).is_none() || appeared_or_gone) {
                             chosen.add(t, if r == seed.as_str() { format!("{seed} changed (applies to {dir}/)") } else { format!("{r} imports a changed file (applies to {dir}/)") }, 1, "static");
                         }
                     }
@@ -2379,6 +2382,70 @@ mod tests {
         let sel = select(&sc, &adapters, &cfg, &b, &[], None, Tier::Static).unwrap();
         assert!(sel.adapters[0].selected.is_empty());
         assert_eq!(sel.unobserved, vec!["docs/x.txt".to_string()]);
+    }
+
+    /// `Reader` whose `conftest.py` applies to every test below it, like pytest's.
+    struct Scoped;
+
+    impl Adapter for Scoped {
+        fn name(&self) -> String {
+            "scoped".into()
+        }
+        fn root(&self) -> &str {
+            Reader.root()
+        }
+        fn owns(&self, rel: &str) -> bool {
+            Reader.owns(rel)
+        }
+        fn fingerprint(&self, rel: &str, src: &str) -> String {
+            Reader.fingerprint(rel, src)
+        }
+        fn extract(&self, rel: &str, src: &str) -> Extracted {
+            Reader.extract(rel, src)
+        }
+        fn resolve(&self, from: &str, spec: &str, idx: &Index) -> Vec<String> {
+            Reader.resolve(from, spec, idx)
+        }
+        fn full_run_triggers(&self) -> Vec<String> {
+            vec![]
+        }
+        fn scope_dir(&self, rel: &str) -> Option<String> {
+            (rel == "conftest.py").then(String::new)
+        }
+        fn run_commands(&self, _tests: &[String], _all: bool) -> Vec<Command> {
+            vec![]
+        }
+    }
+
+    /// A recording describes the files that existed when it was made. A scope file added or deleted since changes
+    /// what the recorded test loads, so the recording cannot narrow it; an edit to a scope file the recording
+    /// already knew still can.
+    #[test]
+    fn an_added_or_deleted_scope_file_widens_a_test_with_a_valid_recording() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path();
+        std::fs::write(p.join("m.py"), "X = 1\n").unwrap();
+        std::fs::write(p.join("old_conftest_user.py"), "X = 1\n").unwrap();
+        std::fs::write(p.join("test_a.py"), "import m\n").unwrap();
+        let adapters: Vec<Box<dyn Adapter>> = vec![Box::new(Scoped)];
+        let sc = scan(p, &adapters, &cfg_default(), None).unwrap();
+        let mut map = sc.to_map(&adapters);
+        let fp = sc.graphs[0]["test_a.py"].fp.clone();
+        map.rec.entry("scoped".into()).or_default().insert(
+            "test_a.py".into(),
+            RecEntry { fp, files: vec!["test_a.py".into(), "m.py".into()], exec: BTreeMap::new(), spawn_checked: true, unbuilt: false, tool: String::new(), dur: None },
+        );
+        let pick = |changed: &[&str], deleted: &[&str]| {
+            let sc = scan(p, &adapters, &cfg_default(), None).unwrap();
+            let b = Baseline::Git { changed: changed.iter().map(|s| s.to_string()).collect(), deleted: deleted.iter().map(|s| s.to_string()).collect(), ancestors: vec![], label: "t".into(), merge_base: "HEAD".into() };
+            let sel = select(&sc, &adapters, &cfg_default(), &b, &[], Some(&map), Tier::Auto).unwrap();
+            sel.adapters[0].selected.iter().map(|t| t.test.clone()).collect::<Vec<_>>()
+        };
+        std::fs::write(p.join("conftest.py"), "import m\n").unwrap();
+        assert_eq!(pick(&["conftest.py"], &[]), vec!["test_a.py".to_string()], "a new conftest.py was never seen by the recording");
+        // The same file, deleted: it existed at recording time in this scenario.
+        std::fs::remove_file(p.join("conftest.py")).unwrap();
+        assert_eq!(pick(&[], &["conftest.py"]), vec!["test_a.py".to_string()], "a deleted scope file changes what loads");
     }
 
     /// A source that names a path inside a directory (`transcripts/a.json`) does not mention the
