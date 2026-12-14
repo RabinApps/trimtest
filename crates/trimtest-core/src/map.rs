@@ -148,13 +148,13 @@ struct Failed {
     tests: Vec<String>,
 }
 
-/// Tests that failed the last time they ran against this baseline. Failures seen against another
-/// baseline say nothing about this one.
+/// Tests that failed the last time they ran, whatever baseline that run used. A failure stays until a run of that
+/// test passes: a `--full` run, a re-record or a rebase changes the baseline but not the fact that the test failed.
 ///
 /// `None` means the record exists but cannot be read or parsed, so what failed last time is
 /// unknown (a warning is printed): callers that must not skip a failing test should run everything.
-/// A missing file or another baseline is `Some(vec![])`: there is nothing to carry over.
-pub fn load_failed_checked(root: &Path, base: &str) -> Option<Vec<String>> {
+/// A missing file is `Some(vec![])`: there is nothing to carry over.
+pub fn load_failed_checked(root: &Path, _base: &str) -> Option<Vec<String>> {
     let path = Map::dir(root).join("lastfailed.json");
     let text = match std::fs::read_to_string(&path) {
         Ok(t) => t,
@@ -165,8 +165,7 @@ pub fn load_failed_checked(root: &Path, base: &str) -> Option<Vec<String>> {
         }
     };
     match serde_json::from_str::<Failed>(&text) {
-        Ok(f) if f.base == base => Some(f.tests),
-        Ok(_) => Some(Vec::new()),
+        Ok(f) => Some(f.tests),
         Err(e) => {
             eprintln!("trimtest: warning: {} is corrupt ({e}); last run's failures are unknown", path.display());
             None
@@ -211,11 +210,11 @@ mod tests {
     }
 
     #[test]
-    fn failed_tests_are_scoped_to_a_baseline_and_writes_leave_no_temp_files() {
+    fn failed_tests_survive_a_new_baseline_and_writes_leave_no_temp_files() {
         let d = tempfile::tempdir().unwrap();
         save_failed(d.path(), "abc", &["t1".to_string(), "t2".to_string()]).unwrap();
         assert_eq!(load_failed(d.path(), "abc"), vec!["t1".to_string(), "t2".to_string()]);
-        assert!(load_failed(d.path(), "other").is_empty());
+        assert_eq!(load_failed(d.path(), "other"), vec!["t1".to_string(), "t2".to_string()], "failures outlive a change of baseline");
         let leftovers: Vec<_> = std::fs::read_dir(Map::dir(d.path())).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().ends_with(".tmp")).collect();
         assert!(leftovers.is_empty());
     }
@@ -229,6 +228,6 @@ mod tests {
         assert_eq!(load_failed_checked(d.path(), "abc"), None);
         save_failed(d.path(), "abc", &["t1".to_string()]).unwrap();
         assert_eq!(load_failed_checked(d.path(), "abc"), Some(vec!["t1".to_string()]));
-        assert_eq!(load_failed_checked(d.path(), "zzz"), Some(vec![]));
+        assert_eq!(load_failed_checked(d.path(), "zzz"), Some(vec!["t1".to_string()]));
     }
 }

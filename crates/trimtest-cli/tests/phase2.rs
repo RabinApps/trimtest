@@ -203,12 +203,12 @@ fn exit_codes_and_failed_tests_are_remembered_per_baseline() {
     write(p, "pkg/util.py", "def f():\n    return 1\n");
     let sel = tm(p, &["select"]);
     assert!(String::from_utf8_lossy(&sel.stdout).contains("failed last run"), "{}", String::from_utf8_lossy(&sel.stdout));
-    // A new baseline (different commit) drops failures observed against the old one.
+    // A new baseline (different commit) keeps the failure: it is cleared only when the test passes.
     git(p, &["commit", "-qam", "c2", "--allow-empty"]);
     git(p, &["commit", "-q", "--allow-empty", "-m", "c3"]);
     record(p);
     let sel = tm(p, &["select"]);
-    assert!(!String::from_utf8_lossy(&sel.stdout).contains("failed last run"));
+    assert!(String::from_utf8_lossy(&sel.stdout).contains("failed last run"), "{}", String::from_utf8_lossy(&sel.stdout));
 }
 
 #[test]

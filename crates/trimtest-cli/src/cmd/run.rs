@@ -581,10 +581,11 @@ pub(crate) fn run_selection_tally(o: &RunOpts) -> Result<Tally> {
         suites[u.plan].time_secs += r.elapsed.as_secs_f64();
         suites[u.plan].cases.extend(r.cases);
     }
-    // A narrowed run (--project/--shard) only knows about its own part; keep failures from the rest.
+    // A failure stays until a run of that test passes: a narrowed run (--project/--shard), `--full`, a re-record or a
+    // new baseline must not forget one it did not run.
     if !dry_run {
-        let mut all = if partial { load_failed(root, base_id) } else { Vec::new() };
-        all.retain(|t| !sel.adapters.iter().any(|a| a.selected.iter().any(|s| &s.test == t)) || failed_tests.contains(t));
+        let mut all = load_failed(root, base_id);
+        all.retain(|t| !executed.contains(t) || failed_tests.contains(t));
         all.extend(failed_tests.iter().cloned());
         all.sort();
         all.dedup();
