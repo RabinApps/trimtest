@@ -167,7 +167,8 @@ impl Js {
         };
         rd.flatten().any(|e| {
             let n = e.file_name().to_string_lossy().to_string();
-            (n == "package.json" || n.starts_with("jest.config.") || n.starts_with("vitest.config.") || n.starts_with("vite.config.") || n.starts_with("vitest.workspace.")) && std::fs::read_to_string(e.path()).map(|t| t.contains(needle)).unwrap_or(false)
+            (n == "package.json" || n.starts_with("jest.config.") || n.starts_with("vitest.config.") || n.starts_with("vite.config.") || n.starts_with("vitest.workspace."))
+                && std::fs::read_to_string(e.path()).map(|t| t.contains(needle)).unwrap_or(false)
         })
     }
 
