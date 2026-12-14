@@ -275,6 +275,7 @@ fn passes_alone(o: &RunOpts, a: &dyn Adapter, test: &str, started: Instant, log:
         log.out(&format!("\n$ (cd {}) {}", if c.cwd.is_empty() { "." } else { &c.cwd }, c.argv.join(" ")));
         match exec(&c.argv, &o.root.join(join("", &c.cwd)), budget, capture, log) {
             Ok(Ran { outcome: Outcome::Passed, .. }) => {}
+            Ok(Ran { outcome: Outcome::Failed, code: Some(code), ref tail }) if a.tolerates_exit(&c.argv, code, tail) => {}
             _ => return false,
         }
     }
@@ -368,6 +369,10 @@ fn run_unit(o: &RunOpts, plan: &Plan, u: &Unit, started: Instant, live: bool, ca
         };
         match exec(&c.argv, &dir, budget, capture, &mut out.log) {
             Ok(Ran { outcome: Outcome::Passed, .. }) => {}
+            // The runner exited non-zero but the adapter says that is its way of saying no test matched.
+            Ok(Ran { outcome: Outcome::Failed, code: Some(code), ref tail }) if a.tolerates_exit(&c.argv, code, tail) => {
+                out.log.out(&format!("trimtest: `{}` exited {code}, which this runner uses when no test matched; not counted as a failure", c.argv.join(" ")));
+            }
             Ok(r @ Ran { outcome: Outcome::Failed, .. }) => {
                 cmd_fail = true;
                 failed.extend(ran.iter().cloned());
@@ -794,6 +799,60 @@ pub(crate) fn budget_exit(code: i32, dropped: usize) -> i32 {
 mod budget_tests {
     use super::*;
     use trimtest_core::select::{AdapterSelection, SelectedTest};
+
+
+    /// A runner command that exits non-zero when a tag filter matches nothing.
+    struct NoTests {
+        tolerate: bool,
+    }
+
+    impl Adapter for NoTests {
+        fn name(&self) -> String {
+            "notests".into()
+        }
+        fn root(&self) -> &str {
+            ""
+        }
+        fn owns(&self, _rel: &str) -> bool {
+            false
+        }
+        fn fingerprint(&self, _rel: &str, src: &str) -> String {
+            hash_str(src)
+        }
+        fn extract(&self, _rel: &str, _src: &str) -> trimtest_core::Extracted {
+            trimtest_core::Extracted { imports: vec![], provides: vec![], is_test: false, reads: vec![] }
+        }
+        fn resolve(&self, _from: &str, _spec: &str, _idx: &trimtest_core::Index) -> Vec<String> {
+            vec![]
+        }
+        fn full_run_triggers(&self) -> Vec<String> {
+            vec![]
+        }
+        fn tolerates_exit(&self, _argv: &[String], code: i32, tail: &str) -> bool {
+            self.tolerate && code == 79 && tail.contains("No tests ran")
+        }
+        fn run_commands(&self, _tests: &[String], _all: bool) -> Vec<trimtest_core::Command> {
+            vec![trimtest_core::Command { cwd: String::new(), argv: vec!["sh".into(), "-c".into(), "echo No tests ran; exit 79".into()] }]
+        }
+    }
+
+    fn run_notests(tolerate: bool) -> bool {
+        let a = NoTests { tolerate };
+        let adapters: Vec<Box<dyn Adapter>> = vec![];
+        let sel = Selection { baseline: "t".into(), changed: vec![], unobserved: vec![], adapters: vec![] };
+        let flaky = FlakyOpts::default();
+        let dir = std::env::temp_dir();
+        let o = RunOpts { root: &dir, adapters: &adapters, sel: &sel, dry_run: false, base_id: "t", partial: false, level: Level::Quiet, timeout: None, total: None, flaky: &flaky, jobs: 1, junit: None, not_sound: None };
+        let plan = Plan { adapter: &a, name: "notests".into(), tests: vec!["t".into()], missing: vec![] };
+        let u = Unit { plan: 0, batch: vec!["t".into()], full: false, warning: None };
+        run_unit(&o, &plan, &u, Instant::now(), false, true).fail
+    }
+
+    #[test]
+    fn an_exit_the_adapter_tolerates_is_not_a_failure() {
+        assert!(run_notests(false), "an unknown non-zero exit fails");
+        assert!(!run_notests(true), "the adapter says this exit means no test matched");
+    }
 
     fn t(test: &str, rank: u8) -> SelectedTest {
         SelectedTest { test: test.into(), reason: "x".into(), rank, reasons: vec![], tier: "recorded".into(), recorded_only: true, files: vec![], units: vec![] }

@@ -199,6 +199,13 @@ pub trait Adapter: Send + Sync {
     fn external_roots(&self) -> Vec<String> {
         Vec::new()
     }
+    /// Is this non-zero exit a pass of the runner itself, not a failure? A runner that exits non-zero when a filter
+    /// matches no test (`dart test` with a tag that selects nothing: "No tests ran") says nothing about the tests.
+    /// Such a run counts as clean, and `verify_ran` still has to prove the tests ran. `output_tail` is the end of
+    /// the command's output.
+    fn tolerates_exit(&self, _argv: &[String], _code: i32, _output_tail: &str) -> bool {
+        false
+    }
     /// Native commands that run `tests` (or everything when `all`).
     fn run_commands(&self, tests: &[String], all: bool) -> Vec<Command>;
     /// Why any change this adapter owns must run its whole suite: it is configured, but what it runs
