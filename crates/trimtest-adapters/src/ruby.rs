@@ -64,7 +64,11 @@ pub fn detect(root: &Path, dir: &str, names: &[String], markers: &std::collectio
     let dir_has = |sub: &str| markers.get(&join(dir, sub)).is_some_and(|v| !v.is_empty());
     let rspec = has(".rspec") || text.contains("rspec") || dir_has("spec");
     let minitest = text.contains("minitest") || text.contains("test-unit") || text.contains("TestTask") || !rspec || dir_has("test");
-    let rails = markers.get(&join(dir, "config")).is_some_and(|v| v.iter().any(|n| n == "application.rb"));
+    // Autoloading frameworks at any depth: an engine's dummy app (`spec/dummy/config/application.rb`), Hanami's
+    // `config/app.rb`, and Zeitwerk or dry-system named in the Gemfile or gemspec.
+    let low = text.to_ascii_lowercase();
+    let rails = markers.iter().any(|(d, v)| under_root(dir, d) && (d == "config" || d.ends_with("/config")) && v.iter().any(|n| n == "application.rb" || n == "app.rb"))
+        || ["zeitwerk", "hanami", "dry-system", "dry-rails"].iter().any(|k| low.contains(k));
     let mut prefix = crate::runner_prefix(cfg, &["ruby", "rspec", "minitest"], root, dir, &[]);
     if prefix.is_empty() && has("Gemfile.lock") {
         prefix = vec!["bundle".into(), "exec".into()];
@@ -79,7 +83,10 @@ pub fn rspec_requires(rc: &str) -> Vec<String> {
         let t: Vec<&str> = l.split_whitespace().collect();
         let mut i = 0;
         while i < t.len() {
-            if matches!(t[i], "--require" | "-r") && i + 1 < t.len() {
+            if t[i].len() > 2 && t[i].starts_with("-r") && !t[i].starts_with("--") {
+                // `-rspec_helper`: the value is attached to the flag.
+                out.push(t[i][2..].trim_start_matches("./").trim_end_matches(".rb").to_string());
+            } else if matches!(t[i], "--require" | "-r") && i + 1 < t.len() {
                 out.push(t[i + 1].trim_start_matches("./").trim_end_matches(".rb").to_string());
                 i += 1;
             } else if let Some(v) = t[i].strip_prefix("--require=") {
@@ -389,6 +396,16 @@ if TRIMTEST_DIR && !TRIMTEST_DIR.empty?
     Object.prepend(spawner.call(%i[system spawn exec `], true))
     Process.singleton_class.prepend(spawner.call(%i[spawn exec], false))
     IO.singleton_class.prepend(spawner.call(%i[popen], false))
+    Kernel.singleton_class.prepend(spawner.call(%i[system spawn exec `], false))
+    Kernel.singleton_class.prepend(forker.call(false))
+    # Ruby 3.1+ forks through Process._fork (Kernel#fork, Process.fork and `IO.popen('-')` all end there).
+    Process.singleton_class.prepend(Module.new do
+      define_method(:_fork) do |*a, &b|
+        pid = super(*a, &b)
+        mark.call(:fork, pid) if pid.is_a?(Integer) && pid > 0
+        pid
+      end
+    end)
   end
 end
 "##;
@@ -408,7 +425,7 @@ impl Ruby {
     fn minitest_cmd(&self, files: Option<Vec<String>>) -> Command {
         match files {
             None if self.has_rakefile => self.bin(&["rake", "test"], vec![]),
-            None => self.bin(&["ruby", "-Itest", "-Ilib", "-e", "Dir['test/**/*_test.rb'].sort.each { |f| require File.expand_path(f) }"], vec![]),
+            None => self.bin(&["ruby", "-Itest", "-Ilib", "-e", "Dir['test/**/{*_test,test_*}.rb'].sort.each { |f| require File.expand_path(f) }"], vec![]),
             Some(f) => {
                 let mut args = vec!["--".to_string()];
                 args.extend(f.iter().map(|p| crate::util::safe_arg(p)));
@@ -507,7 +524,7 @@ impl Adapter for Ruby {
     fn run_commands(&self, tests: &[String], all: bool) -> Vec<Command> {
         let mut cmds = Vec::new();
         let rel = rel_args(&self.root, tests);
-        let (specs, others): (Vec<String>, Vec<String>) = rel.into_iter().partition(|t| t.ends_with("_spec.rb"));
+        let (specs, others): (Vec<String>, Vec<String>) = rel.into_iter().partition(|t| self.rspec && t.ends_with("_spec.rb"));
         if all {
             if self.rspec {
                 cmds.push(self.bin(&["rspec"], vec![]));
@@ -798,5 +815,72 @@ mod tests {
             assert!(r.spawns_processes(src), "{src}");
         }
         assert!(!r.spawns_processes("expect(A.v).to eq 1\n# the system under test\n"));
+    }
+
+    fn detect_with_markers(gemfile: &str, markers: &[(&str, &[&str])]) -> Ruby {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("Gemfile"), gemfile).unwrap();
+        let mut m: std::collections::BTreeMap<String, Vec<String>> = std::collections::BTreeMap::new();
+        m.insert(String::new(), vec!["Gemfile".into()]);
+        for (dir, names) in markers {
+            m.insert(dir.to_string(), names.iter().map(|s| s.to_string()).collect());
+        }
+        detect(d.path(), "", &["Gemfile".to_string()], &m, &trimtest_core::config::Config::default()).expect("ruby project")
+    }
+
+    #[test]
+    fn autoloading_apps_are_found_at_any_depth() {
+        assert!(!detect_with_markers("gem 'rake'\n", &[]).rails);
+        assert!(detect_with_markers("gem 'rake'\n", &[("config", &["application.rb"])]).rails);
+        assert!(detect_with_markers("gem 'rake'\n", &[("spec/dummy/config", &["application.rb"])]).rails, "an engine's dummy app");
+        assert!(detect_with_markers("gem 'rake'\n", &[("config", &["app.rb"])]).rails, "Hanami");
+        assert!(detect_with_markers("gem 'zeitwerk'\n", &[]).rails, "Zeitwerk alone autoloads");
+        assert!(detect_with_markers("gem 'dry-system'\n", &[]).rails);
+    }
+
+    #[test]
+    fn spec_files_follow_the_runner_flag() {
+        let mut r = ruby(false);
+        r.rspec = false;
+        r.prefix = vec![];
+        let c = r.run_commands(&["spec/a_spec.rb".into()], false);
+        assert_eq!(c.len(), 1);
+        assert!(!c[0].argv.contains(&"rspec".to_string()), "a project without rspec runs `_spec.rb` through minitest: {:?}", c[0].argv);
+        assert!(ruby(false).run_commands(&["spec/a_spec.rb".into()], false)[0].argv.contains(&"rspec".to_string()));
+    }
+
+    #[test]
+    fn rspec_options_accept_the_attached_short_form() {
+        assert_eq!(rspec_requires("-rspec_helper\n-r ./support/x\n--color\n"), vec!["spec_helper", "support/x"]);
+    }
+
+    #[test]
+    fn the_bare_minitest_run_picks_up_test_prefixed_files() {
+        let mut r = ruby(false);
+        r.has_rakefile = false;
+        let all = r.run_commands(&[], true);
+        let script = all.iter().flat_map(|c| c.argv.clone()).find(|a| a.contains("Dir[")).unwrap_or_default();
+        assert!(script.contains("test_*") && script.contains("*_test"), "{script}");
+    }
+
+    #[test]
+    fn the_hook_watches_kernel_singleton_spawns_and_process_fork() {
+        assert!(COVERAGE_HOOK.contains("Kernel.singleton_class.prepend"), "Kernel.system / Kernel.spawn bypass Object#system");
+        assert!(COVERAGE_HOOK.contains("_fork"), "Ruby 3.1+ forks through Process._fork");
+    }
+
+    #[test]
+    fn a_real_ruby_notes_kernel_system_and_process_fork() {
+        let Some(bin) = std::env::var_os("TRIMTEST_RUBY_BIN") else { return };
+        let scratch = tempfile::tempdir().unwrap();
+        let hook = scratch.path().join("hook.rb");
+        std::fs::write(&hook, COVERAGE_HOOK).unwrap();
+        for (name, code, mark) in [("kernel", "Kernel.system('true')", "spawned"), ("process", "Process.spawn('true'); Process.wait", "spawned")] {
+            let dir = scratch.path().join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            let st = std::process::Command::new(&bin).arg(format!("-r{}", hook.display())).arg("-e").arg(code).env("TRIMTEST_RB_DIR", &dir).status().unwrap();
+            assert!(st.success());
+            assert!(dir.join(mark).exists(), "{code} must leave `{mark}`");
+        }
     }
 }

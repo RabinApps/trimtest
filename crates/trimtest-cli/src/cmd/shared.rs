@@ -58,6 +58,11 @@ pub(crate) fn narrow(adapters: Vec<Box<dyn Adapter>>, mut sel: Selection, scope:
             // test's shard never depends on what else was selected (a leftover failure, another --base).
             let timed: Vec<(&str, u64)> = map.and_then(|m| m.rec.get(&a.adapter)).map(|r| r.iter().filter_map(|(t, e)| e.dur.map(|d| (t.as_str(), d))).collect()).unwrap_or_default();
             let table = trimtest_core::shard::table(&timed, n);
+            if !table.is_empty() && !a.selected.is_empty() {
+                // Every shard job must read the same map; a different one splits the tests differently, so a test
+                // could run on two shards or on none. Comparing these lines across jobs is the check.
+                eprintln!("trimtest: shard {i}/{n} {}: duration table {} ({} tests); every shard job must print the same digest", a.adapter, trimtest_core::shard::digest(&table), table.len());
+            }
             a.selected.retain(|t| trimtest_core::shard::shard_of(&t.test, &table, n) == i - 1);
         }
     }

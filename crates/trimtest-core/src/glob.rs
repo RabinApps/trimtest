@@ -28,6 +28,7 @@ pub fn validate(pattern: &str) -> Result<(), String> {
 
 thread_local! {
     static CACHE: RefCell<HashMap<String, Option<(GlobMatcher, bool)>>> = RefCell::new(HashMap::new());
+    static NOCASE: RefCell<HashMap<String, Option<(GlobMatcher, bool)>>> = RefCell::new(HashMap::new());
     static SEGMENTS: RefCell<HashMap<String, Option<GlobMatcher>>> = RefCell::new(HashMap::new());
 }
 
@@ -65,7 +66,30 @@ pub fn matches_segments(pattern: &str, path: &str) -> bool {
 /// Like [`matches`] for patterns whose match means "run more tests" (full-run triggers): a pattern
 /// that does not compile matches everything, so a typo can only cause extra runs, never skipped ones.
 pub fn matches_trigger(pattern: &str, path: &str) -> bool {
-    validate(pattern).is_err() || matches(pattern, path)
+    validate(pattern).is_err() || matches(pattern, path) || matches_ignoring_case(pattern, path)
+}
+
+/// Like [`matches`], but letters match whatever their case: `dockerfile` and `MAKEFILE` are the files a build
+/// reads on a case-insensitive file system (macOS, Windows), so a trigger written for one spelling covers both.
+pub fn matches_ignoring_case(pattern: &str, path: &str) -> bool {
+    NOCASE.with(|c| {
+        let mut c = c.borrow_mut();
+        let entry = c.entry(pattern.to_string()).or_insert_with(|| {
+            let (pat, basename) = if let Some(dir) = pattern.strip_suffix('/') {
+                (format!("**/{}/**", dir.trim_start_matches("./")), false)
+            } else if pattern.contains('/') {
+                (pattern.trim_start_matches("./").to_string(), false)
+            } else {
+                (pattern.to_string(), true)
+            };
+            GlobBuilder::new(&pat).literal_separator(false).backslash_escape(true).case_insensitive(true).build().ok().map(|g| (g.compile_matcher(), basename))
+        });
+        match entry {
+            Some((m, true)) => m.is_match(path.rsplit('/').next().unwrap_or(path)),
+            Some((m, false)) => m.is_match(path),
+            None => false,
+        }
+    })
 }
 
 #[cfg(test)]

@@ -25,6 +25,15 @@ pub struct CrateInfo {
     pub proc_macro: bool,
     /// Names of every dependency (any table), as written in the manifest.
     pub deps: Vec<String>,
+    /// Renamed dependencies: the identifier code writes (`foo`, with `-` as `_`) -> the package it names
+    /// (`foo = { package = "bar", path = ".." }`).
+    pub renames: BTreeMap<String, String>,
+    /// `[lib] path` (crate-relative, normalised), when the library root is not `src/lib.rs`.
+    pub lib_path: Option<String>,
+    /// Explicit `[[bench]]` and `[[example]]` source paths (crate-relative).
+    pub extra_targets: Vec<String>,
+    /// The build script, crate-relative (`build.rs` unless `package.build` says otherwise).
+    pub build: Option<String>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -147,7 +156,117 @@ fn inline_tests(src: &str) -> bool {
 /// Doc comments with a runnable code fence: `cargo test` runs them as doctests.
 fn doc_tests(src: &str) -> bool {
     static DOC: OnceLock<Regex> = OnceLock::new();
+    static INCLUDED: OnceLock<Regex> = OnceLock::new();
     re(&DOC, r"(?m)^\s*//[/!]\s*```\s*(?:rust|no_run|should_panic|edition\d+|,)*\s*$").is_match(src)
+        // `#![doc = include_str!("../README.md")]`: the README's fences are doctests of this file.
+        || re(&INCLUDED, r"\bdoc\s*=\s*include_str!").is_match(src)
+}
+
+/// Where a crate's module tree starts: the directory `mod x;` and `crate::x` resolve below, and the file names
+/// that are the crate root there.
+struct Layout {
+    src: String,
+    roots: Vec<String>,
+}
+
+/// The text between the bracket at `open` and its match (strings skipped), and the offset after it.
+fn balanced(src: &str, open: usize) -> Option<(&str, usize)> {
+    let b = src.as_bytes();
+    let (mut depth, mut i) = (0i32, open);
+    while i < b.len() {
+        match b[i] {
+            b'"' => {
+                i += 1;
+                while i < b.len() && b[i] != b'"' {
+                    if b[i] == b'\\' {
+                        i += 1;
+                    }
+                    i += 1;
+                }
+            }
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some((&src[open + 1..i], i + 1));
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Split macro arguments at top-level commas.
+fn split_args(s: &str) -> Vec<&str> {
+    let b = s.as_bytes();
+    let (mut depth, mut start, mut i, mut out) = (0i32, 0usize, 0usize, Vec::new());
+    while i < b.len() {
+        match b[i] {
+            b'"' => {
+                i += 1;
+                while i < b.len() && b[i] != b'"' {
+                    if b[i] == b'\\' {
+                        i += 1;
+                    }
+                    i += 1;
+                }
+            }
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => depth -= 1,
+            b',' if depth == 0 => {
+                out.push(&s[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    out.push(&s[start..]);
+    out.into_iter().map(str::trim).filter(|a| !a.is_empty()).collect()
+}
+
+/// What an `include!`-family argument names.
+enum Included {
+    /// A path relative to the including file.
+    Relative(String),
+    /// A path below the crate directory (`concat!(env!("CARGO_MANIFEST_DIR"), "/x")`).
+    Manifest(String),
+    /// Written by `build.rs` into `OUT_DIR`: a build script change is already a full-run trigger.
+    Generated,
+    /// Anything else computed: it may name any project file.
+    Unknown,
+}
+
+fn included_path(arg: &str) -> Included {
+    static LIT: OnceLock<Regex> = OnceLock::new();
+    static ENV: OnceLock<Regex> = OnceLock::new();
+    let lit = re(&LIT, r#"^"((?:[^"\\]|\\.)*)"$"#);
+    if let Some(c) = lit.captures(arg) {
+        return Included::Relative(c[1].to_string());
+    }
+    let Some(inner) = arg.strip_prefix("concat!").map(str::trim_start).and_then(|r| balanced(r, 0)).map(|(i, _)| i) else { return Included::Unknown };
+    let env = re(&ENV, r#"(?s)^env!\(\s*"(\w+)"\s*(?:,.*)?\)$"#);
+    let (mut manifest, mut text) = (false, String::new());
+    for (n, part) in split_args(inner).into_iter().enumerate() {
+        if let Some(c) = lit.captures(part) {
+            text.push_str(&c[1]);
+        } else if let Some(c) = env.captures(part) {
+            match &c[1] {
+                "OUT_DIR" => return Included::Generated,
+                "CARGO_MANIFEST_DIR" if n == 0 => manifest = true,
+                _ => return Included::Unknown,
+            }
+        } else {
+            return Included::Unknown;
+        }
+    }
+    if manifest {
+        Included::Manifest(text)
+    } else {
+        Included::Relative(text)
+    }
 }
 
 /// Expand `a::{b::C, d as e, self}` into full paths.
@@ -249,8 +368,36 @@ impl Rust {
         self.test_target(rel).is_some() || in_crate.split('/').next().is_some_and(|c| matches!(c, "tests" | "benches" | "examples"))
     }
 
-    fn src_dir(dir: &str) -> String {
-        join(dir, "src")
+    /// The module tree `from` belongs to. A `[lib] path` outside `src/` moves the library's tree; binaries keep `src/`.
+    fn layout(&self, dir: &str, info: &CrateInfo, from: &str) -> Layout {
+        if let Some(lib) = &info.lib_path {
+            let lib_dir = join(dir, parent(lib));
+            if under_root(&lib_dir, from) {
+                return Layout { src: lib_dir, roots: vec![lib.rsplit('/').next().unwrap_or(lib).to_string()] };
+            }
+        }
+        Layout { src: join(dir, "src"), roots: vec!["lib.rs".into(), "main.rs".into()] }
+    }
+
+    /// Is this file the root of a cargo target, so its `mod x;` lines resolve beside it (not in a directory named
+    /// after it)? The manifest decides: explicit `path`s, then cargo's own layout. A module of the same name deeper
+    /// down (`src/tests/unit.rs`, `src/foo/main.rs`) is not one.
+    fn target_root(&self, rel: &str) -> bool {
+        let Some((dir, info)) = self.crate_of(rel) else { return false };
+        let c = strip_root(dir, rel);
+        if info.lib_path.as_deref() == Some(c) || info.build.as_deref() == Some(c) || info.bins.iter().chain(&info.extra_targets).any(|b| b == c) || info.tests.iter().any(|t| t.path == c) {
+            return true;
+        }
+        if c == "src/main.rs" || (c == "src/lib.rs" && info.lib_path.is_none()) {
+            return true;
+        }
+        let auto = |prefix: &str| {
+            c.strip_prefix(prefix).is_some_and(|rest| match rest.split_once('/') {
+                None => rest.ends_with(".rs"),
+                Some((d, f)) => f == "main.rs" && !d.is_empty(),
+            })
+        };
+        auto("src/bin/") || auto("benches/") || auto("examples/") || (info.autotests && auto("tests/"))
     }
 
     fn is_integration_test(&self, rel: &str) -> bool {
@@ -278,8 +425,9 @@ impl Rust {
 
     /// Module path (segments below `src/`) a file defines.
     fn module_path(&self, rel: &str) -> Vec<String> {
-        let Some((dir, _)) = self.crate_of(rel) else { return vec![] };
-        let prefix = format!("{}/", Self::src_dir(dir));
+        let Some((dir, info)) = self.crate_of(rel) else { return vec![] };
+        let layout = self.layout(dir, info, rel);
+        let prefix = format!("{}/", layout.src);
         let Some(rest) = rel.strip_prefix(&prefix) else { return vec![] };
         let rest = rest.strip_suffix(".rs").unwrap_or(rest);
         let mut segs: Vec<String> = rest.split('/').map(String::from).collect();
@@ -287,19 +435,20 @@ impl Rust {
             Some("mod") => {
                 segs.pop();
             }
-            Some("lib") | Some("main") if segs.len() == 1 => segs.clear(),
+            Some(_) if segs.len() == 1 && layout.roots.iter().any(|r| stem(r) == segs[0]) => segs.clear(),
             _ => {}
         }
-        if segs.first().map(String::as_str) == Some("bin") {
+        if layout.src == join(dir, "src") && segs.first().map(String::as_str) == Some("bin") {
             return vec![];
         }
         segs
     }
 
-    fn mod_file(src_dir: &str, segs: &[String], idx: &Index) -> Vec<String> {
+    fn mod_file(l: &Layout, segs: &[String], idx: &Index) -> Vec<String> {
+        let src_dir = l.src.as_str();
         let mut out = Vec::new();
         if segs.is_empty() {
-            for f in ["lib.rs", "main.rs"] {
+            for f in &l.roots {
                 let p = join(src_dir, f);
                 if idx.has(&p) {
                     out.push(p);
@@ -316,13 +465,13 @@ impl Rust {
         out
     }
 
-    fn resolve_path(src_dir: &str, base: &[String], rest: &[String], explicit_crate: bool, idx: &Index) -> Vec<String> {
+    fn resolve_path(l: &Layout, base: &[String], rest: &[String], explicit_crate: bool, idx: &Index) -> Vec<String> {
         let full: Vec<String> = base.iter().chain(rest.iter()).cloned().collect();
         for n in (base.len()..=full.len()).rev() {
             if n == base.len() && !explicit_crate && !base.is_empty() {
                 return vec![];
             }
-            let hit = Self::mod_file(src_dir, &full[..n], idx);
+            let hit = Self::mod_file(l, &full[..n], idx);
             if !hit.is_empty() {
                 return hit;
             }
@@ -375,7 +524,9 @@ impl Adapter for Rust {
         // Paths written out in expressions need no `use`: `mycrate::parse()`, `super::helper()`,
         // `extern crate foo;`, `#[path = "x.rs"] mod y;`.
         let expr = self.expr.get_or_init(|| {
-            let names: Vec<String> = self.crates.values().map(|c| regex::escape(&c.lib_name)).collect();
+            // A renamed dependency is written under its new name.
+            let names: Vec<String> =
+                self.crates.values().flat_map(|c| std::iter::once(c.lib_name.clone()).chain(c.renames.keys().cloned())).collect::<BTreeSet<_>>().iter().map(|n| regex::escape(n)).collect();
             (!names.is_empty()).then(|| Regex::new(&format!(r"\b({})::((?:\w+::)*\w+)", names.join("|"))).unwrap())
         });
         if let Some(e) = expr {
@@ -402,7 +553,19 @@ impl Adapter for Rust {
         imports.dedup();
         // Files read at compile time without a `use`.
         static INC: OnceLock<Regex> = OnceLock::new();
-        let reads: Vec<String> = re(&INC, r#"\binclude(?:_str|_bytes)?!\(\s*"([^"]+)"\s*\)"#).captures_iter(src).filter_map(|c| normalize(&join(parent(rel), &c[1]))).collect();
+        let crate_dir = self.crate_of(rel).map(|(d, _)| d.clone()).unwrap_or_default();
+        let mut reads: Vec<String> = Vec::new();
+        for m in re(&INC, r"\binclude(?:_str|_bytes)?!\s*[(\[{]").find_iter(src) {
+            let Some((args, _)) = balanced(src, m.end() - 1) else { continue };
+            match split_args(args).first().map(|a| included_path(a)) {
+                Some(Included::Relative(p)) => reads.extend(normalize(&join(parent(rel), &p))),
+                Some(Included::Manifest(p)) => reads.extend(normalize(&join(&crate_dir, p.trim_start_matches('/')))),
+                Some(Included::Generated) => {}
+                Some(Included::Unknown) | None => imports.push(trimtest_core::adapter::ANY_SPEC.to_string()),
+            }
+        }
+        imports.sort();
+        imports.dedup();
         let is_test = inline_tests(src) || doc_tests(src) || self.is_integration_test(rel);
         Extracted { imports, provides: vec![], is_test, reads }
     }
@@ -413,11 +576,11 @@ impl Adapter for Rust {
         Some(rust_units(src)?.into_iter().map(crate::util::raw_unit).collect())
     }
     fn resolve(&self, from: &str, spec: &str, idx: &Index) -> Vec<String> {
-        let Some((cdir, _)) = self.crate_of(from) else { return vec![] };
-        let src = Self::src_dir(cdir);
+        let Some((cdir, info)) = self.crate_of(from) else { return vec![] };
+        let layout = self.layout(cdir, info, from);
         if let Some(name) = spec.strip_prefix("mod:") {
             let stem = stem(from);
-            let root_like = matches!(stem, "lib" | "main" | "mod") || matches!(parent(from).rsplit('/').next(), Some("tests") | Some("bin"));
+            let root_like = stem == "mod" || self.target_root(from);
             let dir = if root_like { parent(from).to_string() } else { join(parent(from), stem) };
             return [join(&dir, &format!("{name}.rs")), join(&dir, &format!("{name}/mod.rs"))].into_iter().filter(|p| idx.has(p)).collect();
         }
@@ -428,8 +591,8 @@ impl Adapter for Rust {
         let parts: Vec<String> = path.split("::").map(String::from).collect();
         let me = self.module_path(from);
         match parts[0].as_str() {
-            "crate" => Self::resolve_path(&src, &[], &parts[1..], true, idx),
-            "self" => Self::resolve_path(&src, &me, &parts[1..], true, idx),
+            "crate" => Self::resolve_path(&layout, &[], &parts[1..], true, idx),
+            "self" => Self::resolve_path(&layout, &me, &parts[1..], true, idx),
             "super" => {
                 let mut base = me;
                 let mut i = 0;
@@ -437,18 +600,37 @@ impl Adapter for Rust {
                     base.pop();
                     i += 1;
                 }
-                Self::resolve_path(&src, &base, &parts[i..], true, idx)
+                Self::resolve_path(&layout, &base, &parts[i..], true, idx)
             }
             first => {
-                if let Some((d, _)) = self.crates.iter().find(|(_, ci)| ci.lib_name == first) {
-                    return Self::resolve_path(&Self::src_dir(d), &[], &parts[1..], true, idx);
+                // A renamed dependency (`foo = { package = "bar" }`) is written under the new name.
+                let other = match info.renames.get(first) {
+                    Some(pkg) => self.crates.iter().find(|(_, ci)| &ci.name == pkg),
+                    None => self.crates.iter().find(|(_, ci)| ci.lib_name == first),
+                };
+                let local = Self::resolve_path(&layout, &me, &parts, false, idx);
+                let Some((d, ci)) = other else { return local };
+                let mut out = Self::resolve_path(&self.layout(d, ci, &join(d, "src/lib.rs")), &[], &parts[1..], true, idx);
+                // A module of this crate named like the dependency shadows it in expressions: keep both edges.
+                let shadow = {
+                    let mut seg = me.clone();
+                    seg.push(first.to_string());
+                    !Self::mod_file(&layout, &seg, idx).is_empty()
+                };
+                if shadow {
+                    out.extend(local);
+                    out.sort();
+                    out.dedup();
                 }
-                Self::resolve_path(&src, &me, &parts, false, idx)
+                out
             }
         }
     }
     fn full_run_triggers(&self) -> Vec<String> {
-        ["Cargo.toml", "Cargo.lock", "build.rs", "rust-toolchain", "rust-toolchain.toml", ".cargo/config.toml", ".cargo/config"].iter().map(|s| s.to_string()).collect()
+        // Names without a slash match at any depth. `.cargo/` has one, so it is anchored at this adapter's root.
+        let mut t: Vec<String> = ["Cargo.toml", "Cargo.lock", "build.rs", "rust-toolchain", "rust-toolchain.toml"].iter().map(|s| s.to_string()).collect();
+        t.extend([".cargo/config.toml", ".cargo/config"].iter().map(|f| join(&self.root, f)));
+        t
     }
     fn run_commands(&self, tests: &[String], all: bool) -> Vec<Command> {
         let cmd = |argv: Vec<String>| Command { cwd: self.root.clone(), argv };
@@ -519,10 +701,15 @@ impl Adapter for Rust {
     fn coverage(&self, test: &str, abs_root: &Path, scratch: &Path) -> Option<CoverageRun> {
         let (cdir, info) = self.crate_of(test)?;
         let name = &info.name;
-        // A file whose only tests are doctests has no harness `cargo llvm-cov` can filter to.
+        // A file whose only tests are doctests has no harness `cargo llvm-cov` can filter to. When it has inline tests
+        // too, the recording runs those but not the doctests, so what the doctests reach is only known statically.
+        let mut doctests_too = false;
         if let Ok(src) = std::fs::read_to_string(abs_root.join(test)) {
-            if !inline_tests(&src) && doc_tests(&src) && !self.is_integration_test(test) {
-                return None;
+            if doc_tests(&src) && !self.is_integration_test(test) {
+                if !inline_tests(&src) {
+                    return None;
+                }
+                doctests_too = true;
             }
         }
         let out = scratch.join("cov.json");
@@ -544,7 +731,8 @@ impl Adapter for Rust {
                 let bin = bin.strip_suffix("/main.rs").map(String::from).unwrap_or_else(|| stem(bin).to_string());
                 argv.extend(["--bin".to_string(), bin]);
             } else {
-                argv.push(if abs_root.join(Self::src_dir(cdir)).join("lib.rs").exists() { "--lib".into() } else { "--bins".into() });
+                let lib = info.lib_path.as_ref().map(|p| abs_root.join(cdir).join(p)).unwrap_or_else(|| abs_root.join(cdir).join("src/lib.rs"));
+                argv.push(if lib.exists() { "--lib".into() } else { "--bins".into() });
                 let m = self.module_path(test);
                 if !m.is_empty() {
                     argv.push("--".into());
@@ -564,6 +752,7 @@ impl Adapter for Rust {
                 let text = std::fs::read_to_string(&out)?;
                 let mut cov = Covered::default();
                 cov.opaque.extend(opaque_static.iter().cloned());
+                cov.extends_static = doctests_too;
                 for (f, covered, count) in crate::cov::llvm_cov_files(&text)? {
                     let Some(rel) = crate::cov::to_repo_rel(&root, &root, &f) else { continue };
                     if covered > 0 {
@@ -608,18 +797,40 @@ pub fn parse_crate(cargo_toml: &str) -> Option<CrateInfo> {
         .collect();
     let proc_macro = v.get("lib").and_then(|l| l.get("proc-macro").or_else(|| l.get("proc_macro"))).and_then(|b| b.as_bool()).unwrap_or(false);
     let mut deps: Vec<String> = Vec::new();
+    let mut renames: BTreeMap<String, String> = BTreeMap::new();
     for table in ["dependencies", "dev-dependencies", "build-dependencies"] {
         if let Some(t) = v.get(table).and_then(|t| t.as_table()) {
-            for (k, val) in t {
-                deps.push(k.clone());
-                if let Some(real) = val.get("package").and_then(|p| p.as_str()) {
-                    deps.push(real.to_string());
-                }
+            collect_deps(t, &mut deps, &mut renames);
+        }
+    }
+    // `[target.'cfg(..)'.dependencies]` and friends.
+    for cfg in v.get("target").and_then(|t| t.as_table()).into_iter().flat_map(|t| t.values()) {
+        for table in ["dependencies", "dev-dependencies", "build-dependencies"] {
+            if let Some(t) = cfg.get(table).and_then(|t| t.as_table()) {
+                collect_deps(t, &mut deps, &mut renames);
             }
         }
     }
     let bins = v.get("bin").and_then(|b| b.as_array()).into_iter().flatten().filter_map(|b| b.get("path").and_then(|p| p.as_str()).and_then(normalize)).collect();
-    Some(CrateInfo { name, lib_name, autotests, tests, bins, proc_macro, deps })
+    let lib_path = v.get("lib").and_then(|l| l.get("path")).and_then(|p| p.as_str()).and_then(normalize);
+    let paths = |key: &str| -> Vec<String> { v.get(key).and_then(|b| b.as_array()).into_iter().flatten().filter_map(|b| b.get("path").and_then(|p| p.as_str()).and_then(normalize)).collect() };
+    let extra_targets = paths("bench").into_iter().chain(paths("example")).collect();
+    let build = match v.get("package").and_then(|p| p.get("build")) {
+        Some(toml::Value::Boolean(false)) => None,
+        Some(toml::Value::String(b)) => normalize(b),
+        _ => Some("build.rs".to_string()),
+    };
+    Some(CrateInfo { name, lib_name, autotests, tests, bins, proc_macro, deps, renames, lib_path, extra_targets, build })
+}
+
+fn collect_deps(table: &toml::map::Map<String, toml::Value>, deps: &mut Vec<String>, renames: &mut BTreeMap<String, String>) {
+    for (k, val) in table {
+        deps.push(k.clone());
+        if let Some(real) = val.get("package").and_then(|p| p.as_str()) {
+            deps.push(real.to_string());
+            renames.insert(k.replace('-', "_"), real.to_string());
+        }
+    }
 }
 
 #[cfg(test)]
@@ -677,5 +888,226 @@ mod tests {
         let user = parse_crate("[package]\nname = \"app\"\n[dependencies]\nmy-derive = { path = \"../d\" }\nserde = \"1\"\n[dev-dependencies]\ntempfile = \"3\"\n").unwrap();
         assert!(!user.proc_macro);
         assert!(user.deps.contains(&"my-derive".to_string()) && user.deps.contains(&"tempfile".to_string()));
+    }
+
+    // ---- helpers for the resolver/command/coverage tests ----
+
+    fn rs(root: &str, manifests: &[(&str, &str)]) -> Rust {
+        Rust { root: root.into(), crates: manifests.iter().map(|(d, t)| (d.to_string(), parse_crate(t).unwrap())).collect(), opaque: Default::default(), expr: Default::default() }
+    }
+
+    fn idx(files: &[&str]) -> Index {
+        Index { files: files.iter().map(|s| s.to_string()).collect(), ..Default::default() }
+    }
+
+    fn sorted(mut v: Vec<String>) -> Vec<String> {
+        v.sort();
+        v
+    }
+
+    // ---- renamed dependencies ----
+
+    #[test]
+    fn renamed_dependency_resolves_to_the_package_it_names() {
+        let r = rs(
+            "",
+            &[
+                ("app", "[package]\nname = \"app\"\n[dependencies]\nfoo = { package = \"bar-lib\", path = \"../bar\" }\nfoo-two = { package = \"baz\", path = \"../baz\" }\n[target.'cfg(unix)'.dependencies]\nunix-dep = { package = \"baz\", path = \"../baz\" }\n"),
+                ("bar", "[package]\nname = \"bar-lib\"\n"),
+                ("baz", "[package]\nname = \"baz\"\n"),
+            ],
+        );
+        let i = idx(&["app/src/main.rs", "bar/src/lib.rs", "bar/src/thing.rs", "baz/src/lib.rs"]);
+        assert_eq!(r.resolve("app/src/main.rs", "use:foo::thing", &i), vec!["bar/src/thing.rs"]);
+        assert_eq!(r.resolve("app/src/main.rs", "use:foo_two", &i), vec!["baz/src/lib.rs"], "a hyphenated key is written with an underscore");
+        assert_eq!(r.resolve("app/src/main.rs", "use:unix_dep", &i), vec!["baz/src/lib.rs"], "target-specific tables rename too");
+        // Written out in an expression, with no `use`.
+        let e = r.extract("app/src/main.rs", "fn main() { foo::run(); }");
+        assert!(e.imports.contains(&"use:foo::run".to_string()), "{:?}", e.imports);
+    }
+
+    // ---- mod x; from non-standard roots ----
+
+    #[test]
+    fn mod_declarations_resolve_from_every_target_root() {
+        let manifest = "[package]\nname = \"app\"\n[lib]\npath = \"lib/core.rs\"\n[[test]]\nname = \"it\"\npath = \"it/slow.rs\"\n[[bench]]\nname = \"b\"\npath = \"perf/b.rs\"\n[[example]]\nname = \"e\"\npath = \"demo/e.rs\"\n[[bin]]\nname = \"c\"\npath = \"cli/run.rs\"\n";
+        let r = rs("", &[("", manifest)]);
+        let files = [
+            "lib/core.rs",
+            "lib/a.rs",
+            "it/slow.rs",
+            "it/helpers.rs",
+            "perf/b.rs",
+            "perf/shared.rs",
+            "demo/e.rs",
+            "demo/util.rs",
+            "cli/run.rs",
+            "cli/args.rs",
+            "build.rs",
+            "gen.rs",
+            "benches/auto.rs",
+            "benches/fixture.rs",
+            "examples/ex.rs",
+            "examples/data.rs",
+            "src/tests/unit.rs",
+            "src/tests/unit/x.rs",
+            "src/tests/x.rs",
+            "src/foo/main.rs",
+            "src/foo/main/y.rs",
+            "src/foo/y.rs",
+        ];
+        let i = idx(&files);
+        for (from, m, want) in [
+            ("lib/core.rs", "a", "lib/a.rs"),
+            ("it/slow.rs", "helpers", "it/helpers.rs"),
+            ("perf/b.rs", "shared", "perf/shared.rs"),
+            ("demo/e.rs", "util", "demo/util.rs"),
+            ("cli/run.rs", "args", "cli/args.rs"),
+            ("build.rs", "gen", "gen.rs"),
+            ("benches/auto.rs", "fixture", "benches/fixture.rs"),
+            ("examples/ex.rs", "data", "examples/data.rs"),
+            // not roots: a module that happens to sit in a dir or file named like one
+            ("src/tests/unit.rs", "x", "src/tests/unit/x.rs"),
+            ("src/foo/main.rs", "y", "src/foo/main/y.rs"),
+        ] {
+            assert_eq!(r.resolve(from, &format!("mod:{m}"), &i), vec![want.to_string()], "{from} mod {m}");
+        }
+    }
+
+    #[test]
+    fn crate_paths_resolve_below_a_custom_lib_path() {
+        let r = rs("", &[("", "[package]\nname = \"app\"\n[lib]\npath = \"lib/core.rs\"\n")]);
+        let i = idx(&["lib/core.rs", "lib/a.rs", "lib/b.rs"]);
+        assert_eq!(r.resolve("lib/b.rs", "use:crate::a", &i), vec!["lib/a.rs"]);
+    }
+
+    // ---- doctests next to inline tests ----
+
+    fn cov_json(scratch: &Path) {
+        std::fs::write(scratch.join("cov.json"), r#"{"data":[{"files":[]}]}"#).unwrap();
+    }
+
+    #[test]
+    fn doctests_beside_inline_tests_keep_the_static_edges() {
+        let dir = tempfile::tempdir().unwrap();
+        let scratch = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("src")).unwrap();
+        std::fs::write(dir.path().join("src/lib.rs"), "/// ```\n/// assert_eq!(app::f(), 1);\n/// ```\npub fn f() -> i32 { 1 }\n#[cfg(test)]\nmod tests { #[test] fn t() {} }\n").unwrap();
+        std::fs::write(dir.path().join("src/plain.rs"), "pub fn g() {}\n#[cfg(test)]\nmod tests { #[test] fn t() {} }\n").unwrap();
+        let r = rs("", &[("", "[package]\nname = \"app\"\n")]);
+        cov_json(scratch.path());
+        let run = r.coverage("src/lib.rs", dir.path(), scratch.path()).expect("recordable");
+        assert!((run.parse)().unwrap().extends_static, "the doctest's dependencies are not recorded: keep the static ones");
+        let plain = r.coverage("src/plain.rs", dir.path(), scratch.path()).unwrap();
+        assert!(!(plain.parse)().unwrap().extends_static, "no doctests: the recording is complete");
+    }
+
+    #[test]
+    fn readme_doctests_through_a_doc_include_make_the_file_a_test() {
+        let r = rs("", &[("", "[package]\nname = \"app\"\n")]);
+        for src in ["#![doc = include_str!(\"../README.md\")]\npub fn f() {}\n", "#![cfg_attr(docsrs, doc = include_str!(\"../README.md\"))]\npub fn f() {}\n"] {
+            let e = r.extract("src/lib.rs", src);
+            assert!(e.is_test, "{src}");
+            assert_eq!(e.reads, vec!["README.md"]);
+        }
+        assert!(!r.extract("src/lib.rs", "pub const S: &str = include_str!(\"../x.txt\");\n").is_test);
+    }
+
+    // ---- workspace crate names shadowed by a module ----
+
+    #[test]
+    fn a_local_module_named_like_a_workspace_crate_keeps_both_edges() {
+        let r = rs("", &[("a", "[package]\nname = \"a\"\n"), ("b", "[package]\nname = \"util\"\n")]);
+        let i = idx(&["a/src/lib.rs", "a/src/util.rs", "b/src/lib.rs"]);
+        assert_eq!(sorted(r.resolve("a/src/lib.rs", "use:util::helper", &i)), vec!["a/src/util.rs", "b/src/lib.rs"]);
+    }
+
+    // ---- non-literal include macros ----
+
+    #[test]
+    fn include_macros_with_computed_paths_are_followed_or_widened() {
+        let r = rs("", &[("app", "[package]\nname = \"app\"\n")]);
+        let e = r.extract("app/src/lib.rs", "const X: &str = include_str!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/data/x.txt\"));\n");
+        assert_eq!(e.reads, vec!["app/data/x.txt"]);
+        assert!(!e.imports.contains(&trimtest_core::adapter::ANY_SPEC.to_string()));
+        let e = r.extract("app/src/lib.rs", "const X: &str = include_str!(env!(\"CFG_PATH\"));\n");
+        assert!(e.imports.contains(&trimtest_core::adapter::ANY_SPEC.to_string()), "{:?}", e.imports);
+        let e = r.extract("app/src/lib.rs", "include!(concat!(env!(\"OUT_DIR\"), \"/gen.rs\"));\n");
+        assert!(!e.imports.contains(&trimtest_core::adapter::ANY_SPEC.to_string()), "generated by build.rs, a full-run trigger");
+    }
+
+    // ---- full-run triggers at a nested adapter ----
+
+    #[test]
+    fn cargo_config_and_toolchain_trigger_a_full_run_below_the_repo_root() {
+        let mut r = rs("", &[]);
+        r.root = "svc".into();
+        let t = r.full_run_triggers();
+        for f in ["svc/.cargo/config.toml", "svc/.cargo/config", "svc/rust-toolchain", "svc/rust-toolchain.toml", "svc/Cargo.toml", "svc/Cargo.lock", "svc/build.rs"] {
+            assert!(t.iter().any(|g| trimtest_core::glob::matches_trigger(g, f)), "{f}: {t:?}");
+        }
+        let root = rs("", &[]).full_run_triggers();
+        assert!(root.iter().any(|g| g == ".cargo/config.toml"));
+    }
+
+    // ---- adapter commands ----
+
+    #[test]
+    fn run_commands_pick_the_narrowest_cargo_invocation() {
+        let manifest = "[package]\nname = \"app\"\n[[test]]\nname = \"slow\"\npath = \"it/slow.rs\"\nrequired-features = [\"big\"]\n";
+        let r = rs("svc", &[("svc", manifest), ("svc/other", "[package]\nname = \"other\"\n")]);
+        let argv = |tests: &[&str], all: bool| -> Vec<Vec<String>> { r.run_commands(&tests.iter().map(|s| s.to_string()).collect::<Vec<_>>(), all).into_iter().map(|c| c.argv).collect() };
+        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        assert_eq!(argv(&[], true), vec![s(&["cargo", "test", "--workspace"])]);
+        assert_eq!(r.run_commands(&[], true)[0].cwd, "svc");
+        assert_eq!(argv(&["svc/src/lib.rs"], false), vec![s(&["cargo", "test", "-p", "app"])]);
+        assert_eq!(argv(&["svc/tests/a.rs", "svc/it/slow.rs"], false), vec![s(&["cargo", "test", "-p", "app", "--test", "a", "--test", "slow", "--features", "big"])]);
+        // a whole-crate run already covers its integration tests
+        assert_eq!(argv(&["svc/src/lib.rs", "svc/tests/a.rs"], false), vec![s(&["cargo", "test", "-p", "app"])]);
+        assert_eq!(argv(&["svc/other/src/lib.rs", "svc/src/lib.rs"], false), vec![s(&["cargo", "test", "-p", "app"]), s(&["cargo", "test", "-p", "other"])]);
+        // not in a known crate: nothing to run, and it is reported unrunnable
+        assert!(argv(&["elsewhere/x.rs"], false).is_empty());
+        assert_eq!(r.unrunnable(&["elsewhere/x.rs".to_string(), "svc/src/lib.rs".to_string()]), vec!["elsewhere/x.rs"]);
+        // no manifest facts at all: run the lot
+        let none = rs("", &[]);
+        assert_eq!(none.run_commands(&["a.rs".to_string()], false)[0].argv, s(&["cargo", "test", "--workspace"]));
+    }
+
+    #[test]
+    fn coverage_argv_targets_the_harness_that_owns_the_test() {
+        let dir = tempfile::tempdir().unwrap();
+        let scratch = tempfile::tempdir().unwrap();
+        let w = |p: &str, t: &str| {
+            let f = dir.path().join(p);
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(f, t).unwrap();
+        };
+        let unit = "#[cfg(test)]\nmod tests { #[test] fn t() {} }\n";
+        for p in ["src/lib.rs", "src/main.rs", "src/m/mod.rs", "src/n.rs", "src/bin/tool.rs", "src/bin/dir/main.rs"] {
+            w(p, unit);
+        }
+        w("tests/it.rs", "#[test] fn t() {}\n");
+        w("it/slow.rs", "#[test] fn t() {}\n");
+        w("src/doc_only.rs", "/// ```\n/// 1;\n/// ```\npub fn f() {}\n");
+        let manifest = "[package]\nname = \"my-app\"\n[[test]]\nname = \"slow\"\npath = \"it/slow.rs\"\nrequired-features = [\"big\", \"x\"]\n";
+        let r = rs("", &[("", manifest)]);
+        let argv = |t: &str| -> Vec<String> { r.coverage(t, dir.path(), scratch.path()).unwrap().steps[0].0.argv.clone() };
+        let tail = |t: &str| argv(t)[5..].to_vec();
+        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        assert_eq!(&argv("src/lib.rs")[..3], &["cargo", "llvm-cov", "--json"]);
+        assert_eq!(tail("src/lib.rs"), s(&["-p", "my-app", "--lib"]));
+        assert_eq!(tail("src/n.rs"), s(&["-p", "my-app", "--lib", "--", "n::"]));
+        assert_eq!(tail("src/m/mod.rs"), s(&["-p", "my-app", "--lib", "--", "m::"]));
+        assert_eq!(tail("src/main.rs"), s(&["-p", "my-app", "--bin", "my-app"]));
+        assert_eq!(tail("src/bin/tool.rs"), s(&["-p", "my-app", "--bin", "tool"]));
+        assert_eq!(tail("src/bin/dir/main.rs"), s(&["-p", "my-app", "--bin", "dir"]));
+        assert_eq!(tail("tests/it.rs"), s(&["-p", "my-app", "--test", "it"]));
+        assert_eq!(tail("it/slow.rs"), s(&["-p", "my-app", "--test", "slow", "--features", "big,x"]));
+        assert!(r.coverage("src/doc_only.rs", dir.path(), scratch.path()).is_none(), "a doctest-only file has no harness to record");
+        // without a lib.rs a module's tests live in the bin harness
+        std::fs::remove_file(dir.path().join("src/lib.rs")).unwrap();
+        assert_eq!(tail("src/n.rs"), s(&["-p", "my-app", "--bins", "--", "n::"]));
+        // the second step exports the same profile as lcov
+        assert_eq!(r.coverage("src/n.rs", dir.path(), scratch.path()).unwrap().steps[1].0.argv[..4], ["cargo", "llvm-cov", "report", "--lcov"]);
     }
 }

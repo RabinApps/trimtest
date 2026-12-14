@@ -126,6 +126,94 @@ REPOS = {
     # and a process-wide setting, and one test leaves that setting changed. It shows why a test can depend on state that
     # no import reveals, which is the case `unskippable` exists for. It is a scenario, not a recorded result.
     "extstate": dict(fixture="extstate", lang="py", ref=None, setup=[]),
+    # The evidence fixtures (Phase 5 of the architecture review). Each is a small bundled project that exists to
+    # exercise one edge the review found untested; `edits` are named mutations, one per edge, applied in order, because
+    # the operator mutators cannot reach a router, a template or a manifest. Tools that are missing skip the repo.
+    # Phoenix: router `scope` alias prefixes, controller -> view module -> embedded .heex template, and `defimpl` of
+    # foreign protocols (String.Chars from Elixir, Phoenix.HTML.Safe from a dependency) that no caller names.
+    "phoenixshop": dict(fixture="phoenixshop", lang="ex", ref=None, tool="mix", extra_env={"LANG": "C.UTF-8", "ELIXIR_ERL_OPTIONS": "+fnu"},
+                        path_env=["BENCH_EX_BIN"], setup=[["mix", "local.hex", "--force"], ["mix", "local.rebar", "--force"], ["mix", "deps.get"]],
+                        edits=[("lib/shop_web/router.ex", '"/items/:id"', '"/itemz/:id"'),
+                               ("lib/shop_web/controllers/item_controller.ex", "render(conn, :show, item: item)", 'text(conn, "x")'),
+                               ("lib/shop_web/controllers/item_html/show.html.heex", "{label(@item)}", "{@item.name}"),
+                               ("lib/shop_web/controllers/item_html.ex", "String.upcase(item.name)", "String.downcase(item.name)"),
+                               ("lib/shop/money_string.ex", '"#{whole}.#{pad}', '"#{whole},#{pad}'),
+                               ("lib/shop/money_string.ex", "Plug.HTML.html_escape_to_iodata(to_string(money))", '["~", to_string(money)]'),
+                               ("lib/shop/catalog.ex", '{"Gadget", 1999}', '{"Gadget", 2999}'),
+                               ("lib/shop/money.ex", "cents: a + b", "cents: a - b")]),
+    # A uv workspace: three members (core <- app <- cli) installed editable by `uv sync --all-packages`, each with its own
+    # tests, and imports that cross member boundaries (`acme_app` imports `acme_core`; `acme_cli` reaches it through app).
+    "uvworkspace": dict(fixture="uvworkspace", lang="py", ref=None, tool="uv", uv=True, py_deps=["pytest", "coverage"],
+                        setup=[["uv", "sync", "--all-packages"]],
+                        edits=[("packages/core/src/acme_core/pricing.py", "subtotal + round", "subtotal - round"),
+                               ("packages/core/src/acme_core/pricing.py", "len(prices) == 0", "len(prices) != 0"),
+                               ("packages/core/src/acme_core/labels.py", "item(s)", "item(z)"),
+                               ("packages/app/src/acme_app/checkout.py", '}: {amount}', '}; {amount}'),
+                               ("packages/cli/src/acme_cli/main.py", "0.2)", "0.3)")]),
+    # A pnpm workspace: core <- app <- web, linked by `workspace:*` (pnpm symlinks each into the dependent's node_modules),
+    # `node --test` as the runner. Imports cross members by package name, including an `exports` subpath.
+    "pnpmworkspace": dict(fixture="pnpmworkspace", lang="ts", ref=None, tool="pnpm", setup=[["pnpm", "install", "--silent"]],
+                          edits=[("packages/core/lib/index.js", "subtotal + Math", "subtotal - Math"),
+                                 ("packages/core/lib/format.js", '"0" : ""', '"1" : ""'),
+                                 ("packages/core/lib/labels.js", "item(s)", "item(z)"),
+                                 ("packages/app/src/checkout.js", '": "', '"; "'),
+                                 ("packages/web/src/page.js", "0.2)", "0.3)")]),
+    # A Dart monorepo in the melos layout, in plain Dart so no Flutter SDK is needed: a pub workspace (`workspace:` in the root
+    # pubspec, `resolution: workspace` in the members) with core <- data <- app linked by path dependencies (app reaches core
+    # only transitively), plus `packages/legacy`, a nested pubspec that is NOT listed in `workspace:` or melos.yaml and
+    # path-depends on core. A Flutter variant of this needs `flutter` on PATH and is not bundled.
+    "dartmonorepo": dict(fixture="dartmonorepo", lang="dart", ref=None, tool="dart",
+                         setup=[["dart", "pub", "get"], ["sh", "-c", "cd packages/legacy && dart pub get"]],
+                         oracle=["sh", "-c", "for d in packages/*; do (cd $d && dart test) || exit 1; done"],
+                         edits=[("packages/core/lib/src/money.dart", "subtotal + (", "subtotal - ("),
+                                ("packages/core/lib/src/money.dart", "prices.isEmpty", "prices.isNotEmpty"),
+                                ("packages/data/lib/src/cart.dart", "0.1)", "0.2)"),
+                                ("packages/core/lib/src/labels.dart", "item(s)", "item(z)"),
+                                ("packages/app/lib/acme_app.dart", "}: ${c.due}", "}; ${c.due}"),
+                                ("packages/legacy/lib/legacy.dart", "prices, 0.2)", "prices, 0.3)")]),
+    # Spring Boot on Gradle (no wrapper: `gradle` from PATH, or TRIMTEST_GRADLE_BIN). The tests extend an abstract base that
+    # carries `@SpringBootTest`, and the beans reach each other only through constructor injection and a `@Configuration`
+    # class, with no import between them. JDK 17 required.
+    "springshop": dict(fixture="springshop", lang="java", ref=None, tool="gradle", env="maven", setup=[],
+                       edits=[("src/main/java/com/acme/shop/PricingService.java", "subtotal + Math", "subtotal - Math"),
+                              ("src/main/java/com/acme/shop/config/ShopConfig.java", "return () -> 0.1;", "return () -> 0.2;"),
+                              ("src/main/java/com/acme/shop/OrderService.java", '"due "', '"owe "'),
+                              ("src/main/java/com/acme/shop/TaxPolicy.java", "double rate();", "float rate();")]),
+    # A Rails engine with a `spec/dummy` host app (Rails 6.1 on the system Ruby; no database). The engine's model is loaded by
+    # Zeitwerk with no `require`, its routes are mounted by the dummy app, and the dummy app's initializer sets a value the
+    # engine reads: `spec/dummy` lives under `spec/`, so none of it is mutated by the operator mutators and only the named
+    # edits reach it. Setup compiles nokogiri against the system libxml2 (the prebuilt arm64 gems do not support Ruby 2.6).
+    "railsengine": dict(fixture="railsengine", lang="rb", ref=None, tool="bundle",
+                        setup=[["bundle", "config", "--local", "force_ruby_platform", "true"],
+                               ["bundle", "config", "--local", "build.nokogiri", "--use-system-libraries"],
+                               ["bundle", "install", "--path", "vendor/bundle"]],
+                        edits=[("app/models/acme_engine/pricing.rb", "cents + (", "cents - ("),
+                               ("app/controllers/acme_engine/items_controller.rb", "params[:cents].to_i", "params[:cents].to_i + 1"),
+                               ("config/routes.rb", '"items/:cents"', '"itemz/:cents"'),
+                               ("spec/dummy/config/initializers/acme_engine.rb", "0.2", "0.3"),
+                               ("spec/dummy/app/models/dummy_cart.rb", '"cart #{', '"kart #{'),
+                               ("spec/dummy/config/routes.rb", 'mount AcmeEngine::Engine => "/shop"', 'mount AcmeEngine::Engine => "/shopz"')]),
+    # Real PHPUnit (composer, `--coverage` = the recorded tier, which needs no coverage driver: it logs the files each PHP
+    # process loaded). Covers a class loaded only for an interface constant, a function file from composer `autoload.files`,
+    # a config file `require`d by path, and a test class that extends the project's own base class.
+    "phpunitshop": dict(fixture="phpunitshop", lang="php", ref=None, tool="composer",
+                        setup=[["composer", "install", "--ignore-platform-reqs", "--no-interaction", "--no-progress", "-q"]],
+                        edits=[("src/Pricing.php", "$subtotal + (int)", "$subtotal - (int)"),
+                               ("src/Rates.php", "TAX = 0.1", "TAX = 0.2"),
+                               ("src/helpers.php", "'due '", "'owe '"),
+                               ("config/shop.php", "'USD'", "'EUR'"),
+                               ("src/Receipt.php", "' ' . $config", "'  ' . $config")]),
+    # Real xUnit on the .NET SDK with coverlet.collector (`--coverage` = the recorded tier, which reads the Cobertura report).
+    # Covers what a line report cannot show: a constant-only class, a record, an attribute class read by reflection, and
+    # an `internal` class reached through `InternalsVisibleTo`. Targets net11.0; edit the csproj files for an older SDK.
+    "dotnetshop": dict(fixture="dotnetshop", lang="cs", ref=None, tool="dotnet", path_env=["BENCH_DOTNET_DIR"],
+                       extra_env={"DOTNET_CLI_TELEMETRY_OPTOUT": "1", "DOTNET_NOLOGO": "1", "DOTNET_SKIP_FIRST_TIME_EXPERIENCE": "1"},
+                       toml='ignore = ["**/bin/**", "**/obj/**"]\n', setup=[],
+                       edits=[("src/Shop.Core/Pricing.cs", "subtotal + (long)", "subtotal - (long)"),
+                              ("src/Shop.Core/Rates.cs", "Tax = 0.1", "Tax = 0.2"),
+                              ("src/Shop.Core/Money.cs", 'Currency = "USD"', 'Currency = "EUR"'),
+                              ("src/Shop.Core/Labels.cs", '[Label("due")]', '[Label("owe")]'),
+                              ("src/Shop.Core/Secret.cs", "=> 7;", "=> 8;")]),
     "jacksonkt": dict(url="https://github.com/FasterXML/jackson-module-kotlin", lang="kotlin", ref="jackson-module-kotlin-2.17.2", setup=[], env="maven"),
 }
 
@@ -231,6 +319,19 @@ def candidates(path, lang):
             if m and (os.environ.get("BENCH_LEGACY_FILTER") or (line[: m.start()].count('"') % 2 == 0 and line[: m.start()].count("'") % 2 == 0)):
                 cands.append((i, rx, rep))
     return lines, cands
+
+
+def named_edit(repo, edit):
+    """Resolve a fixture's named edit `(file, old, new)` to the `(path, lines, index, regex, replacement)` the mutation
+    loop applies: the first line of `file` that contains `old` has `old` replaced by `new`. A fixture whose edit no longer
+    matches fails loudly, because a silently skipped edit would read as a clean result."""
+    rel, old, new = edit
+    f = repo / rel
+    lines = f.read_text().splitlines()
+    for i, line in enumerate(lines):
+        if old in line:
+            return f, lines, i, re.escape(old), new.replace("\\", "\\\\")
+    raise SystemExit(f"named edit does not match: {rel} has no line containing {old!r}")
 
 
 def kill_tree(pid):
@@ -610,6 +711,10 @@ def main():
         xrun = lambda cmd, cwd, env, timeout=900: guarded_run(cmd, cwd, env, timeout=timeout, attempt_timeout=cfg.get("attempt_timeout"), reset=reset_simulators if cfg.get("simulator") else None)
         tt = lambda *args: [TRIMTEST, "--root", str(repo), *args,
                             *(["--timeout", str(a.test_timeout)] if a.test_timeout and args[0] == "run" else [])]
+        # What "the full suite" means. Normally trimtest's own `run --full`; a fixture can name an `oracle` command instead,
+        # for a layout where trimtest's full run is itself under suspicion (a finding), so the faults are still compared
+        # with the suite a developer would really run.
+        full_cmd = lambda: list(cfg["oracle"]) if cfg.get("oracle") else tt("run", "--full")
         # A reused clone may hold a map recorded by an older binary: its cached extraction would hide a rule
         # change, so every bench records from scratch.
         shutil.rmtree(repo / ".trimtest", ignore_errors=True)
@@ -644,7 +749,7 @@ def main():
                 raise SystemExit(f"--stale-recordings: {key} has no recording to restamp; run with --coverage")
         # The unmodified tree must pass the full suite, otherwise every comparison below is
         # meaningless (--lenient recording tolerates failures, so check explicitly).
-        rc, out, _ = xrun(tt("run", "--full"), repo, env, timeout=3600)
+        rc, out, _ = xrun(full_cmd(), repo, env, timeout=3600)
         (repo / ".trimtest" / "lastfailed.json").unlink(missing_ok=True)
         if rc != 0:
             print(f"   full suite is not green on the unmodified tree, skipping {key}:\n{out[-1200:]}")
@@ -660,13 +765,20 @@ def main():
         if a.coverage:
             stats["recorded_tier_tests"] = 0
         attempts = 0
-        while stats["mutations"] < a.mutations and attempts < a.mutations * 8:
+        edits = cfg.get("edits")
+        want, limit = (len(edits), len(edits)) if edits else (a.mutations, a.mutations * 8)
+        while stats["mutations"] < want and attempts < limit:
             attempts += 1
-            f = rng.choice(files)
-            lines, cands = candidates(f, cfg["lang"])
-            if not cands:
-                continue
-            i, rx, rep = rng.choice(cands)
+            if edits:
+                # Named edits: the operator mutators cannot reach a router, a template or a manifest, and a random
+                # draw would not hit the one edge a fixture exists for. Each edit is one mutation, in order.
+                f, lines, i, rx, rep = named_edit(repo, edits[attempts - 1])
+            else:
+                f = rng.choice(files)
+                lines, cands = candidates(f, cfg["lang"])
+                if not cands:
+                    continue
+                i, rx, rep = rng.choice(cands)
             original = lines[i]
             lines[i] = re.sub(rx, rep, original, count=1)
             trailing = "\n" if f.read_text(errors="ignore").endswith("\n") else ""
@@ -684,7 +796,7 @@ def main():
                 if a.coverage:
                     stats["recorded_tier_tests"] += sum(1 for x in s["adapters"] for t in x["selected"] if t.get("tier") == "recorded")
                 (repo / ".trimtest" / "lastfailed.json").unlink(missing_ok=True)
-                rc_full, out_full, tf = xrun(tt("run", "--full"), repo, env, timeout=1800)
+                rc_full, out_full, tf = xrun(full_cmd(), repo, env, timeout=1800)
                 (repo / ".trimtest" / "lastfailed.json").unlink(missing_ok=True)
                 if n_sel:
                     rc_sub, out_sub, _ = xrun(tt("run", "--tier", a.tier), repo, env, timeout=1800)
@@ -739,7 +851,7 @@ def main():
                         n_sel = sum(len(x["selected"]) for x in s["adapters"])
                         full_trigger = any(x["full"] for x in s["adapters"])
                         selected_tests = [t["test"] for x in s["adapters"] for t in x["selected"]]
-                    rc_full, out_full, _ = xrun(tt("run", "--full"), repo, env, timeout=1800)
+                    rc_full, out_full, _ = xrun(full_cmd(), repo, env, timeout=1800)
                     (repo / ".trimtest" / "lastfailed.json").unlink(missing_ok=True)
                     if rc != 0:
                         rc_sub = 2

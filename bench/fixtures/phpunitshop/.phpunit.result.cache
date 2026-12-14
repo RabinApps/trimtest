@@ -1,0 +1,1 @@
+{"version":2,"defects":[],"times":{"Acme\\Shop\\Tests\\PricingTest::testTotalAddsTax":0.002,"Acme\\Shop\\Tests\\ReceiptTest::testRenders":0,"Acme\\Shop\\Tests\\UnrelatedTest::testMath":0}}

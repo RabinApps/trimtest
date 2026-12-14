@@ -189,3 +189,17 @@ fn real_patrol_cli_accepts_the_command_trimtest_builds() {
     let all = String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
     assert!(all.contains("patrol_test/b_test.dart does not exist"), "patrol did not validate the targets:\n{all}");
 }
+
+#[test]
+fn init_suggests_a_map_when_e2e_suites_are_detected() {
+    let d = tempfile::tempdir().unwrap();
+    write(d.path(), ".maestro/a.yaml", "appId: com.x\n---\n- launchApp\n");
+    let o = tm(d.path(), &["init"]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let out = String::from_utf8_lossy(&o.stdout);
+    assert!(out.contains("end-to-end suites detected: maestro") && out.contains("[map]"), "{out}");
+    let plain = tempfile::tempdir().unwrap();
+    write(plain.path(), "a.py", "x = 1\n");
+    let o = tm(plain.path(), &["init"]);
+    assert!(!String::from_utf8_lossy(&o.stdout).contains("[map]"));
+}

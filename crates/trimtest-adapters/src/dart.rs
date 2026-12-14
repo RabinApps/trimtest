@@ -167,7 +167,7 @@ impl Adapter for Dart {
     }
     fn spawns_processes(&self, src: &str) -> bool {
         static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-        crate::util::re(&RE, r"\bProcess\.(run|runSync|start)\b|\bIsolate\.spawn").is_match(src)
+        crate::util::re(&RE, r"\bProcess\.(run|runSync|start)\b|\bIsolate\.spawnUri\b").is_match(src)
     }
     fn tool_version(&self, abs_root: &Path) -> String {
         tool_output(&[if self.flutter { "flutter" } else { "dart" }, "--version"], &abs_root.join(&self.root))
@@ -408,7 +408,7 @@ impl Adapter for DartPatrol {
         let root = &self.dart.root;
         let mut t = self.dart.full_run_triggers();
         t.extend(["android/**", "ios/**", "macos/**", "linux/**", "windows/**", "web/**"].iter().map(|d| join(root, d)));
-        t.push(".patrol.env".into());
+        t.push(join(root, ".patrol.env"));
         t
     }
     fn run_commands(&self, tests: &[String], all: bool) -> Vec<Command> {
@@ -430,6 +430,15 @@ impl Adapter for DartPatrol {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An isolate runs a function of this VM; only `spawnUri` loads a script the import graph cannot see (#85).
+    #[test]
+    fn an_isolate_is_not_a_process() {
+        let d = plain_dart();
+        assert!(!d.spawns_processes("await Isolate.spawn(_run, [port.sendPort, x]);"));
+        assert!(d.spawns_processes("await Isolate.spawnUri(uri, [], null);"));
+        assert!(d.spawns_processes("await Process.run('ls', []);") && d.spawns_processes("Process.start('ls', []);"));
+    }
 
     /// `flutter test --coverage` only instruments `lib/`. A fake under `testing/` (or `tool/`, `example/`) that a test runs is
     /// absent from the report, so it must count as executed by every test that statically depends on it.
@@ -523,7 +532,7 @@ mod tests {
     fn patrol_native_dirs_and_config_are_full_run_triggers() {
         let p = DartPatrol { dart: patrol_pkg("app"), prefix: vec![] };
         let t = p.full_run_triggers();
-        for want in ["app/android/**", "app/ios/**", "app/macos/**", "app/linux/**", "app/windows/**", "pubspec.yaml", "pubspec.lock", ".patrol.env"] {
+        for want in ["app/android/**", "app/ios/**", "app/macos/**", "app/linux/**", "app/windows/**", "pubspec.yaml", "pubspec.lock", "app/.patrol.env"] {
             assert!(t.iter().any(|g| g == want), "{want} missing from {t:?}");
         }
         assert!(t.iter().any(|g| trimtest_core::glob::matches(g, "app/ios/Runner/Info.plist")));

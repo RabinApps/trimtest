@@ -1,6 +1,8 @@
 //! Per-ecosystem adapters and project detection.
 mod android_instr;
 mod cov;
+#[cfg(test)]
+mod pw_cov_test;
 pub use cov::IncompleteCoverage;
 mod dart;
 mod detox;
@@ -574,7 +576,9 @@ pub(crate) fn detect_with(root: &Path, cfg: &trimtest_core::config::Config, ws: 
             let pkg: serde_json::Value = serde_json::from_str(&read(root, dir, "package.json")).unwrap_or_default();
             if detox_present(&pkg, names, forced("detox", dir)) && claim("detox", dir) {
                 let prefix = runner_prefix(cfg, &["detox", "js"], root, dir, &[("pnpm-lock.yaml", &["pnpm", "exec"]), ("yarn.lock", &["yarn"]), ("bun.lock", &["bunx"]), ("bun.lockb", &["bunx"])]);
-                out.push(Box::new(detox::Detox { root: dir.clone(), e2e_dirs: detox::e2e_dirs(dir, &detox_config_text(root, dir, names, &pkg)), prefix }));
+                let e2e_dirs = detox::e2e_dirs(dir, &detox_config_text(root, dir, names, &pkg));
+                let (aliases, test_globs) = detox_js_config(root, dir, &e2e_dirs);
+                out.push(Box::new(detox::Detox { root: dir.clone(), e2e_dirs, prefix, aliases, test_globs }));
             }
         }
         // Rust
@@ -753,6 +757,22 @@ fn detox_present(pkg: &serde_json::Value, names: &[String], forced: bool) -> boo
 }
 
 /// Text of every Detox configuration source (package.json `detox` key, `.detoxrc*`, `detox.config.*`).
+/// Path aliases (tsconfig `paths`, Jest `moduleNameMapper`) and Jest `testMatch` globs of the project and of each
+/// e2e directory: Detox suites usually keep their own `e2e/tsconfig.json` and `e2e/jest.config.js`.
+fn detox_js_config(root: &Path, dir: &str, e2e_dirs: &[String]) -> (Vec<(String, Vec<String>)>, Vec<String>) {
+    let (mut aliases, mut globs) = (Vec::new(), Vec::new());
+    for d in std::iter::once(dir).chain(e2e_dirs.iter().map(String::as_str)) {
+        aliases.extend(jsconfig::load_tsconfig(root, d).aliases);
+        let names: Vec<String> = std::fs::read_dir(root.join(d)).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        globs.extend(jsconfig::runner_config(root, d, &names).test_globs);
+    }
+    aliases.sort();
+    aliases.dedup();
+    globs.sort();
+    globs.dedup();
+    (aliases, globs)
+}
+
 fn detox_config_text(root: &Path, dir: &str, names: &[String], pkg: &serde_json::Value) -> String {
     let mut text = pkg.get("detox").map(|d| d.to_string()).unwrap_or_default();
     for n in names.iter().filter(|n| n.starts_with(".detoxrc") || n.starts_with("detox.config.")) {
@@ -895,7 +915,7 @@ mod arg_safety {
         assert_safe(&sql.run_commands(&s(&["-dashx.sql"]), false), "sql pgtap");
 
         assert_safe(&maestro::Maestro { root: String::new() }.run_commands(&s(&["-dashx.yaml"]), false), "maestro");
-        assert_safe(&detox::Detox { root: String::new(), e2e_dirs: vec!["e2e".into()], prefix: vec![] }.run_commands(&s(&["-dashx.test.js"]), false), "detox");
+        assert_safe(&detox::Detox { root: String::new(), e2e_dirs: vec!["e2e".into()], prefix: vec![], aliases: vec![], test_globs: vec![] }.run_commands(&s(&["-dashx.test.js"]), false), "detox");
     }
 
     #[test]
@@ -934,7 +954,7 @@ mod arg_safety {
         all.push(Box::new(dotnet::Dotnet { root: "n".into(), abs: d.path().into(), projects: Default::default(), solutions: vec![] }));
         all.push(Box::new(sql::Sql { root: "q".into(), repo: d.path().into(), prefix: vec![] }));
         all.push(Box::new(maestro::Maestro { root: "m".into() }));
-        all.push(Box::new(detox::Detox { root: "t".into(), e2e_dirs: vec!["t/e2e".into()], prefix: vec![] }));
+        all.push(Box::new(detox::Detox { root: "t".into(), e2e_dirs: vec!["t/e2e".into()], prefix: vec![], aliases: vec![], test_globs: vec![] }));
         all.push(Box::new(rust::Rust { root: "u".into(), crates: Default::default(), opaque: Default::default(), expr: Default::default() }));
         for gradle in [true, false] {
             all.push(Box::new(jvm::Jvm {
