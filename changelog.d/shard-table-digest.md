@@ -1,0 +1,1 @@
+- `--shard i/n` prints the digest of the duration table it split by. Shard jobs that print different digests read different maps and will not partition the tests; compare the lines across jobs.
