@@ -102,6 +102,21 @@ fn is_inert(path: &str) -> bool {
             .any(|c| matches!(c.to_ascii_lowercase().as_str(), "test" | "tests" | "testdata" | "fixtures" | "__fixtures__" | "__snapshots__" | "snapshots" | "goldens" | "golden" | "spec"))
 }
 
+/// Extensions of files that are program text some adapter parses for imports.
+const CODE_EXT: &[&str] = &[
+    "js", "jsx", "mjs", "cjs", "ts", "tsx", "mts", "cts", "py", "pyi", "rs", "go", "java", "kt", "kts", "rb", "php", "cs", "fs", "vb", "ex", "exs", "erl", "hrl", "dart", "swift", "m", "mm", "h", "hpp", "c", "cc",
+    "cpp", "zig", "scala", "groovy", "gradle",
+];
+
+/// A tracked file a test may read at run time without executing a line of it: data, fixtures, configuration,
+/// lockfiles, manifests, anything that is neither program text nor plain documentation or media. No import edge or
+/// recording names such a file, so a result cache key must hash it separately.
+pub fn is_runtime_data(path: &str) -> bool {
+    let base = path.rsplit('/').next().unwrap_or("");
+    let code = file_ext(base).is_some_and(|e| CODE_EXT.contains(&e.as_str()));
+    !code && !is_inert(path)
+}
+
 /// Plainly documentation: an inert file that is a conventional document name (`README`, `CHANGELOG.md`,
 /// `LICENSE`) anywhere in the tree, or a markup document (`.md`, `.rst`) under a `docs`/`doc` directory.
 /// These are the only inert changes that stay silent. Any other inert file, including a data or text file

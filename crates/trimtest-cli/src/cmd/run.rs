@@ -62,6 +62,10 @@ fn plan_reuse(root: &Path, adapters: &[Box<dyn Adapter>], sel: &Selection, base_
     }
     // Files trimtest does not track could be anything a test runs: any change to them changes every key.
     let ignored = hash_str(&serde_json::to_string(&scan.ignored).ok()?);
+    // So are the data, fixture, lockfile and manifest files: a test reads them at run time without
+    // executing a line of them, so no recording or import edge names them. Any change to one changes every key.
+    let data: Vec<(&String, &String)> = scan.snap.iter().filter(|(p, _)| trimtest_core::select::is_runtime_data(p)).collect();
+    let ignored = hash_str(&format!("{ignored}\n{}", serde_json::to_string(&data).ok()?));
     let mut reuse = Reuse { store: Results::load(root), keys: BTreeMap::new(), skipped: Vec::new() };
     for (a, s) in adapters.iter().zip(&sel.adapters) {
         if s.full.is_some() {
