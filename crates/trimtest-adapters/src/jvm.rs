@@ -294,7 +294,6 @@ impl Jvm {
     }
 }
 
-
 /// Simple names of the supertypes every class, object and interface in `src` declares.
 fn supertypes(src: &str, kotlin: bool) -> Vec<String> {
     static HEAD: OnceLock<Regex> = OnceLock::new();
@@ -929,7 +928,10 @@ impl Adapter for Jvm {
         if is_kt {
             static TOP: OnceLock<Regex> = OnceLock::new();
             let top = TOP.get_or_init(|| {
-                Regex::new(r"(?m)^(?:(?:@[\w.]+(?::\w+)?(?:\([^)\n]*\))?|public|internal|private|inline|suspend|const|tailrec|operator|infix|lateinit|external|actual|expect)\s+)*(?:fun|val|var|typealias)\b").unwrap()
+                Regex::new(
+                    r"(?m)^(?:(?:@[\w.]+(?::\w+)?(?:\([^)\n]*\))?|public|internal|private|inline|suspend|const|tailrec|operator|infix|lateinit|external|actual|expect)\s+)*(?:fun|val|var|typealias)\b",
+                )
+                .unwrap()
             });
             if top.is_match(src) {
                 provides.push(format!("kt-top:{package}"));
@@ -988,8 +990,8 @@ impl Adapter for Jvm {
         });
         // Runners and generated component classes that load a container the source never names.
         static CONTAINER_TEST: OnceLock<Regex> = OnceLock::new();
-        let container_test = CONTAINER_TEST
-            .get_or_init(|| Regex::new(r"\b(?:SpringExtension|SpringRunner|SpringJUnit4ClassRunner|Dagger[A-Z]\w*Component|WeldInitiator|WeldJunit5Extension|KoinTest)\b").unwrap());
+        let container_test =
+            CONTAINER_TEST.get_or_init(|| Regex::new(r"\b(?:SpringExtension|SpringRunner|SpringJUnit4ClassRunner|Dagger[A-Z]\w*Component|WeldInitiator|WeldJunit5Extension|KoinTest)\b").unwrap());
         if spring_context_test.is_match(src) || (in_test_dir && container_test.is_match(src)) {
             imports.push(trimtest_core::adapter::ANY_SPEC.to_string());
         }
