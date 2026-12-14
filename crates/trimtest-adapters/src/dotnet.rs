@@ -227,6 +227,7 @@ impl Dotnet {
         d
     }
 
+    #[cfg(test)]
     pub fn from_texts(root: &str, files: &[(String, String)]) -> Dotnet {
         Dotnet::from_texts_and_props(root, files, &[])
     }
