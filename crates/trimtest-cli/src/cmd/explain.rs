@@ -163,13 +163,23 @@ fn linking_names(adapters: &[Box<dyn Adapter>], sc: &Scan, adapter: &str, from: 
 pub(crate) fn explain(root: &Path, path: &str, json: bool, base: Option<String>) -> Result<()> {
     let path = path.trim_start_matches("./");
     let (sel, source) = load_selection(root, &base)?;
-    let report = report(root, path, &sel, &source);
+    let mut report = report(root, path, &sel, &source);
+    let adapter = report["adapter"].as_str().or(report["verdict"]["adapter"].as_str()).map(String::from);
+    report["notes"] = json!(adapter_notes(root, adapter.as_deref())?);
     if json {
         println!("{}", serde_json::to_string_pretty(&report)?);
     } else {
         print_report(&report);
     }
     Ok(())
+}
+
+/// The notes of the named adapter (see `Adapter::notes`), found by detecting the project's adapters again.
+fn adapter_notes(root: &Path, adapter: Option<&str>) -> Result<Vec<String>> {
+    let Some(name) = adapter else { return Ok(Vec::new()) };
+    let cfg = Config::load(root)?;
+    let adapters = trimtest_adapters::detect(root, &cfg);
+    Ok(adapters.iter().find(|a| a.name() == name).map(|a| a.notes()).unwrap_or_default())
 }
 
 fn report(root: &Path, path: &str, sel: &Value, source: &str) -> Value {
@@ -364,5 +374,8 @@ fn print_report(r: &Value) {
         for c in strs(&v["caveats"]) {
             println!("  ! {c}");
         }
+    }
+    for n in strs(&r["notes"]) {
+        println!("  note: {n}");
     }
 }

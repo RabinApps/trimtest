@@ -170,6 +170,11 @@ pub trait Adapter: Send + Sync {
     fn name(&self) -> String;
     /// Project root relative to the repo ("" for the repo root).
     fn root(&self) -> &str;
+    /// Advisory text about this adapter's view of the project, one entry per finding. `select` prints each on
+    /// stderr as `trimtest: {adapter}: {note}` and `explain` shows them. A note never changes what is selected.
+    fn notes(&self) -> Vec<String> {
+        Vec::new()
+    }
     /// Does this adapter parse/track this repo-relative file?
     fn owns(&self, rel: &str) -> bool;
     /// Semantic fingerprint: must not change for formatting/comment-only edits,
