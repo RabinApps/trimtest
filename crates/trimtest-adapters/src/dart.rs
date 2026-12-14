@@ -27,6 +27,118 @@ fn literal_dir(path: &str) -> &str {
     literal.rfind('/').map_or("", |i| &literal[..i])
 }
 
+/// Does the library's `@TestOn('...')` selector rule out the VM, where `dart test` / `flutter test` run? Such a file
+/// runs no tests and the runner exits non-zero ("No tests ran"). Only a selector that is certainly false on the VM
+/// counts: operating-system and unknown names may match.
+fn vm_excluded(src: &str) -> bool {
+    static R: OnceLock<Regex> = OnceLock::new();
+    let re = R.get_or_init(|| Regex::new(r#"^\s*@TestOn\(\s*(?:'([^']*)'|"([^"]*)")\s*\)"#).unwrap());
+    // The annotation sits before the first directive; stop at the first line of code.
+    for l in src.lines() {
+        let t = l.trim();
+        if t.is_empty() || t.starts_with("//") {
+            continue;
+        }
+        if let Some(c) = re.captures(l) {
+            let expr = c.get(1).or_else(|| c.get(2)).map_or("", |m| m.as_str());
+            return selector_on_vm(expr) == Some(false);
+        }
+        if t.starts_with('@') || t.starts_with("library") {
+            continue;
+        }
+        break;
+    }
+    false
+}
+
+/// Three-valued evaluation of a platform selector for the VM: `None` when it depends on something unknown.
+fn selector_on_vm(expr: &str) -> Option<bool> {
+    fn or(t: &[String], i: &mut usize) -> Option<bool> {
+        let mut v = and(t, i);
+        while t.get(*i).is_some_and(|x| x == "||") {
+            *i += 1;
+            let r = and(t, i);
+            v = match (v, r) {
+                (Some(true), _) | (_, Some(true)) => Some(true),
+                (Some(false), Some(false)) => Some(false),
+                _ => None,
+            };
+        }
+        v
+    }
+    fn and(t: &[String], i: &mut usize) -> Option<bool> {
+        let mut v = not(t, i);
+        while t.get(*i).is_some_and(|x| x == "&&") {
+            *i += 1;
+            let r = not(t, i);
+            v = match (v, r) {
+                (Some(false), _) | (_, Some(false)) => Some(false),
+                (Some(true), Some(true)) => Some(true),
+                _ => None,
+            };
+        }
+        v
+    }
+    fn not(t: &[String], i: &mut usize) -> Option<bool> {
+        match t.get(*i).map(String::as_str) {
+            Some("!") => {
+                *i += 1;
+                not(t, i).map(|b| !b)
+            }
+            Some("(") => {
+                *i += 1;
+                let v = or(t, i);
+                if t.get(*i).is_some_and(|x| x == ")") {
+                    *i += 1;
+                    v
+                } else {
+                    None
+                }
+            }
+            Some(id) => {
+                *i += 1;
+                match id {
+                    "vm" | "dart-vm" => Some(true),
+                    "browser" | "js" | "chrome" | "firefox" | "safari" | "edge" | "node" | "wasm" | "dart2js" => Some(false),
+                    _ => None,
+                }
+            }
+            None => None,
+        }
+    }
+    let mut toks: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    let mut chars = expr.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c.is_alphanumeric() || c == '-' || c == '_' {
+            cur.push(c);
+            continue;
+        }
+        if !cur.is_empty() {
+            toks.push(std::mem::take(&mut cur));
+        }
+        match c {
+            '|' | '&' if chars.peek() == Some(&c) => {
+                chars.next();
+                toks.push(format!("{c}{c}"));
+            }
+            '!' | '(' | ')' => toks.push(c.to_string()),
+            c if c.is_whitespace() => {}
+            _ => return None,
+        }
+    }
+    if !cur.is_empty() {
+        toks.push(cur);
+    }
+    let mut i = 0;
+    let v = or(&toks, &mut i);
+    if i == toks.len() {
+        v
+    } else {
+        None
+    }
+}
+
 #[derive(Clone)]
 pub struct Dart {
     pub root: String,
@@ -34,6 +146,8 @@ pub struct Dart {
     pub flutter: bool,
     /// Path dependencies and pub-workspace members: (package name, repo-relative dir).
     pub local_packages: Vec<(String, String)>,
+    /// Directories of the pub-workspace / melos members this adapter absorbs: their `test/` folders hold tests it runs.
+    pub members: Vec<String>,
     /// Repo-relative globs of the assets, fonts and shaders the pubspec declares. Flutter loads them by name at run
     /// time (`rootBundle`, `Image.asset`, `FontLoader`), so an edit to one can change any test.
     pub assets: Vec<String>,
@@ -71,9 +185,12 @@ impl Adapter for Dart {
         imports.sort();
         imports.dedup();
         // integration_test/ needs a device or emulator and cannot run under a plain `flutter test`.
+        // `dart test` looks only in `test/`: a package nested below (`example/`, with its own pubspec) is not this one.
+        let in_test_dir = std::iter::once(self.root.as_str()).chain(self.members.iter().map(String::as_str)).any(|r| under_root(&join(r, "test"), rel));
         let is_test = rel.ends_with("_test.dart")
-            && under_root(&self.root, rel)
+            && in_test_dir
             && !rel.split('/').any(|c| c == "integration_test")
+            && !vm_excluded(src)
             && !self.patrol.as_ref().is_some_and(|p| p.is_patrol_file(&self.root, rel, src));
         // Data files named by a string literal: fixtures, goldens, assets. Flutter tests run from the package root,
         // so a path may be relative to it or to the file itself.
@@ -156,7 +273,11 @@ impl Adapter for Dart {
     }
     fn full_run_triggers(&self) -> Vec<String> {
         // `.arb` files feed the generated localizations; declared assets are loaded by name at run time.
-        ["pubspec.yaml", "pubspec.lock", "build.yaml", "l10n.yaml", "dart_test.yaml", "analysis_options.yaml", "*.arb"].iter().map(|s| s.to_string()).chain(self.assets.iter().cloned()).collect()
+        // `flutter_test_config.dart` wraps every test below its directory; `pubspec_overrides.yaml` and `melos.yaml`
+        // change which packages resolve. Path dependencies and members may sit outside this root, so name theirs.
+        let own = ["pubspec.yaml", "pubspec.lock", "build.yaml", "l10n.yaml", "dart_test.yaml", "analysis_options.yaml", "*.arb", "flutter_test_config.dart", "pubspec_overrides.yaml", "melos.yaml"];
+        let deps = self.local_packages.iter().flat_map(|(_, d)| ["pubspec.yaml", "pubspec_overrides.yaml", "flutter_test_config.dart"].map(|f| join(d, f)));
+        own.iter().map(|s| s.to_string()).chain(deps).chain(self.assets.iter().cloned()).collect()
     }
     fn run_commands(&self, tests: &[String], all: bool) -> Vec<Command> {
         let mut argv: Vec<String> = vec![if self.flutter { "flutter" } else { "dart" }.into(), "test".into()];
@@ -443,7 +564,7 @@ mod tests {
             std::fs::write(p, body).unwrap();
         }
         std::fs::write(scratch.path().join("lcov.info"), "SF:lib/a.dart\nDA:1,1\nLF:1\nLH:1\nend_of_record\n").unwrap();
-        let a = Dart { root: String::new(), package: "p".into(), flutter: true, local_packages: vec![], assets: vec![], patrol: None };
+        let a = Dart { root: String::new(), package: "p".into(), flutter: true, local_packages: vec![], members: vec![], assets: vec![], patrol: None };
         let run = a.coverage("test/a_test.dart", d.path(), scratch.path()).unwrap();
         let cov = (run.parse)().unwrap();
         assert!(cov.files.contains("lib/a.dart"));
@@ -456,6 +577,7 @@ mod tests {
             package: "demo".into(),
             flutter: true,
             local_packages: vec![],
+            members: vec![],
             assets: vec![],
             patrol: Some(PatrolCfg { test_dir: "patrol_test".into(), suffix: "_test.dart".into() }),
         }
@@ -543,7 +665,7 @@ mod tests {
     }
 
     fn plain_dart() -> Dart {
-        Dart { root: String::new(), package: "p".into(), flutter: true, local_packages: vec![], assets: vec![], patrol: None }
+        Dart { root: String::new(), package: "p".into(), flutter: true, local_packages: vec![], members: vec![], assets: vec![], patrol: None }
     }
 
     #[test]
@@ -589,12 +711,57 @@ mod tests {
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();
             std::fs::write(p, body).unwrap();
         }
-        let adapters: Vec<Box<dyn Adapter>> = vec![Box::new(Dart { root: "app".into(), package: "app".into(), flutter: false, local_packages: vec![], assets: vec![], patrol: None })];
+        let adapters: Vec<Box<dyn Adapter>> = vec![Box::new(Dart { root: "app".into(), package: "app".into(), flutter: false, local_packages: vec![], members: vec![], assets: vec![], patrol: None })];
         let cfg = trimtest_core::config::Config::default();
         let sc = trimtest_core::select::scan(d.path(), &adapters, &cfg, None).unwrap();
         let base = trimtest_core::select::Baseline::Git { changed: vec!["app/fixtures/user.json".into()], deleted: vec![], label: "t".into(), merge_base: "HEAD".into() };
         let sel = trimtest_core::select::select(&sc, &adapters, &cfg, &base, &[], None, trimtest_core::select::Tier::Static).unwrap();
         let picked: Vec<&str> = sel.adapters[0].selected.iter().map(|t| t.test.as_str()).collect();
         assert_eq!(picked, vec!["app/test/a_test.dart"], "{:?}", sel.adapters[0].selected);
+    }
+
+    #[test]
+    fn flutter_test_config_and_override_files_are_full_run_triggers() {
+        let t = plain_dart().full_run_triggers();
+        for p in ["test/flutter_test_config.dart", "test/sub/flutter_test_config.dart", "pubspec_overrides.yaml", "melos.yaml"] {
+            assert!(t.iter().any(|g| trimtest_core::glob::matches(g, p)), "{p} not a trigger: {t:?}");
+        }
+    }
+
+    #[test]
+    fn only_files_under_test_are_tests_and_nested_packages_are_skipped() {
+        let d = plain_dart();
+        let body = "void main() {}\n";
+        assert!(d.extract("test/a_test.dart", body).is_test);
+        assert!(d.extract("test/unit/a_test.dart", body).is_test);
+        assert!(!d.extract("example/test/a_test.dart", body).is_test, "a nested package's tests are not this package's");
+        assert!(!d.extract("lib/a_test.dart", body).is_test, "dart test only looks in test/");
+        assert!(!d.extract("tool/x_test.dart", body).is_test);
+        let ws = Dart { members: vec!["packages/a".into()], ..plain_dart() };
+        assert!(ws.extract("packages/a/test/a_test.dart", body).is_test, "a workspace member's tests belong to the absorbing adapter");
+        assert!(!ws.extract("packages/b/test/a_test.dart", body).is_test);
+        let sub = Dart { root: "app".into(), ..plain_dart() };
+        assert!(sub.extract("app/test/a_test.dart", body).is_test);
+        assert!(!sub.extract("app/example/test/a_test.dart", body).is_test);
+    }
+
+    /// `dart test` exits 79 ("No tests ran") for a file whose `@TestOn` excludes the VM, which would read as a failure.
+    #[test]
+    fn a_file_the_vm_can_never_run_is_not_a_test() {
+        let d = plain_dart();
+        let t = |on: &str| d.extract("test/a_test.dart", &format!("@TestOn('{on}')\nimport 'package:test/test.dart';\nvoid main() {{}}\n")).is_test;
+        assert!(!t("browser"));
+        assert!(!t("chrome || firefox"));
+        assert!(!t("js"));
+        assert!(!t("browser && !vm"));
+        assert!(t("vm"));
+        assert!(t("vm || browser"));
+        assert!(t("!browser"));
+        assert!(t("windows"), "an operating-system selector may match: keep it");
+        assert!(t("mac-os || linux"));
+        assert!(t("(browser || vm) && !windows"));
+        assert!(d.extract("test/b_test.dart", "import 'package:test/test.dart';\nvoid main() {}\n").is_test);
+        // A mention outside the library annotation does not count.
+        assert!(d.extract("test/c_test.dart", "void main() { /* @TestOn('browser') */ }\n").is_test);
     }
 }
