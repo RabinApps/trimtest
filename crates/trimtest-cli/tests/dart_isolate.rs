@@ -39,6 +39,17 @@ fn only_math() -> BTreeSet<String> {
     ["test/math_test.dart".to_string()].into()
 }
 
+fn both() -> BTreeSet<String> {
+    ["test/math_test.dart".to_string(), "test/spawner_test.dart".to_string()].into()
+}
+
+/// A comment that mentions a process call does not start one.
+#[test]
+fn a_comment_naming_a_process_call_is_not_one() {
+    let body = format!("// never call Process.run or Isolate.spawnUri here\n/* Process.start('x', []) */\n{}", spawner("await Isolate.spawn(_run, 1);"));
+    assert_eq!(selected_after_math_edit(&body), only_math());
+}
+
 #[test]
 fn isolate_spawn_is_not_a_process() {
     assert_eq!(selected_after_math_edit(&spawner("await Isolate.spawn(_run, 1);")), only_math());
@@ -46,12 +57,10 @@ fn isolate_spawn_is_not_a_process() {
 
 #[test]
 fn isolate_spawn_uri_still_runs_a_script_the_graph_cannot_see() {
-    let got = selected_after_math_edit(&spawner("await Isolate.spawnUri(Uri.parse('w.dart'), [], null);"));
-    assert!(got.contains("test/spawner_test.dart"), "{got:?}");
+    assert_eq!(selected_after_math_edit(&spawner("await Isolate.spawnUri(Uri.parse('w.dart'), [], null);")), both());
 }
 
 #[test]
 fn process_run_still_depends_on_every_file() {
-    let got = selected_after_math_edit(&spawner("await Process.run('true', []);"));
-    assert!(got.contains("test/spawner_test.dart"), "{got:?}");
+    assert_eq!(selected_after_math_edit(&spawner("await Process.run('true', []);")), both());
 }
