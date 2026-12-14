@@ -21,7 +21,52 @@ const GO_STYLE: Style = Style {
     keep_comment: |c| c.starts_with("//go:") || c.starts_with("//export") || c.starts_with("// +build") || c.starts_with("//+build") || c.starts_with("// #cgo") || c.starts_with("//line "),
 };
 
-const NATIVE: &[&str] = &["c", "h", "cc", "cpp", "cxx", "hpp", "s", "syso", "m"];
+/// Every extension the go tool compiles into a package besides `.go`: C, C++, Objective-C, assembly, Fortran,
+/// SWIG and prebuilt objects. Matched case-insensitively (`.S` is assembly with the C preprocessor).
+const NATIVE: &[&str] = &["c", "h", "cc", "cpp", "cxx", "hh", "hpp", "hxx", "s", "sx", "syso", "m", "mm", "f", "for", "f90", "swig", "swigcxx"];
+
+fn is_native(e: &str) -> bool {
+    NATIVE.contains(&e.to_ascii_lowercase().as_str())
+}
+
+/// Does the file `import "C"` (alone or inside an import block)?
+fn has_cgo_import(src: &str) -> bool {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r#"(?m)^\s*(?:import\s+)?(?:\w+\s+)?"C"\s*(?://.*)?$"#).unwrap()).is_match(src)
+}
+
+/// The patterns of a `//go:embed` line: space-separated, each optionally in `"..."` or backquotes
+/// (which may contain spaces).
+fn embed_patterns(args: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut chars = args.trim().chars().peekable();
+    while let Some(&c) = chars.peek() {
+        if c.is_whitespace() {
+            chars.next();
+        } else if c == '"' || c == '`' {
+            chars.next();
+            let mut cur = String::new();
+            for ch in chars.by_ref() {
+                if ch == c {
+                    break;
+                }
+                cur.push(ch);
+            }
+            out.push(cur);
+        } else {
+            let mut cur = String::new();
+            while let Some(&ch) = chars.peek() {
+                if ch.is_whitespace() {
+                    break;
+                }
+                cur.push(ch);
+                chars.next();
+            }
+            out.push(cur);
+        }
+    }
+    out
+}
 
 pub struct Go {
     pub root: String,
@@ -53,10 +98,13 @@ impl Adapter for Go {
     fn owns(&self, rel: &str) -> bool {
         // cgo and assembly files are part of their package: editing one changes what is compiled.
         let e = ext(rel);
-        (e == "go" || NATIVE.contains(&e)) && !Self::in_vendor_or_testdata(rel) && (under_root(&self.root, rel) || self.local_modules.iter().any(|(_, d)| under_root(d, rel)))
+        (e == "go" || is_native(e)) && !Self::in_vendor_or_testdata(rel) && (under_root(&self.root, rel) || self.local_modules.iter().any(|(_, d)| under_root(d, rel)))
     }
     fn fingerprint(&self, rel: &str, src: &str) -> String {
-        if ext(rel) == "go" {
+        // The cgo preamble is a comment, yet it is C source the go tool compiles: hash the raw file.
+        if ext(rel) == "go" && has_cgo_import(src) {
+            trimtest_core::hash_str(src)
+        } else if ext(rel) == "go" {
             fp_clike(src, &GO_STYLE)
         } else {
             trimtest_core::hash_str(src)
@@ -101,8 +149,8 @@ impl Adapter for Go {
         // `//go:embed dir/*.html all:static` pulls those files into the binary.
         let mut reads = Vec::new();
         for c in embed.captures_iter(src) {
-            for tok in c[1].split_whitespace() {
-                let tok = tok.trim_matches('"').trim_matches('`').trim_start_matches("all:");
+            for tok in embed_patterns(&c[1]) {
+                let tok = tok.trim_start_matches("all:");
                 if let Some(p) = trimtest_core::adapter::normalize(&join(parent(rel), tok)) {
                     reads.push(format!("{p}/**"));
                     reads.push(p);
@@ -237,7 +285,7 @@ impl Adapter for Go {
                         let n = e.file_name().to_string_lossy().to_string();
                         let rel = join(d, &n);
                         let x = ext(&n);
-                        if (x == "go" && (n.ends_with("_test.go") || !seen.contains(&rel))) || NATIVE.contains(&x) {
+                        if (x == "go" && (n.ends_with("_test.go") || !cov.files.contains(&rel))) || is_native(x) {
                             cov.opaque.insert(rel);
                         }
                     }
@@ -612,5 +660,52 @@ mod tests {
     fn go_work_ignores_non_use_lines() {
         assert!(go_work_uses("go 1.22\ntoolchain go1.22.1\n// use ./nope\nreplace a => ./b\n").is_empty());
         assert!(go_work_uses("useful ./x\n").is_empty());
+    }
+
+    fn go_adapter() -> Go {
+        Go { root: String::new(), module: "ex.com/m".into(), local_modules: vec![], work_dirs: vec![] }
+    }
+
+    #[test]
+    fn a_seen_file_with_no_executed_block_is_opaque() {
+        let repo = tempfile::tempdir().unwrap();
+        write(repo.path(), "a/a.go", "package a\nfunc A() { println(1) }\n");
+        write(repo.path(), "a/b.go", "package a\nfunc B() { println(2) }\n");
+        let scratch = tempfile::tempdir().unwrap();
+        let run = go_adapter().coverage("a/a_test.go", repo.path(), scratch.path());
+        // a_test.go has no tests, so coverage() declines; give it one.
+        assert!(run.is_none());
+        write(repo.path(), "a/a_test.go", "package a\nfunc TestA(t *testing.T) { A() }\n");
+        let run = go_adapter().coverage("a/a_test.go", repo.path(), scratch.path()).unwrap();
+        // The profile lists b.go (instrumented) but no block of it ran: the test may still depend on it.
+        std::fs::write(scratch.path().join("cover.out"), "mode: set\nex.com/m/a/a.go:2.12,2.30 1 1\nex.com/m/a/b.go:2.12,2.30 1 0\n").unwrap();
+        let cov = (run.parse)().unwrap();
+        assert!(cov.opaque.contains("a/b.go"), "{:?}", cov.opaque);
+    }
+
+    #[test]
+    fn cgo_preamble_edits_change_the_fingerprint() {
+        let a = "package a\n\n/*\n#include <stdio.h>\nint f(void) { return 1; }\n*/\nimport \"C\"\n\nfunc F() int { return int(C.f()) }\n";
+        let b = a.replace("return 1", "return 2");
+        let go = go_adapter();
+        assert_ne!(go.fingerprint("a/a.go", a), go.fingerprint("a/a.go", &b));
+    }
+
+    #[test]
+    fn go_owns_every_extension_the_go_tool_compiles() {
+        let go = go_adapter();
+        for f in ["a/x.hh", "a/x.hxx", "a/x.f90", "a/x.f", "a/x.for", "a/x.S", "a/x.sx", "a/x.swig", "a/x.swigcxx", "a/x.mm"] {
+            assert!(go.owns(f), "{f}");
+        }
+    }
+
+    #[test]
+    fn quoted_go_embed_paths_keep_their_spaces() {
+        let go = go_adapter();
+        let src = "package a\n\nimport \"embed\"\n\n//go:embed \"my file.txt\" `other dir/x.json` plain.txt\nvar f embed.FS\n";
+        let reads = go.extract("a/a.go", src).reads;
+        assert!(reads.contains(&"a/my file.txt".to_string()), "{reads:?}");
+        assert!(reads.contains(&"a/other dir/x.json".to_string()), "{reads:?}");
+        assert!(reads.contains(&"a/plain.txt".to_string()), "{reads:?}");
     }
 }

@@ -1,0 +1,1 @@
+- Go: a file a recording saw but never executed (every block ran zero times) is now opaque instead of dropped; cgo files fingerprint their raw source (the preamble is C code in a comment); Fortran, SWIG, `.hh`/`.hxx`, `.sx`, `.S` and `.mm` files count as part of their package; `//go:embed` patterns in quotes or backquotes may contain spaces.
