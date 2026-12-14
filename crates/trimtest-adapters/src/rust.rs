@@ -525,7 +525,8 @@ impl Adapter for Rust {
         // `extern crate foo;`, `#[path = "x.rs"] mod y;`.
         let expr = self.expr.get_or_init(|| {
             // A renamed dependency is written under its new name.
-            let names: Vec<String> = self.crates.values().flat_map(|c| std::iter::once(c.lib_name.clone()).chain(c.renames.keys().cloned())).collect::<BTreeSet<_>>().iter().map(|n| regex::escape(n)).collect();
+            let names: Vec<String> =
+                self.crates.values().flat_map(|c| std::iter::once(c.lib_name.clone()).chain(c.renames.keys().cloned())).collect::<BTreeSet<_>>().iter().map(|n| regex::escape(n)).collect();
             (!names.is_empty()).then(|| Regex::new(&format!(r"\b({})::((?:\w+::)*\w+)", names.join("|"))).unwrap())
         });
         if let Some(e) = expr {
@@ -776,8 +777,25 @@ impl Adapter for Rust {
     }
 }
 
+/// `[workspace.dependencies]` of a workspace manifest: dependency key -> the package it names (`package = ".."`
+/// when renamed, else the key). A member's `foo = { workspace = true }` inherits that entry.
+pub type WorkspaceDeps = BTreeMap<String, String>;
+
+/// Read `[workspace.dependencies]` from a manifest (empty when it has none).
+pub fn parse_workspace_deps(cargo_toml: &str) -> WorkspaceDeps {
+    let Ok(v) = toml::from_str::<toml::Value>(cargo_toml) else { return WorkspaceDeps::new() };
+    let Some(t) = v.get("workspace").and_then(|w| w.get("dependencies")).and_then(|d| d.as_table()) else { return WorkspaceDeps::new() };
+    t.iter().map(|(k, val)| (k.clone(), val.get("package").and_then(|p| p.as_str()).unwrap_or(k).to_string())).collect()
+}
+
 /// Read a `Cargo.toml`. `None` for manifests without a `[package]` (virtual workspaces).
+#[cfg(test)]
 pub fn parse_crate(cargo_toml: &str) -> Option<CrateInfo> {
+    parse_crate_in(cargo_toml, &WorkspaceDeps::new())
+}
+
+/// `parse_crate` with the workspace's dependency table, for `foo = { workspace = true }` entries.
+pub fn parse_crate_in(cargo_toml: &str, ws: &WorkspaceDeps) -> Option<CrateInfo> {
     let v: toml::Value = toml::from_str(cargo_toml).ok()?;
     let name = v.get("package")?.get("name")?.as_str()?.to_string();
     let lib_name = v.get("lib").and_then(|l| l.get("name")).and_then(|n| n.as_str()).map(String::from).unwrap_or_else(|| name.replace('-', "_"));
@@ -799,14 +817,14 @@ pub fn parse_crate(cargo_toml: &str) -> Option<CrateInfo> {
     let mut renames: BTreeMap<String, String> = BTreeMap::new();
     for table in ["dependencies", "dev-dependencies", "build-dependencies"] {
         if let Some(t) = v.get(table).and_then(|t| t.as_table()) {
-            collect_deps(t, &mut deps, &mut renames);
+            collect_deps(t, ws, &mut deps, &mut renames);
         }
     }
     // `[target.'cfg(..)'.dependencies]` and friends.
     for cfg in v.get("target").and_then(|t| t.as_table()).into_iter().flat_map(|t| t.values()) {
         for table in ["dependencies", "dev-dependencies", "build-dependencies"] {
             if let Some(t) = cfg.get(table).and_then(|t| t.as_table()) {
-                collect_deps(t, &mut deps, &mut renames);
+                collect_deps(t, ws, &mut deps, &mut renames);
             }
         }
     }
@@ -822,10 +840,12 @@ pub fn parse_crate(cargo_toml: &str) -> Option<CrateInfo> {
     Some(CrateInfo { name, lib_name, autotests, tests, bins, proc_macro, deps, renames, lib_path, extra_targets, build })
 }
 
-fn collect_deps(table: &toml::map::Map<String, toml::Value>, deps: &mut Vec<String>, renames: &mut BTreeMap<String, String>) {
+fn collect_deps(table: &toml::map::Map<String, toml::Value>, ws: &WorkspaceDeps, deps: &mut Vec<String>, renames: &mut BTreeMap<String, String>) {
     for (k, val) in table {
         deps.push(k.clone());
-        if let Some(real) = val.get("package").and_then(|p| p.as_str()) {
+        let inherited = val.get("workspace").and_then(|w| w.as_bool()).unwrap_or(false).then(|| ws.get(k)).flatten().filter(|real| *real != k);
+        let real = val.get("package").and_then(|p| p.as_str()).or(inherited.map(String::as_str));
+        if let Some(real) = real {
             deps.push(real.to_string());
             renames.insert(k.replace('-', "_"), real.to_string());
         }
@@ -923,6 +943,34 @@ mod tests {
         // Written out in an expression, with no `use`.
         let e = r.extract("app/src/main.rs", "fn main() { foo::run(); }");
         assert!(e.imports.contains(&"use:foo::run".to_string()), "{:?}", e.imports);
+    }
+
+    #[test]
+    fn workspace_inherited_rename_resolves_to_the_package_it_names() {
+        let root = "[workspace]\nmembers = [\"app\", \"bar\"]\n[workspace.dependencies]\nfoo = { package = \"bar-lib\", path = \"bar\" }\nbar-lib = { path = \"bar\" }\n";
+        let ws = parse_workspace_deps(root);
+        assert_eq!(ws.get("foo").map(String::as_str), Some("bar-lib"));
+        assert_eq!(ws.get("bar-lib").map(String::as_str), Some("bar-lib"));
+        let app = "[package]\nname = \"app\"\n[dependencies]\nfoo = { workspace = true }\n[dev-dependencies]\nfoo-dev = { workspace = true }\n";
+        let app = parse_crate_in(app, &ws).unwrap();
+        assert_eq!(app.renames.get("foo").map(String::as_str), Some("bar-lib"));
+        assert!(app.deps.contains(&"bar-lib".to_string()));
+        assert!(!app.renames.contains_key("foo_dev"), "a key the workspace does not list is no rename");
+        let dev = parse_crate_in("[package]\nname = \"t\"\n[dev-dependencies]\nfoo.workspace = true\n", &ws).unwrap();
+        assert_eq!(dev.renames.get("foo").map(String::as_str), Some("bar-lib"), "dev-dependencies inherit too");
+        let plain = parse_crate_in("[package]\nname = \"p\"\n[dependencies]\nbar-lib = { workspace = true }\n", &ws).unwrap();
+        assert!(plain.renames.is_empty(), "an unrenamed workspace dependency needs no alias");
+        let r = Rust {
+            root: "".into(),
+            crates: [("app".to_string(), app), ("bar".to_string(), parse_crate("[package]\nname = \"bar-lib\"\n").unwrap())].into(),
+            opaque: Default::default(),
+            expr: Default::default(),
+        };
+        let i = idx(&["app/src/main.rs", "bar/src/lib.rs", "bar/src/thing.rs"]);
+        assert_eq!(r.resolve("app/src/main.rs", "use:foo::thing", &i), vec!["bar/src/thing.rs"]);
+        // Without the workspace table the rename is invisible (the bug).
+        let blind = parse_crate("[package]\nname = \"app\"\n[dependencies]\nfoo = { workspace = true }\n").unwrap();
+        assert!(blind.renames.is_empty());
     }
 
     // ---- mod x; from non-standard roots ----
