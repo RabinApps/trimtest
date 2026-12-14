@@ -580,13 +580,21 @@ pub(crate) fn detect_with(root: &Path, cfg: &trimtest_core::config::Config, ws: 
         // Rust
         if names.iter().any(|n| n == "Cargo.toml") && claim("rust", dir) {
             let mut crates = BTreeMap::new();
+            // `[workspace.dependencies]` tables by directory: a member inherits the nearest enclosing one.
+            let ws_tables: Vec<(String, rust::WorkspaceDeps)> = markers
+                .iter()
+                .filter(|(d, ns)| under_root(dir, d) && ns.iter().any(|n| n == "Cargo.toml"))
+                .map(|(d, _)| (d.clone(), rust::parse_workspace_deps(&read(root, d, "Cargo.toml"))))
+                .filter(|(_, t)| !t.is_empty())
+                .collect();
             for (d, ns) in &markers {
                 if under_root(dir, d) && ns.iter().any(|n| n == "Cargo.toml") {
                     // Vendored crates are dependencies, not part of this project's tests.
                     if d.split('/').any(|c| c == "vendor") {
                         continue;
                     }
-                    if let Some(info) = rust::parse_crate(&read(root, d, "Cargo.toml")) {
+                    let ws = ws_tables.iter().filter(|(w, _)| under_root(w, d)).max_by_key(|(w, _)| w.len()).map(|(_, t)| t.clone()).unwrap_or_default();
+                    if let Some(info) = rust::parse_crate_in(&read(root, d, "Cargo.toml"), &ws) {
                         crates.insert(d.clone(), info);
                     }
                 }

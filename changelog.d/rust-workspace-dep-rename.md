@@ -1,0 +1,1 @@
+- Rust: `foo = { workspace = true }` now follows a `package = "bar"` rename held in `[workspace.dependencies]` (in `[dependencies]`, `[dev-dependencies]` and target tables). Before, a change to the real crate selected nothing in the members that used it under the alias.
