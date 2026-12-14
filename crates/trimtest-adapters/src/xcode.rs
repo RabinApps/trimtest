@@ -28,6 +28,27 @@ pub struct Scheme {
     pub name: String,
     pub container: Container,
     pub tests: BTreeSet<String>,
+    /// The test action (or its test plan) measures coverage of only some targets, so a recording misses the rest.
+    pub restricts_coverage: bool,
+}
+
+/// Does the scheme's test action measure coverage of only the targets it names?
+pub fn scheme_restricts_coverage(xml: &str) -> bool {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r#"onlyGenerateCoverageForSpecifiedTargets\s*=\s*"YES""#).unwrap()).is_match(xml)
+}
+
+/// Does an `.xctestplan` list the targets coverage is gathered for?
+pub fn plan_restricts_coverage(json: &str) -> bool {
+    let v: serde_json::Value = serde_json::from_str(json).unwrap_or_default();
+    let restricted = |o: &serde_json::Value| o["codeCoverage"]["targets"].is_array();
+    restricted(&v["defaultOptions"]) || v["testTargets"].as_array().is_some_and(|a| a.iter().any(|t| restricted(&t["testOptions"])))
+}
+
+/// `container:` paths of the test plans a scheme references.
+fn plan_refs(xml: &str) -> Vec<String> {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r#"<TestPlanReference\b[^>]*?reference\s*=\s*"container:([^"]+)""#).unwrap()).captures_iter(xml).map(|c| c[1].to_string()).collect()
 }
 
 /// Targets a scheme's test action runs: `<TestableReference>` entries that are not skipped, and the targets of a
@@ -108,7 +129,9 @@ impl Xcode {
     pub fn load(abs_root: &Path, proj: &str, markers: &BTreeMap<String, Vec<String>>, prefix: Vec<String>, destination: Option<String>) -> Option<Xcode> {
         let root = parent(proj).to_string();
         let text = std::fs::read_to_string(abs_root.join(proj).join("project.pbxproj")).ok()?;
-        let project = pbxproj::read(&text, &root)?;
+        // A project that cannot be read is kept, failing closed: dropping it would leave its tests silently untracked.
+        let read_file = |p: &str| std::fs::read_to_string(abs_root.join(p)).ok();
+        let project = pbxproj::read_with(&text, &root, &read_file).unwrap_or_else(pbxproj::unreadable);
         let mut schemes = Vec::new();
         let names_in = |dir: &str| markers.get(dir).cloned().unwrap_or_default();
         let mut containers: Vec<(String, Container)> = vec![(format!("{proj}/xcshareddata/xcschemes"), Container::Project)];
@@ -129,7 +152,9 @@ impl Xcode {
                 let xml = std::fs::read_to_string(abs_root.join(&dir).join(f)).unwrap_or_default();
                 let plan = |p: &str| normalize(&join(&root, p)).map(|p| plan_test_targets(&std::fs::read_to_string(abs_root.join(p)).unwrap_or_default())).unwrap_or_default();
                 let tests = scheme_tests(&xml, &plan);
-                schemes.push(Scheme { name: f.trim_end_matches(".xcscheme").to_string(), container: container.clone(), tests });
+                let restricts_coverage = scheme_restricts_coverage(&xml)
+                    || plan_refs(&xml).iter().any(|p| normalize(&join(&root, p)).is_some_and(|p| plan_restricts_coverage(&std::fs::read_to_string(abs_root.join(p)).unwrap_or_default())));
+                schemes.push(Scheme { name: f.trim_end_matches(".xcscheme").to_string(), container: container.clone(), tests, restricts_coverage });
             }
         }
         let help = std::process::Command::new("xcodebuild").arg("-help").output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr)).unwrap_or_default();
@@ -209,6 +234,25 @@ impl Xcode {
     fn commands(&self, tests: &[String], all: bool, extra: &[String]) -> Vec<Command> {
         // scheme name -> (scheme, target -> filters; empty = the whole target)
         let mut plan: BTreeMap<String, (&Scheme, BTreeMap<String, BTreeSet<String>>)> = BTreeMap::new();
+        if self.project.unreadable {
+            // The targets are unknown: every scheme runs whole.
+            return self
+                .schemes
+                .iter()
+                .map(|s| {
+                    let mut argv = self.prefix.clone();
+                    argv.extend(["xcodebuild".to_string(), "test".to_string()]);
+                    argv.extend(self.container_args(s));
+                    argv.extend(["-scheme".to_string(), s.name.clone()]);
+                    if let Some(d) = &self.destination {
+                        argv.extend(["-destination".to_string(), d.clone()]);
+                    }
+                    argv.extend(self.diagnostics.iter().cloned());
+                    argv.extend(extra.iter().cloned());
+                    Command { cwd: self.root.clone(), argv }
+                })
+                .collect();
+        }
         if all {
             for t in self.project.targets.iter().filter(|t| Self::is_test_target(t)) {
                 if let Some(s) = self.scheme_for(&t.name) {
@@ -296,6 +340,31 @@ fn xccov(args: &[&str]) -> anyhow::Result<Vec<u8>> {
     Ok(o.stdout)
 }
 
+/// What an `xccov` report says was executed. `unmapped` when nothing was (the filter matched no test, so nothing was
+/// measured) or when the scheme measures only some targets: either way the report cannot prove what the test did not reach.
+fn report_coverage(report: &serde_json::Value, root: &Path, restricted: bool, lines_of: &dyn Fn(&str) -> anyhow::Result<BTreeSet<u32>>) -> anyhow::Result<Covered> {
+    anyhow::ensure!(report["targets"].is_array(), "xcodebuild produced no coverage report");
+    let mut cov = Covered::default();
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    for t in report["targets"].as_array().map(Vec::as_slice).unwrap_or(&[]) {
+        for f in t["files"].as_array().map(Vec::as_slice).unwrap_or(&[]) {
+            let (Some(path), covered, executable) = (f["path"].as_str(), f["coveredLines"].as_u64().unwrap_or(0), f["executableLines"].as_u64().unwrap_or(0)) else { continue };
+            let Some(rel) = crate::cov::to_repo_rel(root, root, path) else { continue };
+            if executable == 0 {
+                cov.opaque.insert(rel.clone());
+            }
+            if covered > 0 {
+                cov.files.insert(rel.clone());
+                if seen.insert(path.to_string()) {
+                    cov.lines.entry(rel).or_default().extend(lines_of(path)?);
+                }
+            }
+        }
+    }
+    cov.unmapped = restricted || cov.files.is_empty();
+    Ok(cov)
+}
+
 impl Adapter for Xcode {
     fn name(&self) -> String {
         format!("xcode@{}", self.proj)
@@ -366,6 +435,12 @@ impl Adapter for Xcode {
             "*.xcprivacy".into(),
         ]
         .to_vec();
+        // Without a readable project nothing is known about what a file builds into; another project's targets are
+        // built from files this one does not list.
+        if self.project.unreadable {
+            t.push("**".into());
+        }
+        t.extend(self.project.external.iter().map(|p| if p.is_empty() { "**".to_string() } else { format!("{p}/**") }));
         // A local Swift package is built by Xcode but described to SwiftPM: its files are not in this graph.
         t.extend(self.project.local_packages.iter().map(|p| if p.is_empty() { "**".to_string() } else { format!("{p}/**") }));
         t
@@ -399,6 +474,8 @@ impl Adapter for Xcode {
         if steps.is_empty() {
             return None;
         }
+        // A scheme that measures only some targets leaves the rest of what the test ran unrecorded.
+        let restricted = self.targets_of(test).iter().filter(|t| Self::is_test_target(t)).filter_map(|t| self.scheme_for(&t.name)).any(|s| s.restricts_coverage);
         let (root, clean, parse_bundle) = (abs_root.to_path_buf(), bundle.clone(), bundle);
         Some(CoverageRun {
             // xcodebuild refuses to write over an existing result bundle.
@@ -409,26 +486,7 @@ impl Adapter for Xcode {
             parse: Box::new(move || {
                 let b = parse_bundle.to_string_lossy().into_owned();
                 let report: serde_json::Value = serde_json::from_slice(&xccov(&["view", "--report", "--json", &b])?)?;
-                let mut cov = Covered::default();
-                let mut seen: BTreeSet<String> = BTreeSet::new();
-                for t in report["targets"].as_array().map(Vec::as_slice).unwrap_or(&[]) {
-                    for f in t["files"].as_array().map(Vec::as_slice).unwrap_or(&[]) {
-                        let (Some(path), covered, executable) = (f["path"].as_str(), f["coveredLines"].as_u64().unwrap_or(0), f["executableLines"].as_u64().unwrap_or(0)) else { continue };
-                        let Some(rel) = crate::cov::to_repo_rel(&root, &root, path) else { continue };
-                        if executable == 0 {
-                            cov.opaque.insert(rel.clone());
-                        }
-                        if covered > 0 {
-                            cov.files.insert(rel.clone());
-                            if seen.insert(path.to_string()) {
-                                let text = String::from_utf8_lossy(&xccov(&["view", "--archive", "--file", path, &b])?).into_owned();
-                                cov.lines.entry(rel).or_default().extend(xccov_lines(&text));
-                            }
-                        }
-                    }
-                }
-                anyhow::ensure!(report["targets"].is_array(), "xcodebuild produced no coverage report");
-                Ok(cov)
+                report_coverage(&report, &root, restricted, &|path| Ok(xccov_lines(&String::from_utf8_lossy(&xccov(&["view", "--archive", "--file", path, &b])?))))
             }),
         })
     }
@@ -442,7 +500,7 @@ mod tests {
         Xcode {
             root: String::new(),
             proj: "App.xcodeproj".into(),
-            project: pbxproj::Project { targets, local_packages: vec![] },
+            project: pbxproj::Project { targets, ..Default::default() },
             schemes: vec![],
             workspace: None,
             prefix: vec![],
@@ -537,7 +595,7 @@ mod tests {
     }
 
     fn scheme(name: &str, tests: &[&str]) -> Scheme {
-        Scheme { name: name.into(), container: Container::Project, tests: tests.iter().map(|s| s.to_string()).collect() }
+        Scheme { name: name.into(), container: Container::Project, tests: tests.iter().map(|s| s.to_string()).collect(), restricts_coverage: false }
     }
 
     #[test]
@@ -595,5 +653,53 @@ mod tests {
         for want in ["App.xcodeproj/project.pbxproj", "*.xcconfig", "*.xctestplan", "Packages/Kit/**"] {
             assert!(t.iter().any(|g| g == want), "{want} in {t:?}");
         }
+    }
+
+    #[test]
+    fn another_projects_targets_force_a_full_run_of_their_files() {
+        let mut x = xcode(vec![]);
+        x.project.external = vec!["Lib".into()];
+        assert!(x.full_run_triggers().iter().any(|g| g == "Lib/**"));
+        x.project.external = vec![String::new()];
+        assert!(x.full_run_triggers().iter().any(|g| g == "**"), "an unknown location could be anywhere");
+    }
+
+    #[test]
+    fn an_unreadable_project_runs_every_scheme_and_every_change_triggers_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let proj = dir.path().join("App.xcodeproj");
+        std::fs::create_dir_all(proj.join("xcshareddata/xcschemes")).unwrap();
+        std::fs::write(proj.join("project.pbxproj"), "{ objects = { broken").unwrap();
+        std::fs::write(proj.join("xcshareddata/xcschemes/App.xcscheme"), r#"<TestableReference><BuildableReference BlueprintName = "AppTests"/></TestableReference>"#).unwrap();
+        let markers = BTreeMap::from([("App.xcodeproj/xcshareddata/xcschemes".to_string(), vec!["App.xcscheme".to_string()])]);
+        let mut x = Xcode::load(dir.path(), "App.xcodeproj", &markers, vec![], Some("platform=macOS".into())).expect("an unreadable project is kept, failing closed");
+        x.diagnostics.clear();
+        assert!(x.project.unreadable);
+        assert!(x.full_run_triggers().iter().any(|g| g == "**"));
+        let all = x.commands(&[], true, &[]);
+        assert_eq!(all.len(), 1, "every scheme runs");
+        assert!(all[0].argv.contains(&"App".to_string()) && !all[0].argv.iter().any(|a| a.starts_with("-only-testing")));
+    }
+
+    #[test]
+    fn schemes_that_restrict_coverage_are_seen() {
+        assert!(scheme_restricts_coverage(r#"<TestAction codeCoverageEnabled = "YES" onlyGenerateCoverageForSpecifiedTargets = "YES">"#));
+        assert!(!scheme_restricts_coverage(r#"<TestAction codeCoverageEnabled = "YES">"#));
+        assert!(plan_restricts_coverage(r#"{"defaultOptions":{"codeCoverage":{"targets":[{"name":"App"}]}},"testTargets":[]}"#));
+        assert!(!plan_restricts_coverage(r#"{"defaultOptions":{"codeCoverage":true},"testTargets":[]}"#));
+    }
+
+    #[test]
+    fn a_recording_that_ran_nothing_or_saw_too_little_is_unmapped() {
+        let report = |files: &str| -> serde_json::Value { serde_json::from_str(&format!(r#"{{"targets":[{{"files":[{files}]}}]}}"#)).unwrap() };
+        let root = Path::new("/r");
+        let lines = |_: &str| -> anyhow::Result<BTreeSet<u32>> { Ok(BTreeSet::from([1])) };
+        let hit = r#"{"path":"/r/App/A.swift","coveredLines":3,"executableLines":4}"#;
+        let ok = report_coverage(&report(hit), root, false, &lines).unwrap();
+        assert!(!ok.unmapped && ok.files.contains("App/A.swift"));
+        let none = report_coverage(&report(r#"{"path":"/r/App/A.swift","coveredLines":0,"executableLines":4}"#), root, false, &lines).unwrap();
+        assert!(none.unmapped, "no test ran: nothing was measured");
+        assert!(report_coverage(&report(hit), root, true, &lines).unwrap().unmapped, "the scheme measures only some targets");
+        assert!(report_coverage(&serde_json::json!({}), root, false, &lines).is_err());
     }
 }
