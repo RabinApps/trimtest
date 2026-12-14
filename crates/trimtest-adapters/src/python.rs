@@ -718,9 +718,10 @@ impl Adapter for Python {
         .collect()
     }
     fn scope_dir(&self, rel: &str) -> Option<String> {
-        // unittest/nose2 import a test through its packages, so a package `__init__.py` runs for every
-        // test below it (pytest's package-mode `__init__.py` is covered by its recordings).
-        let init = matches!(self.runner, PyRunner::Unittest | PyRunner::Nose2) && file_name(rel) == "__init__.py";
+        // Every runner imports a test through its packages, so a package `__init__.py` runs for every test below
+        // it. pytest's package mode does too, but its recordings may not show it (`--import-mode=importlib`
+        // skips the package import), so the package's tests widen rather than trust the recordings.
+        let init = file_name(rel) == "__init__.py";
         (file_name(rel) == "conftest.py" || init).then(|| parent(rel).to_string())
     }
     fn run_commands(&self, tests: &[String], all: bool) -> Vec<Command> {
@@ -773,7 +774,12 @@ impl Adapter for Python {
         }
         argv.extend([format!("--data-file={}", data.display()), format!("--include={}/*", proj.display()), s("--omit=*/site-packages/*,*/.venv/*,*/venv/*")]);
         if self.runner == PyRunner::Pytest {
-            argv.extend([s("-m"), s("pytest"), s("-p"), s("no:xdist"), safe_arg(strip_root(&self.root, test))]);
+            // `-p no:xdist` would make a project's own `-n auto` (in addopts) an unrecognised argument, so a project
+            // that sets workers overrides the count with `-n 0` instead.
+            let workers = if addopts_set_workers(&proj) { [s("-n"), s("0")] } else { [s("-p"), s("no:xdist")] };
+            argv.extend([s("-m"), s("pytest")]);
+            argv.extend(workers);
+            argv.push(safe_arg(strip_root(&self.root, test)));
         } else {
             // `coverage run -m unittest tests.test_a` (or nose2 / behave): the same invocation the runner uses.
             argv.extend(self.module_invocations(&[test.to_string()], false).remove(0));
@@ -840,6 +846,19 @@ fn project_env_interpreter(proj: &Path, project_env: Option<&str>) -> Option<Str
 
 /// When the project's coverage config sets `source`/`source_pkgs`, return a minimal replacement
 /// config (keeping only `concurrency`) written under `scratch`; `--include` is ignored otherwise.
+/// Does the project's pytest config put worker processes in `addopts` (`-n auto`, `--numprocesses`)?
+fn addopts_set_workers(proj: &Path) -> bool {
+    // The `addopts` value: its line plus any indented continuation lines.
+    static ADDOPTS: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    static WORKERS: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let addopts = ADDOPTS.get_or_init(|| regex::Regex::new(r"(?m)^\s*addopts\s*=([^\n]*(?:\n[ \t]+[^\n]*)*)").unwrap());
+    let workers = WORKERS.get_or_init(|| regex::Regex::new(r#"(?:^|[\s"'])(?:-n|--numprocesses)(?:[\s="']|$)"#).unwrap());
+    ["pytest.ini", ".pytest.ini", "pytest.toml", ".pytest.toml", "pyproject.toml", "tox.ini", "setup.cfg"]
+        .iter()
+        .filter_map(|n| std::fs::read_to_string(proj.join(n)).ok())
+        .any(|text| addopts.captures_iter(&text).any(|c| workers.is_match(&c[1])))
+}
+
 fn coverage_rcfile(proj: &Path, scratch: &Path) -> Option<std::path::PathBuf> {
     let source = regex::Regex::new(r"(?m)^\s*source(?:_pkgs|_dirs)?\s*=").unwrap();
     let conc = regex::Regex::new(r"(?m)^\s*concurrency\s*=\s*(.+)$").unwrap();
@@ -1216,7 +1235,7 @@ mod tests {
     fn package_init_applies_to_every_unittest_below_it() {
         assert_eq!(with_runner(PyRunner::Unittest).scope_dir("tests/__init__.py").as_deref(), Some("tests"));
         assert_eq!(with_runner(PyRunner::Nose2).scope_dir("tests/__init__.py").as_deref(), Some("tests"));
-        assert_eq!(with_runner(PyRunner::Pytest).scope_dir("tests/__init__.py"), None);
+        assert_eq!(with_runner(PyRunner::Pytest).scope_dir("tests/__init__.py").as_deref(), Some("tests"));
         assert_eq!(with_runner(PyRunner::Pytest).scope_dir("tests/conftest.py").as_deref(), Some("tests"));
     }
 
@@ -1483,5 +1502,107 @@ mod tests {
         assert!(files.unreadable.is_some(), "an invalid glob must not be read as a plain pattern");
         let py = Python { test_files: files, ..with_runner(PyRunner::Pytest) };
         assert!(py.run_all_reason(0).is_some());
+    }
+}
+
+#[cfg(test)]
+mod soundness_tests {
+    use super::*;
+
+    fn with_runner(runner: PyRunner) -> Python {
+        Python { runner, root: String::new(), prefix: vec![], extra_roots: vec![], doctest: false, test_files: Default::default() }
+    }
+
+    fn edges_of(py: &Python, from: &str, src: &str, files: &[&str]) -> Vec<String> {
+        let mut idx = Index::default();
+        for f in files {
+            idx.files.insert(f.to_string());
+        }
+        let mut out: Vec<String> = py.extract(from, src).imports.iter().flat_map(|s| py.resolve(from, s, &idx)).collect();
+        out.sort();
+        out.dedup();
+        out
+    }
+
+    #[test]
+    fn relative_literal_import_module_reaches_the_sibling() {
+        let py = with_runner(PyRunner::Pytest);
+        let files = ["tests/test_a.py", "tests/sibling.py", "src/app.py"];
+        let src = "import importlib\n\ndef test_a():\n    importlib.import_module('.sibling', package=__package__)\n";
+        let edges = edges_of(&py, "tests/test_a.py", src, &files);
+        assert!(edges.contains(&"tests/sibling.py".to_string()), "{edges:?}");
+    }
+
+    #[test]
+    fn relative_import_module_with_another_package_widens() {
+        let py = with_runner(PyRunner::Pytest);
+        let files = ["tests/test_a.py", "src/app.py", "src/other/helper.py"];
+        let src = "import importlib\n\ndef test_a():\n    importlib.import_module('.helper', package='other')\n";
+        let edges = edges_of(&py, "tests/test_a.py", src, &files);
+        assert!(edges.contains(&"src/other/helper.py".to_string()), "{edges:?}");
+    }
+
+    #[test]
+    fn literal_import_module_with_an_unparseable_name_widens() {
+        // `import_module("my-mod")` can load a file through a loader the graph cannot see: widen.
+        let py = with_runner(PyRunner::Pytest);
+        let files = ["tests/test_a.py", "src/app.py"];
+        let src = "import importlib\n\ndef test_a():\n    importlib.import_module('my-mod')\n";
+        let edges = edges_of(&py, "tests/test_a.py", src, &files);
+        assert!(edges.contains(&"src/app.py".to_string()), "{edges:?}");
+    }
+
+    #[test]
+    fn package_init_applies_to_every_pytest_test_below_it() {
+        assert_eq!(with_runner(PyRunner::Pytest).scope_dir("tests/__init__.py").as_deref(), Some("tests"));
+    }
+
+    #[test]
+    fn uv_workspace_members_are_import_roots() {
+        let repo = tempfile::tempdir().unwrap();
+        let w = |rel: &str, text: &str| {
+            let p = repo.path().join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, text).unwrap();
+        };
+        w("pyproject.toml", "[tool.uv.workspace]\nmembers = [\"packages/*\"]\n");
+        w("packages/a/pyproject.toml", "[project]\nname = \"a\"\n");
+        w("packages/a/src/a_pkg/__init__.py", "");
+        w("packages/a/src/a_pkg/mod.py", "X = 1\n");
+        w("packages/b/pyproject.toml", "[project]\nname = \"b\"\n");
+        w("packages/b/b_flat/mod.py", "X = 1\n");
+        w("tests/test_x.py", "import a_pkg.mod\nimport b_flat.mod\n\ndef test_x():\n    pass\n");
+        let adapters = crate::detect(repo.path(), &trimtest_core::config::Config::default());
+        let py = adapters.iter().find(|a| a.name() == "pytest").expect("a pytest adapter at the root");
+        let mut idx = Index::default();
+        for f in ["tests/test_x.py", "packages/a/src/a_pkg/__init__.py", "packages/a/src/a_pkg/mod.py", "packages/b/b_flat/mod.py"] {
+            idx.files.insert(f.to_string());
+        }
+        let mut got: Vec<String> = ["abs:a_pkg.mod", "abs:b_flat.mod"].iter().flat_map(|s| py.resolve("tests/test_x.py", s, &idx)).collect();
+        got.sort();
+        assert!(got.contains(&"packages/a/src/a_pkg/mod.py".to_string()), "{got:?}");
+        assert!(got.contains(&"packages/b/b_flat/mod.py".to_string()), "{got:?}");
+    }
+
+    #[test]
+    fn recording_with_xdist_in_addopts_runs_in_process() {
+        let repo = tempfile::tempdir().unwrap();
+        std::fs::write(repo.path().join("pytest.ini"), "[pytest]\naddopts = -n auto -q\n").unwrap();
+        let scratch = tempfile::tempdir().unwrap();
+        let cov = with_runner(PyRunner::Pytest).coverage("tests/test_a.py", repo.path(), scratch.path()).unwrap();
+        let argv = &cov.steps[0].0.argv;
+        // `-p no:xdist` would make the project's own `-n auto` an unrecognised argument and fail the recording.
+        assert!(!argv.join(" ").contains("no:xdist"), "{argv:?}");
+        let n = argv.iter().position(|a| a == "-n").expect("-n 0 overrides the configured worker count");
+        assert_eq!(argv[n + 1], "0");
+    }
+
+    #[test]
+    fn recording_without_xdist_keeps_it_disabled() {
+        let repo = tempfile::tempdir().unwrap();
+        std::fs::write(repo.path().join("pytest.ini"), "[pytest]\naddopts = -q\n").unwrap();
+        let scratch = tempfile::tempdir().unwrap();
+        let cov = with_runner(PyRunner::Pytest).coverage("tests/test_a.py", repo.path(), scratch.path()).unwrap();
+        assert!(cov.steps[0].0.argv.join(" ").contains("no:xdist"));
     }
 }
