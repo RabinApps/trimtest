@@ -507,7 +507,7 @@ pub(crate) fn run_selection(o: &RunOpts) -> Result<i32> {
 }
 
 pub(crate) fn run_selection_tally(o: &RunOpts) -> Result<Tally> {
-    let RunOpts { root, adapters, sel, dry_run, base_id, partial, level, flaky, jobs, junit, not_sound, .. } = *o;
+    let RunOpts { root, adapters, sel, dry_run, base_id, level, flaky, jobs, junit, not_sound, .. } = *o;
     let started = Instant::now();
     let mut uncertain = false;
     // Plan every unit first, in the order the sequential run always used; `--jobs` only changes how they run.
