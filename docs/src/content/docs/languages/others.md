@@ -113,9 +113,10 @@ the Flutter team's `compass_app` (see [soundness](/trust/soundness/)).
 
 ## Zig
 
-Runner: `zig build test`; inline `test` blocks count as tests. Covered by unit tests and `--dry-run` so far. Edges come from `@import("x.zig")`, `@embedFile` and `@cInclude`, and a computed `@import`/`@embedFile` path makes the
-file depend on everything. `zig build test` always runs the project's whole test step, so selection decides only
-whether to run it, not which tests. Named modules (`@import("mylib")` backed by `build.zig`) are not files and are
+Runner: `zig build test`; inline `test` blocks count as tests. Covered by unit tests and `--dry-run` so far.
+Edges come from `@import("x.zig")`, `@embedFile` and `@cInclude`, and a computed `@import`/`@embedFile` path makes
+the file depend on everything. trimtest always runs `zig build test` as one command, whatever tests were selected.
+Named modules (`@import("mylib")` backed by `build.zig`) are not files and are
 not followed: only a `build.zig` change forces a full run, so a change to code reached only by a named module may
 select nothing. See [Limits](/trust/limits/).
 
@@ -127,7 +128,7 @@ Runner: `mix test` (ExUnit), static tier only, with umbrella apps supported. Mod
 on every module `config/` names, and `Code.eval_*`, `Module.concat` and `String.to_atom` on every file. `mix.exs`,
 `mix.lock`, `config/*.exs`, `test_helper.exs` and migrations run everything. The one benchmark selected every
 test on every mutation, so it shows soundness on a small project, not precision. Phoenix wiring that names modules
-indirectly (router `scope` aliases, templates) is a known gap; see [Limits](/trust/limits/).
+indirectly (router `scope` aliases, templates) may not be linked (reported by review, not reproduced); see [Limits](/trust/limits/).
 
 ## Python runners: unittest, nose2, behave
 

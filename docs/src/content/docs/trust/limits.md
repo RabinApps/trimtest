@@ -35,10 +35,10 @@ map-based `select` reports `(ignored paths too many to track)`), so against the 
 deletion of one is reported as `unobserved` (and `--strict` or `on_unobserved = "full"` runs everything). Files that
 are gitignored (when `respect_gitignore` is on) and directories such as `node_modules`, `target`, build output and
 virtualenvs are not hashed at all, since they are large and are not source: an edit there is invisible to the map
-baseline. With a git baseline the paths come from `git diff` (tracked files) plus `git ls-files --others --exclude-standard`
-(untracked files that are not gitignored). So a tracked file under a gitignored or ignored path is still reported as
-`unobserved` when it changes, but an untracked file that `.gitignore` matches never appears in the git changes at all.
-`select --verbose` does not list this blind spot yet.
+baseline. With a git baseline the changed files come from `git diff` (tracked files) plus
+`git ls-files --others --exclude-standard`, so an untracked file that `.gitignore` matches never appears in the changes
+at all. A changed file that git does list under an `ignore` glob or a skipped directory such as `node_modules` is
+reported as `unobserved`. `select --verbose` does not list this blind spot yet.
 
 ## Where it errs toward running more
 
@@ -76,18 +76,18 @@ baseline. With a git baseline the paths come from `git diff` (tracked files) plu
   simulator is found; that is a warning, not proof nothing can run (Patrol can fall back to Chrome). Detox follows
   relative imports only. App code that no Maestro flow or Detox test imports is "unobserved": link it with `[map]` or
   set `on_unobserved = "full"`.
-- Elixir: a Phoenix `scope` alias prefix (`scope "/", MyAppWeb do get "/", PageController`) is not joined to the
-  controller it names, and templates or LiveViews reached only through a router are not linked. Editing them can
-  select no test. Treat Phoenix apps as needing a scheduled full run.
-- Zig: named modules (`build.zig` modules imported by bare name) and bare-name `@embedFile` or anonymous imports are not
-  followed; only a `build.zig` change forces a full run. `zig build test` runs the whole suite either way.
-- SQL: a pgTAP test that introspects the catalog (`has_table`, `*_are`, `information_schema`) or calls `runtests()` is
-  not linked to every object it can see, and a `\i` whose path is not a plain literal is not always widened.
-  Directories named `migrations`, `migrate`, `flyway` and `liquibase` run everything, but Flyway's default
-  `db/migration` and Prisma's `prisma/` do not: add them under `[full_run] extra`.
-- Spring and other dependency injection (Spring, CDI, Hilt, Dagger, Quarkus, Micronaut): which bean a test gets is
-  decided by classpath scanning and configuration, so a file the test never names can change what runs. Without a
-  recording, a changed bean or configuration class may not select the tests that load it.
+- Zig: a module imported by a bare name (a named module from `build.zig`) is not a file and is not followed; only a
+  `build.zig` or `build.zig.zon` change forces a full run, so an edit to code reached only that way can select no test.
+- Reported by an internal review, not reproduced with a failing test yet, so treat them as possible gaps:
+  - Elixir/Phoenix: a router `scope` alias prefix may not be joined to the controller it names, and templates or
+    LiveViews reached only through a router may not be linked. Keep a scheduled full run for Phoenix apps.
+  - SQL: a pgTAP test that introspects the catalog (`*_are`, `information_schema`) or calls `runtests()` may not be
+    linked to every object it can see, and a `\i` whose path is computed may not always widen. Directories named
+    `migrations`, `migrate`, `flyway` and `liquibase` run everything, but Flyway's default `db/migration` and Prisma's
+    `prisma/` are not built-in triggers (add them under `[full_run] extra`).
+  - Dependency injection (Spring, CDI, Hilt, Dagger, Quarkus, Micronaut): Spring beans are matched by name and
+    qualifier, but wiring decided by classpath scanning or configuration the test never names may not be modelled for
+    every framework.
 - Python: unittest and nose2 see only `test*.py`; a hyphenated test name runs `unittest discover` (nose2: its whole
   directory). unittest is chosen only without a pytest marker and with a `TestCase` present.
 - Mocha with `spec` in `.mocharc` still runs the whole configured set, and flags that live only in `package.json`

@@ -110,7 +110,7 @@ for this clone, hence 100%. The old 32% recorded figure was likewise a different
   (tests look for a built `generate-manual` executable at a path the new SwiftPM layout does not
   produce), so the bench refused to start.
 - Jest was benchmarked only on kcd-scripts (9 test files; 3 of 12 faults were caught by the suite).
-- Not benchmarked (at the time): Zig, Playwright (verified by hand with Chromium, not by mutation), Kotlin
+- Not benchmarked by mutation (later sections add Kotlin on Maven and Playwright): Zig, Playwright (verified by hand with Chromium, not by mutation), Kotlin
   (verified on a small real Gradle build, not by mutation) and multi-module Gradle on a real repo.
 
 ## Rerun after the soundness work (`--faults all`)
@@ -210,7 +210,8 @@ What changed:
   (Earlier runs of these two selected 32% and 35%; those used different recorded tests and are not
   directly comparable.)
 
-Still not exercised: Gradle, Maven, Playwright and Jest through their real runners (only Vitest,
+Not exercised at the time of this run (later sections cover them: Maven Java/Kotlin recordings and Jest by mutation; Gradle and Playwright by hand
+were run through their real runners afterwards): Gradle, Maven, Playwright and Jest (only Vitest,
 pytest, `cargo llvm-cov`, `go test`, `swift test` and Dart were run end to end), and the recorded tier
 for Java/Kotlin on a real project.
 
