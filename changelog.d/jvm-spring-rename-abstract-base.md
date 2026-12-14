@@ -1,0 +1,2 @@
+- Java/Kotlin: renaming a Spring-managed class (`@Configuration`, a stereotype, a controller, `@SpringBootApplication`, a bean-declaring class) is no longer treated as a proven move, so a recording that predates the new path no longer selects 0 tests; the rename widens like a deletion.
+- Java/Kotlin: an abstract class carrying `@Test` (which Maven and Gradle never run) is now run through its concrete subclasses, and the run is verified against theirs. With no concrete subclass found it is still named, and the run stays uncertain.
