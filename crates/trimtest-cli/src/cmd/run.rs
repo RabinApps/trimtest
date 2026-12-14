@@ -797,7 +797,6 @@ mod budget_tests {
     use super::*;
     use trimtest_core::select::{AdapterSelection, SelectedTest};
 
-
     /// A runner command that exits non-zero when a tag filter matches nothing.
     struct NoTests {
         tolerate: bool,
@@ -839,7 +838,8 @@ mod budget_tests {
         let sel = Selection { baseline: "t".into(), changed: vec![], unobserved: vec![], adapters: vec![] };
         let flaky = FlakyOpts::default();
         let dir = std::env::temp_dir();
-        let o = RunOpts { root: &dir, adapters: &adapters, sel: &sel, dry_run: false, base_id: "t", level: Level::Quiet, timeout: None, total: None, flaky: &flaky, jobs: 1, junit: None, not_sound: None };
+        let o =
+            RunOpts { root: &dir, adapters: &adapters, sel: &sel, dry_run: false, base_id: "t", level: Level::Quiet, timeout: None, total: None, flaky: &flaky, jobs: 1, junit: None, not_sound: None };
         let plan = Plan { adapter: &a, name: "notests".into(), tests: vec!["t".into()], missing: vec![] };
         let u = Unit { plan: 0, batch: vec!["t".into()], full: false, warning: None };
         run_unit(&o, &plan, &u, Instant::now(), false, true).fail
