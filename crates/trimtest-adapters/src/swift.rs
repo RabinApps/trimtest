@@ -81,6 +81,53 @@ pub struct SwiftTarget {
     pub deps: Vec<String>,
     /// The dependencies could not be read from the manifest, so this target may depend on any other.
     pub open_deps: bool,
+    /// Paths (relative to the target directory) the manifest declares as `resources:`; `""` is the whole directory.
+    pub resources: Vec<String>,
+}
+
+/// SwiftPM processes these without a `resources:` declaration, so they are in the bundle wherever they sit.
+const AUTO_RESOURCE_DIRS: &[&str] = &["xcassets", "xcdatamodeld", "xcdatamodel", "xcmappingmodel", "lproj", "xcstrings"];
+const AUTO_RESOURCE_FILES: &[&str] = &["storyboard", "xib", "strings", "stringsdict", "xcstrings", "metal", "xcprivacy"];
+
+/// `.process("x")` / `.copy("x")` / `.embedInCode("x")` paths of a `resources:` list. A `resources:` that is not a
+/// literal list of those means any file of the target may be one: `""`.
+fn declared_resources(args: &str) -> Vec<String> {
+    static CALL: OnceLock<Regex> = OnceLock::new();
+    static LABEL: OnceLock<Regex> = OnceLock::new();
+    let label = LABEL.get_or_init(|| Regex::new(r"\bresources\s*:\s*").unwrap());
+    let Some(m) = label.find(args) else { return vec![] };
+    let rest = &args[m.end()..];
+    if !rest.starts_with('[') {
+        return vec![String::new()];
+    }
+    let Some(close) = matching(rest, 0) else { return vec![String::new()] };
+    let list = &rest[1..close];
+    let call = CALL.get_or_init(|| Regex::new(r#"\.(?:process|copy|embedInCode)\s*\(\s*"([^"\\]*)"\s*[,)]"#).unwrap());
+    let found: Vec<String> = call.captures_iter(list).map(|c| c[1].trim_start_matches("./").trim_matches('/').to_string()).collect();
+    let calls = list.matches(".process(").count() + list.matches(".copy(").count() + list.matches(".embedInCode(").count();
+    if found.len() != calls || (found.is_empty() && !list.trim().is_empty()) {
+        return vec![String::new()];
+    }
+    found
+}
+
+/// Directories of the packages a manifest depends on by path (`.package(path:)`), repo-relative to `root`. `None`
+/// entries are paths the manifest computes: they may name anything.
+fn local_package_paths(text: &str) -> Vec<Option<String>> {
+    static CALL: OnceLock<Regex> = OnceLock::new();
+    let call = CALL.get_or_init(|| Regex::new(r"\.package\s*\(").unwrap());
+    let code = blank_c_comments(text);
+    let mut out = Vec::new();
+    for m in call.find_iter(&code) {
+        let open = m.end() - 1;
+        let Some(close) = matching(&code, open) else { continue };
+        let args = &code[open + 1..close];
+        static PATH: OnceLock<Regex> = OnceLock::new();
+        let path = PATH.get_or_init(|| Regex::new(r#"(?:^|,)\s*path\s*:\s*("[^"\\]*")?"#).unwrap());
+        let Some(c) = path.captures(args) else { continue };
+        out.push(c.get(1).map(|q| q.as_str().trim_matches('"').to_string()));
+    }
+    out
 }
 
 /// Index of the `)` / `]` matching the opener at `open`, skipping string literals.
@@ -194,7 +241,16 @@ pub fn parse_package(text: &str) -> Vec<SwiftTarget> {
                 }
             }
         }
-        let t = SwiftTarget { name: name.clone(), path, test: is_test, exec: &m[1] == "executableTarget", is_macro: &m[1] == "macro", deps: deps.clone(), open_deps: !literal_dependencies(args) };
+        let t = SwiftTarget {
+            name: name.clone(),
+            path,
+            test: is_test,
+            exec: &m[1] == "executableTarget",
+            is_macro: &m[1] == "macro",
+            deps: deps.clone(),
+            open_deps: !literal_dependencies(args),
+            resources: declared_resources(args),
+        };
         if conditional {
             declared.push(t.clone());
         }
@@ -226,7 +282,16 @@ pub fn parse_package(text: &str) -> Vec<SwiftTarget> {
         });
         kinds
             .filter(|(name, k)| {
-                flag(&SwiftTarget { name: name.clone(), path: String::new(), test: k == "testTarget", exec: k == "executableTarget", is_macro: k == "macro", deps: Vec::new(), open_deps: false })
+                flag(&SwiftTarget {
+                    name: name.clone(),
+                    path: String::new(),
+                    test: k == "testTarget",
+                    exec: k == "executableTarget",
+                    is_macro: k == "macro",
+                    deps: Vec::new(),
+                    open_deps: false,
+                    resources: Vec::new(),
+                })
             })
             .map(|(name, _)| name)
             .collect()
@@ -241,6 +306,20 @@ pub fn parse_package(text: &str) -> Vec<SwiftTarget> {
             ..t
         })
         .collect()
+}
+
+/// The c99 module name SwiftPM gives a target: `Feature-Tests` is `Feature_Tests`.
+/// `Package@swift-5.9.swift`: a manifest SwiftPM picks for a newer toolchain, not a source file.
+fn is_versioned_manifest(name: &str) -> bool {
+    name.starts_with("Package@swift-") && name.ends_with(".swift")
+}
+
+fn module_name(target: &str) -> String {
+    let mut s: String = target.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' }).collect();
+    if s.starts_with(|c: char| c.is_ascii_digit()) {
+        s.insert(0, '_');
+    }
+    s
 }
 
 /// The most characters one filtered command carries, runner included. Windows stops at 32,767.
@@ -484,6 +563,18 @@ impl Swift {
         }
     }
 
+    /// Is the file a resource of the target holding it: processed without a declaration (asset catalogs, strings,
+    /// Core Data models, storyboards) or named by the target's `resources:`?
+    fn is_resource(&self, rel: &str) -> bool {
+        let Some(t) = self.target_of(rel) else { return false };
+        let inside = strip_root(&self.root, rel).strip_prefix(&format!("{}/", t.path)).unwrap_or("");
+        let parts: Vec<&str> = inside.split('/').collect();
+        if parts.iter().any(|p| p.rsplit_once('.').is_some_and(|(_, e)| AUTO_RESOURCE_DIRS.contains(&e))) || AUTO_RESOURCE_FILES.contains(&ext(inside)) {
+            return true;
+        }
+        t.resources.iter().any(|r| r.is_empty() || inside == r || inside.starts_with(&format!("{r}/")))
+    }
+
     /// Does `src` name a script in the package that itself looks for build output (`swift run`, `.build/`)?
     fn names_launch_script(&self, src: &str) -> bool {
         static NAME: OnceLock<Regex> = OnceLock::new();
@@ -531,6 +622,8 @@ impl Swift {
         }
         let mut argv = Vec::new();
         for (target, names) in filters {
+            // SwiftPM matches the compiled module's name, in which every non-identifier character is `_`.
+            let target = module_name(&target);
             for n in names {
                 argv.push("--filter".into());
                 argv.push(if n.is_empty() { format!("{target}.") } else { format!("{target}.{n}") });
@@ -702,7 +795,7 @@ impl Swift {
             first
         };
         let binary = bundle_binary(&bundle)?;
-        let module = target.replace('-', "_");
+        let module = module_name(&target);
         let filter = names.iter().map(|n| format!("{module}.{n}")).collect::<Vec<_>>().join(",");
         let argv = vec!["xcrun".into(), "xctest".into(), "-XCTest".into(), filter, bundle.to_str()?.to_string()];
         let env = vec![("LLVM_PROFILE_FILE".to_string(), scratch.join("%m-%p.profraw").to_str()?.to_string())];
@@ -808,23 +901,29 @@ impl Adapter for Swift {
         &self.root
     }
     fn owns(&self, rel: &str) -> bool {
-        if !under_root(&self.root, rel) || file_name(rel) == "Package.swift" {
+        let name = file_name(rel);
+        if !under_root(&self.root, rel) || name == "Package.swift" || is_versioned_manifest(name) {
             return false;
         }
         match ext(rel) {
             "swift" => true,
             e if NATIVE.contains(&e) => self.target_info(rel).is_some(),
-            _ => false,
+            _ => self.is_resource(rel),
         }
     }
     fn fingerprint(&self, rel: &str, src: &str) -> String {
         match ext(rel) {
             "swift" => fp_clike(src, &SWIFT_STYLE),
             "modulemap" => trimtest_core::hash_str(src),
-            _ => fp_native(rel, src),
+            e if NATIVE.contains(&e) => fp_native(rel, src),
+            _ => trimtest_core::hash_str(src),
         }
     }
     fn extract(&self, rel: &str, src: &str) -> Extracted {
+        if ext(rel) != "swift" && !NATIVE.contains(&ext(rel)) {
+            // A resource is data: the bundle's tests reach it through the target, it reaches nothing.
+            return Extracted { imports: vec![], provides: vec![], is_test: false, reads: vec![] };
+        }
         if ext(rel) != "swift" {
             // Every file of a target shares its module (`self:`); beyond that, what it imports from other targets.
             let mut imports = native_imports(src);
@@ -894,7 +993,23 @@ impl Adapter for Swift {
         Some(usize::MAX)
     }
     fn full_run_triggers(&self) -> Vec<String> {
-        ["Package.swift", "Package.resolved", "*.xcconfig", ".swift-version"].iter().map(|s| s.to_string()).collect()
+        let mut t: Vec<String> = ["Package.swift", "Package@swift-*.swift", "Package.resolved", "*.xcconfig", ".swift-version"].iter().map(|s| s.to_string()).collect();
+        // A package built from a path is compiled into this one, but its files are in no target here.
+        let manifest = std::fs::read_to_string(self.abs.join(&self.root).join("Package.swift")).unwrap_or_default();
+        for p in local_package_paths(&manifest) {
+            // A path the manifest computes may name anything.
+            let Some(p) = p else {
+                t.push("**".into());
+                continue;
+            };
+            // Beyond the repository nothing can change in it.
+            match trimtest_core::adapter::normalize(&join(&self.root, &p)) {
+                Some(dir) if dir.is_empty() => t.push("**".into()),
+                Some(dir) => t.push(format!("{dir}/**")),
+                None => {}
+            }
+        }
+        t
     }
     fn run_commands(&self, tests: &[String], all: bool) -> Vec<Command> {
         let command = |filters: &[String]| {
@@ -1302,5 +1417,62 @@ let package = Package(name: "P", targets: [
         let run = a.swift_test_coverage("Tests/ATests/ATests.swift", dir.path()).unwrap();
         std::fs::write(codecov.join("p.json"), r#"{"data":[{"files":[]}]}"#).unwrap();
         assert!((run.parse)().unwrap().unmapped);
+    }
+
+    #[test]
+    fn a_hyphenated_target_is_filtered_by_its_module_name() {
+        let a = swift(r#".target(name: "Core"), .testTarget(name: "Feature-Tests", dependencies: ["Core"])"#);
+        let cmds = a.run_commands(&["Tests/Feature-Tests/A.swift".to_string()], false);
+        let argv = &cmds[0].argv;
+        assert!(argv.iter().any(|x| x.starts_with("Feature_Tests.")), "SwiftPM matches the c99 module name: {argv:?}");
+        assert!(!argv.iter().any(|x| x.contains("Feature-Tests")), "{argv:?}");
+    }
+
+    #[test]
+    fn versioned_manifests_trigger_a_full_run_and_are_not_sources() {
+        let a = swift(PKG);
+        assert!(!a.owns("Package@swift-5.9.swift") && !a.owns("Package.swift"));
+        assert!(a.full_run_triggers().iter().any(|g| g == "Package@swift-*.swift"), "{:?}", a.full_run_triggers());
+    }
+
+    #[test]
+    fn local_path_dependencies_trigger_a_full_run() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("app")).unwrap();
+        std::fs::write(
+            dir.path().join("app/Package.swift"),
+            r#"let package = Package(name: "P", dependencies: [.package(path: "../Sibling"), .package(name: "V", path: "Vendor/Lib"), .package(url: "https://x/y", from: "1.0.0"), .package(path: "../../outside")], targets: [])"#,
+        )
+        .unwrap();
+        let a = Swift { root: "app".into(), abs: dir.path().to_path_buf(), ..swift("") };
+        let t = a.full_run_triggers();
+        assert!(t.iter().any(|g| g == "Sibling/**") && t.iter().any(|g| g == "app/Vendor/Lib/**"), "{t:?}");
+        assert!(!t.iter().any(|g| g.contains("outside")), "a package outside the repository cannot change in it: {t:?}");
+        // A path the manifest computes could be anywhere.
+        std::fs::write(dir.path().join("app/Package.swift"), "let package = Package(name: \"P\", dependencies: [.package(path: libs)], targets: [])").unwrap();
+        assert!(a.full_run_triggers().iter().any(|g| g == "**"));
+    }
+
+    #[test]
+    fn resources_belong_to_their_target() {
+        let a = swift(r#".target(name: "Core", resources: [.process("Fixtures"), .copy("data.bin")]), .target(name: "Plain"), .testTarget(name: "CoreTests", dependencies: ["Core"])"#);
+        for owned in [
+            "Sources/Core/Assets.xcassets/Contents.json",
+            "Sources/Core/en.lproj/Localizable.strings",
+            "Sources/Core/Model.xcdatamodeld/M.xcdatamodel/contents",
+            "Sources/Core/Fixtures/a.json",
+            "Sources/Core/data.bin",
+            "Sources/Plain/Main.storyboard",
+        ] {
+            assert!(a.owns(owned), "{owned}");
+        }
+        assert!(!a.owns("Sources/Core/notes.md") && !a.owns("Sources/Plain/a.json"), "undeclared files are not resources");
+        let mut idx = Index::default();
+        idx.files.extend(["Sources/Core/Fixtures/a.json".to_string(), "Sources/Core/Core.swift".to_string(), "Sources/Plain/Main.storyboard".to_string()]);
+        let got = a.resolve("Tests/CoreTests/T.swift", "mod:Core", &idx);
+        assert!(got.contains(&"Sources/Core/Fixtures/a.json".to_string()), "a test of the target reaches its resources: {got:?}");
+        let e = a.extract("Sources/Core/Fixtures/a.json", "{\"x\": 1}");
+        assert!(!e.is_test && e.imports.is_empty());
+        assert_ne!(a.fingerprint("Sources/Core/Fixtures/a.json", "{\"x\":1}"), a.fingerprint("Sources/Core/Fixtures/a.json", "{\"x\":2}"));
     }
 }
