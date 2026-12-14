@@ -517,7 +517,7 @@ Reading the numbers:
   test. That is sound and saves nothing; it is the same shape as chi/click/ufo above. FastRoute's
   library is more modular and the static tier selects about two thirds.
 - **Recording is where unittest saves**: Python-Markdown drops from 100% to 23-28% selected with the
-  same zero misses. Ruby and PHP have no recorded tier, so only the static baseline exists for them.
+  same zero misses. Only the static baseline was benched for Ruby and PHP; their recorded tiers exist now but were not benchmarked.
 - The structural spot checks: the Ruby rename of the top-level `lib/dry-inflector.rb` survived the full
   suite (nothing requires it by that name in the specs), so it says nothing about selection.
 
@@ -529,7 +529,7 @@ module (without it the full suite has an import error and the bench refuses to s
 
 Not run: **behave** (no cheap real repo: `behave-http` needs a live Flask test server and
 `flaskr-bdd` pins Flask 0.9 and compares bytes to `str`, so neither has a green baseline here;
-`behave/behave` itself was not attempted). Ruby and PHP recorded tiers do not exist. The Ruby/PHP
+`behave/behave` itself was not attempted). The Ruby and PHP recorded tiers were not benchmarked. The Ruby/PHP
 samples are one repo per language and 15-30 faults, so zero misses is encouraging, not a proof.
 
 ## New runners on real repositories (Mocha, node:test, Bun, Deno, xUnit, ExUnit; `bench/bench.py`)

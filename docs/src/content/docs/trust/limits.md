@@ -35,8 +35,10 @@ map-based `select` reports `(ignored paths too many to track)`), so against the 
 deletion of one is reported as `unobserved` (and `--strict` or `on_unobserved = "full"` runs everything). Files that
 are gitignored (when `respect_gitignore` is on) and directories such as `node_modules`, `target`, build output and
 virtualenvs are not hashed at all, since they are large and are not source: an edit there is invisible to the map
-baseline. With a git baseline, changes under those paths are reported as `unobserved`. `select --verbose` does not list
-this blind spot yet.
+baseline. With a git baseline the paths come from `git diff` (tracked files) plus `git ls-files --others --exclude-standard`
+(untracked files that are not gitignored). So a tracked file under a gitignored or ignored path is still reported as
+`unobserved` when it changes, but an untracked file that `.gitignore` matches never appears in the git changes at all.
+`select --verbose` does not list this blind spot yet.
 
 ## Where it errs toward running more
 
@@ -65,7 +67,7 @@ this blind spot yet.
   depends on every non-test file of its project and is selected for any change there. Only test files and only
   non-literal arguments count: `require('./a')` and `import_module('pkg.a')` stay precise. Loads in non-test code
   (a plugin loader in the library itself) are still not traced by name; recording (`--coverage`) sees them.
-- Frameworks without a recording (Elixir, SQL, Cypress, WebdriverIO, Patrol, Maestro, Detox,
+- Frameworks without a recording (Elixir, Zig, SQL, Cypress, WebdriverIO, Patrol, Maestro, Detox,
   Android instrumented; and Ruby, PHP, .NET, Bun and Deno until `record --coverage` has run, or where it
   [steps aside](/concepts/tiers/)) are never trimmed below their static graph. Their config, lock files and native projects run
   everything, and dynamic loading (computed `require`/`import`, reflection, `eval`, Rails autoload, framework apps)
@@ -74,6 +76,18 @@ this blind spot yet.
   simulator is found; that is a warning, not proof nothing can run (Patrol can fall back to Chrome). Detox follows
   relative imports only. App code that no Maestro flow or Detox test imports is "unobserved": link it with `[map]` or
   set `on_unobserved = "full"`.
+- Elixir: a Phoenix `scope` alias prefix (`scope "/", MyAppWeb do get "/", PageController`) is not joined to the
+  controller it names, and templates or LiveViews reached only through a router are not linked. Editing them can
+  select no test. Treat Phoenix apps as needing a scheduled full run.
+- Zig: named modules (`build.zig` modules imported by bare name) and bare-name `@embedFile` or anonymous imports are not
+  followed; only a `build.zig` change forces a full run. `zig build test` runs the whole suite either way.
+- SQL: a pgTAP test that introspects the catalog (`has_table`, `*_are`, `information_schema`) or calls `runtests()` is
+  not linked to every object it can see, and a `\i` whose path is not a plain literal is not always widened.
+  Directories named `migrations`, `migrate`, `flyway` and `liquibase` run everything, but Flyway's default
+  `db/migration` and Prisma's `prisma/` do not: add them under `[full_run] extra`.
+- Spring and other dependency injection (Spring, CDI, Hilt, Dagger, Quarkus, Micronaut): which bean a test gets is
+  decided by classpath scanning and configuration, so a file the test never names can change what runs. Without a
+  recording, a changed bean or configuration class may not select the tests that load it.
 - Python: unittest and nose2 see only `test*.py`; a hyphenated test name runs `unittest discover` (nose2: its whole
   directory). unittest is chosen only without a pytest marker and with a `TestCase` present.
 - Mocha with `spec` in `.mocharc` still runs the whole configured set, and flags that live only in `package.json`
@@ -90,8 +104,8 @@ this blind spot yet.
 
 ## Granularity
 
-File-level, except tests with a `--coverage` recording in Python, Jest/Vitest, Rust, Java, Kotlin, Go, Dart/Flutter and Swift
-(function-level). Files with `#if` (Swift), build constraints, `//line` directives or cgo (Go), `part` directives (Dart) and files
+File-level, except tests with a `--coverage` recording in Python, Jest/Vitest, Mocha, `node:test`, Rust, Java, Kotlin, Go,
+Dart/Flutter and Swift (function-level). Ruby, PHP, .NET, Objective-C, Bun and Deno recordings are file-level. Files with `#if` (Swift), build constraints, `//line` directives or cgo (Go), `part` directives (Dart) and files
 that do not parse stay at file level.
 
 ## Platform
