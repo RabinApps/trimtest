@@ -1,0 +1,6 @@
+{
+  "name": "@acme/app",
+  "version": "1.0.0",
+  "main": "src/checkout.js",
+  "dependencies": { "@acme/core": "workspace:*" }
+}

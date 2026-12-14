@@ -1,0 +1,5 @@
+name: acme
+packages:
+  - packages/core
+  - packages/data
+  - packages/app
