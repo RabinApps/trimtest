@@ -104,8 +104,8 @@ fn is_inert(path: &str) -> bool {
 
 /// Extensions of files that are program text some adapter parses for imports.
 const CODE_EXT: &[&str] = &[
-    "js", "jsx", "mjs", "cjs", "ts", "tsx", "mts", "cts", "py", "pyi", "rs", "go", "java", "kt", "kts", "rb", "php", "cs", "fs", "vb", "ex", "exs", "erl", "hrl", "dart", "swift", "m", "mm", "h", "hpp", "c", "cc",
-    "cpp", "zig", "scala", "groovy", "gradle",
+    "js", "jsx", "mjs", "cjs", "ts", "tsx", "mts", "cts", "py", "pyi", "rs", "go", "java", "kt", "kts", "rb", "php", "cs", "fs", "vb", "ex", "exs", "erl", "hrl", "dart", "swift", "m", "mm", "h",
+    "hpp", "c", "cc", "cpp", "zig", "scala", "groovy", "gradle",
 ];
 
 /// A tracked file a test may read at run time without executing a line of it: data, fixtures, configuration,
@@ -2514,13 +2514,19 @@ mod tests {
         let sc = scan(p, &adapters, &cfg_default(), None).unwrap();
         let mut map = sc.to_map(&adapters);
         let fp = sc.graphs[0]["test_a.py"].fp.clone();
-        map.rec.entry("scoped".into()).or_default().insert(
-            "test_a.py".into(),
-            RecEntry { fp, files: vec!["test_a.py".into(), "m.py".into()], exec: BTreeMap::new(), spawn_checked: true, unbuilt: false, tool: String::new(), dur: None },
-        );
+        map.rec
+            .entry("scoped".into())
+            .or_default()
+            .insert("test_a.py".into(), RecEntry { fp, files: vec!["test_a.py".into(), "m.py".into()], exec: BTreeMap::new(), spawn_checked: true, unbuilt: false, tool: String::new(), dur: None });
         let pick = |changed: &[&str], deleted: &[&str]| {
             let sc = scan(p, &adapters, &cfg_default(), None).unwrap();
-            let b = Baseline::Git { changed: changed.iter().map(|s| s.to_string()).collect(), deleted: deleted.iter().map(|s| s.to_string()).collect(), ancestors: vec![], label: "t".into(), merge_base: "HEAD".into() };
+            let b = Baseline::Git {
+                changed: changed.iter().map(|s| s.to_string()).collect(),
+                deleted: deleted.iter().map(|s| s.to_string()).collect(),
+                ancestors: vec![],
+                label: "t".into(),
+                merge_base: "HEAD".into(),
+            };
             let sel = select(&sc, &adapters, &cfg_default(), &b, &[], Some(&map), Tier::Auto).unwrap();
             sel.adapters[0].selected.iter().map(|t| t.test.clone()).collect::<Vec<_>>()
         };
