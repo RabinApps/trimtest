@@ -218,7 +218,6 @@ pub(crate) fn run_cmd(root: &Path, o: RunCmdOpts, level: Level) -> Result<()> {
         sel: &run_sel,
         dry_run,
         base_id: &base_id,
-        partial,
         level,
         timeout,
         total,
@@ -243,8 +242,6 @@ pub(crate) struct RunOpts<'a> {
     pub(crate) sel: &'a Selection,
     pub(crate) dry_run: bool,
     pub(crate) base_id: &'a str,
-    /// A narrowed run (--project/--shard) only knows its own part of the failure list.
-    pub(crate) partial: bool,
     pub(crate) level: Level,
     /// Per-command limit.
     pub(crate) timeout: Option<std::time::Duration>,
@@ -842,7 +839,7 @@ mod budget_tests {
         let sel = Selection { baseline: "t".into(), changed: vec![], unobserved: vec![], adapters: vec![] };
         let flaky = FlakyOpts::default();
         let dir = std::env::temp_dir();
-        let o = RunOpts { root: &dir, adapters: &adapters, sel: &sel, dry_run: false, base_id: "t", partial: false, level: Level::Quiet, timeout: None, total: None, flaky: &flaky, jobs: 1, junit: None, not_sound: None };
+        let o = RunOpts { root: &dir, adapters: &adapters, sel: &sel, dry_run: false, base_id: "t", level: Level::Quiet, timeout: None, total: None, flaky: &flaky, jobs: 1, junit: None, not_sound: None };
         let plan = Plan { adapter: &a, name: "notests".into(), tests: vec!["t".into()], missing: vec![] };
         let u = Unit { plan: 0, batch: vec!["t".into()], full: false, warning: None };
         run_unit(&o, &plan, &u, Instant::now(), false, true).fail
