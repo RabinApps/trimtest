@@ -260,6 +260,12 @@ pub trait Adapter: Send + Sync {
     fn runs_only_when_built(&self, _rel: &str) -> bool {
         false
     }
+    /// Is this an end-to-end runner (browser or device tests)? Its tests are not covered by another adapter's unit
+    /// tests reaching the same source, so a changed file none of its own tests reached stays unobserved.
+    fn is_e2e(&self) -> bool {
+        let name = self.name();
+        ["playwright", "cypress", "maestro", "detox", "patrol", "appium"].iter().any(|p| name.starts_with(p))
+    }
     /// Is this file part of the tests (a test file, or a helper only tests use)?
     fn test_side(&self, _rel: &str) -> bool {
         false

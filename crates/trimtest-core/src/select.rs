@@ -1173,11 +1173,13 @@ impl<'a> Pass<'a> {
         for c in self.ch.all_changed {
             for (pat, targets) in &self.ch.cfg.map {
                 if glob::matches(pat, c) {
-                    handled.insert(c.clone());
                     for t in self.tests {
                         if targets.iter().any(|g| glob::matches(g, t)) {
                             chosen.add(t, format!("mapped from {c} via [{pat}]"), 2, "rule");
                             chosen.note(t, c, None);
+                            // Only a rule that selected a test handles the change: a typo in the target
+                            // globs must not make a file look traced.
+                            handled.insert(c.clone());
                             // A mapped change that selects a test is reached: it is not unobserved.
                             observed.insert(c.clone());
                         }
@@ -1404,10 +1406,12 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
             pass.keep_users_of_removed_names(base);
         }
         let mut chosen = Chosen { graph, picked: BTreeMap::new() };
-        let orphan_deleted = pass.reach(&mut chosen, &mut handled, &mut observed, &mut unobserved);
+        let mut local_observed: BTreeSet<String> = BTreeSet::new();
+        let orphan_deleted = pass.reach(&mut chosen, &mut handled, &mut local_observed, &mut unobserved);
         pass.narrow_by_recording(&mut chosen);
         pass.new_tests(&mut chosen);
-        pass.user_mappings(&mut chosen, &mut handled, &mut observed);
+        pass.user_mappings(&mut chosen, &mut handled, &mut local_observed);
+        observed.extend(local_observed.iter().cloned());
         pass.non_code_files(&mut chosen, &mut mentioned);
 
         if let Some(r) = orphan_deleted {
@@ -1416,7 +1420,7 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
             out.push(sel);
             continue;
         }
-        pending.push((out.len(), pass, chosen));
+        pending.push((out.len(), pass, chosen, local_observed));
         out.push(sel);
     }
 
@@ -1425,12 +1429,21 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
     let linked: BTreeSet<String> = handled.iter().filter(|c| !untested(c)).chain(&mentioned).cloned().collect();
     // A file some test names is traced, even when its owner (`.sql`) reached no test from it.
     observed.extend(mentioned.iter().cloned());
+    let mentioned_all = mentioned.clone();
     handled.append(&mut mentioned);
-    for (at, pass, mut chosen) in pending {
+    let mut e2e_missed: BTreeSet<String> = BTreeSet::new();
+    for (at, pass, mut chosen, mut local_observed) in pending {
         let found = pass.directory_fallback(&mut chosen, &linked);
         handled.extend(found.iter().cloned());
+        local_observed.extend(found.iter().cloned());
+        local_observed.extend(mentioned_all.iter().cloned());
         observed.extend(found);
         let a = pass.a;
+        // Another adapter's unit test reaching a file says nothing about an end-to-end suite: a changed file this
+        // adapter owns and none of its own tests reached stays unobserved, so strict mode runs the suite.
+        if a.is_e2e() {
+            e2e_missed.extend(all_changed.iter().filter(|c| a.owns(c) && !local_observed.contains(*c) && !is_doc_noise(c)).cloned());
+        }
 
         // 7. Failed last time.
         for f in failed {
@@ -1452,6 +1465,7 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
     }
 
     unobserved.retain(|c| !observed.contains(c));
+    unobserved.extend(e2e_missed);
     for c in &all_changed {
         if !handled.contains(c) && !is_doc_noise(c) {
             unobserved.insert(c.clone());
@@ -2283,6 +2297,73 @@ mod tests {
         let sel = select(&sc, &adapters, &cfg_default(), &b, &[], None, Tier::Static).unwrap();
         assert!(sel.adapters[0].selected.is_empty(), "{:?}", sel.adapters[0].selected);
         assert_eq!(sel.unobserved, vec!["fixtures/user.json".to_string()]);
+    }
+
+    /// Same as `Reader`, named like an end-to-end runner whose tests are `e2e_*.py`.
+    struct E2eReader;
+
+    impl Adapter for E2eReader {
+        fn name(&self) -> String {
+            "playwright".into()
+        }
+        fn root(&self) -> &str {
+            Reader.root()
+        }
+        fn owns(&self, rel: &str) -> bool {
+            Reader.owns(rel)
+        }
+        fn fingerprint(&self, rel: &str, src: &str) -> String {
+            Reader.fingerprint(rel, src)
+        }
+        fn extract(&self, rel: &str, src: &str) -> Extracted {
+            let mut e = Reader.extract(rel, src);
+            e.is_test = rel.starts_with("e2e_");
+            e
+        }
+        fn resolve(&self, from: &str, spec: &str, idx: &Index) -> Vec<String> {
+            Reader.resolve(from, spec, idx)
+        }
+        fn full_run_triggers(&self) -> Vec<String> {
+            vec![]
+        }
+        fn run_commands(&self, _tests: &[String], _all: bool) -> Vec<Command> {
+            vec![]
+        }
+    }
+
+    /// A unit-test adapter reaching a changed file must not hide that the browser tests reached nothing: the file
+    /// stays unobserved for the end-to-end adapter, so strict mode runs the E2E suite.
+    #[test]
+    fn a_unit_test_reaching_a_file_does_not_hide_an_e2e_miss() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path();
+        std::fs::write(p.join("lib.py"), "X = 1\n").unwrap();
+        std::fs::write(p.join("test_a.py"), "import lib\n").unwrap();
+        std::fs::write(p.join("e2e_a.py"), "X = 2\n").unwrap();
+        let adapters: Vec<Box<dyn Adapter>> = vec![Box::new(Reader), Box::new(E2eReader)];
+        let sc = scan(p, &adapters, &cfg_default(), None).unwrap();
+        let b = Baseline::Git { changed: vec!["lib.py".into()], deleted: vec![], ancestors: vec![], label: "t".into(), merge_base: "HEAD".into() };
+        let sel = select(&sc, &adapters, &cfg_default(), &b, &[], None, Tier::Static).unwrap();
+        assert_eq!(sel.adapters[0].selected.len(), 1, "the unit test is still selected");
+        assert_eq!(sel.unobserved, vec!["lib.py".to_string()], "{:?}", sel.unobserved);
+    }
+
+    /// A `[map]` rule whose target globs match no test selected nothing, so the file is not handled.
+    #[test]
+    fn a_map_rule_that_matches_no_test_leaves_the_file_unobserved() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path();
+        std::fs::create_dir_all(p.join("docs")).unwrap();
+        std::fs::write(p.join("docs/x.txt"), "1\n").unwrap();
+        std::fs::write(p.join("test_a.py"), "X = 2\n").unwrap();
+        let adapters: Vec<Box<dyn Adapter>> = vec![Box::new(Reader)];
+        let mut cfg = cfg_default();
+        cfg.map.insert("docs/**".to_string(), vec!["test_typo*.py".to_string()]);
+        let sc = scan(p, &adapters, &cfg, None).unwrap();
+        let b = Baseline::Git { changed: vec!["docs/x.txt".into()], deleted: vec![], ancestors: vec![], label: "t".into(), merge_base: "HEAD".into() };
+        let sel = select(&sc, &adapters, &cfg, &b, &[], None, Tier::Static).unwrap();
+        assert!(sel.adapters[0].selected.is_empty());
+        assert_eq!(sel.unobserved, vec!["docs/x.txt".to_string()]);
     }
 
     /// A source that names a path inside a directory (`transcripts/a.json`) does not mention the
