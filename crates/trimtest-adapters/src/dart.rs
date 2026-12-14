@@ -139,6 +139,64 @@ fn selector_on_vm(expr: &str) -> Option<bool> {
     }
 }
 
+/// `src` with line and (nested) block comments blanked, string literals kept whole.
+fn blank_comments(src: &str) -> String {
+    let b = src.as_bytes();
+    let mut out = String::with_capacity(src.len());
+    let (mut i, mut start) = (0, 0);
+    while i < b.len() {
+        match b[i] {
+            q @ (b'"' | b'\'') => {
+                if b[i..].starts_with(&[q, q, q]) {
+                    // Triple-quoted: runs to the next triple quote.
+                    let close = [q, q, q];
+                    i += 3;
+                    while i < b.len() && !b[i..].starts_with(&close) {
+                        i += if b[i] == b'\\' { 2 } else { 1 };
+                    }
+                    i = (i + 3).min(b.len());
+                } else {
+                    i += 1;
+                    while i < b.len() && b[i] != q && b[i] != b'\n' {
+                        i += if b[i] == b'\\' { 2 } else { 1 };
+                    }
+                    i = (i + 1).min(b.len());
+                }
+            }
+            b'/' if b.get(i + 1) == Some(&b'/') => {
+                out.push_str(&src[start..i]);
+                while i < b.len() && b[i] != b'\n' {
+                    i += 1;
+                }
+                start = i;
+            }
+            b'/' if b.get(i + 1) == Some(&b'*') => {
+                out.push_str(&src[start..i]);
+                out.push(' ');
+                let mut depth = 0;
+                while i < b.len() {
+                    if b[i..].starts_with(b"/*") {
+                        depth += 1;
+                        i += 2;
+                    } else if b[i..].starts_with(b"*/") {
+                        depth -= 1;
+                        i += 2;
+                        if depth == 0 {
+                            break;
+                        }
+                    } else {
+                        i += 1;
+                    }
+                }
+                start = i.min(b.len());
+            }
+            _ => i += 1,
+        }
+    }
+    out.push_str(&src[start.min(b.len())..]);
+    out
+}
+
 #[derive(Clone)]
 pub struct Dart {
     pub root: String,
@@ -315,7 +373,8 @@ impl Adapter for Dart {
     }
     fn spawns_processes(&self, src: &str) -> bool {
         static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-        crate::util::re(&RE, r"\bProcess\.(run|runSync|start)\b|\bIsolate\.spawn").is_match(src)
+        // Comments never run: `// do not use Process.run` must not mark a widely imported file as spawning.
+        crate::util::re(&RE, r"\bProcess\.(run|runSync|start)\b|\bIsolate\.spawnUri\b").is_match(&blank_comments(src))
     }
     fn tool_version(&self, abs_root: &Path) -> String {
         tool_output(&[if self.flutter { "flutter" } else { "dart" }, "--version"], &abs_root.join(&self.root))
@@ -578,6 +637,17 @@ impl Adapter for DartPatrol {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An isolate runs a function of this VM; only `spawnUri` loads a script the import graph cannot see (#85).
+    #[test]
+    fn an_isolate_is_not_a_process() {
+        let d = plain_dart();
+        assert!(!d.spawns_processes("await Isolate.spawn(_run, [port.sendPort, x]);"));
+        assert!(d.spawns_processes("await Isolate.spawnUri(uri, [], null);"));
+        assert!(d.spawns_processes("await Process.run('ls', []);") && d.spawns_processes("Process.start('ls', []);"));
+        assert!(!d.spawns_processes("// Process.run is not used\n/* a /* nested */ Process.start */\nvoid f() {}\n"));
+        assert!(d.spawns_processes("/* note */ Process.run('ls', []);") && d.spawns_processes("var u = 'http://x'; Process.run('ls', []);"));
+    }
 
     /// `flutter test --coverage` only instruments `lib/`. A fake under `testing/` (or `tool/`, `example/`) that a test runs is
     /// absent from the report, so it must count as executed by every test that statically depends on it.

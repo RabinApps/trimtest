@@ -110,7 +110,7 @@ for this clone, hence 100%. The old 32% recorded figure was likewise a different
   (tests look for a built `generate-manual` executable at a path the new SwiftPM layout does not
   produce), so the bench refused to start.
 - Jest was benchmarked only on kcd-scripts (9 test files; 3 of 12 faults were caught by the suite).
-- Not benchmarked (at the time): Zig, Playwright (verified by hand with Chromium, not by mutation), Kotlin
+- Not benchmarked by mutation (later sections add Kotlin on Maven and Playwright): Zig, Playwright (verified by hand with Chromium, not by mutation), Kotlin
   (verified on a small real Gradle build, not by mutation) and multi-module Gradle on a real repo.
 
 ## Rerun after the soundness work (`--faults all`)
@@ -210,7 +210,8 @@ What changed:
   (Earlier runs of these two selected 32% and 35%; those used different recorded tests and are not
   directly comparable.)
 
-Still not exercised: Gradle, Maven, Playwright and Jest through their real runners (only Vitest,
+Not exercised at the time of this run (later sections cover them: Maven Java/Kotlin recordings and Jest by mutation; Gradle and Playwright by hand
+were run through their real runners afterwards): Gradle, Maven, Playwright and Jest (only Vitest,
 pytest, `cargo llvm-cov`, `go test`, `swift test` and Dart were run end to end), and the recorded tier
 for Java/Kotlin on a real project.
 
@@ -517,7 +518,7 @@ Reading the numbers:
   test. That is sound and saves nothing; it is the same shape as chi/click/ufo above. FastRoute's
   library is more modular and the static tier selects about two thirds.
 - **Recording is where unittest saves**: Python-Markdown drops from 100% to 23-28% selected with the
-  same zero misses. Ruby and PHP have no recorded tier, so only the static baseline exists for them.
+  same zero misses. Only the static baseline was benched for Ruby and PHP; their recorded tiers exist now but were not benchmarked.
 - The structural spot checks: the Ruby rename of the top-level `lib/dry-inflector.rb` survived the full
   suite (nothing requires it by that name in the specs), so it says nothing about selection.
 
@@ -529,7 +530,7 @@ module (without it the full suite has an import error and the bench refuses to s
 
 Not run: **behave** (no cheap real repo: `behave-http` needs a live Flask test server and
 `flaskr-bdd` pins Flask 0.9 and compares bytes to `str`, so neither has a green baseline here;
-`behave/behave` itself was not attempted). Ruby and PHP recorded tiers do not exist. The Ruby/PHP
+`behave/behave` itself was not attempted). The Ruby and PHP recorded tiers were not benchmarked. The Ruby/PHP
 samples are one repo per language and 15-30 faults, so zero misses is encouraging, not a proof.
 
 ## New runners on real repositories (Mocha, node:test, Bun, Deno, xUnit, ExUnit; `bench/bench.py`)

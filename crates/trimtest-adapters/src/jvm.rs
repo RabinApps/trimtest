@@ -976,7 +976,7 @@ impl Adapter for Jvm {
     }
     fn spawns_processes(&self, src: &str) -> bool {
         static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-        crate::util::re(&RE, r"\bProcessBuilder\b|Runtime\.getRuntime\(\)\.exec|\bProcessHandle\b").is_match(src)
+        crate::util::re(&RE, r"\bProcessBuilder\b|Runtime\.getRuntime\(\)\.exec").is_match(src)
     }
     fn coverage(&self, test: &str, abs_root: &Path, scratch: &Path) -> Option<CoverageRun> {
         let tr = self.test_ref(test)?;
@@ -1206,6 +1206,14 @@ fn report_cases(path: &Path) -> Option<BTreeSet<String>> {
 mod tests {
     use super::*;
     use trimtest_core::UnitKind;
+
+    /// `ProcessHandle` only looks at processes (`current().pid()`); starting one takes a `ProcessBuilder`.
+    #[test]
+    fn a_process_handle_does_not_start_a_process() {
+        let j = jvm();
+        assert!(!j.spawns_processes("long pid = ProcessHandle.current().pid();"));
+        assert!(j.spawns_processes("new ProcessBuilder(\"ls\").start();") && j.spawns_processes("Runtime.getRuntime().exec(cmd);"));
+    }
 
     fn jvm() -> Jvm {
         Jvm {
