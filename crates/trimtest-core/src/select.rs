@@ -768,6 +768,13 @@ fn full_run_reason(ch: &Change, a: &dyn Adapter, force_full: &Option<String>, ha
         if full_reason.is_some() {
             break;
         }
+        if c.starts_with("../") {
+            if a.external_roots().iter().any(|r| under_root(r.trim_end_matches('/'), c)) {
+                full_reason = Some(format!("{c} is outside the project but it builds from that directory"));
+                break;
+            }
+            continue;
+        }
         let hit = triggers.iter().any(|g| glob::matches_trigger(g, c)) || ch.cfg.full_run.default_hit(c) || extra.iter().any(|g| glob::matches_trigger(g, c));
         if hit {
             full_reason = Some(format!("../{c} is a full-run trigger"));
@@ -1546,7 +1553,7 @@ pub fn git_head(root: &Path) -> String {
 /// file in one of its ancestor directories (a root lockfile or shared tsconfig).
 /// The directory holding the CI folder `changed` is in, if it is in one.
 fn ci_scope(changed: &str) -> Option<&str> {
-    [".github/", ".gitlab/", ".circleci/", ".buildkite/"].iter().find_map(|folder| {
+    [".github/", ".gitlab/", ".circleci/", ".buildkite/", ".cargo/"].iter().find_map(|folder| {
         let at = changed.find(folder)?;
         (at == 0 || changed[..at].ends_with('/')).then(|| changed[..at].trim_end_matches('/'))
     })
@@ -1601,6 +1608,10 @@ pub fn git_changes(root: &Path, base: &str) -> Result<Baseline<'static>> {
             None => {
                 if let Some(anchor) = ancestor_anchor(&prefix, path) {
                     ancestors.insert(anchor);
+                } else {
+                    // Any other outside file, relative to the project (`../shared/lib/x.dart`): only a directory an
+                    // adapter names in `external_roots` (a path dependency) makes it matter.
+                    ancestors.insert(relative_from(&prefix, path));
                 }
             }
         }
@@ -1621,6 +1632,16 @@ pub fn git_changes(root: &Path, base: &str) -> Result<Baseline<'static>> {
         label: format!("git {}", short(&from)),
         merge_base: from,
     })
+}
+
+/// `path` (repo-relative) as seen from the directory `prefix` (repo-relative, trailing slash): `../shared/x`.
+fn relative_from(prefix: &str, path: &str) -> String {
+    let dirs: Vec<&str> = prefix.split('/').filter(|d| !d.is_empty()).collect();
+    let parts: Vec<&str> = path.split('/').collect();
+    let common = dirs.iter().zip(&parts).take_while(|(a, b)| a == b).count();
+    let mut out = "../".repeat(dirs.len() - common);
+    out.push_str(&parts[common..].join("/"));
+    out
 }
 
 /// A changed file outside the project at `prefix` (its directory, with a trailing slash; empty at the repo top)
@@ -1881,6 +1902,68 @@ mod tests {
             sel
         };
         assert!(deleted.adapters[0].full.is_some(), "a deleted Cargo.lock above root must force a full run: {:?}", deleted.adapters[0]);
+    }
+
+    /// A repo-root `.cargo/config.toml` or `rust-toolchain.toml` changes how a project below it builds; so does a
+    /// path dependency outside the project that the adapter names (`external_roots`).
+    #[test]
+    fn toolchain_files_and_declared_external_dirs_above_root_force_a_full_run() {
+        struct Dep;
+        impl Adapter for Dep {
+            fn name(&self) -> String {
+                "dep".into()
+            }
+            fn root(&self) -> &str {
+                Reader.root()
+            }
+            fn owns(&self, rel: &str) -> bool {
+                Reader.owns(rel)
+            }
+            fn fingerprint(&self, rel: &str, src: &str) -> String {
+                Reader.fingerprint(rel, src)
+            }
+            fn extract(&self, rel: &str, src: &str) -> Extracted {
+                Reader.extract(rel, src)
+            }
+            fn resolve(&self, from: &str, spec: &str, idx: &Index) -> Vec<String> {
+                Reader.resolve(from, spec, idx)
+            }
+            fn full_run_triggers(&self) -> Vec<String> {
+                vec![]
+            }
+            fn external_roots(&self) -> Vec<String> {
+                vec!["../shared".to_string()]
+            }
+            fn run_commands(&self, _tests: &[String], _all: bool) -> Vec<Command> {
+                vec![]
+            }
+        }
+        let d = tempfile::tempdir().unwrap();
+        let top = d.path();
+        git(top, &["init", "-q"]);
+        for f in [".cargo/config.toml", "rust-toolchain.toml", "shared/lib/x.dart", "unrelated/y.dart", "app/test_a.py", "app/m.py"] {
+            let path = top.join(f);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "1\n").unwrap();
+        }
+        git(top, &["add", "-A"]);
+        git(top, &["commit", "-qm", "base"]);
+        let root = top.join("app");
+        let adapters: Vec<Box<dyn Adapter>> = vec![Box::new(Dep)];
+        let run = |touch: &str| {
+            std::fs::write(top.join(touch), "2\n").unwrap();
+            let sc = scan(&root, &adapters, &cfg_default(), None).unwrap();
+            let b = git_changes(&root, "HEAD").unwrap();
+            let sel = select(&sc, &adapters, &cfg_default(), &b, &[], None, Tier::Static).unwrap();
+            git(top, &["checkout", "-q", "--", touch]);
+            sel
+        };
+        for trigger in [".cargo/config.toml", "rust-toolchain.toml", "shared/lib/x.dart"] {
+            let sel = run(trigger);
+            assert!(sel.adapters[0].full.is_some(), "{trigger} must force a full run: {:?}", sel.adapters[0]);
+        }
+        let sel = run("unrelated/y.dart");
+        assert!(sel.adapters[0].full.is_none(), "an undeclared sibling directory does not: {:?}", sel.adapters[0]);
     }
 
     /// A monorepo `mono/pkg` with its own tests: the lockfile and CI folder that govern it are in `mono/`,

@@ -194,6 +194,11 @@ pub trait Adapter: Send + Sync {
     fn scope_dir(&self, _rel: &str) -> Option<String> {
         None
     }
+    /// Directories outside the project root whose files the project builds from (a path dependency), relative to
+    /// the repo root the scan started from and starting with `../`. A change in one forces a full run.
+    fn external_roots(&self) -> Vec<String> {
+        Vec::new()
+    }
     /// Native commands that run `tests` (or everything when `all`).
     fn run_commands(&self, tests: &[String], all: bool) -> Vec<Command>;
     /// Why any change this adapter owns must run its whole suite: it is configured, but what it runs
