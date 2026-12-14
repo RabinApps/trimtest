@@ -1,0 +1,4 @@
+vendor/
+composer.lock
+.trimtest/
+.phpunit.cache/

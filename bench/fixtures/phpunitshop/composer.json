@@ -1,0 +1,7 @@
+{
+  "name": "acme/phpunitshop",
+  "require": { "php": ">=8.1" },
+  "require-dev": { "phpunit/phpunit": "^11.0" },
+  "autoload": { "psr-4": { "Acme\\Shop\\": "src/" }, "files": ["src/helpers.php"] },
+  "autoload-dev": { "psr-4": { "Acme\\Shop\\Tests\\": "tests/" } }
+}

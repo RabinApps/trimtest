@@ -6,7 +6,7 @@ non-test source file, and compares `trimtest run --full` with `trimtest run` (th
 A **miss** is a fault the full suite catches and the subset does not. Faults the full suite does not
 catch say nothing about selection and are reported as "survived".
 
-Run it yourself: `python3 bench/bench.py <chi|semver|click|ufo|logrus|collection|dargs|dpath|pathe|aho|codec|jinja|dryinf|fastroute|markdown|xcodeshop|xcodeshopios> [--coverage] [--mutations N] [--seed S]`
+Run it yourself: `python3 bench/bench.py <chi|semver|click|ufo|logrus|collection|dargs|dpath|pathe|aho|codec|jinja|dryinf|fastroute|markdown|xcodeshop|xcodeshopios|phoenixshop|uvworkspace|pnpmworkspace|dartmonorepo|springshop|railsengine|phpunitshop|dotnetshop> [--coverage] [--mutations N] [--seed S]`
 (needs the toolchain for the repo; clones go to `bench/work/`, which is git-ignored).
 
 ## Runs of 2026-12-11 (current branch)
@@ -36,6 +36,57 @@ are not kept in the repository; the numbers below are copied from them. Every co
   miss-rate claim of 5% needs about 60 independent faults; 1% needs about 300.
 
 Earlier runs follow. They were made on older code and are not re-checked against this branch.
+
+## Evidence fixtures (Phase 5 of the architecture review, 2026-12-13)
+
+Eight small bundled projects, each built to exercise one edge the review found untested, run with
+`python3 bench/bench.py <key> [--coverage] --faults operator,delete,rename,config`. Unlike the repositories above, each fixture
+lists **named edits** (`edits=` in `bench/bench.py`): one mutation per edge, because a router, a template, a manifest or a
+`spec/dummy` file has no operator for the random mutators to flip. One machine (macOS arm64; Elixir 1.20, Gradle 9.9 with
+JDK 17, Ruby 2.6 with Rails 6.1, PHP 8.6 with PHPUnit 11, .NET SDK 11, Dart 3.14, uv 0.13, pnpm 11). A repo whose tool is
+missing is skipped with a message. **Two things are not covered:** the Flutter variant (no `flutter` on this machine, so the
+Dart monorepo is plain Dart) and a Kotlin Android module (no Android SDK here; not attempted).
+
+Misses are listed first because they are the point. Each is a fault the full suite catches and the selected subset does not.
+Nothing was fixed here; the fixes belong to the adapter sessions.
+
+| # | Fixture / tier | Mutation that exposed it | Selected | What it shows |
+|---|---|---|---|---|
+| 1 | `uvworkspace`, static | `packages/core/src/acme_core/labels.py`: `item(s)` -> `item(z)` (function used only by `acme_app`, no core test asserts it) | 0 of 3 | Imports across uv workspace members are not traced by the static tier. The recorded tier selects 2 of 3 and catches it, so the gap is static-only |
+| 2 | `dartmonorepo`, static | `packages/legacy/lib/legacy.dart`: `total(prices, 0.2)` -> `0.3` | 0 of 5 | A nested pubspec that is not in `workspace:` or `melos.yaml` is not treated as a test project at all: its own test is never selected |
+| 3 | `dartmonorepo`, static | `packages/core/lib/src/money.dart` (3 edits: `+` -> `-`, `isEmpty`, `labels.dart`) | 3 of 5 | The same unlisted `legacy` package path-depends on `acme_core`; a core change never selects `legacy_test.dart`. Not counted as a miss by the harness (other selected tests fail too), but legacy's test is reached and not selected |
+| 4 | `dartmonorepo`, full run | `trimtest run --full` at the workspace root | n/a | Runs `dart test` at the root only. With no root `test/` it fails ("No test files were passed"); with one, it passes while running none of the members' tests (1 of 5). `--full` is not the full suite in a pub workspace. The fixture needs a root smoke test for the baseline to be green, and the bench compares against an `oracle` (every package's `dart test`) instead of `run --full` |
+| 5 | `springshop`, recorded | rename `src/main/java/com/acme/shop/config/ShopConfig.java` -> `renamed_ShopConfig.java` | 0 of 3 | The `@Configuration` class defining the `TaxPolicy` bean (no import anywhere) is renamed; the bean disappears, context tests fail, and nothing is selected. Pattern D: a rename after recording has no edge |
+
+Misses 3 and 4 are findings from reading the selection output and the full-run command, not harness-counted misses.
+
+| Fixture | Edge it models | Tier | Edits | Faults caught by full suite | Misses | Mean selected |
+|---|---|---|---|---|---|---|
+| `phoenixshop` | router `scope` alias prefix, controller -> view -> `.heex`, `defimpl` of `String.Chars` and `Phoenix.HTML.Safe` | static (Elixir has no recorded tier) | 8 + delete + rename | 9 | 0 | 50.0% |
+| `uvworkspace` | sibling-member imports, transitive member | static | 3 of 5 ran (the run stopped on a bad edit pattern, since fixed) | 3 | 1 (miss 1) | 33.3% |
+| `uvworkspace` | same | recorded | 5 + delete + rename + config | 7 | 0 | 60.0% |
+| `pnpmworkspace` | `workspace:*` packages, `exports` subpaths | recorded | 5 + delete + rename + config | 7 | 0 | 73.3% |
+| `dartmonorepo` | pub workspace, transitive path deps, unlisted nested package | static | 6 + delete + rename + config | 9 | 1 (miss 2) | 40.0% |
+| `springshop` | abstract `@SpringBootTest` base, constructor injection, `@Configuration` bean | recorded (JaCoCo) | 4 + delete + rename | 6 | 1 (miss 5) | 58.3% |
+| `railsengine` | engine routes, Zeitwerk autoload, `spec/dummy` initializer and routes | static | 6 + delete + rename | 8 | 0 | **100%** |
+| `phpunitshop` | interface-constant-only class, `autoload.files`, `require`d config, project base test class | recorded (include log) | 5 + delete + rename | 7 | 0 | **100%** |
+| `dotnetshop` | constant-only class, record, attribute class, `InternalsVisibleTo` | recorded (coverlet) | 5 + delete + rename | 6 | 0 | 53.3% |
+
+Read the zero-miss rows with these caveats:
+
+- **`railsengine` and `phpunitshop` selected every test for every change** (100%). Zero misses there is the static fallback
+  behaviour, not evidence the tracing is right. For PHP the recorded tier did produce recordings (12 recorded selections) yet the
+  unrelated test was still selected every time, which is over-selection worth looking at (the project's own base class or
+  the framework heuristics are the likely cause; not investigated).
+- **`railsengine`** needed `[runner] ruby = "bundle exec"` in its `trimtest.toml`: by default trimtest runs bare `rspec` and the
+  baseline fails ("failed to start rspec") in a Bundler project with a vendored path. That is a usability finding, not a miss.
+- Edits are few (4 to 8 each) and deterministic, so the intervals are wide (upper bound about 30 to 40%). This is a check that
+  each edge is exercised, not a miss-rate estimate.
+- `rename` and `config` faults sometimes "survived" (the full suite also passed), for example renaming `lib/shop/money.ex` in
+  Phoenix or breaking `package.json` in the pnpm fixture. Those are not selection results.
+- The Phoenix `defimpl`, router `scope`, and `.heex` edits all selected correctly (1 to 2 of 3 tests), so the Elixir gaps the
+  review suspected did not reproduce with these edits. Phoenix `scope`-less nested aliases and LiveView were not tried.
+- Recorded-tier PHPUnit and .NET ran against the real tools; the Dart and Rails runs have no recorded tier in this bench.
 
 ## Results (single machine, small samples)
 

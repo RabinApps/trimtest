@@ -1,0 +1,6 @@
+{
+  "name": "@acme/core",
+  "version": "1.0.0",
+  "main": "lib/index.js",
+  "exports": { ".": "./lib/index.js", "./format": "./lib/format.js", "./labels": "./lib/labels.js" }
+}
