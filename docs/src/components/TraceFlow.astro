@@ -1,0 +1,37 @@
+---
+// One diagram: how a language's tests are traced, measured and narrowed. Data lives in src/data/tracing.ts.
+import { tracing } from '../data/tracing';
+const { id } = Astro.props as { id: string };
+const t = tracing.find((x) => x.id === id);
+if (!t) throw new Error(`TraceFlow: unknown id "${id}"`);
+const level = t.level === 'none' ? 'static graph only' : t.level === 'file' ? 'file (whole file)' : (t.levelText ?? 'function');
+---
+
+<figure class="traceflow" aria-label={`How ${t.name} is traced and measured`}>
+	<figcaption><strong>{t.name}</strong> <span>{t.runners}</span></figcaption>
+	<ol>
+		<li class="step static"><b>1. Trace</b><span>{t.traced}</span></li>
+		<li class:list={['step', 'rec', { off: !t.measured }]}>
+			<b>2. Measure</b><span>{t.measured ?? 'not recorded'}</span>
+		</li>
+		<li class:list={['step', 'out', t.level]}><b>3. Select by</b><span>{level}</span></li>
+	</ol>
+	{t.note && <p class="note">{t.note}</p>}
+</figure>
+
+<style>
+	.traceflow { margin: 1rem 0; padding: 0.75rem 1rem; border: 1px solid var(--sl-color-gray-5); border-radius: 0.5rem; background: var(--sl-color-bg-nav); }
+	figcaption { margin-bottom: 0.5rem; }
+	figcaption span { color: var(--sl-color-gray-3); font-size: var(--sl-text-sm); margin-inline-start: 0.5rem; }
+	ol { list-style: none; display: flex; gap: 1.5rem; margin: 0; padding: 0; flex-wrap: wrap; }
+	.step { position: relative; flex: 1 1 11rem; display: flex; flex-direction: column; gap: 0.15rem; padding: 0.5rem 0.75rem; border: 1px solid var(--sl-color-accent); border-radius: 0.4rem; margin: 0; font-size: var(--sl-text-sm); }
+	.step:not(:last-child)::after { content: '→'; position: absolute; right: -1.25rem; top: 50%; transform: translateY(-50%); color: var(--sl-color-gray-3); }
+	.step b { color: var(--sl-color-accent-high); }
+	.step.off { border-style: dashed; border-color: var(--sl-color-gray-4); opacity: 0.7; }
+	.out.none { border-style: dashed; border-color: var(--sl-color-gray-4); }
+	.note { margin: 0.5rem 0 0; font-size: var(--sl-text-sm); color: var(--sl-color-gray-3); }
+	@media (max-width: 40rem) {
+		ol { flex-direction: column; gap: 1.25rem; }
+		.step:not(:last-child)::after { content: '↓'; right: 50%; top: auto; bottom: -1.2rem; transform: translateX(50%); }
+	}
+</style>

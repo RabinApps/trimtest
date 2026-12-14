@@ -714,7 +714,7 @@ mod tests {
         let adapters: Vec<Box<dyn Adapter>> = vec![Box::new(Dart { root: "app".into(), package: "app".into(), flutter: false, local_packages: vec![], members: vec![], assets: vec![], patrol: None })];
         let cfg = trimtest_core::config::Config::default();
         let sc = trimtest_core::select::scan(d.path(), &adapters, &cfg, None).unwrap();
-        let base = trimtest_core::select::Baseline::Git { changed: vec!["app/fixtures/user.json".into()], deleted: vec![], label: "t".into(), merge_base: "HEAD".into() };
+        let base = trimtest_core::select::Baseline::Git { changed: vec!["app/fixtures/user.json".into()], deleted: vec![], ancestors: vec![], label: "t".into(), merge_base: "HEAD".into() };
         let sel = trimtest_core::select::select(&sc, &adapters, &cfg, &base, &[], None, trimtest_core::select::Tier::Static).unwrap();
         let picked: Vec<&str> = sel.adapters[0].selected.iter().map(|t| t.test.as_str()).collect();
         assert_eq!(picked, vec!["app/test/a_test.dart"], "{:?}", sel.adapters[0].selected);

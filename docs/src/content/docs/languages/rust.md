@@ -10,7 +10,7 @@ head:
 |---|---|
 | Runner | `cargo test` |
 | Static graph | `mod`, `use`, `crate::` paths, workspace crate names, inline `#[cfg(test)]` tests |
-| Recorded tier | yes, with `cargo-llvm-cov`; file-level |
+| Recorded tier | yes, with `cargo-llvm-cov`; function-level |
 
 ## Recording
 
