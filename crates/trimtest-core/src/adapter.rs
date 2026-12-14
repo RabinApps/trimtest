@@ -199,6 +199,18 @@ pub trait Adapter: Send + Sync {
     fn scope_dir(&self, _rel: &str) -> Option<String> {
         None
     }
+    /// Directories outside the project root whose files the project builds from (a path dependency), relative to
+    /// the repo root the scan started from and starting with `../`. A change in one forces a full run.
+    fn external_roots(&self) -> Vec<String> {
+        Vec::new()
+    }
+    /// Is this non-zero exit a pass of the runner itself, not a failure? A runner that exits non-zero when a filter
+    /// matches no test (`dart test` with a tag that selects nothing: "No tests ran") says nothing about the tests.
+    /// Such a run counts as clean, and `verify_ran` still has to prove the tests ran. `output_tail` is the end of
+    /// the command's output.
+    fn tolerates_exit(&self, _argv: &[String], _code: i32, _output_tail: &str) -> bool {
+        false
+    }
     /// Native commands that run `tests` (or everything when `all`).
     fn run_commands(&self, tests: &[String], all: bool) -> Vec<Command>;
     /// Why any change this adapter owns must run its whole suite: it is configured, but what it runs
@@ -264,6 +276,12 @@ pub trait Adapter: Send + Sync {
     /// process started by a test does not depend on such a file unless the test finds that output.
     fn runs_only_when_built(&self, _rel: &str) -> bool {
         false
+    }
+    /// Is this an end-to-end runner (browser or device tests)? Its tests are not covered by another adapter's unit
+    /// tests reaching the same source, so a changed file none of its own tests reached stays unobserved.
+    fn is_e2e(&self) -> bool {
+        let name = self.name();
+        ["playwright", "cypress", "maestro", "detox", "patrol", "appium"].iter().any(|p| name.starts_with(p))
     }
     /// Is this file part of the tests (a test file, or a helper only tests use)?
     fn test_side(&self, _rel: &str) -> bool {
