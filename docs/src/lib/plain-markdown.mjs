@@ -1,5 +1,5 @@
 // The `.md` twins and llms-full.txt serve a page's source. For an MDX page that source holds imports and components
-// that mean nothing to a reader of plain markdown: drop the imports, and turn each tab into a heading.
+// that mean nothing to a reader of plain markdown: drop the imports and diagram components (the page also states them in text), and turn each tab into a heading.
 export function plainMarkdown(body) {
   const out = [];
   let fence = null; // the marker that closes the open code block
@@ -11,7 +11,7 @@ export function plainMarkdown(body) {
       continue;
     }
     if (marker) fence = marker;
-    else if (/^import\s.*\sfrom\s+['"][^'"]+['"];?\s*$/.test(line) || /^\s*(<\/?Tabs\b[^>]*>|<\/TabItem>)\s*$/.test(line)) continue;
+    else if (/^import\s.*\sfrom\s+['"][^'"]+['"];?\s*$/.test(line) || /^\s*(<\/?Tabs\b[^>]*>|<\/TabItem>|<(TraceFlow|SelectionPipeline)\b[^>]*\/>)\s*$/.test(line)) continue;
     const label = !marker && line.match(/^\s*<TabItem\s[^>]*?label="([^"]*)"[^>]*>\s*$/)?.[1];
     const text = label ? `### ${label}` : line;
     // Removed lines must not leave runs of blank ones behind.
