@@ -148,6 +148,10 @@ pub struct Dart {
     pub local_packages: Vec<(String, String)>,
     /// Directories of the pub-workspace / melos members this adapter absorbs: their `test/` folders hold tests it runs.
     pub members: Vec<String>,
+    /// Directories a full run runs `dart test` / `flutter test` in, each with its own tool (`true` = flutter): the root
+    /// and every member that has a `test/` folder. A workspace root's own `dart test` does not run its members'
+    /// tests, and fails when it has no `test/`. Empty: run once at `root`.
+    pub full_runs: Vec<(String, bool)>,
     /// Repo-relative globs of the assets, fonts and shaders the pubspec declares. Flutter loads them by name at run
     /// time (`rootBundle`, `Image.asset`, `FontLoader`), so an edit to one can change any test.
     pub assets: Vec<String>,
@@ -300,6 +304,9 @@ impl Adapter for Dart {
         code != 0 && output_tail.contains("No tests ran") && !output_tail.contains("Some tests failed")
     }
     fn run_commands(&self, tests: &[String], all: bool) -> Vec<Command> {
+        if all && !self.full_runs.is_empty() {
+            return self.full_runs.iter().map(|(cwd, flutter)| Command { cwd: cwd.clone(), argv: vec![if *flutter { "flutter" } else { "dart" }.into(), "test".into()] }).collect();
+        }
         let mut argv: Vec<String> = vec![if self.flutter { "flutter" } else { "dart" }.into(), "test".into()];
         if !all {
             argv.extend(rel_args(&self.root, tests).iter().map(|t| safe_arg(t)));
@@ -584,11 +591,20 @@ mod tests {
             std::fs::write(p, body).unwrap();
         }
         std::fs::write(scratch.path().join("lcov.info"), "SF:lib/a.dart\nDA:1,1\nLF:1\nLH:1\nend_of_record\n").unwrap();
-        let a = Dart { root: String::new(), package: "p".into(), flutter: true, local_packages: vec![], members: vec![], assets: vec![], patrol: None };
+        let a = Dart { root: String::new(), package: "p".into(), flutter: true, local_packages: vec![], members: vec![], assets: vec![], patrol: None, full_runs: vec![] };
         let run = a.coverage("test/a_test.dart", d.path(), scratch.path()).unwrap();
         let cov = (run.parse)().unwrap();
         assert!(cov.files.contains("lib/a.dart"));
         assert!(cov.opaque.contains("testing/fake.dart"), "{:?}", cov.opaque);
+    }
+
+    #[test]
+    fn a_full_run_in_a_workspace_runs_every_package_from_its_own_directory() {
+        let a = Dart { members: vec!["packages/a".into(), "packages/b".into()], full_runs: vec![("packages/a".into(), false), ("packages/b".into(), true)], ..plain_dart() };
+        let c = a.run_commands(&[], true);
+        assert_eq!(c.len(), 2);
+        assert_eq!((c[0].cwd.as_str(), c[0].argv.clone()), ("packages/a", vec!["dart".to_string(), "test".into()]));
+        assert_eq!((c[1].cwd.as_str(), c[1].argv.clone()), ("packages/b", vec!["flutter".to_string(), "test".into()]));
     }
 
     fn patrol_pkg(root: &str) -> Dart {
@@ -600,6 +616,7 @@ mod tests {
             members: vec![],
             assets: vec![],
             patrol: Some(PatrolCfg { test_dir: "patrol_test".into(), suffix: "_test.dart".into() }),
+            full_runs: vec![],
         }
     }
 
@@ -685,7 +702,7 @@ mod tests {
     }
 
     fn plain_dart() -> Dart {
-        Dart { root: String::new(), package: "p".into(), flutter: true, local_packages: vec![], members: vec![], assets: vec![], patrol: None }
+        Dart { root: String::new(), package: "p".into(), flutter: true, local_packages: vec![], members: vec![], assets: vec![], patrol: None, full_runs: vec![] }
     }
 
     #[test]
@@ -731,7 +748,8 @@ mod tests {
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();
             std::fs::write(p, body).unwrap();
         }
-        let adapters: Vec<Box<dyn Adapter>> = vec![Box::new(Dart { root: "app".into(), package: "app".into(), flutter: false, local_packages: vec![], members: vec![], assets: vec![], patrol: None })];
+        let adapters: Vec<Box<dyn Adapter>> =
+            vec![Box::new(Dart { root: "app".into(), package: "app".into(), flutter: false, local_packages: vec![], members: vec![], assets: vec![], patrol: None, full_runs: vec![] })];
         let cfg = trimtest_core::config::Config::default();
         let sc = trimtest_core::select::scan(d.path(), &adapters, &cfg, None).unwrap();
         let base = trimtest_core::select::Baseline::Git { changed: vec!["app/fixtures/user.json".into()], deleted: vec![], ancestors: vec![], label: "t".into(), merge_base: "HEAD".into() };

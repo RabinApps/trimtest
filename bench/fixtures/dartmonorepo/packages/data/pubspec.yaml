@@ -1,0 +1,10 @@
+name: acme_data
+publish_to: none
+resolution: workspace
+environment:
+  sdk: ^3.6.0
+dependencies:
+  acme_core:
+    path: ../core
+dev_dependencies:
+  test: ^1.25.0
