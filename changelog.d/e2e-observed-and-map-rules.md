@@ -1,0 +1,1 @@
+- A changed file that an end-to-end suite (Playwright, Cypress, Maestro, Detox, Patrol) owns and none of its own tests reached is now unobserved, even when another adapter's unit test reached it. A `[map]` rule whose target globs match no test no longer marks the file as handled, so it is reported as unobserved.
