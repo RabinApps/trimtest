@@ -75,7 +75,7 @@ fn write(d: &std::path::Path, g: &Graph) -> Scan {
 
 fn picked(s: &Scan, changed: &[String], deleted: &[String]) -> (BTreeSet<String>, bool) {
     let adapters: Vec<Box<dyn Adapter>> = vec![Box::new(Mock)];
-    let b = Baseline::Git { changed: changed.to_vec(), deleted: deleted.to_vec(), label: "t".into(), merge_base: "HEAD".into() };
+    let b = Baseline::Git { changed: changed.to_vec(), deleted: deleted.to_vec(), ancestors: vec![], label: "t".into(), merge_base: "HEAD".into() };
     let sel = select(s, &adapters, &Config::default(), &b, &[], None, Tier::Static).unwrap();
     let a = &sel.adapters[0];
     (a.selected.iter().map(|t| t.test.clone()).collect(), a.full.is_some())

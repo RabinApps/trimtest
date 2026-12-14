@@ -41,7 +41,7 @@ measured with `--pool=threads` because forked workers are killed before they flu
 
 ## Other languages
 
-Rust, Java and Kotlin recordings are function-level too (Rust by function, Java and Kotlin by method or function
-signature; see [Rust](/languages/rust/) and [JVM](/languages/jvm/)). Go, Dart/Flutter and Swift are covered on their
-language pages. Ruby, PHP, .NET, Objective-C, Bun and Deno recordings are file-level: a changed file selects every
-test that executed it.
+Rust, Java and Kotlin recordings are function-level too (Rust by the functions a test executed, from `cargo llvm-cov`
+line data; Java and Kotlin by method or function signature; see [Rust](/languages/rust/) and [JVM](/languages/jvm/)).
+A file with no usable line data stays file-level. Go, Dart/Flutter and Swift are covered on their language pages. Ruby,
+PHP, .NET, Objective-C, Bun and Deno recordings are file-level: a changed file selects every test that executed it.
