@@ -37,7 +37,7 @@ export default defineConfig({
       ],
       sidebar: [
         { label: 'Start', items: ['start/quick-start', 'start/install', 'start/install-channels'] },
-        { label: 'Concepts', items: ['concepts/how-it-works', 'concepts/tiers', 'concepts/safety-rules', 'concepts/function-level'] },
+        { label: 'Concepts', items: ['concepts/why-tests', 'concepts/how-it-works', 'concepts/how-languages-are-traced', 'concepts/tiers', 'concepts/safety-rules', 'concepts/function-level'] },
         { label: 'Languages', items: ['languages/python', 'languages/javascript', 'languages/rust', 'languages/jvm', 'languages/sql', 'languages/others'] },
         { label: 'Guides', items: ['guides/github-actions', 'guides/shared-baseline-cache', 'guides/sharding', 'guides/monorepos', 'guides/timeouts', 'guides/verify', 'guides/flaky-tests','guides/windows', 'guides/editor-integration', 'guides/troubleshooting'] },
         { label: 'Reference', items: ['reference/cli', 'reference/config', 'reference/exit-codes', 'reference/json-output', 'reference/support-matrix'] },
