@@ -77,6 +77,15 @@ impl Adapter for Zig {
                 imports.push(spec);
             }
         }
+        // Bare names other than the compiler's own (`std`, `builtin`, `root`) are modules `build.zig` maps to files.
+        if imports.iter().any(|i| !i.ends_with(".zig") && !matches!(i.as_str(), "std" | "builtin" | "root" | "c")) {
+            imports.push(trimtest_core::adapter::ANY_SPEC.to_string());
+        }
+        // A computed `@import(x)` argument names no file at all.
+        static ANY_IMP: OnceLock<Regex> = OnceLock::new();
+        if re(&ANY_IMP, r"@import\s*\(").find_iter(src).count() != imp.find_iter(src).count() {
+            imports.push(trimtest_core::adapter::ANY_SPEC.to_string());
+        }
         imports.sort();
         imports.dedup();
         // Files read at build time without being imported. `@embedFile` paths are relative to the importing
@@ -97,6 +106,10 @@ impl Adapter for Zig {
             };
             // `@embedFile` paths are relative to the importer; `@cInclude` headers are also searched on the include
             // path (the project root).
+            // A bare name with no separator or extension is an anonymous import `build.zig` maps to a file.
+            if &c[1] == "embedFile" && !l[1].contains(['/', '\\', '.']) {
+                reads.insert("**".into());
+            }
             let bases = if &c[1] == "embedFile" { vec![parent(rel)] } else { vec![parent(rel), self.root.as_str()] };
             reads.extend(literal_read(&l[1], &bases));
         }
@@ -104,7 +117,32 @@ impl Adapter for Zig {
         for spec in &data_imports {
             reads.extend(literal_read(spec, &[parent(rel)]));
         }
-        Extracted { imports, provides: vec![], is_test: test.is_match(src), reads: reads.into_iter().collect() }
+        // C sources and headers reached through `@cImport` or `build.zig`'s C source lists are not named by any import.
+        static CIMP: OnceLock<Regex> = OnceLock::new();
+        let is_build = file_name(rel) == "build.zig";
+        if re(&CIMP, r"@cImport\b|@cInclude\b|\baddCSourceFiles?\b|\baddIncludePath\b|\bc_source_files\b").is_match(src) {
+            for x in ["c", "h", "cc", "cpp", "cxx", "hpp", "hh", "m", "mm", "s", "S"] {
+                reads.insert(format!("**/*.{x}"));
+            }
+        }
+        if is_build {
+            // `b.path("src/x.zig")` and friends: files build.zig wires in without importing.
+            static PATH: OnceLock<Regex> = OnceLock::new();
+            static PLIT: OnceLock<Regex> = OnceLock::new();
+            let calls = re(&PATH, r"\b(?:path|lazyPath|cwd_relative|root_source_file|addAnonymousImport|addAnonymousImport)\s*[(=]");
+            let plit = re(&PLIT, r#"\A\s*"([^"\\]+)"\s*[,)]"#);
+            for m in calls.find_iter(src) {
+                let tail = &src[m.end()..];
+                let arg = tail.trim_start().strip_prefix("b.path(").map(|t| t.to_string()).unwrap_or_else(|| tail.to_string());
+                match plit.captures(&arg) {
+                    Some(l) => reads.extend(literal_read(&l[1], &[parent(rel)])),
+                    None => {
+                        reads.insert("**".into());
+                    }
+                }
+            }
+        }
+        Extracted { imports, provides: vec![], is_test: is_build || test.is_match(src), reads: reads.into_iter().collect() }
     }
     fn resolve(&self, from: &str, spec: &str, idx: &Index) -> Vec<String> {
         // Named modules ("std", build.zig modules) are not files; build.zig changes force a full run.
@@ -219,5 +257,48 @@ mod tests {
         // `src/b.zig` + `/etc/x` must not become `src/etc/x`: the literal names a file outside the project tree.
         let e = zig().extract("src/b.zig", "const d = @embedFile(\"/etc/x\");\n");
         assert!(e.reads.iter().any(|g| glob::matches(g, "top.txt")), "an absolute path must widen: {:?}", e.reads);
+    }
+
+    use trimtest_core::adapter::ANY_SPEC;
+
+    #[test]
+    fn named_module_import_widens_but_builtin_names_do_not() {
+        let named = zig().extract("src/b.zig", "const m = @import(\"mylib\");\n");
+        assert!(named.imports.contains(&ANY_SPEC.to_string()), "a build.zig module name can be any file: {:?}", named.imports);
+        let std = zig().extract("src/b.zig", "const std = @import(\"std\");\nconst b = @import(\"builtin\");\nconst r = @import(\"root\");\n");
+        assert!(!std.imports.contains(&ANY_SPEC.to_string()), "{:?}", std.imports);
+    }
+
+    #[test]
+    fn bare_name_embedfile_is_an_anonymous_import_and_widens() {
+        let e = zig().extract("src/b.zig", "const d = @embedFile(\"payload\");\n");
+        assert!(e.reads.iter().any(|g| glob::matches(g, "assets/x.bin")), "{:?}", e.reads);
+    }
+
+    #[test]
+    fn cimport_reads_c_sources_and_headers() {
+        let e = zig().extract("src/b.zig", "const c = @cImport(@cInclude(\"stdio.h\"));\n");
+        for changed in ["vendor/lib.c", "include/lib.h", "src/x.cpp"] {
+            assert!(e.reads.iter().any(|g| glob::matches(g, changed)), "{changed}: {:?}", e.reads);
+        }
+        assert!(!zig().extract("src/b.zig", "const x = 1;\n").reads.iter().any(|g| glob::matches(g, "a.c")));
+    }
+
+    #[test]
+    fn computed_import_widens() {
+        for src in ["const m = @import(name);\n", "const m = @import(\"a\" ++ \".zig\");\n"] {
+            assert!(zig().extract("src/b.zig", src).imports.contains(&ANY_SPEC.to_string()), "{src}");
+        }
+    }
+
+    #[test]
+    fn files_build_zig_names_make_it_selected() {
+        // `zig build test` runs the whole suite, so the only question is whether anything runs: build.zig is a test
+        // that reads every file it names.
+        let e = zig().extract("build.zig", "pub fn build(b: *std.Build) void {\n    const m = b.createModule(.{ .root_source_file = b.path(\"src/lib.zig\") });\n    exe.addCSourceFile(.{ .file = b.path(\"c/a.c\") });\n}\n");
+        assert!(e.is_test);
+        assert!(e.reads.contains(&"src/lib.zig".to_string()) && e.reads.contains(&"c/a.c".to_string()), "{:?}", e.reads);
+        let d = zig().extract("build.zig", "const p = b.path(dir);\n");
+        assert!(d.reads.iter().any(|g| glob::matches(g, "anything/x.zig")), "{:?}", d.reads);
     }
 }
