@@ -279,6 +279,26 @@ impl Adapter for Dart {
         let deps = self.local_packages.iter().flat_map(|(_, d)| ["pubspec.yaml", "pubspec_overrides.yaml", "flutter_test_config.dart"].map(|f| join(d, f)));
         own.iter().map(|s| s.to_string()).chain(deps).chain(self.assets.iter().cloned()).collect()
     }
+    fn external_roots(&self) -> Vec<String> {
+        // Path dependencies that lie outside this package, as `../` paths from its root.
+        let from: Vec<&str> = self.root.split('/').filter(|c| !c.is_empty()).collect();
+        let mut out: Vec<String> = Vec::new();
+        for (_, d) in self.local_packages.iter().filter(|(_, d)| !under_root(&self.root, d)) {
+            let to: Vec<&str> = d.split('/').filter(|c| !c.is_empty()).collect();
+            let common = from.iter().zip(&to).take_while(|(a, b)| a == b).count();
+            let mut parts: Vec<&str> = vec![".."; from.len() - common];
+            parts.extend(&to[common..]);
+            out.push(parts.join("/"));
+        }
+        out.sort();
+        out.dedup();
+        out
+    }
+    fn tolerates_exit(&self, _argv: &[String], code: i32, output_tail: &str) -> bool {
+        // A file whose tests are all gated out (`@TestOn`, a tag the config skips) runs nothing: `dart test` exits 79
+        // and `flutter test` exits 1, both printing "No tests ran". The tests ran no code, so it is not a failure.
+        code != 0 && output_tail.contains("No tests ran") && !output_tail.contains("Some tests failed")
+    }
     fn run_commands(&self, tests: &[String], all: bool) -> Vec<Command> {
         let mut argv: Vec<String> = vec![if self.flutter { "flutter" } else { "dart" }.into(), "test".into()];
         if !all {
@@ -763,5 +783,25 @@ mod tests {
         assert!(d.extract("test/b_test.dart", "import 'package:test/test.dart';\nvoid main() {}\n").is_test);
         // A mention outside the library annotation does not count.
         assert!(d.extract("test/c_test.dart", "void main() { /* @TestOn('browser') */ }\n").is_test);
+    }
+
+    #[test]
+    fn path_dependencies_outside_the_project_root_are_external_roots() {
+        let d = Dart { root: "app".into(), local_packages: vec![("core".into(), "core".into()), ("inner".into(), "app/packages/inner".into()), ("x".into(), "libs/x".into())], ..plain_dart() };
+        assert_eq!(d.external_roots(), vec!["../core".to_string(), "../libs/x".to_string()]);
+        let deep = Dart { root: "a/b".into(), local_packages: vec![("c".into(), "a/c".into()), ("z".into(), "z".into())], ..plain_dart() };
+        assert_eq!(deep.external_roots(), vec!["../../z".to_string(), "../c".to_string()]);
+        let top = Dart { local_packages: vec![("c".into(), "packages/c".into())], ..plain_dart() };
+        assert!(top.external_roots().is_empty(), "everything lies under a project at the repo root");
+    }
+
+    #[test]
+    fn a_no_tests_ran_exit_is_not_a_failure() {
+        let d = plain_dart();
+        let argv: Vec<String> = ["dart", "test", "test/a_test.dart"].iter().map(|s| s.to_string()).collect();
+        assert!(d.tolerates_exit(&argv, 79, "No tests ran.\nNo tests were found.\n"));
+        assert!(d.tolerates_exit(&argv, 1, "00:00 +0: loading test/a_test.dart\nNo tests ran.\n"), "flutter test exits 1");
+        assert!(!d.tolerates_exit(&argv, 1, "00:01 +2 -1: Some tests failed.\n"), "a real failure stays one");
+        assert!(!d.tolerates_exit(&argv, 79, "00:01 +2 -1: Some tests failed.\n"));
     }
 }
