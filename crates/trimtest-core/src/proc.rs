@@ -226,6 +226,13 @@ impl Group {
             park_if_shutting_down();
             running = live();
         }
+        // Its own process group, so a kill reaches every descendant still in it, including one whose parent has
+        // exited and that `pgrep -P` can no longer find.
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            cmd.process_group(0);
+        }
         let child = cmd.spawn()?;
         running.push(child.id());
         drop(running);
@@ -358,6 +365,23 @@ pub fn output_with_timeout(cmd: &mut Command, timeout: std::time::Duration) -> i
 /// is stopped before its children are listed, so it cannot start another one in the meantime.
 #[cfg(not(windows))]
 fn kill_tree_unix(pid: u32) {
+    // The walk first: it finds workers that started a session of their own while their parents still exist. Then
+    // the group (the runner leads its own, see `Group::spawn`), which takes the orphans a walk cannot see.
+    kill_walk_unix(pid);
+    kill_group_unix(pid);
+}
+
+/// SIGKILL the process group led by `pid`, when it leads one (a process that does not has no group of that id).
+#[cfg(not(windows))]
+fn kill_group_unix(pid: u32) {
+    // SAFETY: `killpg` only sends a signal; a pid that is not a group leader fails with ESRCH.
+    unsafe {
+        libc::killpg(pid as libc::pid_t, libc::SIGKILL);
+    }
+}
+
+#[cfg(not(windows))]
+fn kill_walk_unix(pid: u32) {
     let _ = Command::new("kill").args(["-STOP", &pid.to_string()]).output();
     let kids = Command::new("pgrep")
         .args(["-P", &pid.to_string()])
@@ -365,7 +389,7 @@ fn kill_tree_unix(pid: u32) {
         .map(|o| String::from_utf8_lossy(&o.stdout).split_whitespace().filter_map(|p| p.parse::<u32>().ok()).collect::<Vec<_>>())
         .unwrap_or_default();
     for k in kids {
-        kill_tree_unix(k);
+        kill_walk_unix(k);
     }
     let _ = Command::new("kill").args(["-9", &pid.to_string()]).output();
 }
@@ -613,6 +637,34 @@ mod tests {
             kill_pid(sleeper);
         }
         assert!(!alive, "the grandchild outlived the timeout: {state}");
+    }
+
+    /// A descendant whose parent already exited is reparented to init, so a walk of `pgrep -P` cannot find it. Only
+    /// the process group still reaches it.
+    #[cfg(unix)]
+    #[test]
+    fn a_kill_reaches_an_orphaned_descendant() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut c = std::process::Command::new("sh");
+        c.args(["-c", "(sleep 600 >/dev/null 2>&1 & echo $! > pid); sleep 600"]).current_dir(dir.path());
+        let mut g = Group::spawn(&mut c).unwrap();
+        let pidfile = dir.path().join("pid");
+        let started = std::time::Instant::now();
+        while !pidfile.exists() && started.elapsed() < std::time::Duration::from_secs(5) {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let orphan: u32 = std::fs::read_to_string(&pidfile).unwrap().trim().parse().unwrap();
+        g.kill_tree();
+        let killed = std::time::Instant::now();
+        while pid_alive(orphan) && killed.elapsed() < std::time::Duration::from_secs(5) {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let alive = pid_alive(orphan);
+        if alive {
+            kill_pid(orphan);
+        }
+        assert!(!alive, "the orphaned grandchild outlived kill_tree");
     }
 
     #[cfg(unix)]

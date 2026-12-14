@@ -325,6 +325,9 @@ fn read_rules(abs: &Path, root: &str) -> TestRules {
                     continue;
                 }
                 let attrs = e.get(2).map_or("", |m| m.as_str());
+                if attrs.contains("prefix") {
+                    rules.unreadable = true;
+                }
                 match suffix.captures(attrs) {
                     Some(v) => {
                         let value = v.get(1).or(v.get(2)).map_or("", |m| m.as_str());
@@ -334,7 +337,8 @@ fn read_rules(abs: &Path, root: &str) -> TestRules {
                             rules.suffixes.push((path, value.to_string()));
                         }
                     }
-                    None if attrs.contains("suffix") => rules.unreadable = true,
+                    None if attrs.contains("suffix") || attrs.contains("prefix") => rules.unreadable = true,
+                    // `prefix` names files this adapter does not match by name.
                     None => {}
                 }
             }
@@ -448,6 +452,8 @@ fn extract_php(rel: &str, src: &str, rules: &TestRules, framework: bool) -> Extr
     );
     let inc = re(&INC, r"(?m)(?:^|[^>:\w$])(require_once|include_once|require|include)\b\s*\(?([^;]*)");
     let strname = re(&STRNAME, r"[A-Za-z_]\w*(?:\\{1,2}[A-Za-z_]\w*)+");
+    static TESTM: OnceLock<Regex> = OnceLock::new();
+    let test_method = re(&TESTM, r"\bfunction\s+test\w+");
     let testy = re(&TESTY, r"TestCase|PHPUnit|@test\b|#\[\s*Test\b|\b(?:it|test|describe)\s*\(|\bdataset\s*\(");
 
     let code = php_lex(src, CODE);
@@ -714,7 +720,9 @@ fn extract_php(rel: &str, src: &str, rules: &TestRules, framework: bool) -> Extr
         imports.insert(ANY_SPEC.into());
     }
     let is_abstract_only = !declared.is_empty() && declared.iter().all(|a| *a);
-    let is_test = rules.named(rel) && !is_abstract_only && testy.is_match(&code);
+    // A named file that declares a concrete class is a test whatever its base class: projects extend their own.
+    let concrete = declared.iter().any(|a| !*a);
+    let is_test = rules.named(rel) && !is_abstract_only && (testy.is_match(&code) || concrete || test_method.is_match(&code));
     if is_test {
         imports.insert("@framework".into());
         if framework {
@@ -753,6 +761,19 @@ fn include_target(from: &str, arg: &str) -> Option<String> {
     None
 }
 
+/// Did the JUnit report of a measured run record at least one test that was not skipped? A missing report means the
+/// run was killed or never finished.
+fn ran_something(junit: &Path) -> bool {
+    static N: OnceLock<Regex> = OnceLock::new();
+    let Ok(xml) = std::fs::read_to_string(junit) else { return false };
+    let attr = |tag: &str, name: &str| -> u64 { re(&N, r#"(\w+)="(\d+)""#).captures_iter(tag).find(|c| &c[1] == name).and_then(|c| c[2].parse().ok()).unwrap_or(0) };
+    // The outermost `<testsuite ...>` carries the totals.
+    let Some(start) = xml.find("<testsuite ") else { return false };
+    let tag = &xml[start..xml[start..].find('>').map_or(xml.len(), |e| start + e)];
+    let (tests, skipped) = (attr(tag, "tests"), attr(tag, "skipped"));
+    tests > skipped
+}
+
 impl Php {
     fn rules(&self) -> Arc<TestRules> {
         self.rules.clone()
@@ -784,7 +805,7 @@ impl Adapter for Php {
         &self.root
     }
     fn owns(&self, rel: &str) -> bool {
-        ext(rel) == "php" && under_root(&self.root, rel) && !skipped(rel)
+        matches!(ext(rel), "php" | "inc" | "phtml" | "module") && under_root(&self.root, rel) && !skipped(rel)
     }
     fn fingerprint(&self, _rel: &str, src: &str) -> String {
         fp_php(src)
@@ -817,6 +838,8 @@ impl Adapter for Php {
             "phpunit.xml.dist",
             "phpunit.dist.xml",
             "phpunit.*.xml",
+            "phpunit-*.xml",
+            "phpunit-*.xml.dist",
             "pest.xml",
             ".env.testing",
             ".env.test",
@@ -844,7 +867,13 @@ impl Adapter for Php {
     }
     fn scope_dir(&self, rel: &str) -> Option<String> {
         // Pest's `uses(...)->in(...)` file configures every test beside and below it.
-        (file_name(rel) == "Pest.php").then(|| parent(rel).to_string())
+        if file_name(rel) == "Pest.php" {
+            return Some(parent(rel).to_string());
+        }
+        // A framework loads its classes by scanning (containers, routes, config), so a `.php` file that appears,
+        // vanishes or moves since the recording changes what any test may load: the core widens every test of the
+        // project for such a file, while an existing one stays decided by the recording.
+        (self.framework && self.owns(rel) && !self.rules().named(rel)).then(|| self.root.clone())
     }
     fn run_commands(&self, tests: &[String], all: bool) -> Vec<Command> {
         let bin = if self.pest { self.binary("pest") } else { self.binary("phpunit") };
@@ -894,16 +923,31 @@ impl Adapter for Php {
         }
         let scan = std::env::join_paths(scan).ok()?;
         let env = vec![("PHP_INI_SCAN_DIR".to_string(), scan.to_string_lossy().to_string()), ("TRIMTEST_PHP_DIR".to_string(), dir.to_string_lossy().to_string())];
-        let steps = self.run_commands(&[test.to_string()], false).into_iter().map(|c| (c, env.clone())).collect();
-        let (d1, d2, root) = (dir.clone(), dir, abs_root.to_path_buf());
+        // A JUnit report proves the run finished and ran something: a killed, empty or all-skipped run is no recording.
+        let junit = scratch.join("junit.xml");
+        let junit_s = junit.to_string_lossy().to_string();
+        let steps = self
+            .run_commands(&[test.to_string()], false)
+            .into_iter()
+            .map(|mut c| {
+                c.argv.extend(["--log-junit".to_string(), junit_s.clone()]);
+                (c, env.clone())
+            })
+            .collect();
+        let (d1, d2, root, j1, j2) = (dir.clone(), dir, abs_root.to_path_buf(), junit.clone(), junit);
         Some(CoverageRun {
             before: Box::new(move || {
                 let _ = std::fs::remove_dir_all(&d1);
                 let _ = std::fs::create_dir_all(&d1);
+                let _ = std::fs::remove_file(&j1);
             }),
             steps,
             parse: Box::new(move || {
                 let mut cov = Covered::default();
+                if !ran_something(&j2) {
+                    cov.unmapped = true;
+                    return Ok(cov);
+                }
                 let outs = crate::cov::hook_outputs(&d2, "inc-", ".txt");
                 if outs.is_empty() {
                     // The hook never ran (php_ini disabled, an unusual launcher): nothing was measured.
@@ -920,7 +964,7 @@ impl Adapter for Php {
                     }
                 }
                 // Templates and data files are read, not included; Blade views compile into a cache elsewhere.
-                cov.opaque = (*crate::cov::untraceable_files(&root, "php", &["php"], &|rel, _| rel.ends_with(".blade.php"))).clone();
+                cov.opaque = (*crate::cov::untraceable_files(&root, "php", &["php", "inc", "phtml", "module"], &|rel, _| rel.ends_with(".blade.php"))).clone();
                 Ok(cov)
             }),
         })
@@ -1126,6 +1170,7 @@ mod tests {
         assert!((run.parse)().unwrap().unmapped);
         let abs = |f: &str| d.path().join(f).display().to_string();
         std::fs::write(scratch.path().join("php/inc-5.txt"), format!("{}\n{}\n/usr/share/php/x.php", abs("src/A.php"), abs("vendor/p/q.php"))).unwrap();
+        std::fs::write(scratch.path().join("junit.xml"), r#"<testsuites><testsuite tests="1" skipped="0"/></testsuites>"#).unwrap();
         let c = (run.parse)().unwrap();
         assert!(!c.unmapped && c.files.iter().eq(["src/A.php".to_string()].iter()), "{:?}", c.files);
     }
@@ -1280,5 +1325,74 @@ mod tests {
         let p = php(false);
         assert!(p.spawns_processes("<?php shell_exec('ls');") && p.spawns_processes("<?php $x = new Process(['ls']);") && p.spawns_processes("<?php `ls`;"));
         assert!(!p.spawns_processes("<?php $this->assertSame(1, 1); // exec is a word"));
+    }
+
+    #[test]
+    fn a_test_named_file_with_a_custom_base_class_is_a_test() {
+        let p = php(false);
+        let e = p.extract("tests/UserTest.php", "<?php\nclass UserTest extends AppBase { public function testLogin() {} }\n");
+        assert!(e.is_test, "a custom base class must not hide a test");
+        let e = p.extract("tests/UserTest.php", "<?php\nclass UserTest extends AppBase { /** @test */ public function logs_in() {} }\n");
+        assert!(e.is_test);
+        assert!(!p.extract("tests/fixtures/data.php", "<?php\nreturn [];\n").is_test);
+    }
+
+    #[test]
+    fn inc_phtml_and_module_files_are_owned() {
+        let p = php(false);
+        for f in ["src/a.inc", "views/a.phtml", "mod/x.module", "src/a.php"] {
+            assert!(p.owns(f), "{f}");
+        }
+        assert!(!p.owns("vendor/x/a.inc") && !p.owns("src/a.txt"));
+    }
+
+    #[test]
+    fn dashed_phpunit_config_names_trigger_a_full_run() {
+        let t = php(false).full_run_triggers();
+        assert!(t.iter().any(|g| trimtest_core::glob::matches_trigger(g, "phpunit-ci.xml")), "{t:?}");
+        assert!(phpunit_xml("phpunit-ci.xml"));
+    }
+
+    #[test]
+    fn a_directory_prefix_rule_is_unreadable() {
+        let (_d, p) = detect_in(&[
+            ("composer.json", r#"{"require-dev":{"phpunit/phpunit":"^11"}}"#),
+            ("phpunit.xml", r#"<phpunit><testsuites><testsuite name="a"><directory prefix="Check">tests</directory></testsuite></testsuites></phpunit>"#),
+        ]);
+        assert!(p.rules.unreadable, "a `prefix` names tests this adapter cannot match");
+    }
+
+    #[test]
+    fn a_skipped_truncated_or_empty_run_is_not_a_recording() {
+        let (d, scratch) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        std::fs::create_dir_all(d.path().join("src")).unwrap();
+        std::fs::write(d.path().join("src/A.php"), "<?php\n").unwrap();
+        let run = php(false).coverage("tests/UserTest.php", d.path(), scratch.path()).unwrap();
+        assert!(run.steps[0].0.argv.iter().any(|a| a == "--log-junit"), "{:?}", run.steps[0].0.argv);
+        let inc = format!("{}\n", d.path().join("src/A.php").display());
+        let parse = |junit: Option<&str>| {
+            (run.before)();
+            std::fs::write(scratch.path().join("php/inc-5.txt"), &inc).unwrap();
+            if let Some(j) = junit {
+                std::fs::write(scratch.path().join("junit.xml"), j).unwrap();
+            }
+            (run.parse)().unwrap().unmapped
+        };
+        assert!(parse(None), "no junit report: the run was cut short");
+        assert!(parse(Some(r#"<testsuites><testsuite tests="0" skipped="0"/></testsuites>"#)), "zero tests");
+        assert!(parse(Some(r#"<testsuites><testsuite tests="2" skipped="2"/></testsuites>"#)), "all skipped");
+        assert!(!parse(Some(r#"<testsuites><testsuite tests="2" skipped="1"/></testsuites>"#)));
+    }
+
+    #[test]
+    fn a_framework_php_file_is_a_scope_file_for_the_whole_project() {
+        assert_eq!(php(true).scope_dir("app/Models/User.php"), Some(String::new()), "added/deleted framework files widen recorded tests");
+        let mut sub = php(true);
+        sub.root = "svc".into();
+        assert_eq!(sub.scope_dir("svc/app/User.php"), Some("svc".into()));
+        assert_eq!(php(false).scope_dir("app/Models/User.php"), None, "without a framework classes resolve by name");
+        assert_eq!(php(true).scope_dir("tests/UserTest.php"), None, "a test file is not a scope file");
+        assert_eq!(php(true).scope_dir("vendor/x/A.php"), None);
+        assert_eq!(php(true).scope_dir("tests/Pest.php"), Some("tests".into()));
     }
 }
