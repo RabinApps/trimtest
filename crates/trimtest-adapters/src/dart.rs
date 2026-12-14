@@ -728,7 +728,8 @@ mod tests {
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();
             std::fs::write(p, body).unwrap();
         }
-        let adapters: Vec<Box<dyn Adapter>> = vec![Box::new(Dart { root: "app".into(), package: "app".into(), flutter: false, local_packages: vec![], members: vec![], assets: vec![], patrol: None, full_runs: vec![] })];
+        let adapters: Vec<Box<dyn Adapter>> =
+            vec![Box::new(Dart { root: "app".into(), package: "app".into(), flutter: false, local_packages: vec![], members: vec![], assets: vec![], patrol: None, full_runs: vec![] })];
         let cfg = trimtest_core::config::Config::default();
         let sc = trimtest_core::select::scan(d.path(), &adapters, &cfg, None).unwrap();
         let base = trimtest_core::select::Baseline::Git { changed: vec!["app/fixtures/user.json".into()], deleted: vec![], ancestors: vec![], label: "t".into(), merge_base: "HEAD".into() };
