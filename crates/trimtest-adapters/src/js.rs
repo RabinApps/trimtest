@@ -1347,6 +1347,26 @@ mod tests {
         assert!(!deno.spawns_processes("Deno.test('x', () => {});"));
     }
 
+    /// The `file://` URL V8 reports for `rel` under `root`: `/` separators and a `/`-prefixed drive, the
+    /// form Node writes even on Windows (`file:///C:/x`), so the report stays valid JSON there.
+    fn v8_url(root: &str, rel: &str) -> String {
+        let mut root = root.replace('\\', "/");
+        if !root.starts_with('/') {
+            root.insert(0, '/');
+        }
+        format!("file://{root}/{rel}")
+    }
+
+    /// A Windows root must survive the trip into the JSON report: a raw `\` is an invalid escape, and the
+    /// URL has to map back to the repo-relative path.
+    #[test]
+    fn a_windows_root_makes_a_v8_url_that_parses_and_maps_back() {
+        let url = v8_url(r"C:\Users\x", "src/a.js");
+        let json = format!(r#"{{"result":[{{"url":"{url}","functions":[]}}]}}"#);
+        assert!(serde_json::from_str::<serde_json::Value>(&json).is_ok(), "{json}");
+        assert_eq!(crate::cov::locate_in_root("C:/Users/x", "C:/Users/x", &url, true).as_deref(), Some("src/a.js"), "{url}");
+    }
+
     /// Run `coverage()` for `f` over a project holding `files`, with `urls` reported by V8 as the scripts that ran.
     fn v8_recording(f: Flavor, files: &[(&str, &str)], urls: &[&str]) -> Covered {
         let d = tempfile::tempdir().unwrap();
@@ -1360,7 +1380,8 @@ mod tests {
         j.abs = d.path().to_path_buf();
         let run = j.coverage("test/a.test.js", d.path(), scratch.path()).unwrap();
         (run.before)();
-        let scripts: Vec<String> = urls.iter().map(|u| format!("{{\"url\":\"file://{}/{u}\",\"functions\":[{{\"functionName\":\"f\",\"ranges\":[{{\"count\":1}}]}}]}}", d.path().display())).collect();
+        let root = d.path().display().to_string();
+        let scripts: Vec<String> = urls.iter().map(|u| format!("{{\"url\":\"{}\",\"functions\":[{{\"functionName\":\"f\",\"ranges\":[{{\"count\":1}}]}}]}}", v8_url(&root, u))).collect();
         std::fs::write(scratch.path().join("v8/coverage-1.json"), format!("{{\"result\":[{}]}}", scripts.join(","))).unwrap();
         (run.parse)().unwrap()
     }
