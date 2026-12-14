@@ -1,18 +1,23 @@
 ---
-title: Go, Swift, Dart and Zig
-description: How trimtest selects tests for Go, SwiftPM, Dart/Flutter, Zig, Ruby, PHP, .NET, Bun and Deno projects.
+title: Go, Swift, Dart, Zig, .NET, Elixir, Ruby and PHP
+description: How trimtest selects tests for Go, SwiftPM, Xcode, Dart/Flutter, Zig, Elixir, Ruby, PHP, .NET, Python runners and JS runners.
 head:
   - tag: title
-    content: "Affected tests for Go, Swift, Dart and Zig | trimtest"
+    content: "Affected tests for Go, Swift, Dart, Zig, .NET, Elixir, Ruby and PHP | trimtest"
 ---
 
 The static tier selects tests here from the import graph, and the [safety rules](/concepts/safety-rules/) still
-apply. Go, Swift and Dart/Flutter also have a recorded tier (`record --coverage`); Zig does not.
+apply. Go, Swift and Dart/Flutter also have a function-level recorded tier (`record --coverage`); Ruby, PHP, .NET, Bun and
+Deno have a file-level one; Zig and Elixir have none.
 
 ## Go
 
 Runner: `go test`. A package is its directory, and imports are resolved against the module path, including
-`go.work` workspaces and `replace` directives. Go resolves imports at compile time, so the static graph is exact.
+`go.work` workspaces and `replace` directives. The static graph is directory-level: a package is all the
+`.go` files in its directory, and an import reaches the whole package. It does not evaluate build constraints
+(`//go:build` lines, `_linux`/`_windows`/`_amd64` file suffixes), so it over-approximates which files are in a build,
+and it does not see files that `go:generate` writes, or `testdata` directories (which Go ignores and trimtest skips).
+It is sound for plain imports but not exact.
 With `record --coverage` (`go test -coverprofile`), selection is function-level: an edit to a function or method
 the test never ran selects nothing. Types, `var`/`const`/`import`, `init` and added or removed methods always count.
 Verified end to end against real `go test`.
@@ -54,7 +59,10 @@ same way as in SwiftPM.
 Selection is target-level, like SwiftPM's. A test file depends on every file of its own target and of everything that
 target is built after, hosted by (`TEST_HOST`, `BUNDLE_LOADER`), drives (`TEST_TARGET_NAME`) or links, so an edit to
 any of those selects the test bundle's tests. A source file reaches the tests through the modules and headers it is
-imported from. A file that no target builds cannot affect a test and selects nothing. Comments and formatting do not
+imported from. A source file that no target builds selects nothing. Headers (`.h`) and property lists that a target
+reaches only through a build setting (a bridging header in `SWIFT_OBJC_BRIDGING_HEADER`, an `INFOPLIST_FILE`, a
+prefix header) are not followed from the build settings, so an edit to one may be reported as unobserved instead of
+selecting tests; `Info.plist` edits run the whole project (below). Comments and formatting do not
 count; the Swift and Objective-C fingerprints are the SwiftPM ones.
 
 These run the whole project, because they change how targets build and cannot be traced to a file: `project.pbxproj`
@@ -105,8 +113,36 @@ the Flutter team's `compass_app` (see [soundness](/trust/soundness/)).
 
 ## Zig
 
-Runner: `zig build test`. Edges come from `@import("x.zig")`, and inline `test` blocks count as tests. Named
-modules are not followed, so those changes are conservative. Covered by unit tests and `--dry-run` so far.
+Runner: `zig build test`; inline `test` blocks count as tests. Covered by unit tests and `--dry-run` so far.
+Edges come from `@import("x.zig")`, `@embedFile` and `@cInclude`, and a computed `@import`/`@embedFile` path makes
+the file depend on everything. trimtest always runs `zig build test` as one command, whatever tests were selected.
+Named modules (`@import("mylib")` backed by `build.zig`) are not files and are
+not followed: only a `build.zig` change forces a full run, so a change to code reached only by a named module may
+select nothing. See [Limits](/trust/limits/).
+
+## Elixir
+
+Runner: `mix test` (ExUnit), static tier only, with umbrella apps supported. Modules are the unit: a file provides every
+`defmodule`, `defprotocol` and `defimpl` it declares and depends on every module name it writes, with `alias`
+(including `alias A.{B, C}`) expanded. A protocol call depends on every `defimpl` of the protocol, `Application.get_env`
+on every module `config/` names, and `Code.eval_*`, `Module.concat` and `String.to_atom` on every file. `mix.exs`,
+`mix.lock`, `config/*.exs`, `test_helper.exs` and migrations run everything. The one benchmark selected every
+test on every mutation, so it shows soundness on a small project, not precision. Phoenix wiring that names modules
+indirectly (router `scope` aliases, templates) may not be linked (reported by review, not reproduced); see [Limits](/trust/limits/).
+
+## Python runners: unittest, nose2, behave
+
+Beside pytest, trimtest runs plain `unittest`, `nose2` and `behave` projects. `record --coverage` uses coverage.py with the
+same function-level rules as [pytest](/languages/python/). unittest is chosen only when no pytest marker exists and
+a `TestCase` is present; unittest and nose2 see only `test*.py` files. unittest was benchmarked on one repository;
+nose2 and behave ran against the real tools but were not benched.
+
+## JS runners: Mocha, `node:test`, Bun, Deno
+
+These use the JavaScript static graph. Mocha and `node:test` record with V8 coverage and select by function name
+like Jest; Bun and Deno record through lcov and are file-level. Mocha with `spec` in `.mocharc` still runs the whole
+configured set. See [JavaScript and TypeScript](/languages/javascript/) and the maturity table in the
+[support matrix](/reference/support-matrix/).
 
 ## Ruby, PHP, .NET, Bun and Deno recorded tier
 
