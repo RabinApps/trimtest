@@ -2539,6 +2539,32 @@ mod tests {
         assert_eq!(pick(&[], &["conftest.py"]), vec!["test_a.py".to_string()], "a deleted scope file changes what loads");
     }
 
+    /// A recording lists the files a test executed. A scope file that existed when the map was made but that the
+    /// recording never listed for this test is still an input it did not measure, so a change to it widens.
+    #[test]
+    fn a_changed_scope_file_the_recording_never_listed_widens_the_test() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path();
+        std::fs::write(p.join("m.py"), "X = 1\n").unwrap();
+        std::fs::write(p.join("conftest.py"), "import m\n").unwrap();
+        std::fs::write(p.join("test_a.py"), "import m\n").unwrap();
+        let adapters: Vec<Box<dyn Adapter>> = vec![Box::new(Scoped)];
+        let sc = scan(p, &adapters, &cfg_default(), None).unwrap();
+        let mut map = sc.to_map(&adapters);
+        let fp = sc.graphs[0]["test_a.py"].fp.clone();
+        assert!(map.snap.contains_key("conftest.py"), "the scope file existed when the map was made");
+        map.rec
+            .entry("scoped".into())
+            .or_default()
+            .insert("test_a.py".into(), RecEntry { fp, files: vec!["test_a.py".into(), "m.py".into()], exec: BTreeMap::new(), spawn_checked: true, unbuilt: false, tool: String::new(), dur: None });
+        std::fs::write(p.join("conftest.py"), "import m\nY = 2\n").unwrap();
+        let sc = scan(p, &adapters, &cfg_default(), None).unwrap();
+        let b = Baseline::Git { changed: vec!["conftest.py".into()], deleted: vec![], ancestors: vec![], label: "t".into(), merge_base: "HEAD".into() };
+        let sel = select(&sc, &adapters, &cfg_default(), &b, &[], Some(&map), Tier::Auto).unwrap();
+        let got: Vec<String> = sel.adapters[0].selected.iter().map(|t| t.test.clone()).collect();
+        assert_eq!(got, vec!["test_a.py".to_string()], "the recording did not measure the scope file");
+    }
+
     /// A source that names a path inside a directory (`transcripts/a.json`) does not mention the
     /// directory `transcripts/`: a changed file under that directory is not linked by that source.
     #[test]
