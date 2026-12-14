@@ -636,10 +636,12 @@ pub(crate) fn detect_with(root: &Path, cfg: &trimtest_core::config::Config, ws: 
             if test_cmd.is_empty() {
                 test_cmd = vec!["swift".into(), "test".into()];
             }
+            let manifest = read(root, dir, "Package.swift");
             out.push(Box::new(swift::Swift {
                 root: dir.clone(),
                 abs: root.join(dir),
-                targets: swift::parse_package(&read(root, dir, "Package.swift")),
+                targets: swift::parse_package(&manifest),
+                notes: swift::visibility_notes(&manifest),
                 test_cmd,
                 bundles: Default::default(),
                 complete: Default::default(),

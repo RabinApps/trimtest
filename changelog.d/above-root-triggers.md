@@ -1,0 +1,1 @@
+- Selection: in a monorepo, a lockfile or CI workflow changed above the project (the project sits below the repo top) now forces a full run, as it already did at the repo top. Those files were hidden by `git diff --relative`, so the project kept a stale selection. Unrelated files above the project (a sibling's files, a README beside the parent) still do not force a run.

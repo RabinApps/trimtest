@@ -644,7 +644,9 @@ pub enum Baseline<'a> {
     /// Compare against the recorded map by fingerprint (works on uncommitted edits).
     Map(&'a Map),
     /// Compare against a git ref; no map is needed.
-    Git { changed: Vec<String>, deleted: Vec<String>, label: String, merge_base: String },
+    /// `ancestors`: changed files above the project root that can still trigger a full run, as paths relative
+    /// to their anchor directory (`Cargo.lock`, `.github/workflows/ci.yml`). Never tests, never unobserved.
+    Git { changed: Vec<String>, deleted: Vec<String>, ancestors: Vec<String>, label: String, merge_base: String },
 }
 
 /// Which evidence selection may use.
@@ -710,6 +712,8 @@ struct Change<'a> {
     /// Changed files followed by deleted ones.
     all_changed: &'a [String],
     deleted: &'a [String],
+    /// Changed files above the project root, checked only for full-run triggers (see `Baseline::Git`).
+    ancestors: &'a [String],
     /// The map the change is measured against (`None` for a git baseline).
     old_map: Option<&'a Map>,
     /// The map that holds recordings (`None` when none was given).
@@ -743,6 +747,18 @@ fn full_run_reason(ch: &Change, a: &dyn Adapter, force_full: &Option<String>, ha
     let triggers = a.full_run_triggers();
     let extra = ch.cfg.full_run.extra.clone();
     let mut full_reason = force_full.clone();
+    // Ancestor files were filtered to the ones that govern this project (see `git_changes`), so they are
+    // matched by name alone; a glob that over-matches only widens the run.
+    for c in ch.ancestors {
+        if full_reason.is_some() {
+            break;
+        }
+        let hit = triggers.iter().any(|g| glob::matches_trigger(g, c)) || ch.cfg.full_run.default_hit(c) || extra.iter().any(|g| glob::matches_trigger(g, c));
+        if hit {
+            full_reason = Some(format!("../{c} is a full-run trigger"));
+            break;
+        }
+    }
     for c in ch.all_changed {
         if full_reason.is_some() {
             break;
@@ -1277,6 +1293,7 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
     // Changes reported under ignored or skipped paths: never traced, so reported as unobserved.
     let mut untraced: Vec<String> = Vec::new();
     let mut too_many_ignored = false;
+    let mut ancestors: Vec<String> = Vec::new();
     let (changed, deleted, old_map, label): (Vec<String>, Vec<String>, Option<&Map>, String) = match baseline {
         Baseline::Map(m) => {
             let mut changed = Vec::new();
@@ -1303,7 +1320,8 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
             }
             (changed, deleted, Some(*m), format!("map {}", short(&m.commit)))
         }
-        Baseline::Git { changed, deleted, label, .. } => {
+        Baseline::Git { changed, deleted, label, ancestors: above, .. } => {
+            ancestors = above.clone();
             let mut known = Vec::new();
             for p in changed {
                 if scan.snap.contains_key(p) {
@@ -1333,7 +1351,7 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
     };
     let old_map = adjusted.as_ref().or(old_map);
     let all_changed: Vec<String> = changed.iter().chain(deleted.iter()).cloned().collect();
-    let ch = Change { scan, adapters, cfg, all_changed: &all_changed, deleted: &deleted, old_map, recorded, tier };
+    let ch = Change { scan, adapters, cfg, all_changed: &all_changed, deleted: &deleted, ancestors: &ancestors, old_map, recorded, tier };
 
     let merge_base = match baseline {
         Baseline::Git { merge_base, .. } => Some(merge_base.as_str()),
@@ -1521,8 +1539,10 @@ pub fn git_changes(root: &Path, base: &str) -> Result<Baseline<'static>> {
     if git(&["rev-parse", "--is-shallow-repository"]).map(|b| text(b).trim() == "true").unwrap_or(false) {
         eprintln!("trimtest: warning: shallow clone; the merge-base with `{base}` may be missing, so the diff can include more files than the branch changed (use fetch-depth: 0)");
     }
-    // Run inside `root` with `--relative` so every path is relative to `root` (not the repo top);
-    // changes outside `root` are left out on purpose: they cannot be tests or sources of this project.
+    // Paths are repo-relative (the diff is not `--relative`, which would hide a lockfile or CI file above `root`).
+    // Changes inside `root` are made root-relative below; changes outside it are sources of nothing here, except
+    // the few that can trigger a full run (see `ancestor_anchor`).
+    let prefix = text(git(&["rev-parse", "--show-prefix"])?).trim_end_matches('\n').to_string();
     let contains = |rev: &str| git(&["merge-base", "--is-ancestor", rev, base]).is_ok();
     // A CI checkout of `refs/pull/N/merge` (parents: base, PR head) whose PR was merged before the job ran:
     // `base` has both parents, and the merge-base can be the PR head itself, hiding the whole change.
@@ -1536,13 +1556,22 @@ pub fn git_changes(root: &Path, base: &str) -> Result<Baseline<'static>> {
     };
     let mut changed = BTreeSet::new();
     let mut deleted = BTreeSet::new();
-    let diff = text(git(&["diff", "--relative", "--name-status", "-z", "--no-renames", &from])?);
+    let mut ancestors = BTreeSet::new();
+    let diff = text(git(&["diff", "--name-status", "-z", "--no-renames", &from])?);
     let mut toks = diff.split('\0').filter(|t| !t.is_empty());
     while let (Some(status), Some(path)) = (toks.next(), toks.next()) {
-        if status.starts_with('D') {
-            deleted.insert(path.to_string());
-        } else {
-            changed.insert(path.to_string());
+        match path.strip_prefix(prefix.as_str()) {
+            Some(rel) if status.starts_with('D') => {
+                deleted.insert(rel.to_string());
+            }
+            Some(rel) => {
+                changed.insert(rel.to_string());
+            }
+            None => {
+                if let Some(anchor) = ancestor_anchor(&prefix, path) {
+                    ancestors.insert(anchor);
+                }
+            }
         }
     }
     for p in text(git(&["ls-files", "-z", "--others", "--exclude-standard"])?).split('\0').filter(|t| !t.is_empty()) {
@@ -1554,7 +1583,27 @@ pub fn git_changes(root: &Path, base: &str) -> Result<Baseline<'static>> {
     if changed.iter().all(|c| c.starts_with(".trimtest/")) && deleted.is_empty() && contains("HEAD") && rev("HEAD") != rev(base) {
         eprintln!("trimtest: warning: `{base}` already contains HEAD, so there is nothing to compare; in a pull request job pass the base commit the run started from");
     }
-    Ok(Baseline::Git { changed: changed.into_iter().collect(), deleted: deleted.into_iter().collect(), label: format!("git {}", short(&from)), merge_base: from })
+    Ok(Baseline::Git {
+        changed: changed.into_iter().collect(),
+        deleted: deleted.into_iter().collect(),
+        ancestors: ancestors.into_iter().collect(),
+        label: format!("git {}", short(&from)),
+        merge_base: from,
+    })
+}
+
+/// A changed file outside the project at `prefix` (its directory, with a trailing slash; empty at the repo top)
+/// that governs it, as a path relative to the file's anchor directory: a CI folder whose parent holds the project
+/// (`.github/workflows/ci.yml`), or a file in a directory that holds it (`Cargo.lock`). `None` for the rest: a
+/// sibling's file, or a README beside the project's parent. Over-matching a trigger name only widens the run.
+fn ancestor_anchor(prefix: &str, path: &str) -> Option<String> {
+    if let Some(dir) = ci_scope(path) {
+        let governs = dir.is_empty() || prefix.starts_with(&format!("{dir}/"));
+        return governs.then(|| path[dir.len()..].trim_start_matches('/').to_string());
+    }
+    let dir = parent_dir(path).unwrap_or_default();
+    let governs = dir.is_empty() || prefix.starts_with(&format!("{dir}/"));
+    governs.then(|| path.rsplit('/').next().unwrap_or(path).to_string())
 }
 
 /// Selection that runs every test (no baseline available, or user asked for `--full`).
@@ -1758,6 +1807,85 @@ mod tests {
         Config::default()
     }
 
+    /// A lockfile or CI file above `root` (a monorepo whose project sits below the repo top) used to be
+    /// dropped by `--relative`, so the project kept its stale selection.
+    #[test]
+    fn a_trigger_above_root_forces_a_full_run() {
+        let d = tempfile::tempdir().unwrap();
+        let top = d.path();
+        git(top, &["init", "-q"]);
+        for f in ["Cargo.lock", "sibling/x.py", "sub/test_a.py", "sub/m.py", ".github/workflows/ci.yml", "README.md"] {
+            let path = top.join(f);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "1\n").unwrap();
+        }
+        git(top, &["add", "-A"]);
+        git(top, &["commit", "-qm", "base"]);
+        let root = top.join("sub");
+        let adapters: Vec<Box<dyn Adapter>> = vec![Box::new(Reader)];
+        let run = |touch: &str| {
+            std::fs::write(top.join(touch), "2\n").unwrap();
+            let sc = scan(&root, &adapters, &cfg_default(), None).unwrap();
+            let b = git_changes(&root, "HEAD").unwrap();
+            let sel = select(&sc, &adapters, &cfg_default(), &b, &[], None, Tier::Static).unwrap();
+            git(top, &["checkout", "-q", "--", touch]);
+            sel
+        };
+        for trigger in ["Cargo.lock", ".github/workflows/ci.yml"] {
+            let sel = run(trigger);
+            assert!(sel.adapters[0].full.is_some(), "{trigger} above root must force a full run: {:?}", sel.adapters[0]);
+        }
+        for quiet in ["sibling/x.py", "README.md"] {
+            let sel = run(quiet);
+            assert!(sel.adapters[0].full.is_none(), "{quiet} cannot reach this project: {:?}", sel.adapters[0]);
+            assert!(!sel.unobserved.iter().any(|u| u == quiet), "{quiet} above root is not unobserved: {:?}", sel.unobserved);
+        }
+        // Deleting the lockfile above the project is a change to it too.
+        let deleted = {
+            std::fs::remove_file(top.join("Cargo.lock")).unwrap();
+            let sc = scan(&root, &adapters, &cfg_default(), None).unwrap();
+            let b = git_changes(&root, "HEAD").unwrap();
+            let sel = select(&sc, &adapters, &cfg_default(), &b, &[], None, Tier::Static).unwrap();
+            git(top, &["checkout", "-q", "--", "Cargo.lock"]);
+            sel
+        };
+        assert!(deleted.adapters[0].full.is_some(), "a deleted Cargo.lock above root must force a full run: {:?}", deleted.adapters[0]);
+    }
+
+    /// A monorepo `mono/pkg` with its own tests: the lockfile and CI folder that govern it are in `mono/`,
+    /// and the same names under a sibling project `other/` must not.
+    #[test]
+    fn a_nested_ancestor_trigger_forces_a_run_and_a_sibling_project_does_not() {
+        let d = tempfile::tempdir().unwrap();
+        let top = d.path();
+        git(top, &["init", "-q"]);
+        for f in ["mono/Cargo.lock", "mono/.github/workflows/ci.yml", "mono/pkg/test_a.py", "mono/pkg/m.py", "other/Cargo.lock", "other/.github/workflows/ci.yml"] {
+            let path = top.join(f);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "1\n").unwrap();
+        }
+        git(top, &["add", "-A"]);
+        git(top, &["commit", "-qm", "base"]);
+        let root = top.join("mono/pkg");
+        let adapters: Vec<Box<dyn Adapter>> = vec![Box::new(Reader)];
+        let run = |touch: &str| {
+            std::fs::write(top.join(touch), "2\n").unwrap();
+            let sc = scan(&root, &adapters, &cfg_default(), None).unwrap();
+            let b = git_changes(&root, "HEAD").unwrap();
+            let sel = select(&sc, &adapters, &cfg_default(), &b, &[], None, Tier::Static).unwrap();
+            git(top, &["checkout", "-q", "--", touch]);
+            sel
+        };
+        for trigger in ["mono/Cargo.lock", "mono/.github/workflows/ci.yml"] {
+            let sel = run(trigger);
+            assert!(sel.adapters[0].full.is_some(), "{trigger} governs this project: {:?}", sel.adapters[0]);
+        }
+        for quiet in ["other/Cargo.lock", "other/.github/workflows/ci.yml"] {
+            let sel = run(quiet);
+            assert!(sel.adapters[0].full.is_none(), "{quiet} belongs to a sibling project: {:?}", sel.adapters[0]);
+        }
+    }
+
     #[test]
     fn changes_under_ignored_or_skipped_paths_are_unobserved() {
         let d = tempfile::tempdir().unwrap();
@@ -1769,7 +1897,13 @@ mod tests {
         let mut cfg = cfg_default();
         cfg.ignore = vec!["gen/".to_string()];
         let sc = Scan { root: p.to_path_buf(), snap: BTreeMap::new(), graphs: vec![], sources: BTreeMap::new(), commit: String::new(), ignored: BTreeMap::new(), ignored_truncated: false };
-        let base = Baseline::Git { changed: vec!["node_modules/x/i.js".into(), "gen/g.py".into(), ".trimtest/map.json".into()], deleted: vec![], label: "git x".into(), merge_base: "x".into() };
+        let base = Baseline::Git {
+            changed: vec!["node_modules/x/i.js".into(), "gen/g.py".into(), ".trimtest/map.json".into()],
+            deleted: vec![],
+            ancestors: vec![],
+            label: "git x".into(),
+            merge_base: "x".into(),
+        };
         let sel = select(&sc, &[], &cfg, &base, &[], None, Tier::Auto).unwrap();
         assert_eq!(sel.unobserved, vec!["gen/g.py".to_string(), "node_modules/x/i.js".to_string()]);
     }
@@ -1786,7 +1920,13 @@ mod tests {
         cfg.ignore = vec!["gen/".to_string()];
         cfg.unobserved_exclude = vec!["gen/**".to_string()];
         let sc = Scan { root: p.to_path_buf(), snap: BTreeMap::new(), graphs: vec![], sources: BTreeMap::new(), commit: String::new(), ignored: BTreeMap::new(), ignored_truncated: false };
-        let base = Baseline::Git { changed: vec!["node_modules/x/i.js".into(), "gen/g.py".into(), ".trimtest/map.json".into()], deleted: vec![], label: "git x".into(), merge_base: "x".into() };
+        let base = Baseline::Git {
+            changed: vec!["node_modules/x/i.js".into(), "gen/g.py".into(), ".trimtest/map.json".into()],
+            deleted: vec![],
+            ancestors: vec![],
+            label: "git x".into(),
+            merge_base: "x".into(),
+        };
         let sel = select(&sc, &[], &cfg, &base, &[], None, Tier::Auto).unwrap();
         assert_eq!(sel.unobserved, vec!["node_modules/x/i.js".to_string()], "acknowledged paths are dropped, others still reported");
         assert!(sel.changed.contains(&"gen/g.py".to_string()), "acknowledged paths stay listed as changed: {:?}", sel.changed);
@@ -1802,7 +1942,7 @@ mod tests {
         let mut cfg = cfg_default();
         cfg.unobserved_exclude = vec!["skills/**".to_string()];
         let sc = Scan { root: p.to_path_buf(), snap: BTreeMap::new(), graphs: vec![], sources: BTreeMap::new(), commit: String::new(), ignored: BTreeMap::new(), ignored_truncated: false };
-        let base = Baseline::Git { changed: vec!["skills/SKILL.md".into(), "notes/x.txt".into()], deleted: vec![], label: "git x".into(), merge_base: "x".into() };
+        let base = Baseline::Git { changed: vec!["skills/SKILL.md".into(), "notes/x.txt".into()], deleted: vec![], ancestors: vec![], label: "git x".into(), merge_base: "x".into() };
         let sel = select(&sc, &[], &cfg, &base, &[], None, Tier::Auto).unwrap();
         assert!(sel.unobserved.is_empty(), "{:?}", sel.unobserved);
         assert!(sel.changed.contains(&"skills/SKILL.md".to_string()), "excluded path is untraced, not force-full: {:?}", sel.changed);
@@ -1935,7 +2075,7 @@ mod tests {
             ignored: BTreeMap::new(),
             ignored_truncated: false,
         };
-        let base = Baseline::Git { changed: vec!["src/logo.png".into(), "README.md".into()], deleted: vec![], label: "git x".into(), merge_base: "x".into() };
+        let base = Baseline::Git { changed: vec!["src/logo.png".into(), "README.md".into()], deleted: vec![], ancestors: vec![], label: "git x".into(), merge_base: "x".into() };
         let sel = select(&sc, &[], &cfg_default(), &base, &[], None, Tier::Auto).unwrap();
         assert_eq!(sel.unobserved, vec!["src/logo.png".to_string()]);
     }
@@ -2122,7 +2262,7 @@ mod tests {
         std::fs::write(p.join("test_a.py"), "open('fixtures/' + 'user.json')\n").unwrap();
         let adapters: Vec<Box<dyn Adapter>> = vec![Box::new(Reader)];
         let sc = scan(p, &adapters, &cfg_default(), None).unwrap();
-        let b = Baseline::Git { changed: vec!["fixtures/user.json".into()], deleted: vec![], label: "t".into(), merge_base: "HEAD".into() };
+        let b = Baseline::Git { changed: vec!["fixtures/user.json".into()], deleted: vec![], ancestors: vec![], label: "t".into(), merge_base: "HEAD".into() };
         let sel = select(&sc, &adapters, &cfg_default(), &b, &[], None, Tier::Static).unwrap();
         let picked: Vec<&str> = sel.adapters[0].selected.iter().map(|t| t.test.as_str()).collect();
         assert_eq!(picked, vec!["test_a.py"], "{:?}", sel.adapters[0].selected);
@@ -2140,7 +2280,7 @@ mod tests {
         std::fs::write(p.join("test_a.py"), "X = 2\n").unwrap();
         let adapters: Vec<Box<dyn Adapter>> = vec![Box::new(Reader)];
         let sc = scan(p, &adapters, &cfg_default(), None).unwrap();
-        let b = Baseline::Git { changed: vec!["fixtures/user.json".into()], deleted: vec![], label: "t".into(), merge_base: "HEAD".into() };
+        let b = Baseline::Git { changed: vec!["fixtures/user.json".into()], deleted: vec![], ancestors: vec![], label: "t".into(), merge_base: "HEAD".into() };
         let sel = select(&sc, &adapters, &cfg_default(), &b, &[], None, Tier::Static).unwrap();
         assert!(sel.adapters[0].selected.is_empty(), "{:?}", sel.adapters[0].selected);
         assert_eq!(sel.unobserved, vec!["fixtures/user.json".to_string()]);
@@ -2161,7 +2301,7 @@ mod tests {
             ignored: BTreeMap::new(),
             ignored_truncated: false,
         };
-        let b = Baseline::Git { changed: vec!["transcripts/a.json".into(), "transcripts/b.json".into()], deleted: vec![], label: "t".into(), merge_base: "HEAD".into() };
+        let b = Baseline::Git { changed: vec!["transcripts/a.json".into(), "transcripts/b.json".into()], deleted: vec![], ancestors: vec![], label: "t".into(), merge_base: "HEAD".into() };
         let sel = select(&sc, &[Box::new(Mock)], &cfg_default(), &b, &[], None, Tier::Static).unwrap();
         assert!(sel.unobserved.iter().any(|c| c == "transcripts/b.json"), "b.json must stay unobserved: {:?}", sel.unobserved);
         assert!(!sel.unobserved.iter().any(|c| c == "transcripts/a.json"), "a.json must be linked by the source path mention: {:?}", sel.unobserved);
@@ -2180,7 +2320,7 @@ mod tests {
         let mut cfg = cfg_default();
         cfg.unskippable = vec!["test_a.py".into()];
         let sc = scan(p, &adapters, &cfg, None).unwrap();
-        let b = Baseline::Git { changed: vec!["helper.py".into()], deleted: vec![], label: "t".into(), merge_base: "HEAD".into() };
+        let b = Baseline::Git { changed: vec!["helper.py".into()], deleted: vec![], ancestors: vec![], label: "t".into(), merge_base: "HEAD".into() };
         let sel = select(&sc, &adapters, &cfg, &b, &[], None, Tier::Static).unwrap();
         let picked: Vec<&SelectedTest> = sel.adapters[0].selected.iter().collect();
         assert_eq!(picked.len(), 1, "only the unskippable test: {picked:?}");
@@ -2215,7 +2355,7 @@ mod tests {
         std::fs::write(p.join("test_a.py"), "X = 2\n").unwrap();
         std::fs::write(p.join("test_b.py"), "X = 3\n").unwrap();
         let adapters: Vec<Box<dyn Adapter>> = vec![Box::new(Reader)];
-        let b = Baseline::Git { changed: vec!["helper.py".into()], deleted: vec![], label: "t".into(), merge_base: "HEAD".into() };
+        let b = Baseline::Git { changed: vec!["helper.py".into()], deleted: vec![], ancestors: vec![], label: "t".into(), merge_base: "HEAD".into() };
 
         let mut on = cfg_default();
         on.run_full_on_default_branch = true;
@@ -2242,7 +2382,7 @@ mod tests {
         let mut cfg = cfg_default();
         cfg.run_full_on_default_branch = true;
         let sc = scan(p, &adapters, &cfg, None).unwrap();
-        let b = Baseline::Git { changed: vec!["helper.py".into()], deleted: vec![], label: "t".into(), merge_base: "HEAD".into() };
+        let b = Baseline::Git { changed: vec!["helper.py".into()], deleted: vec![], ancestors: vec![], label: "t".into(), merge_base: "HEAD".into() };
         let sel = select(&sc, &adapters, &cfg, &b, &[], None, Tier::Static).unwrap();
         assert!(sel.adapters[0].full.is_none() && sel.adapters[0].selected.is_empty(), "{:?}", sel.adapters[0]);
     }
