@@ -1,0 +1,110 @@
+---
+title: How each language is traced and measured
+description: Diagrams of how trimtest traces tests to code and measures them with coverage for every supported language, and how precisely each one selects.
+head:
+  - tag: title
+    content: "How trimtest traces and measures tests in every language"
+---
+
+import SelectionPipeline from '../../../components/SelectionPipeline.astro';
+import TraceFlow from '../../../components/TraceFlow.astro';
+
+Every language goes through the same steps. What differs is the evidence at steps 1 and 2 and how precise the result
+is. Read [static vs recorded tier](/concepts/tiers/) for the reasoning and [supported and unsupported](/reference/support-matrix/)
+for how mature each runner is.
+
+<SelectionPipeline />
+
+1. **Trace** (static tier): read the code, follow imports from each test to the files it depends on. It needs no run.
+2. **Measure** (recorded tier, `trimtest record --coverage`): run each test file alone under the ecosystem's coverage
+   tool and store what it executed. It sees dependencies imports cannot (reflection, dynamic imports, injection) and
+   drops imports that never ran. Languages without a recorded tier keep the static result.
+3. **Select by**: how finely a change is matched. *Function-level* means an edit to a function the test never ran
+   selects nothing. *File-level* means any executed file counts as used. See [function-level](/concepts/function-level/).
+
+A recording is ignored if the test file changed, the coverage tool changed or you compare against another `--base`;
+that test then falls back to the static graph. The [safety rules](/concepts/safety-rules/) apply to every language.
+
+## Python
+
+<TraceFlow id="python" />
+
+## JavaScript and TypeScript
+
+<TraceFlow id="js" />
+
+<TraceFlow id="bun-deno" />
+
+<TraceFlow id="playwright" />
+
+<TraceFlow id="cypress" />
+
+## Rust
+
+<TraceFlow id="rust" />
+
+## Java and Kotlin
+
+<TraceFlow id="java" />
+
+<TraceFlow id="kotlin" />
+
+## Go, Dart and Flutter
+
+<TraceFlow id="go" />
+
+<TraceFlow id="dart" />
+
+## Swift and Objective-C
+
+<TraceFlow id="swiftpm" />
+
+<TraceFlow id="xcode" />
+
+<TraceFlow id="objc" />
+
+## Ruby, PHP and .NET
+
+<TraceFlow id="ruby" />
+
+<TraceFlow id="php" />
+
+<TraceFlow id="dotnet" />
+
+## Zig, Elixir, SQL and device runners
+
+<TraceFlow id="zig" />
+
+<TraceFlow id="elixir" />
+
+<TraceFlow id="sql" />
+
+<TraceFlow id="device" />
+
+## All languages at a glance
+
+| Language | Traced by | Measured by | Selects by |
+|---|---|---|---|
+| Python | import graph | coverage.py | function |
+| JavaScript and TypeScript | import graph | V8 coverage | function (by name) |
+| Bun and Deno | import graph | lcov from bun test --coverage / deno coverage | file |
+| Playwright | import graph plus the [map] section for E2E | Chromium JS coverage | file |
+| Cypress and WebdriverIO | import graph plus the [map] section for E2E | not recorded | static graph only |
+| Rust | import graph | cargo llvm-cov | function |
+| Java | import graph | JaCoCo | function (by method signature) |
+| Kotlin | import graph | JaCoCo | function (by function signature) |
+| Go | import graph, exact at compile time | go test -coverprofile | function |
+| Dart and Flutter | import graph, exact at compile time | dart test --coverage, flutter test --coverage | function |
+| Swift (SwiftPM) | names a file declares or uses, limited to the targets in Package.swift | swift test --enable-code-coverage | function |
+| Swift and Objective-C (Xcode) | module-level links | xcodebuild -enableCodeCoverage, xccov | function |
+| Objective-C (SwiftPM targets) | module-level links | swift test --enable-code-coverage | file |
+| Ruby | static graph | Ruby's own Coverage module (loaded files) | file |
+| PHP | static graph | log of files each PHP process loaded | file |
+| .NET | static graph | coverlet collector (Cobertura) | file |
+| Zig | static graph, conservative around named modules | not recorded | static graph only |
+| Elixir | static graph | not recorded | static graph only |
+| SQL / PostgreSQL | static graph | not recorded | static graph only |
+| Device and E2E runners | static graph | not recorded | static graph only |
+
+Tests that start other processes (`Command::new`, `subprocess`, `ProcessBuilder`, `Process()`) cannot be measured
+through their children, so they depend on every file. See [the tiers page](/concepts/tiers/#tests-that-start-other-processes).
