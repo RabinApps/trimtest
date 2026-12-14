@@ -61,6 +61,11 @@ fn kotest_spec_is_selected_when_the_class_it_tests_changes() {
 /// Java and Kotlin share one JVM target: a newer JDK on the PATH otherwise makes `compileJava` and `compileKotlin` disagree.
 const GRADLE_BUILD: &str = "plugins { kotlin(\"jvm\") version \"2.2.21\" }\nrepositories { mavenCentral() }\njava { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }\nkotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) } }\ndependencies {\n    testImplementation(\"io.kotest:kotest-runner-junit5:5.9.1\")\n    testImplementation(\"io.kotest:kotest-assertions-core:5.9.1\")\n}\ntasks.test { useJUnitPlatform() }\n";
 
+/// Maven Central answers shared CI runners with a transient 429, and Gradle's default of 3 attempts from 1s gives up
+/// within about 3s. Six attempts from 2s back off for about a minute. These are system properties of the build
+/// process, so they live in the project's `gradle.properties`: `GRADLE_OPTS` does not reach a forked daemon.
+const GRADLE_PROPERTIES: &str = "systemProp.org.gradle.internal.repository.max.tentatives=6\nsystemProp.org.gradle.internal.repository.initial.backoff=2000\n";
+
 /// Path with the optional Gradle bin directory first.
 fn path_env() -> std::ffi::OsString {
     let mut dirs: Vec<std::path::PathBuf> = std::env::var_os("TRIMTEST_GRADLE_BIN").map(std::path::PathBuf::from).into_iter().collect();
@@ -89,9 +94,13 @@ fn kotest_recording_with_real_gradle_selects_the_spec_and_the_run_fails() {
         return;
     }
     let d = tempfile::tempdir().unwrap();
-    for (p, c) in
-        [("settings.gradle.kts", "rootProject.name = \"demo\"\n"), ("build.gradle.kts", GRADLE_BUILD), ("src/main/kotlin/com/acme/User.kt", USER_KT), ("src/test/kotlin/com/acme/UserSpec.kt", SPEC_KT)]
-    {
+    for (p, c) in [
+        ("settings.gradle.kts", "rootProject.name = \"demo\"\n"),
+        ("gradle.properties", GRADLE_PROPERTIES),
+        ("build.gradle.kts", GRADLE_BUILD),
+        ("src/main/kotlin/com/acme/User.kt", USER_KT),
+        ("src/test/kotlin/com/acme/UserSpec.kt", SPEC_KT),
+    ] {
         write(d.path(), p, c);
     }
     let run = |args: &[&str]| {

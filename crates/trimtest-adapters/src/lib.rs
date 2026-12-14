@@ -72,6 +72,36 @@ fn gradle_project_dirs(groovy: &str, kts: &str) -> BTreeMap<String, String> {
     out
 }
 
+/// Import roots of a uv workspace: each `[tool.uv.workspace] members` directory (a flat package or a `src/` layout),
+/// so `import a_pkg` from a test reaches `packages/a/src/a_pkg`. Supports `*` as a whole path segment, which is the
+/// common `packages/*`. Any other glob shape is not expanded: no roots are added for it, so its modules fall back to
+/// the widening every unresolved import already gets.
+fn uv_workspace_roots(root: &Path, markers: &BTreeMap<String, Vec<String>>) -> Vec<String> {
+    let text = read(root, "", "pyproject.toml");
+    let Some(section) = text.split_once("[tool.uv.workspace]").map(|(_, rest)| rest.split("\n[").next().unwrap_or("")) else {
+        return Vec::new();
+    };
+    let members = regex::Regex::new(r"(?s)members\s*=\s*\[([^\]]*)\]").unwrap();
+    let quoted = regex::Regex::new(r#"['"]([^'"]+)['"]"#).unwrap();
+    let mut out = Vec::new();
+    for c in members.captures_iter(section) {
+        for p in quoted.captures_iter(&c[1]) {
+            let pattern: Vec<&str> = p[1].trim_matches('/').split('/').collect();
+            for dir in markers.keys() {
+                let segs: Vec<&str> = dir.split('/').collect();
+                let matches = !dir.is_empty() && segs.len() == pattern.len() && segs.iter().zip(&pattern).all(|(s, q)| *q == "*" || s == q);
+                if matches && markers[dir].iter().any(|n| n == "pyproject.toml") {
+                    out.push(dir.clone());
+                    out.push(join(dir, "src"));
+                }
+            }
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
 /// `pythonpath` entries and the doctest switch from pyproject.toml / pytest.ini / tox.ini / setup.cfg.
 fn pytest_config(root: &Path, dir: &str, names: &[String]) -> (Vec<String>, bool) {
     let mut text = String::new();
@@ -458,6 +488,7 @@ pub(crate) fn detect_with(root: &Path, cfg: &trimtest_core::config::Config, ws: 
     let forced = |kind: &str, dir: &str| cfg.project.iter().any(|p| p.kind == kind && p.dir.trim_matches('/') == dir);
     let mut maestro_roots: std::collections::BTreeSet<String> = Default::default();
 
+    let uv_roots = uv_workspace_roots(root, &markers);
     for (dir, names) in &markers {
         // Python
         // A lone conftest.py only makes a project when no real Python project config encloses or sits below it.
@@ -473,7 +504,7 @@ pub(crate) fn detect_with(root: &Path, cfg: &trimtest_core::config::Config, ws: 
                     runner,
                     root: dir.clone(),
                     prefix: runner_prefix(cfg, runner.kinds(), root, dir, &[("uv.lock", &["uv", "run"]), ("poetry.lock", &["poetry", "run"])]),
-                    extra_roots: cfg.import_roots.iter().cloned().chain(pythonpath).collect(),
+                    extra_roots: cfg.import_roots.iter().cloned().chain(pythonpath).chain(uv_roots.iter().cloned()).collect(),
                     doctest,
                     test_files: python::pytest_test_files(root, dir, &markers),
                 }
@@ -688,10 +719,12 @@ pub(crate) fn detect_with(root: &Path, cfg: &trimtest_core::config::Config, ws: 
             if test_cmd.is_empty() {
                 test_cmd = vec!["swift".into(), "test".into()];
             }
+            let manifest = read(root, dir, "Package.swift");
             out.push(Box::new(swift::Swift {
                 root: dir.clone(),
                 abs: root.join(dir),
-                targets: swift::parse_package(&read(root, dir, "Package.swift")),
+                targets: swift::parse_package(&manifest),
+                notes: swift::visibility_notes(&manifest),
                 test_cmd,
                 bundles: Default::default(),
                 complete: Default::default(),
@@ -764,7 +797,7 @@ pub(crate) fn detect_with(root: &Path, cfg: &trimtest_core::config::Config, ws: 
                 runner,
                 prefix: runner_prefix(cfg, runner.kinds(), root, &dir, &[("uv.lock", &["uv", "run"]), ("poetry.lock", &["poetry", "run"])]),
                 root: dir,
-                extra_roots: cfg.import_roots.clone(),
+                extra_roots: cfg.import_roots.iter().cloned().chain(uv_roots.iter().cloned()).collect(),
                 doctest: false,
                 test_files: Default::default(),
             }));
