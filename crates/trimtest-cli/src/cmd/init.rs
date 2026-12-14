@@ -37,6 +37,26 @@ fn suggest_ignores(root: &Path) {
     }
 }
 
+/// Browser and device suites never import the app code they drive, so nothing links a change in the app to them.
+/// Name the detected ones and show how a `[map]` rule links them; nothing is written for the user.
+fn suggest_map(root: &Path) {
+    let Ok(cfg) = Config::load(root) else { return };
+    if !cfg.map.is_empty() {
+        return;
+    }
+    let e2e: Vec<String> = trimtest_adapters::detect(root, &cfg)
+        .iter()
+        .map(|a| a.name())
+        .filter(|n| ["playwright", "cypress", "wdio", "maestro", "detox", "patrol"].iter().any(|p| n.split(['@', '#']).next() == Some(*p)))
+        .collect();
+    if e2e.is_empty() {
+        return;
+    }
+    println!("end-to-end suites detected: {}", e2e.join(", "));
+    println!("they do not import your app code, so a change to it selects none of them until a [map] rule links it; add to trimtest.toml:");
+    println!("  [map]\n  \"src/**\" = [\"e2e/**\"]   # changed app files -> the specs that exercise them (adjust the globs)");
+}
+
 pub(crate) fn init(root: &Path) -> Result<()> {
     let cfg = root.join("trimtest.toml");
     if !cfg.exists() {
@@ -54,6 +74,7 @@ pub(crate) fn init(root: &Path) -> Result<()> {
         println!("added .trimtest/ to .gitignore");
     }
     suggest_ignores(root);
+    suggest_map(root);
     println!("next: `trimtest detect`, then `trimtest record --run`");
     Ok(())
 }

@@ -314,7 +314,7 @@ impl Js {
                 let comp = |t: &String| self.peers.cy_component.iter().any(|g| trimtest_core::glob::matches(g, t)) || t.contains("/component/") || t.starts_with("cypress/component/");
                 let mut cmds = Vec::new();
                 let groups: Vec<(bool, Vec<String>)> = if all {
-                    vec![(false, vec![])]
+                    if self.peers.cy_component.is_empty() { vec![(false, vec![])] } else { vec![(false, vec![]), (true, vec![])] }
                 } else {
                     let (c, e): (Vec<String>, Vec<String>) = tests.iter().cloned().partition(comp);
                     [(false, e), (true, c)].into_iter().filter(|(_, v)| !v.is_empty()).collect()
@@ -962,6 +962,16 @@ mod tests {
             argv(&c, &["cypress/e2e/a.cy.ts", "src/b.cy.tsx"], false),
             vec![v(&["npx", "cypress", "run", "--spec", "cypress/e2e/a.cy.ts"]), v(&["npx", "cypress", "run", "--component", "--spec", "src/b.cy.tsx"])]
         );
+    }
+
+    #[test]
+    fn cypress_full_run_includes_component_specs() {
+        let mut p = all_peers(&[Flavor::Cypress]);
+        p.cy_component = v(&["src/**/*.cy.tsx"]);
+        let c = runner(Flavor::Cypress, "", p);
+        assert_eq!(argv(&c, &[], true), vec![v(&["npx", "cypress", "run"]), v(&["npx", "cypress", "run", "--component"])]);
+        let e = runner(Flavor::Cypress, "", all_peers(&[Flavor::Cypress]));
+        assert_eq!(argv(&e, &[], true), vec![v(&["npx", "cypress", "run"])]);
     }
 
     #[test]
