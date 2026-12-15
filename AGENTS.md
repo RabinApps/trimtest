@@ -34,6 +34,8 @@ Before planning any task, run through the "Hard-won lessons" checklist below.
 - CI runs on the self-hosted `kinhin` fleet except for Windows. A `kinhin` job may land on Linux or macOS and has
   no root or apt, so write its steps to work on both.
 - Do not merge until the run for the latest commit has finished green. Skipped jobs on a draft are not a pass.
+- For a UI change, include a screenshot of the result in the pull request description.
+- For a CLI command change, include test output (or command output) as proof in the pull request description.
 
 ## Using trimtest in another repository
 
