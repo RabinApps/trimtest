@@ -387,6 +387,19 @@ fn a_witness_nothing_calls_by_name_reaches_every_user_of_the_type() {
 }
 
 #[test]
+fn a_library_edit_is_not_pulled_into_every_test_that_reaches_a_process_spawning_file() {
+    let d = project();
+    write(d.path(), "Sources/Lib/Spawner.swift", "import Foundation\npublic func spawner() -> Int {\n    let p = Process()\n    return p.arguments?.count ?? 0\n}\n");
+    write(d.path(), "Sources/Lib/Quiet.swift", "public func quiet() -> Int { 1 }\n");
+    write(d.path(), "Tests/LibTests/SpawnsTests.swift", &case("Spawns", "_ = spawner()"));
+    write(d.path(), "Tests/LibTests/QuietUserTests.swift", &case("QuietUser", "_ = quiet()"));
+    trimtest(d.path(), &["record"]);
+    write(d.path(), "Sources/Lib/Quiet.swift", "public func quiet() -> Int { 2 }\n");
+    // The test that starts processes does not use `quiet`: a library edit reaches it only by name.
+    assert_eq!(selected(d.path(), &[]), set(&["QuietUser"]));
+}
+
+#[test]
 fn an_initializer_edit_reaches_whoever_constructs_the_type() {
     let d = project();
     write(d.path(), "Sources/Lib/Box.swift", "public struct Box {\n    public var n: Int\n    public init() { n = 1 }\n}\n");
