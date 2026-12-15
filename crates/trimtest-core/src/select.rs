@@ -755,6 +755,8 @@ struct Pass<'a> {
     coarse: std::cell::OnceCell<Option<HashMap<&'a str, Vec<&'a str>>>>,
     /// See [`Pass::guesses`].
     guesses: std::cell::OnceCell<HashMap<&'a str, BTreeSet<String>>>,
+    /// The git revision the change is measured against, when there is no baseline map.
+    base: Option<&'a str>,
 }
 
 /// Stage 1: why this adapter must run everything, if it must.
@@ -867,7 +869,7 @@ impl<'a> Pass<'a> {
         // A recording is also stale when the coverage tool changed since it was made.
         let cur_tool = if rec.is_some() { a.tool_version(&ch.scan.root) } else { String::new() };
         let broad = broad_tests(graph, ch.old_map.and_then(|m| m.cache.get(&a.name())));
-        let mut pass = Pass { ch, a, graph, tests, rev, broad, rec, cur_tool, rec_hit: BTreeSet::new(), coarse: Default::default(), guesses: Default::default() };
+        let mut pass = Pass { ch, a, graph, tests, rev, broad, rec, cur_tool, rec_hit: BTreeSet::new(), coarse: Default::default(), guesses: Default::default(), base: None };
         if let Some(r) = rec {
             for (t, e) in r {
                 if pass.valid_rec(t).is_some() {
@@ -940,6 +942,25 @@ impl<'a> Pass<'a> {
         let mut queue: Vec<&str> = vec![seed];
         while let Some(n) = queue.pop() {
             if self.graph.get(n).is_some_and(|e| e.ex.is_test) {
+                return true;
+            }
+            for &imp in self.rev.get(n).into_iter().flatten() {
+                if guesses.get(imp).is_none_or(|named| named.contains(n)) && seen.insert(imp) {
+                    queue.push(imp);
+                }
+            }
+        }
+        false
+    }
+
+    /// Does a test that no recording rules out name `seed`, directly or through other files (a guessed edge is not a
+    /// name)? That is what makes a change no declaration of it can carry still a traced one.
+    fn names_unrecorded_test(&self, seed: &str) -> bool {
+        let guesses = self.guesses();
+        let mut seen: BTreeSet<&str> = BTreeSet::from([seed]);
+        let mut queue: Vec<&str> = vec![seed];
+        while let Some(n) = queue.pop() {
+            if n != seed && self.graph.get(n).is_some_and(|e| e.ex.is_test) && self.valid_rec(n).is_none() {
                 return true;
             }
             for &imp in self.rev.get(n).into_iter().flatten() {
@@ -1031,6 +1052,7 @@ impl<'a> Pass<'a> {
             }
         }
         let mut orphan_deleted: Option<String> = None;
+        let by_unit_all = self.reach_by_units(&seeds);
         for (seed, via) in &seeds {
             if via.is_none() {
                 handled.insert(seed.clone());
@@ -1042,8 +1064,27 @@ impl<'a> Pass<'a> {
             queue.push_back(seed.as_str());
             // Reached through the graph, whether or not a recording then rules that test out. Decided before the broad
             // tests join: they are reached from every file, so they say nothing about who depends on this one.
-            walk_importers(rev, &mut queue, &mut seen, &mut parent);
-            let linked = seen.iter().any(|r| graph.get(*r).is_some_and(|e| e.ex.is_test));
+            // An adapter that follows declarations replaces the walk over files by one over the declarations the change
+            // can reach; the file-level walk still says whether a test names the file at all.
+            let by_unit = if via.is_none() { by_unit_all.get(seed.as_str()) } else { None };
+            let mut named_by_a_test = false;
+            let mut linked_by_file = false;
+            if let Some(files) = &by_unit {
+                named_by_a_test = self.names_unrecorded_test(seed);
+                let (mut file_seen, mut file_queue) = (seen.clone(), queue.clone());
+                walk_importers(rev, &mut file_queue, &mut file_seen, &mut HashMap::new());
+                linked_by_file = file_seen.iter().any(|r| graph.get(*r).is_some_and(|e| e.ex.is_test));
+                for (f, from) in files.iter() {
+                    if let (Some((f, _)), Some((from, _))) = (graph.get_key_value(f), graph.get_key_value(from)) {
+                        if seen.insert(f.as_str()) {
+                            parent.insert(f.as_str(), from.as_str());
+                        }
+                    }
+                }
+            } else {
+                walk_importers(rev, &mut queue, &mut seen, &mut parent);
+            }
+            let linked = linked_by_file || seen.iter().any(|r| graph.get(*r).is_some_and(|e| e.ex.is_test));
             // A broad test imports every file, so each seed reaches it in one step.
             let built_only = a.runs_only_when_built(seed);
             for (&b, &full) in &self.broad {
@@ -1052,8 +1093,12 @@ impl<'a> Pass<'a> {
                     queue.push_back(b);
                 }
             }
-            walk_importers(rev, &mut queue, &mut seen, &mut parent);
-            let mut reached_test = false;
+            if by_unit.is_none() {
+                walk_importers(rev, &mut queue, &mut seen, &mut parent);
+            }
+            // A change no declaration a test uses can see still belongs to a file a test names: nothing to run, but
+            // not untraced.
+            let mut reached_test = named_by_a_test;
             for &r in &seen {
                 if !graph.get(r).map(|e| e.ex.is_test).unwrap_or(false) {
                     continue;
@@ -1144,6 +1189,33 @@ impl<'a> Pass<'a> {
             }
         }
         orphan_deleted
+    }
+
+    /// For adapters that follow declarations: what each changed file reaches (see `Adapter::reach_units`).
+    fn reach_by_units(&self, seeds: &[(String, Option<String>)]) -> BTreeMap<String, Vec<(String, String)>> {
+        let (a, graph) = (self.a, self.graph);
+        if !a.resolves_by_name() {
+            return BTreeMap::new();
+        }
+        let old_cache = self.ch.old_map.and_then(|m| m.cache.get(&a.name()));
+        let mut olds: Vec<(&str, Option<CacheEntry>)> = Vec::new();
+        for (seed, via) in seeds {
+            if via.is_some() || self.ch.deleted.contains(seed) || !graph.contains_key(seed) {
+                continue;
+            }
+            let old = match (old_cache, self.base) {
+                (Some(c), _) => c.get(seed).cloned(),
+                // Against a git revision the old declarations come from the file as it was there.
+                (None, Some(base)) => git_show(&self.ch.scan.root, base, seed).map(|src| CacheEntry { fp: String::new(), ex: a.extract(seed, &src), edges: Vec::new(), units: a.units(seed, &src) }),
+                (None, None) => None,
+            };
+            olds.push((seed.as_str(), old));
+        }
+        let wanted: Vec<(&str, Option<&CacheEntry>)> = olds.iter().map(|(s, o)| (*s, o.as_ref())).collect();
+        if wanted.is_empty() {
+            return BTreeMap::new();
+        }
+        a.reach_units(&wanted, graph)
     }
 
     /// Stage 3b. Recorded tier: tests that actually executed a changed file, narrowed to the
@@ -1430,6 +1502,7 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
 
         let mut pass = Pass::new(&ch, a.as_ref(), graph, tests);
         if let Some(base) = merge_base {
+            pass.base = Some(base);
             pass.keep_users_of_removed_names(base);
         }
         let mut chosen = Chosen { graph, picked: BTreeMap::new() };

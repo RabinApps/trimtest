@@ -227,7 +227,8 @@ fn explain_hubs_ranks_changed_files_and_names_the_chain() {
     assert_eq!(v["hubs"][0]["file"], "Sources/Lib/Orphan.swift", "{v}");
     assert_eq!(v["hubs"][1]["file"], "Sources/Lib/Shared.swift", "{v}");
     let chain = v["hubs"][1]["chain"].to_string();
-    assert!(chain.contains("Money") && chain.contains("Cart"), "{chain}");
+    // The test reads `cents`, which the changed type declares: that is the link, and the file that hands the value over is not needed.
+    assert!(chain.contains("cents") && chain.contains("Cart"), "{chain}");
 }
 
 #[test]
@@ -325,4 +326,167 @@ fn explain_hubs_names_the_file_that_was_read_not_its_reader() {
     let v: serde_json::Value = serde_json::from_str(&trimtest(d.path(), &["explain", "--hubs", "--json"])).unwrap();
     assert_eq!(v["hubs"][0]["file"], "conf/data.json", "{v}");
     assert_eq!(v["hubs"][0]["chain"][0]["file"], "conf/data.json", "{v}");
+}
+
+// Declaration-level reach: an edit reaches the tests that use the changed declaration, through a chain of real uses,
+// not every file that names a type of the same file (issue 106).
+
+const MATCHER: &str = "public struct Matcher {\n    public init() {}\n    public func matches() -> Int { 1 }\n    public func other() -> Int { 2 }\n}\n";
+
+fn matcher_project(edit: &str, to: &str) -> BTreeSet<String> {
+    let extra = [
+        ("Sources/Lib/Matcher.swift", MATCHER),
+        ("Sources/Lib/Mid.swift", "public struct Mid { public init() {}\n    public func use() -> Int { Matcher().matches() }\n    public func unrelated() -> Int { 5 }\n}\n"),
+    ];
+    let d = project();
+    for (p, s) in extra {
+        write(d.path(), p, s);
+    }
+    write(d.path(), "Tests/LibTests/CallsMatchesTests.swift", &case("CallsMatches", "_ = Matcher().matches()"));
+    write(d.path(), "Tests/LibTests/CallsOtherTests.swift", &case("CallsOther", "_ = Matcher().other()"));
+    write(d.path(), "Tests/LibTests/ThroughMidTests.swift", &case("ThroughMid", "_ = Mid().use()"));
+    write(d.path(), "Tests/LibTests/MidOnlyTests.swift", &case("MidOnly", "_ = Mid().unrelated()"));
+    trimtest(d.path(), &["record"]);
+    write(d.path(), "Sources/Lib/Matcher.swift", &MATCHER.replace(edit, to));
+    selected(d.path(), &[])
+}
+
+#[test]
+fn a_member_edit_selects_only_the_tests_that_use_that_member() {
+    assert_eq!(matcher_project("{ 1 }", "{ 11 }"), set(&["CallsMatches", "ThroughMid"]));
+    assert_eq!(matcher_project("{ 2 }", "{ 22 }"), set(&["CallsOther"]));
+}
+
+#[test]
+fn an_unreferenced_new_private_declaration_selects_no_test_but_is_still_observed() {
+    let probe = format!("{MATCHER}\nfileprivate let probe = 1\n");
+    let d = project();
+    write(d.path(), "trimtest.toml", "on_unobserved = \"full\"\n");
+    write(d.path(), "Sources/Lib/Matcher.swift", MATCHER);
+    write(d.path(), "Tests/LibTests/CallsMatchesTests.swift", &case("CallsMatches", "_ = Matcher().matches()"));
+    trimtest(d.path(), &["record"]);
+    write(d.path(), "Sources/Lib/Matcher.swift", &probe);
+    assert_eq!(selected(d.path(), &[]), set(&[]), "a global nothing names cannot change a test");
+}
+
+#[test]
+fn a_type_header_edit_reaches_whoever_names_the_type_and_its_members() {
+    let edit = |to: &str| matcher_project("public init() {}", to);
+    // A stored property with a default changes every value of the type.
+    assert_eq!(edit("public init() {}\n    public var extra = 3"), set(&["CallsMatches", "CallsOther", "ThroughMid"]));
+}
+
+#[test]
+fn a_witness_nothing_calls_by_name_reaches_every_user_of_the_type() {
+    let d = project();
+    write(d.path(), "Sources/Lib/Label.swift", "public struct Label: CustomStringConvertible {\n    public init() {}\n    public var description: String { \"a\" }\n}\n");
+    write(d.path(), "Tests/LibTests/PrintsTests.swift", &case("Prints", "print(\"\\(Label())\")"));
+    trimtest(d.path(), &["record"]);
+    write(d.path(), "Sources/Lib/Label.swift", "public struct Label: CustomStringConvertible {\n    public init() {}\n    public var description: String { \"b\" }\n}\n");
+    assert!(selected(d.path(), &[]).contains("Prints"));
+}
+
+#[test]
+fn an_initializer_edit_reaches_whoever_constructs_the_type() {
+    let d = project();
+    write(d.path(), "Sources/Lib/Box.swift", "public struct Box {\n    public var n: Int\n    public init() { n = 1 }\n}\n");
+    write(d.path(), "Tests/LibTests/BuildsTests.swift", &case("Builds", "_ = Box()"));
+    write(d.path(), "Tests/LibTests/ReadsTests.swift", &case("Reads", "let b: Box? = nil; _ = b?.n"));
+    trimtest(d.path(), &["record"]);
+    write(d.path(), "Sources/Lib/Box.swift", "public struct Box {\n    public var n: Int\n    public init() { n = 2 }\n}\n");
+    let got = selected(d.path(), &[]);
+    assert!(got.contains("Builds"), "{got:?}");
+}
+
+#[test]
+fn an_edit_in_a_conditional_file_still_reaches_its_users() {
+    let d = project();
+    write(d.path(), "Sources/Lib/Plat.swift", "#if os(macOS)\npublic func platform() -> Int { 1 }\n#else\npublic func platform() -> Int { 2 }\n#endif\n");
+    write(d.path(), "Tests/LibTests/PlatTests.swift", &case("Plat", "_ = platform()"));
+    trimtest(d.path(), &["record"]);
+    write(d.path(), "Sources/Lib/Plat.swift", "#if os(macOS)\npublic func platform() -> Int { 3 }\n#else\npublic func platform() -> Int { 2 }\n#endif\n");
+    assert!(selected(d.path(), &[]).contains("Plat"));
+}
+
+/// Two types with a member of the same name, a protocol, and tests that reach `run` in different ways. Returns what
+/// is selected after `edit` is applied to `Sources/Lib/Runners.swift`.
+fn runners(edit: (&str, &str)) -> BTreeSet<String> {
+    let src = "public protocol Runner { func run() -> Int }\npublic struct Alpha: Runner {\n    public init() {}\n    public func run() -> Int { 1 }\n}\npublic struct Beta: Runner {\n    public init() {}\n    public func run() -> Int { 2 }\n}\npublic func drive<T: Runner>(_ r: T) -> Int { r.run() }\npublic func makeAlpha() -> Alpha { Alpha() }\npublic let registry: [Runner] = [Beta()]\n";
+    let d = project();
+    write(d.path(), "Sources/Lib/Runners.swift", src);
+    for (n, body) in [
+        ("Direct", "_ = Alpha().run()"),
+        ("Generic", "_ = drive(Alpha())"),
+        ("GenericBeta", "_ = drive(Beta())"),
+        ("Factory", "_ = makeAlpha().run()"),
+        ("Registry", "_ = registry.map { $0.run() }"),
+    ] {
+        write(d.path(), &format!("Tests/LibTests/{n}Tests.swift"), &case(n, body));
+    }
+    trimtest(d.path(), &["record"]);
+    assert!(src.contains(edit.0), "{}", edit.0);
+    write(d.path(), "Sources/Lib/Runners.swift", &src.replace(edit.0, edit.1));
+    selected(d.path(), &[])
+}
+
+#[test]
+fn a_member_name_shared_by_types_still_reaches_what_holds_that_type_by_any_route() {
+    let got = runners(("{ 1 }", "{ 11 }"));
+    for test in ["Direct", "Generic", "Factory"] {
+        assert!(got.contains(test), "{test} runs Alpha.run: {got:?}");
+    }
+    for test in ["GenericBeta", "Registry"] {
+        assert!(!got.contains(test), "{test} only runs Beta.run: {got:?}");
+    }
+    let got = runners(("{ 2 }", "{ 22 }"));
+    for test in ["GenericBeta", "Registry"] {
+        assert!(got.contains(test), "{test} runs Beta.run: {got:?}");
+    }
+    assert!(!got.contains("Direct") && !got.contains("Factory"), "{got:?}");
+}
+
+#[test]
+fn a_protocol_requirement_change_reaches_every_conformer_user() {
+    let got = runners(("public protocol Runner { func run() -> Int }", "public protocol Runner { func run() -> Int; func stop() }"));
+    for test in ["Direct", "Generic", "GenericBeta", "Factory", "Registry"] {
+        assert!(got.contains(test), "{test}: {got:?}");
+    }
+}
+
+#[test]
+fn a_removed_member_reaches_its_callers() {
+    let got = runners(("    public func run() -> Int { 1 }\n}\npublic struct Beta", "}\npublic struct Beta"));
+    assert!(got.contains("Direct"), "{got:?}");
+}
+
+#[test]
+fn a_subscript_nothing_names_reaches_every_user_of_its_type() {
+    let d = project();
+    write(d.path(), "Sources/Lib/Grid.swift", "public struct Grid {\n    public init() {}\n    public subscript(i: Int) -> Int { i }\n}\n");
+    write(d.path(), "Tests/LibTests/IndexTests.swift", &case("Index", "let g = Grid(); _ = g[1]"));
+    trimtest(d.path(), &["record"]);
+    write(d.path(), "Sources/Lib/Grid.swift", "public struct Grid {\n    public init() {}\n    public subscript(i: Int) -> Int { i + 1 }\n}\n");
+    assert!(selected(d.path(), &[]).contains("Index"));
+}
+
+#[test]
+fn an_attribute_marked_member_nothing_names_is_followed_by_file() {
+    let d = project();
+    write(d.path(), "Sources/Lib/Bridge.swift", "import Foundation\npublic final class Bridge: NSObject {\n    @objc public func ping() {}\n}\n");
+    write(d.path(), "Tests/LibTests/PingTests.swift", &case("Ping", "_ = Bridge()"));
+    trimtest(d.path(), &["record"]);
+    write(d.path(), "Sources/Lib/Bridge.swift", "import Foundation\npublic final class Bridge: NSObject {\n    @objc public func ping() { _ = 1 }\n}\n");
+    assert!(selected(d.path(), &[]).contains("Ping"));
+}
+
+#[test]
+fn an_edit_inside_a_conditional_region_reaches_the_users_of_what_it_declares() {
+    let d = project();
+    let file = |n: i32| format!("#if os(macOS)\npublic func platform() -> Int {{ {n} }}\n#else\npublic func platform() -> Int {{ 0 }}\n#endif\npublic func other() -> Int {{ 9 }}\n");
+    write(d.path(), "Sources/Lib/Plat.swift", &file(1));
+    write(d.path(), "Tests/LibTests/PlatTests.swift", &case("Plat", "_ = platform()"));
+    write(d.path(), "Tests/LibTests/OtherTests.swift", &case("Other", "_ = other()"));
+    trimtest(d.path(), &["record"]);
+    write(d.path(), "Sources/Lib/Plat.swift", &file(2));
+    assert_eq!(selected(d.path(), &[]), set(&["Plat"]));
 }

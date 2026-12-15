@@ -3,15 +3,6 @@ use super::*;
 const SWIFT_REFS: &[&str] = &["simple_identifier", "type_identifier"];
 const SWIFT_TYPES: &[&str] = &["class_declaration", "protocol_declaration"];
 
-fn swift_has_directive(node: Node) -> bool {
-    if node.kind() == "directive" {
-        return true;
-    }
-    let mut c = node.walk();
-    let found = node.children(&mut c).any(swift_has_directive);
-    found
-}
-
 /// Names bound by the non-function members of a type or by a top-level declaration: property patterns and
 /// enum cases.
 fn swift_bound_names(node: Node, src: &[u8], out: &mut Vec<String>) {
@@ -65,22 +56,110 @@ fn swift_member_name(m: Node, src: &[u8]) -> Option<String> {
     }
 }
 
-fn swift_func(node: Node, key: String, src: &[u8]) -> RawUnit {
+/// Does this node only introduce a name (a binding, a parameter, a function being declared, a case) rather than use one?
+fn swift_introduces(n: Node) -> bool {
+    let Some(p) = n.parent() else { return false };
+    match n.kind() {
+        "pattern" => matches!(p.kind(), "property_declaration" | "protocol_property_declaration"),
+        "simple_identifier" => match p.kind() {
+            "parameter" | "lambda_parameter" | "enum_entry" => true,
+            "function_declaration" | "protocol_function_declaration" => n.prev_sibling().is_some_and(|s| s.kind() == "func"),
+            _ => false,
+        },
+        "type_identifier" => matches!(p.kind(), "class_declaration" | "protocol_declaration" | "typealias_declaration" | "associatedtype_declaration"),
+        _ => false,
+    }
+}
+
+/// The names a unit uses: every identifier except the ones it only introduces, minus what `skip` leaves to other units.
+fn swift_uses(node: Node, src: &[u8], skip: &dyn Fn(Node) -> bool, out: &mut std::collections::BTreeSet<String>) {
+    if is_ignorable_comment(node, src) || skip(node) || swift_introduces(node) {
+        return;
+    }
+    if node.child_count() == 0 {
+        if SWIFT_REFS.contains(&node.kind()) {
+            out.insert(text(node, src).to_string());
+        }
+        return;
+    }
+    let mut c = node.walk();
+    for ch in node.children(&mut c) {
+        swift_uses(ch, src, skip, out);
+    }
+}
+
+/// A name in a unit's `names` that starts with this character is not a declared name but a fact about the unit
+/// (see [`SWIFT_META_IN`] and the other `SWIFT_META_*`), for the declaration-level reach of the Swift adapter.
+pub const SWIFT_META: char = '\u{1}';
+/// `\u{1}in:Type`: a function-like unit is a member of `Type` (the extended type for an extension).
+pub const SWIFT_META_IN: &str = "\u{1}in:";
+/// `\u{1}type:Type`: a type header unit declares or extends `Type`.
+pub const SWIFT_META_TYPE: &str = "\u{1}type:";
+/// The unit, or the type it is a member of, carries something that can make the compiler or a framework call it
+/// without its name appearing: an attribute, a conformance, or it is an extension.
+pub const SWIFT_META_RISKY: &str = "\u{1}risky";
+/// Marks a declaration marked `private` or `fileprivate`: only its own file can name it.
+pub const SWIFT_META_PRIVATE: &str = "\u{1}private";
+/// The unit has an attribute this does not know to be harmless (`@objc`, `@main`, a property wrapper, ...).
+pub const SWIFT_META_ATTR: &str = "\u{1}attr";
+/// A protocol header: its requirements are not units, so a change to it can change any conforming type.
+pub const SWIFT_META_PROTOCOL: &str = "\u{1}protocol";
+
+/// Attributes that change nothing about who can reach a declaration at run time.
+const HARMLESS_ATTRIBUTES: &[&str] = &["available", "MainActor", "discardableResult", "inlinable", "usableFromInline", "Sendable", "preconcurrency", "frozen", "inline", "_disfavoredOverload", "_spi", "unchecked", "nonisolated", "retroactive"];
+
+/// Attributes of a declaration that are not known to be harmless.
+fn swift_odd_attributes(node: Node, src: &[u8]) -> bool {
+    let mut c = node.walk();
+    let found = node.children(&mut c).filter(|k| k.kind() == "modifiers").any(|m| {
+        let t = text(m, src);
+        t.match_indices('@').any(|(at, _)| {
+            let name: String = t[at + 1..].chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
+            !HARMLESS_ATTRIBUTES.contains(&name.as_str())
+        })
+    });
+    found
+}
+
+/// What a member unit needs to know about the type around it.
+struct SwiftOwner {
+    /// The simple name of the type (of the extended type, for an extension).
+    name: String,
+    risky: bool,
+}
+
+fn swift_func(node: Node, key: String, src: &[u8], owner: Option<&SwiftOwner>) -> RawUnit {
     let mut tokens = String::new();
     let mut refs: std::collections::BTreeSet<String> = Default::default();
-    collect_k(node, src, &|_| false, &mut tokens, &mut refs, SWIFT_REFS);
-    RawUnit { key, kind: RawKind::Func, tokens, names: vec![], refs: refs.into_iter().collect(), body: (node.start_position().row as u32 + 1, node.end_position().row as u32 + 1) }
+    collect_k(node, src, &|_| false, &mut tokens, &mut Default::default(), SWIFT_REFS);
+    swift_uses(node, src, &|_| false, &mut refs);
+    let mut names: Vec<String> = swift_member_name(node, src).map(|n| n.strip_prefix("var:").unwrap_or(&n).to_string()).into_iter().collect();
+    if let Some(o) = owner {
+        names.push(format!("{SWIFT_META_IN}{}", o.name));
+        if o.risky {
+            names.push(SWIFT_META_RISKY.to_string());
+        }
+    }
+    if swift_odd_attributes(node, src) {
+        names.push(SWIFT_META_ATTR.to_string());
+    }
+    if swift_file_private(node, src) {
+        names.push(SWIFT_META_PRIVATE.to_string());
+    }
+    RawUnit { key, kind: RawKind::Func, tokens, names, refs: refs.into_iter().collect(), body: (node.start_position().row as u32 + 1, node.end_position().row as u32 + 1) }
 }
 
 /// Split a Swift file into units: functions, initializers, `deinit`, subscripts and computed properties are
 /// `Func`s whose range is the whole declaration (attributes and modifiers included); every `class`, `struct`,
 /// `enum`, `actor`, `extension` and `protocol` is a `Class` header (`class:Name`, `class:ext Name`) holding the
 /// rest (stored properties and their observers, enum cases, protocol requirements, inheritance, and the set of
-/// member keys); imports, top-level properties and type aliases are statements that always count. `None` when
-/// the file does not parse cleanly or uses conditional compilation (`#if`), which callers treat as file level.
+/// member keys); imports, top-level properties and type aliases are statements that always count. Conditional
+/// compilation (`#if` ... `#endif`, at the top level or in a type's body) is one statement (`region:#n`) with no names,
+/// so that a change to it counts for the whole file: what is compiled depends on the build, not on what ran. `None`
+/// when the file does not parse cleanly, which callers treat as file level.
 pub fn swift_units(src: &str) -> Option<Vec<RawUnit>> {
     let tree = parse(Lang::Swift, src)?;
-    if tree.root_node().has_error() || swift_has_directive(tree.root_node()) {
+    if tree.root_node().has_error() {
         return None;
     }
     let bytes = src.as_bytes();
@@ -89,10 +168,46 @@ pub fn swift_units(src: &str) -> Option<Vec<RawUnit>> {
     let mut positional = 0usize;
     let mut c = tree.root_node().walk();
     let top: Vec<Node> = tree.root_node().named_children(&mut c).filter(|n| !is_ignorable_comment(*n, bytes)).collect();
-    for node in top {
+    let mut regions = 0usize;
+    let mut at = 0;
+    while at < top.len() {
+        let node = top[at];
+        at += 1;
+        // `#if` ... `#endif` (nested ones included) or a type whose body holds one.
+        let region: Option<Vec<Node>> = if swift_directive(node, bytes) == Some("#if") {
+            let (mut depth, mut end) = (0usize, None);
+            for (i, n) in top[at - 1..].iter().enumerate() {
+                match swift_directive(*n, bytes) {
+                    Some("#if") => depth += 1,
+                    Some("#endif") => {
+                        depth -= 1;
+                        if depth == 0 {
+                            end = Some(at - 1 + i);
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let end = end?;
+            let nodes = top[at - 1..=end].to_vec();
+            at = end + 1;
+            Some(nodes)
+        } else if swift_directive(node, bytes).is_some() {
+            return None;
+        } else if swift_body_has_directive(node) {
+            Some(vec![node])
+        } else {
+            None
+        };
+        if let Some(nodes) = region {
+            regions += 1;
+            units.push(swift_region(&nodes, bytes, format!("region:#{regions}")));
+            continue;
+        }
         if node.kind() == "function_declaration" {
             if let Some(name) = swift_member_name(node, bytes) {
-                units.push(swift_func(node, unique_key(&mut used, name), bytes));
+                units.push(swift_func(node, unique_key(&mut used, name), bytes, None));
                 continue;
             }
         }
@@ -102,7 +217,8 @@ pub fn swift_units(src: &str) -> Option<Vec<RawUnit>> {
         }
         let mut tokens = String::new();
         let mut refs: std::collections::BTreeSet<String> = Default::default();
-        collect_k(node, bytes, &|_| false, &mut tokens, &mut refs, SWIFT_REFS);
+        collect_k(node, bytes, &|_| false, &mut tokens, &mut Default::default(), SWIFT_REFS);
+        swift_uses(node, bytes, &|_| false, &mut refs);
         let mut names: Vec<String> = Vec::new();
         match node.kind() {
             "property_declaration" => swift_bound_names(node, bytes, &mut names),
@@ -124,13 +240,162 @@ pub fn swift_units(src: &str) -> Option<Vec<RawUnit>> {
     Some(units)
 }
 
+/// `#if`, `#elseif`, `#else` or `#endif` when the node is one of them.
+fn swift_directive<'a>(node: Node, src: &'a [u8]) -> Option<&'a str> {
+    if node.kind() != "directive" {
+        return None;
+    }
+    let mut c = node.walk();
+    let first = node.children(&mut c).next().map(|k| text(k, src))?;
+    ["#if", "#elseif", "#else", "#endif"].into_iter().find(|d| first == *d)
+}
+
+/// Does a type's body (or one nested in it) hold a conditional-compilation directive between its members?
+fn swift_body_has_directive(node: Node) -> bool {
+    let mut c = node.walk();
+    for child in node.children(&mut c) {
+        if matches!(child.kind(), "function_body" | "computed_property" | "lambda_literal" | "statements") {
+            continue;
+        }
+        if child.kind() == "directive" || swift_body_has_directive(child) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Prefix of a name a region declares, kept among its `refs` (its `names` stay empty, so that a change to it counts for the
+/// whole file where function-level tracking is used).
+pub const SWIFT_REGION_DECL: &str = "\u{1}decl:";
+/// Prefix of a name a region declares inside a type (a member of one of its `SWIFT_REGION_TYPE`s).
+pub const SWIFT_REGION_MEMBER: &str = "\u{1}member:";
+/// Prefix of a type a region declares or extends.
+pub const SWIFT_REGION_TYPE: &str = "\u{1}rtype:";
+/// The region holds something other than plain declarations (code, an operator, a protocol, an attribute): a change to
+/// it cannot be followed by name.
+pub const SWIFT_REGION_OPAQUE: &str = "\u{1}opaque";
+
+/// Every name declared by the nodes of a region: top-level declarations and, inside types, members.
+fn swift_region_decls(node: Node, src: &[u8], top: bool, out: &mut std::collections::BTreeSet<String>) {
+    let decl = if top { SWIFT_REGION_DECL } else { SWIFT_REGION_MEMBER };
+    if swift_odd_attributes(node, src) {
+        out.insert(SWIFT_REGION_OPAQUE.to_string());
+    }
+    match node.kind() {
+        "function_declaration" | "protocol_function_declaration" => {
+            let names = swift_decl_names(node, src);
+            if names.is_empty() || names.iter().any(|n| IMPLICIT_MEMBERS.contains(&n.as_str()) || !n.starts_with(|c: char| c.is_alphanumeric() || c == '_' || c == '`')) {
+                out.insert(SWIFT_REGION_OPAQUE.to_string());
+            }
+            out.extend(names.into_iter().map(|n| format!("{decl}{n}")));
+        }
+        "init_declaration" => {
+            out.insert(format!("{decl}init"));
+        }
+        "deinit_declaration" | "subscript_declaration" | "precedence_group_declaration" | "operator_declaration" | "macro_declaration" => {
+            out.insert(SWIFT_REGION_OPAQUE.to_string());
+        }
+        "property_declaration" | "protocol_property_declaration" => {
+            let mut names = Vec::new();
+            swift_bound_names(node, src, &mut names);
+            out.extend(names.into_iter().map(|n| format!("{decl}{n}")));
+        }
+        "typealias_declaration" | "associatedtype_declaration" => {
+            let mut c = node.walk();
+            let name = node.children(&mut c).find(|n| n.kind() == "type_identifier").map(|n| text(n, src).to_string());
+            out.extend(name.map(|n| format!("{decl}{n}")));
+        }
+        "enum_entry" => {
+            let mut names = Vec::new();
+            swift_bound_names(node, src, &mut names);
+            out.extend(names.into_iter().map(|n| format!("{decl}{n}")));
+        }
+        "class_declaration" | "protocol_declaration" => {
+            if node.kind() == "protocol_declaration" {
+                out.insert(SWIFT_REGION_OPAQUE.to_string());
+            }
+            let mut c = node.walk();
+            let kids: Vec<Node> = node.children(&mut c).collect();
+            let is_ext = kids.iter().any(|k| k.kind() == "extension");
+            let named = kids.iter().find(|k| if is_ext { k.kind() == "user_type" } else { k.kind() == "type_identifier" });
+            if let Some(n) = named {
+                let mut uc = n.walk();
+                let last = n.children(&mut uc).filter(|c| c.kind() == "type_identifier").last().map(|c| text(c, src).to_string()).unwrap_or_else(|| text(*n, src).to_string());
+                out.insert(format!("{SWIFT_REGION_DECL}{last}"));
+                out.insert(format!("{SWIFT_REGION_TYPE}{last}"));
+            }
+            for k in kids.iter().filter(|k| k.kind() == "inheritance_specifier") {
+                let mut protocols = std::collections::BTreeSet::new();
+                swift_refs(*k, src, &mut protocols);
+                out.extend(protocols.into_iter().map(|p| format!("{SWIFT_REGION_DECL}{p}")));
+            }
+            for k in kids.iter().filter(|k| matches!(k.kind(), "class_body" | "enum_class_body" | "protocol_body")) {
+                let mut bc = k.walk();
+                for m in k.named_children(&mut bc) {
+                    swift_region_decls(m, src, false, out);
+                }
+            }
+        }
+        "import_declaration" | "directive" | "comment" | "multiline_comment" => {}
+        _ if top => {
+            out.insert(SWIFT_REGION_OPAQUE.to_string());
+        }
+        _ => {}
+    }
+}
+
+/// A conditional-compilation region as one statement unit.
+fn swift_region(nodes: &[Node], src: &[u8], key: String) -> RawUnit {
+    let mut tokens = String::new();
+    let mut refs: std::collections::BTreeSet<String> = Default::default();
+    for n in nodes {
+        collect_k(*n, src, &|_| false, &mut tokens, &mut Default::default(), SWIFT_REFS);
+        swift_uses(*n, src, &|_| false, &mut refs);
+        let mut decls = std::collections::BTreeSet::new();
+        swift_region_decls(*n, src, true, &mut decls);
+        refs.extend(decls);
+    }
+    RawUnit { key, kind: RawKind::Stmt, tokens, names: vec![], refs: refs.into_iter().collect(), body: (0, 0) }
+}
+
 fn swift_type(node: Node, prefix: &str, src: &[u8], units: &mut Vec<RawUnit>, used: &mut std::collections::BTreeMap<String, usize>) {
     let mut c = node.walk();
     let kids: Vec<Node> = node.children(&mut c).collect();
     let is_ext = kids.iter().any(|k| k.kind() == "extension");
     let type_name = kids.iter().find(|k| if is_ext { k.kind() == "user_type" } else { k.kind() == "type_identifier" }).map(|k| text(*k, src).to_string()).unwrap_or_default();
     let path = format!("{prefix}{}{type_name}", if is_ext { "ext " } else { "" });
-    let mut names: Vec<String> = vec![type_name.clone()];
+    // `extension Outer.Inner<T>` extends `Inner`: the name a use of it spells.
+    let simple = kids
+        .iter()
+        .find(|k| k.kind() == "user_type")
+        .filter(|_| is_ext)
+        .and_then(|u| {
+            let mut uc = u.walk();
+            let last = u.children(&mut uc).filter(|n| n.kind() == "type_identifier").last();
+            last.map(|n| text(n, src).to_string())
+        })
+        .unwrap_or_else(|| type_name.clone());
+    let inherits = kids.iter().any(|k| k.kind() == "inheritance_specifier");
+    let attributes = swift_odd_attributes(node, src);
+    let owner = SwiftOwner { name: simple.clone(), risky: is_ext || inherits || attributes };
+    let mut names: Vec<String> = vec![simple.clone(), format!("{SWIFT_META_TYPE}{simple}")];
+    if node.kind() == "protocol_declaration" {
+        names.push(SWIFT_META_PROTOCOL.to_string());
+    }
+    if attributes {
+        names.push(SWIFT_META_ATTR.to_string());
+    }
+    if swift_file_private(node, src) {
+        names.push(SWIFT_META_PRIVATE.to_string());
+    }
+    if is_ext {
+        // A conformance an extension adds is reached through the protocol, as well as through the type.
+        for k in kids.iter().filter(|k| k.kind() == "inheritance_specifier") {
+            let mut protocols = std::collections::BTreeSet::new();
+            swift_refs(*k, src, &mut protocols);
+            names.extend(protocols);
+        }
+    }
     let mut skip: Vec<usize> = Vec::new();
     let mut funcs: Vec<(Node, String)> = Vec::new();
     let mut nested: Vec<Node> = Vec::new();
@@ -150,12 +415,17 @@ fn swift_type(node: Node, prefix: &str, src: &[u8], units: &mut Vec<RawUnit>, us
                 nested.push(m);
             } else {
                 swift_bound_names(m, src, &mut names);
+                if matches!(m.kind(), "typealias_declaration" | "associatedtype_declaration") {
+                    let mut mc = m.walk();
+                    names.extend(m.children(&mut mc).find(|n| n.kind() == "type_identifier").map(|n| text(n, src).to_string()));
+                }
             }
         }
     }
     let mut tokens = String::new();
     let mut refs: std::collections::BTreeSet<String> = Default::default();
-    collect_k(node, src, &|n| skip.contains(&n.id()), &mut tokens, &mut refs, SWIFT_REFS);
+    collect_k(node, src, &|n| skip.contains(&n.id()), &mut tokens, &mut Default::default(), SWIFT_REFS);
+    swift_uses(node, src, &|n| skip.contains(&n.id()), &mut refs);
     // The member set is part of the header: an added overload or override can capture calls that ran another one.
     for (_, key) in &funcs {
         tokens.push('\u{2}');
@@ -166,7 +436,7 @@ fn swift_type(node: Node, prefix: &str, src: &[u8], units: &mut Vec<RawUnit>, us
     let key = unique_key(used, format!("class:{path}"));
     units.push(RawUnit { key, kind: RawKind::Class, tokens, names, refs: refs.into_iter().collect(), body: (0, 0) });
     for (m, key) in funcs {
-        units.push(swift_func(m, key, src));
+        units.push(swift_func(m, key, src, Some(&owner)));
     }
     for n in nested {
         swift_type(n, &format!("{path}."), src, units, used);
@@ -795,3 +1065,5 @@ pub fn swift_xctest_names(src: &str) -> Option<Vec<String>> {
     }
     (classes == 0 && has_test && !names.contains("XCTestCase")).then(|| names.into_iter().collect())
 }
+
+

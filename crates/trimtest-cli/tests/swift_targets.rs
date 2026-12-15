@@ -76,9 +76,9 @@ fn a_file_private_declaration_is_not_reachable_by_name() {
         ("Tests/KitTests/ProbeTests.swift", "import XCTest\n@testable import Kit\nfinal class ProbeTests: XCTestCase { func testIt() { _ = Probe() } }\n"),
     ];
     let selected = after(TARGETS, &extra, "Sources/Kit/Probe.swift", "public struct Probe { public init() {} }\nfileprivate func get() -> Int { 2 }\n");
-    // Nothing reaches it by name, so it is traced module by module: the library's users, not by `get`.
-    // `Store` calls a `get` of its own; the file-private one must not link it.
-    assert_eq!(selected, set(&["Probe"]));
+    // Nothing in the file calls it, so no test runs it. `Store` calls a `get` of its own; the file-private one must not
+    // link it (the change is still observed: `ProbeTests` names the file).
+    assert!(selected.is_empty(), "{selected:?}");
 }
 
 #[test]

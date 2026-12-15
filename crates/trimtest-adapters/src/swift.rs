@@ -5,8 +5,11 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 use trimtest_core::adapter::{join, strip_root, under_root};
+use trimtest_core::map::CacheEntry;
 use trimtest_core::{Adapter, Command, CoverageRun, Covered, Extracted, Index, Unit};
 use trimtest_graph::{swift_suites, swift_symbols, swift_units, swift_xctest_names};
+
+mod reach;
 
 pub(crate) const SWIFT_STYLE: Style = Style {
     line_comment: "//",
@@ -1316,11 +1319,14 @@ impl Adapter for Swift {
     fn resolves_by_name(&self) -> bool {
         true
     }
+    fn reach_units(&self, seeds: &[(&str, Option<&CacheEntry>)], graph: &BTreeMap<String, CacheEntry>) -> BTreeMap<String, Vec<(String, String)>> {
+        self.reach_units_of(seeds, graph)
+    }
     fn coarse_resolve(&self, from: &str, spec: &str, idx: &Index) -> Option<Vec<String>> {
         Some(self.module_level(from, spec, idx))
     }
     fn discovery_key(&self) -> String {
-        "swift-symbols-10".into()
+        "swift-symbols-11".into()
     }
     fn full_selection_is_unfiltered(&self) -> bool {
         true

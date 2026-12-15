@@ -120,9 +120,26 @@ fn swift_adding_a_method_changes_the_type_header() {
 }
 
 #[test]
-fn swift_conditional_compilation_and_parse_errors_mean_file_level() {
-    assert!(swift_units("#if os(Linux)\nfunc f() {}\n#endif\n").is_none());
+fn swift_parse_errors_mean_file_level() {
     assert!(swift_units("func f( {").is_none());
+    assert!(swift_units("#if os(Linux)\nfunc f() {}\n").is_none(), "an unmatched directive");
+}
+
+#[test]
+fn swift_conditional_compilation_is_one_region_that_keeps_what_it_declares() {
+    let units = swift_units("func a() {}\n#if os(Linux)\nfunc f() {}\n#else\nfunc g() {}\n#endif\nfunc b() {}\n").unwrap();
+    let regions: Vec<_> = units.iter().filter(|u| u.key.starts_with("region:")).collect();
+    assert_eq!(regions.len(), 1);
+    // The recorded tier reads a region as a whole-file change: it has no names of its own.
+    assert!(regions[0].names.is_empty());
+    assert!(regions[0].refs.iter().any(|r| r.contains("decl:f")) && regions[0].refs.iter().any(|r| r.contains("decl:g")));
+}
+
+#[test]
+fn swift_private_declarations_are_marked() {
+    let units = swift_units("struct S {\n    private func p() {}\n    func q() {}\n}\n").unwrap();
+    let marked = |n: &str| units.iter().find(|u| u.names.first().is_some_and(|x| x == n)).unwrap().names.iter().any(|x| x == SWIFT_META_PRIVATE);
+    assert!(marked("p") && !marked("q"));
 }
 
 #[test]
