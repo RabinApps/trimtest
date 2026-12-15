@@ -165,3 +165,10 @@ looks for that output: `Bundle(for:)`, `Bundle.allBundles`, `Bundle.main.bundleU
 package script that does one of these. A library edit reaches a test that starts processes only by the names the
 test uses, like any other test. If your tests receive a binary's path some
 other way, name the build output in the test helper that reads it.
+
+For Swift, the static tier follows names declaration by declaration. A change to something the engine or the app
+reaches (a hub type, common member names such as `start`, `run`, `status`) reaches nearly every test that way, and
+`select` says so when more than 80% of a project's tests are selected by name links alone. Run
+`trimtest record --coverage` (and share it through the baseline cache) and the same edits select only the tests
+that executed the changed function: on a 594-test package, real edits selected 3 to 22 tests with a recording against
+all 594 without one.

@@ -400,6 +400,23 @@ fn a_library_edit_is_not_pulled_into_every_test_that_reaches_a_process_spawning_
 }
 
 #[test]
+fn a_selection_made_of_name_links_alone_says_so_when_it_is_nearly_everything() {
+    let d = project();
+    write(d.path(), "Sources/Lib/Hub.swift", "public func hub() -> Int { 1 }\n");
+    for i in 0..40 {
+        write(d.path(), &format!("Tests/LibTests/Uses{i}Tests.swift"), &case(&format!("Uses{i}"), "_ = hub()"));
+    }
+    trimtest(d.path(), &["record"]);
+    write(d.path(), "Sources/Lib/Hub.swift", "public func hub() -> Int { 2 }\n");
+    let out = trimtest(d.path(), &["select"]);
+    assert!(out.contains("by name links alone") && out.contains("record --coverage"), "{out}");
+    // A small selection says nothing.
+    write(d.path(), "Sources/Lib/Hub.swift", "public func hub() -> Int { 1 }\n");
+    write(d.path(), "Sources/Lib/Placement.swift", &std::fs::read_to_string(d.path().join("Sources/Lib/Placement.swift")).unwrap().replace("{ 2 }", "{ 22 }"));
+    assert!(!trimtest(d.path(), &["select"]).contains("by name links alone"));
+}
+
+#[test]
 fn an_initializer_edit_reaches_whoever_constructs_the_type() {
     let d = project();
     write(d.path(), "Sources/Lib/Box.swift", "public struct Box {\n    public var n: Int\n    public init() { n = 1 }\n}\n");

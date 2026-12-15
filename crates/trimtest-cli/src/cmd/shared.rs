@@ -244,6 +244,11 @@ pub(crate) fn print_selection(sel: &Selection, level: Level) {
             Some(r) => println!("\n{}: FULL RUN, {} tests ({r})", a.adapter, a.total_tests),
             None => {
                 println!("\n{}: {} of {} tests selected", a.adapter, a.selected.len(), a.total_tests);
+                // Name links reach through shared types and common member names, so a large selection made of nothing
+                // else is as wide as a recording can narrow.
+                if level != Level::Quiet && a.total_tests >= 20 && a.selected.len() * 5 > a.total_tests * 4 && a.selected.iter().all(|t| t.tier == "static" || t.tier == "rule") {
+                    println!("  (selected by name links alone; `trimtest record --coverage` narrows this to what each test executes)");
+                }
                 if level != Level::Quiet {
                     for t in &a.selected {
                         println!("  {}  [{}]", t.test, t.reason);
