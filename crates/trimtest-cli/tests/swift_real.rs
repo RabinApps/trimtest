@@ -248,7 +248,7 @@ fn a_recorded_spawning_test_does_not_depend_on_other_test_files() {
     write(root, "Tests/LibTests/BTests.swift", &xctest("BTests", "XCTAssertEqual(other(), 7)\n        XCTAssertTrue(true)"));
     assert_eq!(selected(root), set(&["Tests/LibTests/BTests.swift"]));
     write(root, "Tests/LibTests/BTests.swift", &xctest("BTests", "XCTAssertEqual(other(), 7)"));
-    // Library code stays covered: the spawning test may start anything built from it.
+    // Library code is not covered by a spawning test just because it spawns: only the tests that use it run.
     write(root, "Sources/Lib/B.swift", "public func other() -> Int { 8 }\n");
-    assert_eq!(selected(root), set(&["Tests/LibTests/ATests.swift", "Tests/LibTests/BTests.swift"]));
+    assert_eq!(selected(root), set(&["Tests/LibTests/BTests.swift"]));
 }

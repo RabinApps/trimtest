@@ -1386,9 +1386,11 @@ impl Adapter for Swift {
         static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
         crate::util::re(&RE, r"\bProcess\(\)|\bNSTask\b|posix_spawn|\bPipe\(\)|\bNSPipe\b|\bpopen\(|\bsystem\(|\bfork\(|\bexecv[pe]?\(").is_match(src)
     }
+    /// Every file of a target counts, library code too: a test that starts a process may run anything built, but
+    /// what it runs from a library is reached by the names it uses (and by what it records), not by starting a process.
     fn runs_only_when_built(&self, rel: &str) -> bool {
         match self.target_of(rel) {
-            Some(t) => t.test || t.exec,
+            Some(_) => true,
             None => matches!(self.target_info(rel), Some((_, _, true))),
         }
     }
