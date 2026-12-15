@@ -77,7 +77,7 @@ fn junit_report_has_a_suite_per_adapter_and_a_case_per_test_for_a_known_pass_and
 /// Everything in a run's output that does not depend on how long it took or where the repository lives.
 fn normalized(o: &Output, root: &Path) -> String {
     let timing = regex::Regex::new(r": [0-9.]+s$").unwrap();
-    let node_ms = regex::Regex::new(r"(\(|duration_ms )[0-9.]+(ms)?\)?").unwrap();
+    let node_ms = regex::Regex::new(r"(\(|duration_ms[: ]+)[0-9.]+(ms)?\)?").unwrap();
     let text = stdout(o).replace(root.to_str().unwrap(), "ROOT");
     text.lines().filter(|l| !l.contains("finished in") && !timing.is_match(l)).map(|l| node_ms.replace_all(l, "$1T").into_owned()).collect::<Vec<_>>().join("\n")
 }

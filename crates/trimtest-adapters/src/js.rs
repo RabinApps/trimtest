@@ -155,6 +155,23 @@ impl Js {
         })
     }
 
+    /// Does this runner type-check the TypeScript it loads (ts-jest, Vitest `typecheck`)? Then a type error in a file
+    /// the test never executes still fails it.
+    fn typechecks(&self, abs_root: &Path) -> bool {
+        let dir = abs_root.join(&self.root);
+        let Ok(rd) = std::fs::read_dir(&dir) else { return false };
+        let needle = match self.flavor {
+            Flavor::Jest => "ts-jest",
+            Flavor::Vitest => "typecheck",
+            _ => return false,
+        };
+        rd.flatten().any(|e| {
+            let n = e.file_name().to_string_lossy().to_string();
+            (n == "package.json" || n.starts_with("jest.config.") || n.starts_with("vitest.config.") || n.starts_with("vite.config.") || n.starts_with("vitest.workspace."))
+                && std::fs::read_to_string(e.path()).map(|t| t.contains(needle)).unwrap_or(false)
+        })
+    }
+
     fn in_e2e(&self, rel: &str) -> bool {
         self.e2e_dirs.iter().any(|d| under_root(d, rel)) || self.e2e_rules.iter().any(|r| r.matches_exactly(rel))
     }
@@ -672,6 +689,7 @@ impl Adapter for Js {
             })
             .collect();
         let (d1, d2, root) = (dir.clone(), dir, abs_root.to_path_buf());
+        let typechecks = self.typechecks(abs_root);
         Some(CoverageRun {
             before: Box::new(move || {
                 let _ = std::fs::remove_dir_all(&d1);
@@ -688,10 +706,44 @@ impl Adapter for Js {
                         e.all.extend(names.all);
                     }
                 }
+                // A script that ran from build output (`pkg/dist/index.js`) is its source's execution too.
+                for rel in cov.files.clone() {
+                    cov.files.extend(build_sources(&root, &rel));
+                }
+                // V8 reports scripts only: a JSON, CSS or GraphQL file the test loads leaves no trace. Keep them
+                // (only those in the test's static closure take effect). A runner that type-checks (ts-jest,
+                // Vitest typecheck) also reads TypeScript that never ran, so TS stays opaque too.
+                const CODE: &[&str] = &["js", "jsx", "mjs", "cjs", "ts", "tsx", "mts", "cts"];
+                let is_ts = |rel: &str| matches!(rel.rsplit_once('.').map(|(_, x)| x), Some("ts" | "tsx" | "mts" | "cts"));
+                let kind: &'static str = if typechecks { "v8-check" } else { "v8" };
+                cov.opaque = (*crate::cov::untraceable_files(&root, kind, CODE, &|rel, _| typechecks && is_ts(rel))).clone();
                 Ok(cov)
             }),
         })
     }
+}
+
+/// Source files a build-output path stands for: `pkg/dist/index.js` -> `pkg/src/index.ts` (first `dist`, `build`,
+/// `lib` or `out` directory replaced by `src`, any script extension), when the file exists.
+fn build_sources(root: &Path, rel: &str) -> Vec<String> {
+    let parts: Vec<&str> = rel.split('/').collect();
+    let mut out = Vec::new();
+    for (i, seg) in parts.iter().enumerate().take(parts.len().saturating_sub(1)) {
+        if !matches!(*seg, "dist" | "build" | "lib" | "out") {
+            continue;
+        }
+        let mut p = parts.clone();
+        p[i] = "src";
+        let base = p.join("/");
+        let stem = base.rsplit_once('.').map(|(s, _)| s).unwrap_or(&base);
+        for x in ["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs"] {
+            let cand = format!("{stem}.{x}");
+            if cand != rel && root.join(&cand).is_file() {
+                out.push(cand);
+            }
+        }
+    }
+    out
 }
 
 /// A file that was loaded but left no trace in an lcov report: Bun inlines constants and Deno reports
@@ -1293,5 +1345,68 @@ mod tests {
         assert!(bun.spawns_processes("const p = Bun.spawn(['ls']);") && bun.spawns_processes("await Bun.$`ls`;"));
         assert!(deno.spawns_processes("new Deno.Command('ls').outputSync();") && deno.spawns_processes("const w = new Worker(url);"));
         assert!(!deno.spawns_processes("Deno.test('x', () => {});"));
+    }
+
+    /// The `file://` URL V8 reports for `rel` under `root`: `/` separators and a `/`-prefixed drive, the
+    /// form Node writes even on Windows (`file:///C:/x`), so the report stays valid JSON there.
+    fn v8_url(root: &str, rel: &str) -> String {
+        let mut root = root.replace('\\', "/");
+        if !root.starts_with('/') {
+            root.insert(0, '/');
+        }
+        format!("file://{root}/{rel}")
+    }
+
+    /// A Windows root must survive the trip into the JSON report: a raw `\` is an invalid escape, and the
+    /// URL has to map back to the repo-relative path.
+    #[test]
+    fn a_windows_root_makes_a_v8_url_that_parses_and_maps_back() {
+        let url = v8_url(r"C:\Users\x", "src/a.js");
+        let json = format!(r#"{{"result":[{{"url":"{url}","functions":[]}}]}}"#);
+        assert!(serde_json::from_str::<serde_json::Value>(&json).is_ok(), "{json}");
+        assert_eq!(crate::cov::locate_in_root("C:/Users/x", "C:/Users/x", &url, true).as_deref(), Some("src/a.js"), "{url}");
+    }
+
+    /// Run `coverage()` for `f` over a project holding `files`, with `urls` reported by V8 as the scripts that ran.
+    fn v8_recording(f: Flavor, files: &[(&str, &str)], urls: &[&str]) -> Covered {
+        let d = tempfile::tempdir().unwrap();
+        for (rel, text) in files {
+            let p = d.path().join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, text).unwrap();
+        }
+        let scratch = tempfile::tempdir().unwrap();
+        let mut j = runner(f, "", all_peers(&[f]));
+        j.abs = d.path().to_path_buf();
+        let run = j.coverage("test/a.test.js", d.path(), scratch.path()).unwrap();
+        (run.before)();
+        let root = d.path().display().to_string();
+        let scripts: Vec<String> = urls.iter().map(|u| format!("{{\"url\":\"{}\",\"functions\":[{{\"functionName\":\"f\",\"ranges\":[{{\"count\":1}}]}}]}}", v8_url(&root, u))).collect();
+        std::fs::write(scratch.path().join("v8/coverage-1.json"), format!("{{\"result\":[{}]}}", scripts.join(","))).unwrap();
+        (run.parse)().unwrap()
+    }
+
+    #[test]
+    fn a_v8_recording_keeps_the_non_script_files_a_test_may_load() {
+        // V8 reports scripts only: a JSON or CSS file the test reads or imports leaves no trace, so editing it
+        // must still select the test (the opaque files are intersected with the test's static closure).
+        let cov = v8_recording(Flavor::Mocha, &[("src/a.js", "exports.f = () => 1;\n"), ("src/data.json", "{}"), ("src/style.css", "a{}")], &["src/a.js"]);
+        assert!(cov.opaque.contains("src/data.json") && cov.opaque.contains("src/style.css"), "{:?}", cov.opaque);
+        assert!(!cov.opaque.contains("src/a.js"));
+    }
+
+    #[test]
+    fn a_v8_recording_of_build_output_credits_the_source() {
+        let cov = v8_recording(Flavor::Mocha, &[("pkg/dist/index.js", "exports.f = () => 1;\n"), ("pkg/src/index.ts", "export const f = () => 1;\n")], &["pkg/dist/index.js"]);
+        assert!(cov.files.contains("pkg/src/index.ts"), "{:?}", cov.files);
+    }
+
+    #[test]
+    fn typescript_is_opaque_when_the_runner_typechecks() {
+        let ts = ("src/types.ts", "export type T = number;\n");
+        let jest = v8_recording(Flavor::Jest, &[("package.json", "{\"devDependencies\":{\"ts-jest\":\"1\"}}"), ("src/a.js", "exports.f = () => 1;\n"), ts], &["src/a.js"]);
+        assert!(jest.opaque.contains("src/types.ts"), "{:?}", jest.opaque);
+        let plain = v8_recording(Flavor::Jest, &[("package.json", "{}"), ("src/a.js", "exports.f = () => 1;\n"), ts], &["src/a.js"]);
+        assert!(!plain.opaque.contains("src/types.ts"), "{:?}", plain.opaque);
     }
 }
