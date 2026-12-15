@@ -21,6 +21,8 @@ hero:
 ---
 
 import { Card, CardGrid } from '@astrojs/starlight/components';
+import InstallTabs from '../../components/InstallTabs.mdx';
+import { Tabs, TabItem } from '@astrojs/starlight/components';
 
 <CardGrid stagger>
   <Card title="Language-agnostic" icon="puzzle">
@@ -40,6 +42,12 @@ import { Card, CardGrid } from '@astrojs/starlight/components';
     every page of these docs is available as plain markdown.
   </Card>
 </CardGrid>
+
+## Install
+
+<InstallTabs />
+
+See the [full install guide](/start/install/) for checksum verification, pinning, and per-language requirements.
 
 ## At a glance
 
