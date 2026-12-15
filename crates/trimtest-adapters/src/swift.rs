@@ -119,14 +119,14 @@ fn declared_resources(args: &str) -> Vec<String> {
 fn local_package_paths(text: &str) -> Vec<Option<String>> {
     static CALL: OnceLock<Regex> = OnceLock::new();
     let call = CALL.get_or_init(|| Regex::new(r"\.package\s*\(").unwrap());
+    static PATH: OnceLock<Regex> = OnceLock::new();
+    let path = PATH.get_or_init(|| Regex::new(r#"(?:^|,)\s*path\s*:\s*("[^"\\]*")?"#).unwrap());
     let code = blank_c_comments(text);
     let mut out = Vec::new();
     for m in call.find_iter(&code) {
         let open = m.end() - 1;
         let Some(close) = matching(&code, open) else { continue };
         let args = &code[open + 1..close];
-        static PATH: OnceLock<Regex> = OnceLock::new();
-        let path = PATH.get_or_init(|| Regex::new(r#"(?:^|,)\s*path\s*:\s*("[^"\\]*")?"#).unwrap());
         let Some(c) = path.captures(args) else { continue };
         out.push(c.get(1).map(|q| q.as_str().trim_matches('"').to_string()));
     }

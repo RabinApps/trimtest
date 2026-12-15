@@ -157,7 +157,8 @@ fn linking_names(adapters: &[Box<dyn Adapter>], sc: &Scan, adapter: &str, from: 
             }
         }
     }
-    let by_symbol: Vec<String> = entry.ex.imports.iter().filter_map(|spec| spec.strip_prefix("sym:").filter(|_| a.resolve(from, spec, &idx).iter().any(|t| t == to))).take(3).map(String::from).collect();
+    let by_symbol: Vec<String> =
+        entry.ex.imports.iter().filter_map(|spec| spec.strip_prefix("sym:").filter(|_| a.resolve(from, spec, &idx).iter().any(|t| t == to))).take(3).map(String::from).collect();
     if !by_symbol.is_empty() {
         return by_symbol;
     }

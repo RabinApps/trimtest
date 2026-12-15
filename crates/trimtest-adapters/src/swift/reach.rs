@@ -16,7 +16,10 @@
 use super::*;
 use trimtest_core::map::CacheEntry;
 use trimtest_core::UnitKind;
-use trimtest_graph::{SWIFT_META, SWIFT_META_ATTR, SWIFT_META_IN, SWIFT_META_PRIVATE, SWIFT_META_PROTOCOL, SWIFT_META_RISKY, SWIFT_META_TYPE, SWIFT_REGION_DECL, SWIFT_REGION_MEMBER, SWIFT_REGION_OPAQUE, SWIFT_REGION_TYPE};
+use trimtest_graph::{
+    SWIFT_META, SWIFT_META_ATTR, SWIFT_META_IN, SWIFT_META_PRIVATE, SWIFT_META_PROTOCOL, SWIFT_META_RISKY, SWIFT_META_TYPE, SWIFT_REGION_DECL, SWIFT_REGION_MEMBER, SWIFT_REGION_OPAQUE,
+    SWIFT_REGION_TYPE,
+};
 
 /// Extension members that run without being named (see `swift_declare_extension`).
 const IMPLICIT: &[&str] = &[
@@ -273,7 +276,6 @@ impl Swift {
             }
         }
 
-
         // Files reached by a module or a runtime lookup rather than a name.
         let mut idx = Index::default();
         for (f, e) in graph {
@@ -327,7 +329,8 @@ impl Swift {
                 }
             }
         }
-        let (top, members, types): (Vec<&str>, Vec<&str>, Vec<&str>) = (top.iter().map(String::as_str).collect(), members.iter().map(String::as_str).collect(), types.iter().map(String::as_str).collect());
+        let (top, members, types): (Vec<&str>, Vec<&str>, Vec<&str>) =
+            (top.iter().map(String::as_str).collect(), members.iter().map(String::as_str).collect(), types.iter().map(String::as_str).collect());
         let own = w.nodes_of(seed_at);
         Some(self.names_reach(w, seed_at, &top, &members, &types, &own).into_iter().map(|(f, p)| (w.files[f].to_string(), w.files[p].to_string())).collect())
     }

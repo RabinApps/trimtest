@@ -444,13 +444,9 @@ fn runners(edit: (&str, &str)) -> BTreeSet<String> {
     let src = "public protocol Runner { func run() -> Int }\npublic struct Alpha: Runner {\n    public init() {}\n    public func run() -> Int { 1 }\n}\npublic struct Beta: Runner {\n    public init() {}\n    public func run() -> Int { 2 }\n}\npublic func drive<T: Runner>(_ r: T) -> Int { r.run() }\npublic func makeAlpha() -> Alpha { Alpha() }\npublic let registry: [Runner] = [Beta()]\n";
     let d = project();
     write(d.path(), "Sources/Lib/Runners.swift", src);
-    for (n, body) in [
-        ("Direct", "_ = Alpha().run()"),
-        ("Generic", "_ = drive(Alpha())"),
-        ("GenericBeta", "_ = drive(Beta())"),
-        ("Factory", "_ = makeAlpha().run()"),
-        ("Registry", "_ = registry.map { $0.run() }"),
-    ] {
+    for (n, body) in
+        [("Direct", "_ = Alpha().run()"), ("Generic", "_ = drive(Alpha())"), ("GenericBeta", "_ = drive(Beta())"), ("Factory", "_ = makeAlpha().run()"), ("Registry", "_ = registry.map { $0.run() }")]
+    {
         write(d.path(), &format!("Tests/LibTests/{n}Tests.swift"), &case(n, body));
     }
     trimtest(d.path(), &["record"]);

@@ -7,6 +7,8 @@ Before planning any task, run through the "Hard-won lessons" checklist below.
 
 ## Before you finish
 
+- Run `cargo fmt --all` before every commit, and check it with `cargo fmt --all --check`. CI's `fmt` job runs that
+  check and fails the whole PR on any diff, so an unformatted commit is a failed run.
 - `cargo test --workspace` and `cargo clippy --workspace` must be clean.
 - Every fix needs a regression test, written to fail first.
 - Soundness comes first: a change trimtest traces always selects at least the tests that reach it. A changed file

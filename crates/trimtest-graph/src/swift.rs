@@ -106,7 +106,22 @@ pub const SWIFT_META_ATTR: &str = "\u{1}attr";
 pub const SWIFT_META_PROTOCOL: &str = "\u{1}protocol";
 
 /// Attributes that change nothing about who can reach a declaration at run time.
-const HARMLESS_ATTRIBUTES: &[&str] = &["available", "MainActor", "discardableResult", "inlinable", "usableFromInline", "Sendable", "preconcurrency", "frozen", "inline", "_disfavoredOverload", "_spi", "unchecked", "nonisolated", "retroactive"];
+const HARMLESS_ATTRIBUTES: &[&str] = &[
+    "available",
+    "MainActor",
+    "discardableResult",
+    "inlinable",
+    "usableFromInline",
+    "Sendable",
+    "preconcurrency",
+    "frozen",
+    "inline",
+    "_disfavoredOverload",
+    "_spi",
+    "unchecked",
+    "nonisolated",
+    "retroactive",
+];
 
 /// Attributes of a declaration that are not known to be harmless.
 fn swift_odd_attributes(node: Node, src: &[u8]) -> bool {
@@ -1065,5 +1080,3 @@ pub fn swift_xctest_names(src: &str) -> Option<Vec<String>> {
     }
     (classes == 0 && has_test && !names.contains("XCTestCase")).then(|| names.into_iter().collect())
 }
-
-
