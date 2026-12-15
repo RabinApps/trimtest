@@ -741,6 +741,8 @@ pub(crate) fn detect_with(root: &Path, cfg: &trimtest_core::config::Config, ws: 
                 test_cmd,
                 bundles: Default::default(),
                 complete: Default::default(),
+                manifests: Default::default(),
+                linked: Default::default(),
             }));
         }
         // Xcode projects: `Foo.xcodeproj/project.pbxproj`, one adapter per project bundle.
