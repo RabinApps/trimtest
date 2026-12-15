@@ -22,6 +22,32 @@ it selects more tests, never fewer. That is why `restore` walks back through anc
 If anything about a cached map is in doubt, trimtest refuses it and leaves your local map alone. With no map, `select`
 and `run` run everything, which is the sound default.
 
+## GitHub Actions (caching `.trimtest/`)
+
+Use `actions/cache` with the key `trimtest cache key` prints. The map is small and repo-relative, so one cache entry
+per commit is enough.
+
+```yaml
+- uses: actions/cache@v4
+  with:
+    path: .trimtest
+    key: ${{ steps.key.outputs.key }}
+    restore-keys: trimtest-map-v${{ env.MAP_FORMAT }}-
+- run: trimtest cache restore --from /tmp/trimtest-cache || true
+```
+
+Record the map on the default branch in a scheduled job, then let pull-request jobs restore it. An older map is safe:
+it selects more tests, never fewer, so a cache miss never hides a failure.
+
+## Merge queue and nightly full run (safety net)
+
+- A merge-queue job must run `trimtest run --full` (or rely on the nightly full run) before merging, because a green
+  subset is not a green suite.
+- Keep a nightly `trimtest run --full` even when every pull request passes its selection: it is the only check that
+  catches changes trimtest cannot trace.
+- Pin the trimtest version in CI so the cache key stays stable; the format and version are part of the key, so an
+  upgrade simply misses the cache and re-records.
+
 ## Commands
 
 | Command | What it does |

@@ -50,6 +50,16 @@ reported as `unobserved`. `select --verbose` does not list this blind spot yet.
   attached to every test that statically depends on them.
 - Tests that start other processes run on any change.
 
+## Flaky tests are not detected
+
+trimtest selects tests; it does not detect flaky ones. Flakiness is unobservable from a single run: a test that
+passes once and fails once is only visible if it runs twice. Without re-runs, trimtest cannot tell a flake from a
+real failure, so it does not try, and it does not skip a test because it "looks flaky".
+
+If you need flaky detection, run trimtest's selection with a detector on top: BuildPulse, Codecov Test Analytics,
+or an open-source detector such as flakeguard. trimtest's `history.json` records recent and frequent failures to
+order selected tests, but that is ordering, not detection.
+
 ## What it cannot see
 
 - Access by string: `getattr(mod, "NAME")`, dynamic `require(variable)` without a recording.

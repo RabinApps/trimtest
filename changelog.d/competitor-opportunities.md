@@ -1,0 +1,4 @@
+- Added `docs/src/content/docs/trust/benchmarks.md`: published soundness and selection numbers from `bench/RESULTS.md` (mutation-based bench, zero misses, Wilson intervals, sample-size caveats).
+- Updated `docs/src/content/docs/trust/limits.md`: new "Flaky tests are not detected" section stating trimtest does not detect flakes, how to combine with a detector, and a link to the research page.
+- Updated `docs/src/content/docs/guides/shared-baseline-cache.md`: GitHub Actions `actions/cache` example for `.trimtest/`, plus merge-queue and nightly full-run safety-net guidance.
+- Updated `docs/src/content/docs/agents/for-ai-agents.md`: `trimtest explain <test> --json` for machine-readable edges and evidence tier, so agents can self-correct on a suspected miss.
