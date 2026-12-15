@@ -76,9 +76,9 @@ fn a_file_private_declaration_is_not_reachable_by_name() {
         ("Tests/KitTests/ProbeTests.swift", "import XCTest\n@testable import Kit\nfinal class ProbeTests: XCTestCase { func testIt() { _ = Probe() } }\n"),
     ];
     let selected = after(TARGETS, &extra, "Sources/Kit/Probe.swift", "public struct Probe { public init() {} }\nfileprivate func get() -> Int { 2 }\n");
-    // Nothing reaches it by name, so it is traced module by module: the library's users, not by `get`.
-    // `Store` calls a `get` of its own; the file-private one must not link it.
-    assert_eq!(selected, set(&["Probe"]));
+    // Nothing in the file calls it, so no test runs it. `Store` calls a `get` of its own; the file-private one must not
+    // link it (the change is still observed: `ProbeTests` names the file).
+    assert!(selected.is_empty(), "{selected:?}");
 }
 
 #[test]
@@ -115,6 +115,46 @@ fn a_script_outside_every_target_links_nothing() {
     let extra = [("scripts/icons.swift", "func reload() -> Int { 9 }\n")];
     assert_eq!(after(TARGETS, &extra, "Sources/tool/Reload.swift", "func reload() -> Int { 3 }\n"), set(&["Reload"]));
     assert_eq!(after(TARGETS, &extra, "scripts/icons.swift", "func reload() -> Int { 8 }\n"), set(&[]));
+}
+
+#[test]
+fn a_script_outside_every_target_links_nothing_when_a_conditional_target_has_no_directory_here() {
+    // Kinhin declares `CZlib` under `#if os(Linux)`, so on macOS its directory is absent.
+    let targets = format!("{TARGETS}  .target(name: \"Elsewhere\", path: \"Sources/Elsewhere\"),\n");
+    // The script calls `reload()` and a Kit test calls the script's `render()`: a bridge only if the script is linked.
+    let extra = [
+        ("scripts/icons.swift", "func render() -> Int { reload() }\n"),
+        ("Tests/KitTests/RenderTests.swift", "import XCTest\n@testable import Kit\nfinal class RenderTests: XCTestCase { func testIt() { _ = render() } }\n"),
+    ];
+    assert_eq!(after(&targets, &extra, "Sources/tool/Reload.swift", "func reload() -> Int { 3 }\n"), set(&["Reload"]));
+}
+
+#[test]
+fn a_package_nested_in_the_repository_shares_no_names_with_the_root_package() {
+    // `Tests/E2E` has its own `Package.swift` and no `.package(path:)` links it, so its `reload` is not ours.
+    let extra = [
+        ("Tests/E2E/Package.swift", "// swift-tools-version:5.9\nimport PackageDescription\nlet package = Package(name: \"E2E\", targets: [.target(name: \"E2E\")])\n"),
+        ("Tests/E2E/Sources/E2E/Reload.swift", "func reload() -> Int { 9 }\n"),
+    ];
+    assert_eq!(after(TARGETS, &extra, "Sources/tool/Reload.swift", "func reload() -> Int { 3 }\n"), set(&["Reload"]));
+}
+
+#[test]
+fn a_nested_package_the_manifest_builds_from_a_path_is_not_set_apart() {
+    let extra = [
+        ("Tests/E2E/Package.swift", "// swift-tools-version:5.9\nimport PackageDescription\nlet package = Package(name: \"E2E\", targets: [.target(name: \"E2E\")])\n"),
+        ("Tests/E2E/Sources/E2E/Reload.swift", "func reload() -> Int { 9 }\n"),
+    ];
+    let d = tempfile::tempdir().unwrap();
+    let manifest = format!("// swift-tools-version:5.9\nimport PackageDescription\nlet package = Package(name: \"p\", dependencies: [.package(path: \"Tests/E2E\")], targets: [\n{TARGETS}])\n");
+    write(d.path(), "Package.swift", &manifest);
+    for (p, s) in FILES.iter().chain(extra.iter()) {
+        write(d.path(), p, s);
+    }
+    trimtest(d.path(), &["record"]);
+    write(d.path(), "Tests/E2E/Sources/E2E/Reload.swift", "func reload() -> Int { 8 }\n");
+    // A path dependency is compiled into this package: an edit inside it runs everything (a full-run trigger).
+    assert!(trimtest(d.path(), &["select", "--paths"]).lines().count() > 1);
 }
 
 #[test]

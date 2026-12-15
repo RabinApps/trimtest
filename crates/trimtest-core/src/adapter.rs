@@ -227,6 +227,15 @@ pub trait Adapter: Send + Sync {
     fn resolves_by_name(&self) -> bool {
         false
     }
+    /// Declaration-level reach, for adapters whose files are split into `units` and whose `resolve` follows names. For each
+    /// changed file `seeds` gives (with its entry at the baseline) the files holding a declaration that the change can
+    /// reach are returned, each with the file whose declaration led to it (the seed itself is not listed). `graph` holds every
+    /// file of this adapter. A seed missing from the answer cannot be followed declaration by declaration (a file that
+    /// does not split, a change to something the compiler or a framework calls without naming it): the file-level edges
+    /// decide for it, which selects more, never fewer.
+    fn reach_units(&self, _seeds: &[(&str, Option<&crate::map::CacheEntry>)], _graph: &BTreeMap<String, crate::map::CacheEntry>) -> BTreeMap<String, Vec<(String, String)>> {
+        BTreeMap::new()
+    }
     /// For adapters whose `resolve` follows names: what the same import would mean module by module. A changed file
     /// no test reaches by name is traced through these instead, so a missed name never means "run nothing".
     /// A second way to measure `test`, tried when a step of `coverage` fails (a faster launch that does not suit

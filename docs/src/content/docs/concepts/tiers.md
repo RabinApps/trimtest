@@ -158,9 +158,17 @@ never calls does not count. Where the coverage tool cannot tell which functions 
 A recording made by an earlier version is not trusted for such a test until `record` measures it again. Node children inherit the V8 coverage environment, so Jest
 and Vitest are measured normally.
 
-A SwiftPM test file or `.executableTarget` is only run by a process from build output. A test that starts processes
+A SwiftPM file of a package target (test, `.executableTarget` or library) is only run by a process from build output. A test that starts processes
 therefore depends on them through those processes only when its test code (the test, or a helper only tests use)
 looks for that output: `Bundle(for:)`, `Bundle.allBundles`, `Bundle.main.bundleURL`, `productsDirectory`,
 `BUILT_PRODUCTS_DIR`, a `.build/` path, `swift run` or `swift build`, a `...BIN...` environment variable, or a
-package script that does one of these. Library code is always covered. If your tests receive a binary's path some
+package script that does one of these. A library edit reaches a test that starts processes only by the names the
+test uses, like any other test. If your tests receive a binary's path some
 other way, name the build output in the test helper that reads it.
+
+For Swift, the static tier follows names declaration by declaration. A change to something the engine or the app
+reaches (a hub type, common member names such as `start`, `run`, `status`) reaches nearly every test that way, and
+`select` says so when more than 80% of a project's tests are selected by name links alone. Run
+`trimtest record --coverage` (and share it through the baseline cache) and the same edits select only the tests
+that executed the changed function: on a 594-test package, real edits selected 3 to 22 tests with a recording against
+all 594 without one.

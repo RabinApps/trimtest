@@ -2,11 +2,14 @@ use crate::util::*;
 use regex::Regex;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 use trimtest_core::adapter::{join, strip_root, under_root};
+use trimtest_core::map::CacheEntry;
 use trimtest_core::{Adapter, Command, CoverageRun, Covered, Extracted, Index, Unit};
 use trimtest_graph::{swift_suites, swift_symbols, swift_units, swift_xctest_names};
+
+mod reach;
 
 pub(crate) const SWIFT_STYLE: Style = Style {
     line_comment: "//",
@@ -116,14 +119,14 @@ fn declared_resources(args: &str) -> Vec<String> {
 fn local_package_paths(text: &str) -> Vec<Option<String>> {
     static CALL: OnceLock<Regex> = OnceLock::new();
     let call = CALL.get_or_init(|| Regex::new(r"\.package\s*\(").unwrap());
+    static PATH: OnceLock<Regex> = OnceLock::new();
+    let path = PATH.get_or_init(|| Regex::new(r#"(?:^|,)\s*path\s*:\s*("[^"\\]*")?"#).unwrap());
     let code = blank_c_comments(text);
     let mut out = Vec::new();
     for m in call.find_iter(&code) {
         let open = m.end() - 1;
         let Some(close) = matching(&code, open) else { continue };
         let args = &code[open + 1..close];
-        static PATH: OnceLock<Regex> = OnceLock::new();
-        let path = PATH.get_or_init(|| Regex::new(r#"(?:^|,)\s*path\s*:\s*("[^"\\]*")?"#).unwrap());
         let Some(c) = path.captures(args) else { continue };
         out.push(c.get(1).map(|q| q.as_str().trim_matches('"').to_string()));
     }
@@ -617,6 +620,10 @@ pub struct Swift {
     /// Where the coverage-instrumented test bundles are, once built; `None` when they cannot be launched directly.
     pub bundles: OnceLock<Option<PathBuf>>,
     pub complete: OnceLock<bool>,
+    /// Directories (relative to the root) that hold their own `Package.swift`, as the files under them are asked about.
+    pub manifests: Mutex<BTreeMap<String, bool>>,
+    /// Directories of the packages the root manifest builds from a path; `None` when it computes one.
+    pub linked: OnceLock<Option<Vec<String>>>,
 }
 
 /// How code says where a package's build output is, or has SwiftPM run it. A process cannot run a freshly built
@@ -906,8 +913,12 @@ impl Swift {
     fn visible(&self, from: &str, to: &str) -> bool {
         let (f, t) = (self.target_info(from), self.target_info(to));
         // A script beside the package is compiled into no target, so nothing can name what is in it, or it in them.
-        // Only when every target was found where the manifest says: otherwise the file may belong to the missing one.
+        // Only when the manifest was read in full: otherwise the file may belong to a target it did not show.
         if from != to && (f.is_none() || t.is_none()) && self.complete() {
+            return false;
+        }
+        // Two packages that do not build each other share no names.
+        if from != to && self.separate_package(from) != self.separate_package(to) {
             return false;
         }
         let (Some((_, from_target, from_test)), Some((_, to_target, to_test))) = (f, t) else { return true };
@@ -949,9 +960,39 @@ impl Swift {
         !strip_root(&self.root, from).starts_with("Tests/") && self.test_code_unreachable(from, to, from_test, to_test)
     }
 
-    /// Does every declared target have sources where this reading of the manifest puts it, with nothing computed?
+    /// The nested package a file belongs to when that package is not part of this one: its nearest ancestor directory
+    /// (below the root) holding a `Package.swift`, unless the root manifest builds a package from that path. Its files
+    /// are in no target here, and nothing in this package can name them (or they it) without a `.package(path:)`,
+    /// which `full_run_triggers` already turns into a full run. `None` for the package's own files, and wherever the
+    /// manifest computes a path.
+    fn separate_package(&self, rel: &str) -> Option<String> {
+        let linked = self.linked.get_or_init(|| {
+            let manifest = std::fs::read_to_string(self.abs.join("Package.swift")).ok()?;
+            local_package_paths(&manifest).into_iter().collect()
+        });
+        let linked = linked.as_ref()?;
+        let r = strip_root(&self.root, rel);
+        let mut dir = Path::new(r).parent()?;
+        while !dir.as_os_str().is_empty() {
+            let d = dir.to_string_lossy().into_owned();
+            let has = *self.manifests.lock().ok()?.entry(d.clone()).or_insert_with(|| self.abs.join(&d).join("Package.swift").is_file());
+            if has {
+                let inside = |p: &String| {
+                    let p = p.trim_start_matches("./").trim_end_matches('/');
+                    p == "." || d == p || d.starts_with(&format!("{p}/")) || p.starts_with(&format!("{d}/"))
+                };
+                return if linked.iter().any(inside) { None } else { Some(d) };
+            }
+            dir = dir.parent()?;
+        }
+        None
+    }
+
+    /// Is every target of the manifest known, with nothing computed? A target whose directory is absent here (one
+    /// declared under `#if os(Linux)`, on a Mac) holds no file, so it does not make the reading incomplete; a manifest
+    /// the scan could not read to the end (`notes`) does.
     fn complete(&self) -> bool {
-        *self.complete.get_or_init(|| !self.targets.is_empty() && self.targets.iter().all(|t| !t.open_deps && self.abs.join(&t.path).is_dir()))
+        *self.complete.get_or_init(|| !self.targets.is_empty() && self.notes.is_empty() && self.targets.iter().all(|t| !t.open_deps))
     }
 
     /// Files that declare what a literal runtime lookup of `name` spells.
@@ -1278,11 +1319,14 @@ impl Adapter for Swift {
     fn resolves_by_name(&self) -> bool {
         true
     }
+    fn reach_units(&self, seeds: &[(&str, Option<&CacheEntry>)], graph: &BTreeMap<String, CacheEntry>) -> BTreeMap<String, Vec<(String, String)>> {
+        self.reach_units_of(seeds, graph)
+    }
     fn coarse_resolve(&self, from: &str, spec: &str, idx: &Index) -> Option<Vec<String>> {
         Some(self.module_level(from, spec, idx))
     }
     fn discovery_key(&self) -> String {
-        "swift-symbols-10".into()
+        "swift-symbols-11".into()
     }
     fn full_selection_is_unfiltered(&self) -> bool {
         true
@@ -1342,9 +1386,11 @@ impl Adapter for Swift {
         static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
         crate::util::re(&RE, r"\bProcess\(\)|\bNSTask\b|posix_spawn|\bPipe\(\)|\bNSPipe\b|\bpopen\(|\bsystem\(|\bfork\(|\bexecv[pe]?\(").is_match(src)
     }
+    /// Every file of a target counts, library code too: a test that starts a process may run anything built, but
+    /// what it runs from a library is reached by the names it uses (and by what it records), not by starting a process.
     fn runs_only_when_built(&self, rel: &str) -> bool {
         match self.target_of(rel) {
-            Some(t) => t.test || t.exec,
+            Some(_) => true,
             None => matches!(self.target_info(rel), Some((_, _, true))),
         }
     }
@@ -1801,6 +1847,8 @@ let package = Package(name: "P", targets: [
             test_cmd: vec!["swift".into(), "test".into()],
             bundles: Default::default(),
             complete: Default::default(),
+            manifests: Default::default(),
+            linked: Default::default(),
         }
     }
 

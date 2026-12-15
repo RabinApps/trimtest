@@ -157,7 +157,17 @@ fn linking_names(adapters: &[Box<dyn Adapter>], sc: &Scan, adapter: &str, from: 
             }
         }
     }
-    entry.ex.imports.iter().filter_map(|spec| spec.strip_prefix("sym:").filter(|_| a.resolve(from, spec, &idx).iter().any(|t| t == to))).take(3).map(String::from).collect()
+    let by_symbol: Vec<String> =
+        entry.ex.imports.iter().filter_map(|spec| spec.strip_prefix("sym:").filter(|_| a.resolve(from, spec, &idx).iter().any(|t| t == to))).take(3).map(String::from).collect();
+    if !by_symbol.is_empty() {
+        return by_symbol;
+    }
+    // Followed declaration by declaration (`Adapter::reach_units`): what a unit of `from` mentions that a unit of `to` declares.
+    let (Some(users), Some(declared)) = (entry.units.as_ref(), g.get(to).and_then(|e| e.units.as_ref())) else { return vec![] };
+    let names: std::collections::BTreeSet<&str> = declared.iter().flat_map(|u| u.names.iter().map(String::as_str)).filter(|n| !n.starts_with('\u{1}')).collect();
+    let mut found: Vec<String> = users.iter().flat_map(|u| u.refs.iter()).filter(|r| names.contains(r.as_str())).cloned().collect::<std::collections::BTreeSet<_>>().into_iter().collect();
+    found.truncate(3);
+    found
 }
 
 pub(crate) fn explain(root: &Path, path: &str, json: bool, base: Option<String>) -> Result<()> {
