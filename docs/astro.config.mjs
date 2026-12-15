@@ -42,7 +42,7 @@ export default defineConfig({
         { label: 'Guides', items: ['guides/github-actions', 'guides/shared-baseline-cache', 'guides/sharding', 'guides/monorepos', 'guides/timeouts', 'guides/verify', 'guides/flaky-tests','guides/windows', 'guides/editor-integration', 'guides/troubleshooting'] },
         { label: 'Reference', items: ['reference/cli', 'reference/config', 'reference/exit-codes', 'reference/json-output', 'reference/support-matrix'] },
         { label: 'For AI agents', items: ['agents/for-ai-agents'] },
-        { label: 'Trust', items: ['trust/soundness', 'trust/limits', 'trust/changelog'] },
+        { label: 'Trust', items: ['trust/soundness', 'trust/limits', 'trust/benchmarks', 'trust/changelog'] },
         { label: 'Compare', items: ['compare/test-impact-analysis', 'compare/pytest', 'compare/jest-vitest', 'compare/monorepo-tools'] },
         { label: 'Project', items: ['project/support', { label: 'Blog', link: '/blog/' }] },
       ],
