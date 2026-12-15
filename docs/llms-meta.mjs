@@ -22,6 +22,7 @@ export const sections = [
   ['Guides', ['guides/github-actions', 'guides/sharding', 'guides/monorepos', 'guides/shared-baseline-cache', 'guides/flaky-tests', 'guides/verify', 'guides/editor-integration', 'guides/timeouts', 'guides/windows', 'guides/troubleshooting']],
   ['Reference', ['reference/cli', 'reference/config', 'reference/exit-codes', 'reference/json-output', 'reference/support-matrix']],
   ['Compare', ['compare/test-impact-analysis', 'compare/pytest', 'compare/jest-vitest', 'compare/monorepo-tools', 'compare/launchable', 'compare/develocity', 'compare/datadog-tia']],
+  ['Research', ['research/competitors']],
   ['Trust', ['trust/soundness', 'trust/limits', 'trust/changelog']],
   ['Blog', ['blog', 'blog/first-release']],
   ['Project', ['project/support']],

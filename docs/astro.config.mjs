@@ -44,6 +44,7 @@ export default defineConfig({
         { label: 'For AI agents', items: ['agents/for-ai-agents'] },
         { label: 'Trust', items: ['trust/soundness', 'trust/limits', 'trust/changelog'] },
         { label: 'Compare', items: ['compare/test-impact-analysis', 'compare/pytest', 'compare/jest-vitest', 'compare/monorepo-tools'] },
+        { label: 'Research', items: ['research/competitors'] },
         { label: 'Project', items: ['project/support', { label: 'Blog', link: '/blog/' }] },
       ],
     }),

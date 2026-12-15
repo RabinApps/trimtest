@@ -1,0 +1,1 @@
+- Added `docs/src/content/docs/research/competitors.md`: a competitor research page comparing Datadog TIA, Develocity PTS, CloudBees Smart Tests, CircleCI TIA, Nx, Turborepo, Bazel, Pants, pytest-testmon, Jest, Vitest, cargo nextest, go test, dotnet test, and Ar9av/testscope, with a comparison table, per-competitor notes and sources, and a "what trimtest can do better" section.
