@@ -233,6 +233,9 @@ pub struct Dart {
 }
 
 impl Adapter for Dart {
+    fn reads_skip(&self, glob: &str, changed: &str) -> bool {
+        glob == "**" && changed.ends_with(".dart")
+    }
     fn name(&self) -> String {
         let n = if self.flutter { "flutter" } else { "dart" };
         if self.root.is_empty() {
@@ -618,6 +621,9 @@ impl DartPatrol {
 }
 
 impl Adapter for DartPatrol {
+    fn reads_skip(&self, glob: &str, changed: &str) -> bool {
+        glob == "**" && changed.ends_with(".dart")
+    }
     fn name(&self) -> String {
         if self.dart.root.is_empty() {
             "patrol".into()
@@ -926,6 +932,82 @@ mod tests {
             "assets/logo.png",
         );
         assert!(picked.is_empty(), "{picked:?}");
+    }
+
+    /// Issue 109 (follow-up): a lib file that builds a path for `File(` / `Directory(` widens its reads to everything,
+    /// but Dart source is never data, so it must not "read" a changed test or library and drag in its importers.
+    #[test]
+    fn a_file_reading_a_computed_path_does_not_read_dart_sources() {
+        for body in
+            ["import 'dart:io';\nString rec(String dir, String name) => File('$dir/$name').readAsStringSync();\n", "import 'dart:io';\nvar d = (String base, String x) => Directory('$base/$x');\n"]
+        {
+            let files = [
+                ("lib/recorder.dart", body),
+                ("lib/utils.dart", "import 'package:p/recorder.dart';\nint u() => 1;\n"),
+                ("lib/a.dart", "int a() => 1;\n"),
+                ("test/utils_test.dart", "import 'package:p/utils.dart';\nvoid main() {}\n"),
+                ("test/a_test.dart", "import 'package:p/a.dart';\nvoid main() {}\n"),
+            ];
+            for changed in ["test/a_test.dart", "lib/a.dart"] {
+                let (picked, _) = dart_select(&files, changed);
+                assert_eq!(picked, ["test/a_test.dart"], "changed {changed}, reader {body}: {picked:?}");
+            }
+        }
+    }
+
+    /// Soundness: a reader with a literal directory (`lib/**`) still reads a changed source under it.
+    #[test]
+    fn a_literal_directory_reader_still_reads_sources_under_it() {
+        for body in ["import 'dart:io';\nString rec(String name) => File('lib/$name').readAsStringSync();\n", "import 'dart:io';\nvar d = (String l) => Directory('lib/$l');\n"] {
+            let files = [
+                ("lib/recorder.dart", body),
+                ("lib/a.dart", "int a() => 1;\n"),
+                ("test/rec_test.dart", "import 'package:p/recorder.dart';\nvoid main() {}\n"),
+                ("test/a_test.dart", "import 'package:p/a.dart';\nvoid main() {}\n"),
+            ];
+            let (picked, _) = dart_select(&files, "lib/a.dart");
+            assert!(picked.contains(&"test/rec_test.dart".to_string()), "{body}: {picked:?}");
+        }
+    }
+
+    /// Monorepo: package b's catch-all reader must not read a changed `.dart` file in package a.
+    #[test]
+    fn a_catch_all_reader_in_one_package_does_not_read_another_packages_sources() {
+        let d = tempfile::tempdir().unwrap();
+        for (rel, body) in [
+            ("packages/a/lib/a.dart", "int a() => 1;\n"),
+            ("packages/a/test/a_test.dart", "import 'package:a/a.dart';\nvoid main() {}\n"),
+            ("packages/b/lib/recorder.dart", "import 'dart:io';\nString rec(String dir, String name) => File('$dir/$name').readAsStringSync();\n"),
+            ("packages/b/test/rec_test.dart", "import 'package:b/recorder.dart';\nvoid main() {}\n"),
+        ] {
+            let p = d.path().join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, body).unwrap();
+        }
+        let mk = |n: &str| Dart { root: format!("packages/{n}"), package: n.into(), flutter: false, local_packages: vec![], members: vec![], assets: vec![], patrol: None, full_runs: vec![] };
+        let adapters: Vec<Box<dyn Adapter>> = vec![Box::new(mk("a")), Box::new(mk("b"))];
+        let cfg = trimtest_core::config::Config::default();
+        let sc = trimtest_core::select::scan(d.path(), &adapters, &cfg, None).unwrap();
+        let base = trimtest_core::select::Baseline::Git { changed: vec!["packages/a/lib/a.dart".into()], deleted: vec![], ancestors: vec![], label: "t".into(), merge_base: "HEAD".into() };
+        let sel = trimtest_core::select::select(&sc, &adapters, &cfg, &base, &[], None, trimtest_core::select::Tier::Static).unwrap();
+        let all: Vec<String> = sel.adapters.iter().flat_map(|a| a.selected.iter().map(|t| t.test.clone())).collect();
+        assert!(all.contains(&"packages/a/test/a_test.dart".to_string()), "{all:?}");
+        assert!(!all.contains(&"packages/b/test/rec_test.dart".to_string()), "{all:?}");
+    }
+
+    /// Soundness: the same reader still ties a changed data file to the tests that import it.
+    #[test]
+    fn a_file_reading_a_computed_path_still_reads_data_files() {
+        let (picked, _) = dart_select(
+            &[
+                ("lib/recorder.dart", "import 'dart:io';\nString rec(String dir, String name) => File('$dir/$name').readAsStringSync();\n"),
+                ("test/rec_test.dart", "import 'package:p/recorder.dart';\nvoid main() {}\n"),
+                ("test/other_test.dart", "void main() {}\n"),
+                ("fixtures/user.json", "{}\n"),
+            ],
+            "fixtures/user.json",
+        );
+        assert!(picked.contains(&"test/rec_test.dart".to_string()), "{picked:?}");
     }
 
     #[test]
