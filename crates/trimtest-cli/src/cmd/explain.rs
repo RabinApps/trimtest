@@ -7,12 +7,12 @@
 
 use anyhow::{Context, Result};
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::Path;
 use trimtest_core::adapter::{Index, ANY_SPEC, ANY_UNBUILT_SPEC};
 use trimtest_core::config::Config;
-use trimtest_core::glob;
-use trimtest_core::select::{scan, Scan, Tier};
+use trimtest_core::map::CacheEntry;
+use trimtest_core::select::{is_stopped, scan, stop_globs, Scan, Tier};
 use trimtest_core::{Adapter, Map};
 
 use super::shared::compute;
@@ -189,71 +189,106 @@ pub(crate) fn explain(root: &Path, path: &str, json: bool, base: Option<String>)
     Ok(())
 }
 
-/// A chain may hold a hop no import backs: the importer depends on every file. Relabel those chains and say what
-/// makes the importer depend on everything, with the imports that lead there.
-fn add_every_file_causes(root: &Path, test: &str, report: &mut Value) -> Result<()> {
+/// A hop of a chain as (imported file, importing file).
+pub(crate) type Hop = (String, String);
+
+/// Most causes named for one hop.
+const MAX_CAUSES: usize = 5;
+
+/// The hops of a static chain reason, in order.
+pub(crate) fn hops_of(reason: &str) -> Vec<Hop> {
+    let files: Vec<&str> = reason.split(" -> ").collect();
+    files.windows(2).map(|w| (w[0].to_string(), w[1].to_string())).collect()
+}
+
+/// Of the hops given per adapter, the ones no import backs because the importer depends on every file. Each comes
+/// with what makes it so: the imports from the importer to a file that says why, and that reason.
+pub(crate) fn every_file_hops(root: &Path, wanted: &BTreeMap<String, BTreeSet<Hop>>) -> Result<BTreeMap<Hop, Vec<String>>> {
+    let mut out = BTreeMap::new();
+    if wanted.values().all(|h| h.is_empty()) {
+        return Ok(out);
+    }
     let cfg = Config::load(root)?;
     let adapters = trimtest_adapters::detect(root, &cfg);
     let map = Map::load(root)?;
     let sc = scan(root, &adapters, &cfg, map.as_ref())?;
-    let name = report["adapter"].as_str().unwrap_or("").to_string();
-    let Some((a, g)) = adapters.iter().zip(&sc.graphs).find(|(a, _)| a.name() == name) else { return Ok(()) };
-    let mut idx = Index::default();
-    for (p, e) in g {
-        idx.files.insert(p.clone());
-        for sym in &e.ex.provides {
-            idx.provides.entry(sym.clone()).or_default().push(p.clone());
+    for (a, g) in adapters.iter().zip(&sc.graphs) {
+        let name = a.name();
+        let Some(hops) = wanted.get(&name) else { continue };
+        let mut idx = Index::default();
+        for (p, e) in g {
+            idx.files.insert(p.clone());
+            for sym in &e.ex.provides {
+                idx.provides.entry(sym.clone()).or_default().push(p.clone());
+            }
+        }
+        // A deleted or renamed file is gone from the tree, but the import that names it is still an import.
+        idx.files.extend(hops.iter().map(|(dep, _)| dep.clone()));
+        let old = map.as_ref().and_then(|m| m.cache.get(&name));
+        let resolves = |e: &CacheEntry, from: &str, to: &str| e.ex.imports.iter().filter(|s| s.as_str() != ANY_SPEC).any(|s| a.resolve(from, s, &idx).iter().any(|t| t == to));
+        let imports = |from: &str, to: &str| g.get(from).is_some_and(|e| resolves(e, from, to)) || (!g.contains_key(to) && old.and_then(|c| c.get(from)).is_some_and(|e| resolves(e, from, to)));
+        let broad = |f: &str| g.get(f).is_some_and(|e| e.ex.imports.iter().any(|s| s == ANY_SPEC) || e.edges.iter().any(|t| t == ANY_SPEC || t == ANY_UNBUILT_SPEC));
+        let stop = stop_globs(&cfg, &name);
+        let causes = |from: &str| -> Vec<String> {
+            let mut found = Vec::new();
+            let mut parent: BTreeMap<&str, &str> = BTreeMap::new();
+            let mut queue = VecDeque::from([from]);
+            while let Some(f) = queue.pop_front() {
+                let Some((f, entry)) = g.get_key_value(f) else { continue };
+                if !entry.ex.is_test && is_stopped(stop, f) {
+                    continue;
+                }
+                if let Some(why) = sc.sources.get(f).and_then(|src| a.every_file_cause(f, src, entry.ex.is_test)) {
+                    let mut path = vec![f.as_str()];
+                    while let Some(&p) = parent.get(path[path.len() - 1]) {
+                        path.push(p);
+                    }
+                    path.reverse();
+                    found.push(format!("{}, {why}", path.join(" -> ")));
+                    if found.len() == MAX_CAUSES {
+                        break;
+                    }
+                }
+                for to in &entry.edges {
+                    if to != from && !parent.contains_key(to.as_str()) && g.contains_key(to) && imports(f, to) {
+                        parent.insert(to.as_str(), f.as_str());
+                        queue.push_back(to.as_str());
+                    }
+                }
+            }
+            found
+        };
+        for hop in hops {
+            if broad(&hop.1) && !imports(&hop.1, &hop.0) {
+                let found = causes(&hop.1);
+                if !found.is_empty() {
+                    out.insert(hop.clone(), found);
+                }
+            }
         }
     }
-    let imports = |from: &str, to: &str| g.get(from).is_some_and(|e| e.ex.imports.iter().filter(|s| s.as_str() != ANY_SPEC).any(|s| a.resolve(from, s, &idx).iter().any(|t| t == to)));
-    let broad = |f: &str| g.get(f).is_some_and(|e| e.ex.imports.iter().any(|s| s == ANY_SPEC) || e.edges.iter().any(|t| t == ANY_SPEC || t == ANY_UNBUILT_SPEC));
-    let stop: &[String] = if name.starts_with("playwright") { &cfg.playwright.stop_at } else { &[] };
-    // The imports from `from` to the nearest file that says why, with what it says.
-    let cause = |from: &str| -> Option<String> {
-        let mut parent: BTreeMap<&str, &str> = BTreeMap::new();
-        let mut queue = VecDeque::from([from]);
-        while let Some(f) = queue.pop_front() {
-            let Some((f, entry)) = g.get_key_value(f) else { continue };
-            if !entry.ex.is_test && stop.iter().any(|p| glob::matches(p, f)) {
-                continue;
-            }
-            if let Some(why) = sc.sources.get(f).and_then(|src| a.every_file_cause(f, src, entry.ex.is_test)) {
-                let mut path = vec![f.as_str()];
-                while let Some(&p) = parent.get(path[path.len() - 1]) {
-                    path.push(p);
-                }
-                path.reverse();
-                return Some(format!("{}, {why}", path.join(" -> ")));
-            }
-            for to in &entry.edges {
-                if to != from && !parent.contains_key(to.as_str()) && g.contains_key(to) && imports(f, to) {
-                    parent.insert(to.as_str(), f.as_str());
-                    queue.push_back(to.as_str());
-                }
-            }
-        }
-        None
-    };
+    Ok(out)
+}
+
+/// Relabel the chains of a selected test that hold an every-file hop, and say what is behind them.
+fn add_every_file_causes(root: &Path, test: &str, report: &mut Value) -> Result<()> {
+    let adapter = report["adapter"].as_str().unwrap_or("").to_string();
+    let chains: Vec<Vec<Hop>> =
+        report["edges"].as_array().into_iter().flatten().map(|e| if e["kind"] == "static_import_chain" { hops_of(e["reason"].as_str().unwrap_or("")) } else { Vec::new() }).collect();
+    let found = every_file_hops(root, &BTreeMap::from([(adapter, chains.iter().flatten().cloned().collect())]))?;
     let mut causes: Vec<String> = Vec::new();
-    for edge in report["edges"].as_array_mut().into_iter().flatten() {
-        if edge["kind"] != "static_import_chain" {
-            continue;
-        }
-        let reason = edge["reason"].as_str().unwrap_or("").to_string();
-        let hops: Vec<&str> = reason.split(" -> ").collect();
-        for i in 0..hops.len().saturating_sub(1) {
-            let (dep, importer) = (hops[i], hops[i + 1]);
-            if !broad(importer) || imports(importer, dep) {
-                continue;
-            }
-            let Some(found) = cause(importer) else { continue };
+    for (i, hops) in chains.iter().enumerate() {
+        for (j, hop) in hops.iter().enumerate() {
+            let Some(behind) = found.get(hop) else { continue };
+            report["edges"][i]["kind"] = "depends_on_all".into();
             // From the test down to the importer, then on to the file behind it.
-            let mut lead: Vec<&str> = hops[i + 2..].to_vec();
+            let mut lead: Vec<&str> = hops[j + 1..].iter().map(|(_, importer)| importer.as_str()).collect();
             lead.reverse();
-            let full = if lead.last() == Some(&test) || lead.first() == Some(&test) { format!("{} -> {found}", lead.join(" -> ")) } else { found };
-            edge["kind"] = "depends_on_all".into();
-            if !causes.contains(&full) {
-                causes.push(full);
+            for cause in behind {
+                let full = if lead.first() == Some(&test) { format!("{} -> {cause}", lead.join(" -> ")) } else { cause.clone() };
+                if !causes.contains(&full) {
+                    causes.push(full);
+                }
             }
         }
     }

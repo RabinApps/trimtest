@@ -905,7 +905,7 @@ fn broad_tests<'a>(graph: &'a BTreeMap<String, CacheEntry>, old_cache: Option<&'
 }
 
 /// The `[playwright] stop_at` globs, for the adapters they apply to.
-fn stop_globs<'a>(cfg: &'a Config, adapter: &str) -> &'a [String] {
+pub fn stop_globs<'a>(cfg: &'a Config, adapter: &str) -> &'a [String] {
     let playwright = adapter.strip_prefix("playwright").is_some_and(|rest| rest.is_empty() || rest.starts_with(['@', '#']));
     if playwright {
         &cfg.playwright.stop_at
@@ -914,7 +914,7 @@ fn stop_globs<'a>(cfg: &'a Config, adapter: &str) -> &'a [String] {
     }
 }
 
-fn is_stopped(stop: &[String], path: &str) -> bool {
+pub fn is_stopped(stop: &[String], path: &str) -> bool {
     stop.iter().any(|g| glob::matches(g, path))
 }
 
@@ -1073,6 +1073,7 @@ impl<'a> Pass<'a> {
             .and_then(|r| r.get(t))
             .filter(|e| self.graph.get(t).map(|g| g.fp == e.fp).unwrap_or(false) && (e.tool.is_empty() || e.tool == self.cur_tool))
             .filter(|e| !(e.unbuilt && self.broad.get(t) == Some(&true)))
+            .filter(|e| e.stop_at == stop_globs(self.ch.cfg, &self.a.name()))
     }
 
     /// Without a map, a declaration removed or renamed since `base` has no edge left from its users. Read the old
@@ -1163,9 +1164,19 @@ impl<'a> Pass<'a> {
             // A broad test imports every file, so each seed reaches it in one step.
             let built_only = a.runs_only_when_built(seed);
             for (&b, &full) in &self.broad {
-                if (full || !built_only) && open(seed) && b != seed.as_str() && seen.insert(b) {
+                if (full || !built_only) && b != seed.as_str() && seen.insert(b) {
                     parent.insert(b, seed.as_str());
                     queue.push_back(b);
+                }
+            }
+            // A test's own computed import may load a stopped file directly, and the walk does not leave that file.
+            if !open(seed) {
+                for t in tests {
+                    let computed = graph.get(t.as_str()).is_some_and(|e| e.ex.imports.iter().any(|s| s == crate::adapter::ANY_SPEC));
+                    if computed && seen.insert(t.as_str()) {
+                        parent.insert(t.as_str(), seed.as_str());
+                        queue.push_back(t.as_str());
+                    }
                 }
             }
             if by_unit.is_none() {
@@ -1241,7 +1252,13 @@ impl<'a> Pass<'a> {
             // A deleted file nothing is known to depend on can still break the build (a bench or
             // example target the manifest declares, a file pulled in by a macro): run everything.
             // Acknowledged deletions (`unobserved_exclude`) are exempt: not test input by fiat.
-            if via.is_none() && !reached_test && deleted.contains(seed) && !tests.contains(&seed) && !self.ch.cfg.unobserved_exclude.iter().any(|g| glob::matches(g, seed)) {
+            // A stopped file is not an orphan because its importers were not followed: `[map]` covers it, or it is unobserved.
+            let only_stopped = || {
+                let (mut all, mut q) = (BTreeSet::from([seed.as_str()]), VecDeque::from([seed.as_str()]));
+                walk_importers(rev, &|_| true, &mut q, &mut all, &mut HashMap::new());
+                !open(seed) && all.iter().any(|f| graph.get(*f).is_some_and(|e| e.ex.is_test))
+            };
+            if via.is_none() && !reached_test && deleted.contains(seed) && !tests.contains(&seed) && !self.ch.cfg.unobserved_exclude.iter().any(|g| glob::matches(g, seed)) && !only_stopped() {
                 orphan_deleted.get_or_insert_with(|| format!("{seed} was deleted and no test is known to depend on it"));
             }
             // Scope files (conftest.py etc.) affect everything beneath their directory, whether
@@ -1945,6 +1962,7 @@ mod tests {
 
     fn rec(exec: &[&str]) -> RecEntry {
         RecEntry {
+            stop_at: Vec::new(),
             spawn_checked: false,
             unbuilt: false,
             fp: "x".into(),
@@ -2712,10 +2730,10 @@ mod tests {
         let sc = scan(p, &adapters, &cfg_default(), None).unwrap();
         let mut map = sc.to_map(&adapters);
         let fp = sc.graphs[0]["test_a.py"].fp.clone();
-        map.rec
-            .entry("scoped".into())
-            .or_default()
-            .insert("test_a.py".into(), RecEntry { fp, files: vec!["test_a.py".into(), "m.py".into()], exec: BTreeMap::new(), spawn_checked: true, unbuilt: false, tool: String::new(), dur: None });
+        map.rec.entry("scoped".into()).or_default().insert(
+            "test_a.py".into(),
+            RecEntry { fp, files: vec!["test_a.py".into(), "m.py".into()], exec: BTreeMap::new(), spawn_checked: true, unbuilt: false, tool: String::new(), stop_at: Vec::new(), dur: None },
+        );
         let pick = |changed: &[&str], deleted: &[&str]| {
             let sc = scan(p, &adapters, &cfg_default(), None).unwrap();
             let b = Baseline::Git {
@@ -2749,10 +2767,10 @@ mod tests {
         let mut map = sc.to_map(&adapters);
         let fp = sc.graphs[0]["test_a.py"].fp.clone();
         assert!(map.snap.contains_key("conftest.py"), "the scope file existed when the map was made");
-        map.rec
-            .entry("scoped".into())
-            .or_default()
-            .insert("test_a.py".into(), RecEntry { fp, files: vec!["test_a.py".into(), "m.py".into()], exec: BTreeMap::new(), spawn_checked: true, unbuilt: false, tool: String::new(), dur: None });
+        map.rec.entry("scoped".into()).or_default().insert(
+            "test_a.py".into(),
+            RecEntry { fp, files: vec!["test_a.py".into(), "m.py".into()], exec: BTreeMap::new(), spawn_checked: true, unbuilt: false, tool: String::new(), stop_at: Vec::new(), dur: None },
+        );
         std::fs::write(p.join("conftest.py"), "import m\nY = 2\n").unwrap();
         let sc = scan(p, &adapters, &cfg_default(), None).unwrap();
         let b = Baseline::Git { changed: vec!["conftest.py".into()], deleted: vec![], ancestors: vec![], label: "t".into(), merge_base: "HEAD".into() };

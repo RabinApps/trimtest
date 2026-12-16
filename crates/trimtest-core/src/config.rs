@@ -93,7 +93,8 @@ pub struct Playwright {
     pub test_ignore: Vec<String>,
     /// Globs of files where Playwright's static import graph stops. A change to a matching file selects no spec
     /// through imports, and a spec does not depend on every file because of what such a file imports: `[map]` is
-    /// the link to them. Tests of other runners keep the full graph.
+    /// the link to them. A spec that itself starts processes or imports a computed path, or does so through a file
+    /// that does not match, still depends on matching files. Tests of other runners keep the full graph.
     #[serde(default)]
     pub stop_at: Vec<String>,
 }

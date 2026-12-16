@@ -11,7 +11,7 @@ use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use super::explain::{edge_kind, edge_label, load_selection, strs};
+use super::explain::{edge_kind, edge_label, every_file_hops, hops_of, load_selection, strs, Hop};
 
 /// Most nodes one drawing shows. Beyond this the drawing is cut and says so.
 pub(crate) const MAX_NODES: usize = 200;
@@ -43,7 +43,7 @@ struct Drawing {
 pub(crate) fn graph(root: &Path, test: &str, format: GraphFormat, base: Option<String>) -> Result<()> {
     let target = test.trim_start_matches("./");
     let (sel, _source) = load_selection(root, &base)?;
-    let drawing = build(&sel, target)?;
+    let drawing = build(&sel, target, &every_file(root, &sel, target)?)?;
     if let Some(total) = drawing.truncated {
         eprintln!("trimtest: graph cut to {} of {total} nodes", drawing.nodes.len());
     }
@@ -56,15 +56,33 @@ pub(crate) fn graph(root: &Path, test: &str, format: GraphFormat, base: Option<S
     Ok(())
 }
 
+/// Is `t` a selected test to draw for `target`?
+fn drawn(t: &Value, changed: &BTreeSet<String>, target: &str) -> bool {
+    t["test"].as_str() == Some(target) || (changed.contains(target) && strs(&t["files"]).iter().any(|f| f == target))
+}
+
+/// The hops of the drawn chains that no import backs.
+fn every_file(root: &Path, sel: &Value, target: &str) -> Result<BTreeSet<Hop>> {
+    let changed: BTreeSet<String> = strs(&sel["changed"]).into_iter().collect();
+    let mut wanted: BTreeMap<String, BTreeSet<Hop>> = BTreeMap::new();
+    for a in sel["adapters"].as_array().into_iter().flatten() {
+        for t in a["selected"].as_array().into_iter().flatten().filter(|t| t["tier"] == "static" && drawn(t, &changed, target)) {
+            let hops = wanted.entry(a["adapter"].as_str().unwrap_or_default().to_string()).or_default();
+            for reason in strs(&t["reasons"]).iter().filter(|r| edge_kind(r) == "static_import_chain") {
+                hops.extend(hops_of(reason));
+            }
+        }
+    }
+    Ok(every_file_hops(root, &wanted)?.into_keys().collect())
+}
+
 /// The selected tests that `target` leads to, and their edges, capped at [`MAX_NODES`] nodes.
-fn build(sel: &Value, target: &str) -> Result<Drawing> {
+fn build(sel: &Value, target: &str, every_file: &BTreeSet<Hop>) -> Result<Drawing> {
     let changed: BTreeSet<String> = strs(&sel["changed"]).into_iter().collect();
     let mut chosen: Vec<&Value> = Vec::new();
     for a in sel["adapters"].as_array().into_iter().flatten() {
         for t in a["selected"].as_array().into_iter().flatten() {
-            let is_target = t["test"].as_str() == Some(target);
-            let pulled_by_target = changed.contains(target) && strs(&t["files"]).iter().any(|f| f == target);
-            if is_target || pulled_by_target {
+            if drawn(t, &changed, target) {
                 chosen.push(t);
             }
         }
@@ -93,7 +111,8 @@ fn build(sel: &Value, target: &str) -> Result<Drawing> {
                 // A static chain: changed file, then each file that imports the previous one, ending at the test.
                 let hops: Vec<&str> = reason.split(" -> ").collect();
                 for w in hops.windows(2) {
-                    push(w[0], w[1], edge_label(edge_kind(reason)), &mut edges);
+                    let synthetic = every_file.contains(&(w[0].to_string(), w[1].to_string()));
+                    push(w[0], w[1], edge_label(if synthetic { "depends_on_all" } else { edge_kind(reason) }), &mut edges);
                 }
             } else {
                 // A recorded or rule reason: the changed files it names, or all of them when it names none.

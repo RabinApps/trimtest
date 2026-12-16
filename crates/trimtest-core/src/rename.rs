@@ -350,6 +350,7 @@ mod tests {
         use crate::map::RecEntry;
         let old_g = graph(&[("lib.py", entry("L", &[], false)), ("t.py", entry("T", &["lib.py"], true))]);
         let rec = RecEntry {
+            stop_at: Vec::new(),
             spawn_checked: false,
             unbuilt: false,
             fp: "T".into(),

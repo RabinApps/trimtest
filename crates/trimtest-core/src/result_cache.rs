@@ -160,7 +160,7 @@ mod tests {
     }
 
     fn rec(fp: &str, files: &[&str]) -> RecEntry {
-        RecEntry { fp: fp.into(), files: files.iter().map(|s| s.to_string()).collect(), exec: Default::default(), spawn_checked: true, unbuilt: false, tool: "t1".into(), dur: None }
+        RecEntry { fp: fp.into(), files: files.iter().map(|s| s.to_string()).collect(), exec: Default::default(), spawn_checked: true, unbuilt: false, tool: "t1".into(), stop_at: vec![], dur: None }
     }
 
     /// test/a.py executes src/a.py, which imports src/b.py.
