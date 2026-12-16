@@ -17,7 +17,7 @@ use super::*;
 use trimtest_core::map::CacheEntry;
 use trimtest_core::UnitKind;
 use trimtest_graph::{
-    SWIFT_META, SWIFT_META_ATTR, SWIFT_META_IN, SWIFT_META_PRIVATE, SWIFT_META_PROTOCOL, SWIFT_META_RISKY, SWIFT_META_TYPE, SWIFT_REGION_DECL, SWIFT_REGION_MEMBER, SWIFT_REGION_OPAQUE,
+    SWIFT_META_ATTR, SWIFT_META_IN, SWIFT_META_PRIVATE, SWIFT_META_PROTOCOL, SWIFT_META_RISKY, SWIFT_META_TYPE, SWIFT_REGION_DECL, SWIFT_REGION_MEMBER, SWIFT_REGION_OPAQUE,
     SWIFT_REGION_TYPE,
 };
 
@@ -45,7 +45,7 @@ const IMPLICIT: &[&str] = &[
 /// The names a unit declares (the metadata the graph adds to `names` is not one; a conditional-compilation region
 /// keeps what it declares among its references).
 fn declared(u: &Unit) -> Vec<&str> {
-    let mut out: Vec<&str> = u.names.iter().map(String::as_str).filter(|n| !n.starts_with(SWIFT_META)).collect();
+    let mut out: Vec<&str> = u.names.iter().map(String::as_str).filter(|n| !n.starts_with('\u{1}')).collect();
     out.extend(u.refs.iter().filter_map(|r| r.strip_prefix(SWIFT_REGION_DECL).or_else(|| r.strip_prefix(SWIFT_REGION_MEMBER))));
     out
 }
@@ -257,7 +257,7 @@ impl Swift {
                         for d in declared(u) {
                             *w.declarations.entry(d).or_default() += 1;
                         }
-                        for r in u.refs.iter().filter(|r| !r.starts_with(SWIFT_META)) {
+                        for r in u.refs.iter().filter(|r| !r.starts_with('\u{1}')) {
                             w.users.entry(r.as_str()).or_default().push(n);
                         }
                         if u.kind == UnitKind::Func {

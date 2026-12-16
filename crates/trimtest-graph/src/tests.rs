@@ -126,13 +126,54 @@ fn swift_parse_errors_mean_file_level() {
 }
 
 #[test]
-fn swift_conditional_compilation_is_one_region_that_keeps_what_it_declares() {
-    let units = swift_units("func a() {}\n#if os(Linux)\nfunc f() {}\n#else\nfunc g() {}\n#endif\nfunc b() {}\n").unwrap();
-    let regions: Vec<_> = units.iter().filter(|u| u.key.starts_with("region:")).collect();
-    assert_eq!(regions.len(), 1);
-    // The recorded tier reads a region as a whole-file change: it has no names of its own.
-    assert!(regions[0].names.is_empty());
-    assert!(regions[0].refs.iter().any(|r| r.contains("decl:f")) && regions[0].refs.iter().any(|r| r.contains("decl:g")));
+fn swift_conditional_branches_have_units_with_line_ranges_and_distinct_keys() {
+    let units = swift_units("#if os(Linux)\nfunc f() -> Int { 1 }\n#elseif os(macOS)\nfunc f() -> Int { 2 }\n#else\nfunc g() -> Int { 3 }\n#endif\nfunc h() -> Int { 4 }\n").unwrap();
+    let funcs: Vec<(&str, (u32, u32))> = units.iter().filter(|u| u.kind == RawKind::Func).map(|u| (u.key.as_str(), u.body)).collect();
+    assert_eq!(funcs, vec![("if#1.b0.f", (2, 2)), ("if#1.b1.f", (4, 4)), ("if#1.b2.g", (6, 6)), ("h", (8, 8))]);
+    let skeleton = units.iter().find(|u| u.key == "if#1.skeleton").expect("a skeleton unit");
+    assert_eq!(skeleton.kind, RawKind::Stmt);
+    assert!(skeleton.names.is_empty() && skeleton.body == (0, 0));
+    for token in ["#if", "os", "Linux", "#elseif", "macOS", "#else", "#endif"] {
+        assert!(skeleton.tokens.contains(token), "{token} missing from {:?}", skeleton.tokens);
+    }
+    assert!(!skeleton.tokens.contains("func"));
+}
+
+#[test]
+fn swift_a_body_change_leaves_the_conditional_skeleton_alone_but_a_condition_change_does_not() {
+    let units = |src: &str| swift_units(src).unwrap();
+    let find = |us: &[crate::RawUnit]| us.iter().find(|u| u.key == "if#1.b0.f").unwrap().tokens.clone();
+    let skel = |us: &[crate::RawUnit]| us.iter().find(|u| u.key == "if#1.skeleton").unwrap().tokens.clone();
+    let a = units("#if A\nfunc f() -> Int { 1 }\n#else\nfunc f() -> Int { 2 }\n#endif\n");
+    let body = units("#if A\nfunc f() -> Int { 9 }\n#else\nfunc f() -> Int { 2 }\n#endif\n");
+    assert_ne!(find(&a), find(&body));
+    assert_eq!(skel(&a), skel(&body));
+    let condition = units("#if B\nfunc f() -> Int { 1 }\n#else\nfunc f() -> Int { 2 }\n#endif\n");
+    assert_eq!(find(&a), find(&condition));
+    assert_ne!(skel(&a), skel(&condition));
+    let other = units("#if A\nfunc f() -> Int { 1 }\n#elseif C\nfunc f() -> Int { 2 }\n#endif\n");
+    assert_ne!(skel(&a), skel(&other));
+}
+
+#[test]
+fn swift_conditionals_inside_a_type_keep_member_keys_in_its_header() {
+    let units = swift_units("struct S {\n#if DEBUG\nfunc a() {}\n#else\nfunc b() {}\n#endif\n}\n").unwrap();
+    let keys: Vec<&str> = units.iter().map(|u| u.key.as_str()).collect();
+    assert!(keys.contains(&"class:S") && keys.contains(&"S.if#1.b0.a") && keys.contains(&"S.if#1.b1.b") && keys.contains(&"if#1.skeleton"), "{keys:?}");
+    let header = &units.iter().find(|u| u.key == "class:S").unwrap().tokens;
+    assert!(header.contains("S.if#1.b0.a") && header.contains("S.if#1.b1.b"), "{header:?}");
+}
+
+#[test]
+fn swift_fallback_cases_stay_whole_file() {
+    // A directive inside a function body is covered by the enclosing function unit.
+    assert!(swift_units("func f() {\n#if DEBUG\nlet x = 1\n#endif\n}\n").is_some());
+    assert!(swift_units("func f( {").is_none());
+    assert!(swift_units("#if A\nfunc f() {}\n").is_none(), "unpaired #endif");
+    assert!(swift_units("#endif\nfunc f() {}\n").is_none(), "unexpected #endif");
+    assert!(swift_units("#if A\n#if B\nfunc f() {}\n#endif\n#endif\n").is_none(), "nested conditionals");
+    assert!(swift_units("#if A\nfunc f() {}\n#else\n#else\n#endif\n").is_none(), "two #else branches");
+    assert!(swift_units("#if A\nfunc f() {}\n#else\n#elseif B\nfunc g() {}\n#endif\n").is_none(), "#elseif after #else");
 }
 
 #[test]

@@ -1244,6 +1244,36 @@ impl<'a> Pass<'a> {
                             r
                         })
                     }
+                    // Line-level data exists for other files but not this one: still run unit_decision with no
+                    // executed units, so name-based propagation (e.g. folded constants) can select tests, while a
+                    // changed function that never ran is not selected. A recording with no line data at all keeps
+                    // the conservative file-level fallback.
+                    // Exec data exists for other files but not this one. A changed function that never ran is not selected.
+                    // A changed statement or class header keeps the conservative file-level fallback (e.g. folded
+                    // constants), so tests are not dropped.
+                    (Some(n), Some(o), None) => {
+                        let changed_stmt = n.iter().any(|nu| {
+                            let old_same = o.iter().find(|ou| ou.key == nu.key);
+                            let changed = match old_same {
+                                Some(ou) => ou.hash != nu.hash,
+                                None => true,
+                            };
+                            changed && (nu.kind == UnitKind::Stmt || nu.kind == UnitKind::Class)
+                        }) || o.iter().any(|ou| {
+                            !n.iter().any(|nu| nu.key == ou.key) && (ou.kind == UnitKind::Stmt || ou.kind == UnitKind::Class)
+                        });
+                        if changed_stmt {
+                            Some(format!("executes {f} (recorded)"))
+                        } else {
+                            let mut importers: Vec<&str> = rev.get(f.as_str()).map(|v| v.iter().copied().filter(|g| e.files.iter().any(|x| x == g)).collect()).unwrap_or_default();
+                            let built_only = a.runs_only_when_built(f);
+                            importers.extend(self.broad.iter().filter(|(_, full)| **full || !built_only).map(|(g, _)| *g).filter(|g| *g != f.as_str() && e.files.iter().any(|x| x == g)));
+                            unit_decision(f, o, n, &[], e, &importers, old_cache).map(|(r, k)| {
+                                unit_key = k;
+                                r
+                            })
+                        }
+                    }
                     // No line-level data or no parse: the whole file counts.
                     _ => Some(format!("executes {f} (recorded)")),
                 };
