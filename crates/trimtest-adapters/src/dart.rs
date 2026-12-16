@@ -284,6 +284,13 @@ impl Adapter for Dart {
                 continue;
             }
             let dir = literal_dir(&c[1]);
+            // No literal directory: any file could be it, but Dart source is never data, and an extensionless
+            // string (`'$base/users/$id'`) is a URL or a format, not a file. Widening those to `**` made every hub
+            // that builds one "read" every changed file (issue 109).
+            let ext = c[1].rsplit_once('.').map(|(_, e)| e).filter(|e| !e.contains(['/', '$']));
+            if dir.is_empty() && ext.is_none() {
+                continue;
+            }
             let mut globs: Vec<String> = Vec::new();
             if !dir.is_empty() {
                 for base in [self.root.as_str(), parent(rel)] {
@@ -293,7 +300,7 @@ impl Adapter for Dart {
                 }
             }
             if globs.is_empty() {
-                globs.push("**".into());
+                globs.push(format!("**/*.{}", ext.unwrap_or("*")));
             }
             reads.extend(globs);
         }
@@ -786,7 +793,7 @@ mod tests {
     #[test]
     fn interpolated_path_without_literal_directory_widens_to_every_file() {
         let ex = plain_dart().extract("test/a_test.dart", "void main() {\n  final s = File('$dir/x.json');\n}\n");
-        assert!(ex.reads.contains(&"**".to_string()), "{:?}", ex.reads);
+        assert!(ex.reads.contains(&"**/*.json".to_string()), "{:?}", ex.reads);
     }
 
     #[test]
@@ -796,6 +803,38 @@ mod tests {
         assert!(ex.reads.contains(&"test/fixtures/**".to_string()), "{:?}", ex.reads);
         assert!(ex.reads.iter().any(|g| trimtest_core::glob::matches(g, "test/fixtures/user")), "{:?}", ex.reads);
         assert!(ex.reads.contains(&"fixtures/**".to_string()), "{:?}", ex.reads);
+    }
+
+    /// Issue 109: a URL or format string with an interpolation is not a file read, so a hub that builds one must not
+    /// "read" every changed file and pull in every test that imports the hub.
+    #[test]
+    fn interpolated_urls_and_dart_sources_are_not_reads() {
+        let ex = plain_dart().extract("lib/utils.dart", "String u(String b, int id) => '$b/users/$id';\nString d() => '$a/$b/$c';\n");
+        assert!(ex.reads.is_empty(), "{:?}", ex.reads);
+        let ex = plain_dart().extract("lib/utils.dart", "var f = File('$dir/x.json');\n");
+        assert!(!ex.reads.iter().any(|g| trimtest_core::glob::matches(g, "lib/a.dart")), "{:?}", ex.reads);
+    }
+
+    #[test]
+    fn a_hub_with_url_strings_does_not_select_unrelated_tests() {
+        let d = tempfile::tempdir().unwrap();
+        for (rel, body) in [
+            ("lib/utils.dart", "String u(String b, int id) => '$b/users/$id';\n"),
+            ("lib/a.dart", "int a() => 1;\n"),
+            ("test/utils_test.dart", "import 'package:p/utils.dart';\nvoid main() {}\n"),
+            ("test/a_test.dart", "import 'package:p/a.dart';\nvoid main() {}\n"),
+        ] {
+            let p = d.path().join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, body).unwrap();
+        }
+        let adapters: Vec<Box<dyn Adapter>> = vec![Box::new(plain_dart())];
+        let cfg = trimtest_core::config::Config::default();
+        let sc = trimtest_core::select::scan(d.path(), &adapters, &cfg, None).unwrap();
+        let base = trimtest_core::select::Baseline::Git { changed: vec!["lib/a.dart".into()], deleted: vec![], ancestors: vec![], label: "t".into(), merge_base: "HEAD".into() };
+        let sel = trimtest_core::select::select(&sc, &adapters, &cfg, &base, &[], None, trimtest_core::select::Tier::Static).unwrap();
+        let picked: Vec<&str> = sel.adapters[0].selected.iter().map(|t| t.test.as_str()).collect();
+        assert_eq!(picked, vec!["test/a_test.dart"], "{:?}", sel.adapters[0].selected);
     }
 
     #[test]

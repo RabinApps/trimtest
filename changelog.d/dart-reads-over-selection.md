@@ -1,0 +1,2 @@
+- Dart: an interpolated string such as `'$base/users/$id'` is no longer treated as a file read of every changed file, which made hub files pull in nearly every test (and `explain` show chains that are not imports). Extensionless interpolated strings with no literal directory read nothing, and an interpolated path with no literal directory reads only files with its extension.
+- `.trimtest/last-selection.json` keeps at most 20 reasons per test (the rest are counted), so a broad selection no longer writes gigabytes.

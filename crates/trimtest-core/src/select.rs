@@ -684,7 +684,12 @@ impl SelectedTest {
 struct Chosen<'a> {
     graph: &'a BTreeMap<String, CacheEntry>,
     picked: BTreeMap<String, SelectedTest>,
+    /// Reasons left out past `MAX_REASONS`, per test.
+    dropped: BTreeMap<String, usize>,
 }
+
+/// Most reasons kept per selected test; the rest are counted.
+const MAX_REASONS: usize = 20;
 
 impl Chosen<'_> {
     fn add(&mut self, t: &str, reason: String, rank: u8, tier: &str) {
@@ -700,7 +705,19 @@ impl Chosen<'_> {
                 s.rank = s.rank.min(rank);
                 s.recorded_only &= neutral;
                 if !s.reasons.contains(&reason) {
-                    s.reasons.push(reason.clone());
+                    if s.reasons.len() < MAX_REASONS {
+                        s.reasons.push(reason.clone());
+                    } else {
+                        // Thousands of chains per test would make the stored selection gigabytes (issue 109).
+                        *self.dropped.entry(t.to_string()).or_default() += 1;
+                    }
+                }
+                if let Some(n) = self.dropped.get(t) {
+                    let more = format!("... and {n} more reasons");
+                    match s.reasons.len() > MAX_REASONS {
+                        true => *s.reasons.last_mut().unwrap() = more,
+                        false => s.reasons.push(more),
+                    }
                 }
             })
             .or_insert(SelectedTest { test: t.to_string(), reason: reason.clone(), rank, reasons: vec![reason], tier: tier.to_string(), recorded_only: neutral, files: Vec::new(), units: Vec::new() });
@@ -1533,7 +1550,7 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
             pass.base = Some(base);
             pass.keep_users_of_removed_names(base);
         }
-        let mut chosen = Chosen { graph, picked: BTreeMap::new() };
+        let mut chosen = Chosen { graph, picked: BTreeMap::new(), dropped: BTreeMap::new() };
         let mut local_observed: BTreeSet<String> = BTreeSet::new();
         let orphan_deleted = pass.reach(&mut chosen, &mut handled, &mut local_observed, &mut unobserved);
         pass.narrow_by_recording(&mut chosen);
@@ -2686,6 +2703,20 @@ mod tests {
         assert!(sel.unobserved.iter().any(|c| c == "transcripts/b.json"), "b.json must stay unobserved: {:?}", sel.unobserved);
         assert!(!sel.unobserved.iter().any(|c| c == "transcripts/a.json"), "a.json must be linked by the source path mention: {:?}", sel.unobserved);
         assert!(sel.adapters.iter().flat_map(|a| a.selected.iter()).any(|t| t.test == "test_a.py"), "the test naming a.json must be selected: {:?}", sel.adapters);
+    }
+
+    /// Issue 109: a test reached by thousands of chains keeps a bounded list of reasons, so the stored selection stays small.
+    #[test]
+    fn reasons_per_test_are_bounded() {
+        let mut graph = BTreeMap::new();
+        graph.insert("t".to_string(), CacheEntry { fp: String::new(), ex: Extracted { imports: vec![], provides: vec![], is_test: true, reads: vec![] }, edges: vec![], units: None });
+        let mut chosen = Chosen { graph: &graph, picked: BTreeMap::new(), dropped: BTreeMap::new() };
+        for i in 0..1000 {
+            chosen.add("t", format!("f{i} -> t"), 2, "static");
+        }
+        let r = &chosen.picked["t"].reasons;
+        assert_eq!(r.len(), MAX_REASONS + 1, "{r:?}");
+        assert_eq!(r.last().unwrap(), &format!("... and {} more reasons", 1000 - MAX_REASONS));
     }
 
     /// `unskippable` tests run even when nothing they reach changed, and say why.
