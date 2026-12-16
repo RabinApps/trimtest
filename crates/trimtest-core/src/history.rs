@@ -232,6 +232,7 @@ mod tests {
                         recorded_only: false,
                         files: Vec::new(),
                         units: Vec::new(),
+                        more_reasons: 0,
                     })
                     .collect(),
                 reached: Vec::new(),

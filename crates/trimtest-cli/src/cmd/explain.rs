@@ -217,6 +217,7 @@ fn report(root: &Path, path: &str, sel: &Value, source: &str) -> Value {
             r["tier"] = t["tier"].as_str().filter(|x| !x.is_empty()).unwrap_or("static").into();
             r["reasons"] = json!(reasons);
             r["edges"] = json!(edges);
+            r["more_reasons"] = t.get("more_reasons").cloned().unwrap_or(json!(0));
             r["changed_files"] = t.get("files").cloned().unwrap_or(json!([]));
             r["changed_units"] = t.get("units").cloned().unwrap_or(json!([]));
             return r;
@@ -354,6 +355,9 @@ fn print_report(r: &Value) {
         }
         for e in r["edges"].as_array().into_iter().flatten() {
             println!("  - {}  [{}]", e["reason"].as_str().unwrap_or("?"), edge_label(e["kind"].as_str().unwrap_or("")));
+        }
+        if let Some(n) = r["more_reasons"].as_u64().filter(|n| *n > 0) {
+            println!("  - ... and {n} more reasons");
         }
     } else if r["changed_file"] == true {
         let pulled = r["pulled_in"].as_array().cloned().unwrap_or_default();
