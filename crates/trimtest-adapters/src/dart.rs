@@ -27,6 +27,20 @@ fn literal_dir(path: &str) -> &str {
     literal.rfind('/').map_or("", |i| &literal[..i])
 }
 
+/// Suffixes that name a host or a web page rather than a data file: `'$base.example.com'` is not `**/*.com`.
+const NON_DATA_EXT: &[&str] = &["com", "org", "net", "io", "dev", "app", "co", "uk", "de", "html", "htm", "php", "aspx", "js"];
+
+/// Is the string literal that follows `before` the argument of a filesystem or asset call (`File(`, `rootBundle.load(`,
+/// `Image.asset(`...)? Then it is a path even without an extension or a literal directory.
+fn is_file_api_arg(before: &str) -> bool {
+    let b = before.trim_end();
+    let Some(b) = b.strip_suffix('(') else { return false };
+    let b = b.trim_end();
+    ["File", "Directory", "Link", "Uri.file", "rootBundle.load", "rootBundle.loadString", "AssetImage", "Image.asset", ".asset"]
+        .iter()
+        .any(|n| b.strip_suffix(n).is_some_and(|rest| n.starts_with('.') || !rest.ends_with(|c: char| c.is_alphanumeric() || c == '_' || c == '.')))
+}
+
 /// Does the library's `@TestOn('...')` selector rule out the VM, where `dart test` / `flutter test` run? Such a file
 /// runs no tests and the runner exits non-zero ("No tests ran"). Only a selector that is certainly false on the VM
 /// counts: operating-system and unknown names may match.
@@ -284,6 +298,20 @@ impl Adapter for Dart {
                 continue;
             }
             let dir = literal_dir(&c[1]);
+            let mut ext = c[1].rsplit_once('.').map(|(_, e)| e).filter(|e| !e.contains(['/', '$']));
+            let file_api = c.get(0).is_some_and(|m| is_file_api_arg(&src[..m.start()]));
+            // No literal directory: any file could be it. Dart source is never data, a web/TLD-like suffix
+            // (`'$base.example.com'`) names a host or page, and an extensionless string (`'$base/users/$id'`) is a URL
+            // or a format. Widening those to `**` made every hub that builds one "read" every changed file (issue
+            // 109). Unless the string is the argument of a filesystem or asset call, where it is certainly a path.
+            if dir.is_empty() {
+                if ext.is_some_and(|e| NON_DATA_EXT.contains(&e.to_ascii_lowercase().as_str())) {
+                    ext = None;
+                }
+                if ext.is_none() && !file_api {
+                    continue;
+                }
+            }
             let mut globs: Vec<String> = Vec::new();
             if !dir.is_empty() {
                 for base in [self.root.as_str(), parent(rel)] {
@@ -293,7 +321,11 @@ impl Adapter for Dart {
                 }
             }
             if globs.is_empty() {
-                globs.push("**".into());
+                // Only a string with no literal directory and a real extension may narrow to that extension.
+                match ext.filter(|_| dir.is_empty()) {
+                    Some(e) => globs.push(format!("**/*.{e}")),
+                    None => globs.push("**".into()),
+                }
             }
             reads.extend(globs);
         }
@@ -786,7 +818,7 @@ mod tests {
     #[test]
     fn interpolated_path_without_literal_directory_widens_to_every_file() {
         let ex = plain_dart().extract("test/a_test.dart", "void main() {\n  final s = File('$dir/x.json');\n}\n");
-        assert!(ex.reads.contains(&"**".to_string()), "{:?}", ex.reads);
+        assert!(ex.reads.contains(&"**/*.json".to_string()), "{:?}", ex.reads);
     }
 
     #[test]
@@ -796,6 +828,82 @@ mod tests {
         assert!(ex.reads.contains(&"test/fixtures/**".to_string()), "{:?}", ex.reads);
         assert!(ex.reads.iter().any(|g| trimtest_core::glob::matches(g, "test/fixtures/user")), "{:?}", ex.reads);
         assert!(ex.reads.contains(&"fixtures/**".to_string()), "{:?}", ex.reads);
+    }
+
+    /// Issue 109: a URL or format string with an interpolation is not a file read, so a hub that builds one must not
+    /// "read" every changed file and pull in every test that imports the hub.
+    #[test]
+    fn interpolated_urls_and_format_strings_are_not_reads() {
+        let ex = plain_dart().extract("lib/utils.dart", "String u(String b, int id) => '$b/users/$id';\nString d() => '$a/$b/$c';\n");
+        assert!(ex.reads.is_empty(), "{:?}", ex.reads);
+    }
+
+    /// An interpolated path with an extension and no literal directory reads only files with that extension.
+    #[test]
+    fn interpolated_path_with_extension_reads_only_that_extension() {
+        let ex = plain_dart().extract("lib/utils.dart", "var f = File('$dir/x.json');\nvar g = '$dir/user.json';\n");
+        assert_eq!(ex.reads, vec!["**/*.json".to_string()]);
+        assert!(!ex.reads.iter().any(|g| trimtest_core::glob::matches(g, "lib/a.dart")), "{:?}", ex.reads);
+    }
+
+    #[test]
+    fn web_like_suffixes_are_not_data_extensions() {
+        let ex = plain_dart().extract("lib/u.dart", "var a = '$base.example.com';\nvar b = '$host.org/x';\nvar c = '$dir/index.html';\n");
+        assert!(ex.reads.is_empty(), "{:?}", ex.reads);
+    }
+
+    #[test]
+    fn extensionless_path_in_a_file_api_call_widens_to_every_file() {
+        for call in [
+            "File('$goldenDir/$name')",
+            "File(\n  '$dir/Makefile')",
+            "Directory('$d/$n')",
+            "Link('$a/$b')",
+            "rootBundle.loadString('$p/$n')",
+            "Image.asset('$p/$n')",
+            "AssetImage('$p/$n')",
+            "Uri.file('$p/$n')",
+            "rootBundle.load( '$p/$n')",
+        ] {
+            let ex = plain_dart().extract("test/a_test.dart", &format!("void main() {{ var x = {call}; }}\n"));
+            assert_eq!(ex.reads, vec!["**".to_string()], "{call}: {:?}", ex.reads);
+        }
+        // A look-alike name is not a filesystem call.
+        let ex = plain_dart().extract("test/a_test.dart", "void main() { var x = MyFile('$a/$b'); }\n");
+        assert!(ex.reads.is_empty(), "{:?}", ex.reads);
+        // A web-like suffix in a file call still reads everything.
+        let ex = plain_dart().extract("test/a_test.dart", "void main() { var x = File('$a/index.html'); }\n");
+        assert_eq!(ex.reads, vec!["**".to_string()], "{:?}", ex.reads);
+    }
+
+    #[test]
+    fn literal_directory_with_no_usable_glob_falls_back_to_everything() {
+        // The literal directory normalizes away (`..` above the root), leaving no glob of its own.
+        let ex = plain_dart().extract("test/a_test.dart", "void main() { File('../../x/$n'); File('../../y/$n.json'); }\n");
+        assert!(ex.reads.contains(&"**".to_string()), "{:?}", ex.reads);
+        assert!(!ex.reads.iter().any(|g| g.contains("*.*")), "{:?}", ex.reads);
+    }
+
+    #[test]
+    fn a_hub_with_url_strings_does_not_select_unrelated_tests() {
+        let d = tempfile::tempdir().unwrap();
+        for (rel, body) in [
+            ("lib/utils.dart", "String u(String b, int id) => '$b/users/$id';\n"),
+            ("lib/a.dart", "int a() => 1;\n"),
+            ("test/utils_test.dart", "import 'package:p/utils.dart';\nvoid main() {}\n"),
+            ("test/a_test.dart", "import 'package:p/a.dart';\nvoid main() {}\n"),
+        ] {
+            let p = d.path().join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, body).unwrap();
+        }
+        let adapters: Vec<Box<dyn Adapter>> = vec![Box::new(plain_dart())];
+        let cfg = trimtest_core::config::Config::default();
+        let sc = trimtest_core::select::scan(d.path(), &adapters, &cfg, None).unwrap();
+        let base = trimtest_core::select::Baseline::Git { changed: vec!["lib/a.dart".into()], deleted: vec![], ancestors: vec![], label: "t".into(), merge_base: "HEAD".into() };
+        let sel = trimtest_core::select::select(&sc, &adapters, &cfg, &base, &[], None, trimtest_core::select::Tier::Static).unwrap();
+        let picked: Vec<&str> = sel.adapters[0].selected.iter().map(|t| t.test.as_str()).collect();
+        assert_eq!(picked, vec!["test/a_test.dart"], "{:?}", sel.adapters[0].selected);
     }
 
     #[test]

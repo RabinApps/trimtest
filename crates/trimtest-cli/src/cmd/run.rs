@@ -852,7 +852,7 @@ mod budget_tests {
     }
 
     fn t(test: &str, rank: u8) -> SelectedTest {
-        SelectedTest { test: test.into(), reason: "x".into(), rank, reasons: vec![], tier: "recorded".into(), recorded_only: true, files: vec![], units: vec![] }
+        SelectedTest { test: test.into(), reason: "x".into(), rank, reasons: vec![], tier: "recorded".into(), recorded_only: true, files: vec![], units: vec![], more_reasons: 0 }
     }
 
     fn sel(adapters: Vec<(&str, Vec<SelectedTest>)>) -> Selection {
