@@ -192,18 +192,6 @@ fn swift_uses(node: Node, src: &[u8], skip: &dyn Fn(Node) -> bool, out: &mut std
 pub const SWIFT_META_IN: &str = "\u{1}in:";
 /// `\u{1}type:Type`: a type header unit declares or extends `Type`.
 pub const SWIFT_META_TYPE: &str = "\u{1}type:";
-/// Prefix of a name a region declares, kept among its `refs`.
-#[allow(dead_code)]
-pub const SWIFT_REGION_DECL: &str = "\u{1}decl:";
-/// Prefix of a name a region declares inside a type.
-#[allow(dead_code)]
-pub const SWIFT_REGION_MEMBER: &str = "\u{1}member:";
-/// Prefix of a type a region declares or extends.
-#[allow(dead_code)]
-pub const SWIFT_REGION_TYPE: &str = "\u{1}rtype:";
-/// The region holds something other than plain declarations.
-#[allow(dead_code)]
-pub const SWIFT_REGION_OPAQUE: &str = "\u{1}opaque";
 /// The unit, or the type it is a member of, carries something that can make the compiler or a framework call it
 /// without its name appearing: an attribute, a conformance, or it is an extension.
 pub const SWIFT_META_RISKY: &str = "\u{1}risky";
