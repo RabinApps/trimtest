@@ -45,7 +45,9 @@ To install it from your project's package manager instead of the script, see
 ## Narrowing by project
 
 `--project pytest@api` (repeatable; alias `--only`) runs only projects whose name contains that text. Names look
-like `<adapter>@<dir>`; `trimtest detect` lists them.
+like `<adapter>@<dir>`; `trimtest detect` lists them. A changed file that no selected project reaches is not
+reported as unobserved (exit `3`) if a project you did not select reaches or owns it; a file no project owns or
+reaches still is.
 
 ## Failures from the other shards
 

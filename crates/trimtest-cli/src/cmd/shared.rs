@@ -29,7 +29,9 @@ pub(crate) fn narrow(adapters: Vec<Box<dyn Adapter>>, mut sel: Selection, scope:
         // A narrowed run covers only its selected projects. An untraced change a selected project runs in full is
         // covered by that run, and one a project it did not select owns is outside its scope: neither is reported as
         // unobserved. A file no project owns (a shared data file) still is, and keeps the run from passing silently.
-        let outside = |c: &str| adapters.iter().zip(&keep).any(|(a, k)| !*k && a.owns(c));
+        // A project that is not selected also covers a file its own tests reach (a `[map]` rule, a file a test names)
+        // even when it does not own it: that file is no concern of this run either.
+        let outside = |c: &str| adapters.iter().zip(&keep).zip(&sel.adapters).any(|((a, k), s)| !*k && (a.owns(c) || s.reached.iter().any(|r| r == c)));
         let covered = |c: &str| adapters.iter().zip(&keep).zip(&sel.adapters).any(|((a, k), s)| *k && s.full.is_some() && a.owns(c));
         sel.unobserved.retain(|c| !(outside(c) || covered(c)));
         let mut it = keep.iter();

@@ -234,6 +234,7 @@ mod tests {
                         units: Vec::new(),
                     })
                     .collect(),
+                reached: Vec::new(),
             }],
         }
     }

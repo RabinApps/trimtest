@@ -76,7 +76,7 @@ mod tests {
             baseline: "map".into(),
             changed: vec![],
             unobserved: vec![],
-            adapters: vec![AdapterSelection { adapter: adapter.into(), full: None, total_tests: total, selected: selected.iter().map(|t| picked(t)).collect() }],
+            adapters: vec![AdapterSelection { adapter: adapter.into(), full: None, total_tests: total, selected: selected.iter().map(|t| picked(t)).collect(), reached: Vec::new() }],
         }
     }
 

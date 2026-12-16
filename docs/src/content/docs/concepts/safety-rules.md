@@ -43,8 +43,9 @@ exits `3` when nothing else is selected, and a passing `run` exits `3` too, so a
 could not trace. The selected tests still run. `run --dry-run` exits `0` in that case, because nothing runs, so there is
 no pass to doubt.
 A narrowed run (`--project`, `--shard`) covers only part of the tree. An untraced change that a selected project runs
-in full is covered by that run, and one owned by a project it did not select is out of its scope; any other untraced
-change, such as a shared data file no project owns, still exits `3`.
+in full is covered by that run. With `--project`, a change that a project you did not select reaches (through its
+tests, a `[map]` rule, or a file its tests name) or owns is out of the run's scope and is not reported; any other
+untraced change, such as a shared data file or workflow no project owns or reaches, still exits `3`.
 
 Files you know are not test input (agent skills, examples, ...) can be acknowledged with
 `unobserved_exclude = [globs]` in `trimtest.toml`: matching changes are never reported as `unobserved` — no

@@ -643,6 +643,10 @@ pub struct AdapterSelection {
     pub full: Option<String>,
     pub total_tests: usize,
     pub selected: Vec<SelectedTest>,
+    /// Changed files this adapter's own tests reach (graph, `[map]` rules, files a test names). Not serialized:
+    /// `--project` uses it to tell a file another project covers from one nothing covers.
+    #[serde(skip)]
+    pub reached: Vec<String>,
 }
 
 #[derive(Debug, Serialize, Clone)]
@@ -1502,7 +1506,7 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
     for (ai, a) in adapters.iter().enumerate() {
         let graph = &scan.graphs[ai];
         let tests = &tests_by_adapter[ai];
-        let mut sel = AdapterSelection { adapter: a.name(), full: None, total_tests: tests.len(), selected: Vec::new() };
+        let mut sel = AdapterSelection { adapter: a.name(), full: None, total_tests: tests.len(), selected: Vec::new(), reached: Vec::new() };
 
         let full = match full_run_reason(&ch, a.as_ref(), &force_full, &mut handled) {
             Some(r) => Some(r),
@@ -1587,6 +1591,7 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
         }
 
         renames.annotate(&a.name(), &mut chosen.picked);
+        out[at].reached = local_observed.iter().cloned().collect();
         let mut v: Vec<SelectedTest> = chosen.picked.into_values().collect();
         v.sort_by(|x, y| x.rank.cmp(&y.rank).then(x.test.cmp(&y.test)));
         out[at].selected = v;
@@ -1768,7 +1773,7 @@ pub fn full_selection(scan: &Scan, adapters: &[Box<dyn Adapter>], reason: &str) 
         .zip(&scan.graphs)
         .map(|(a, g)| {
             let selected: Vec<SelectedTest> = g.iter().filter(|(_, e)| e.ex.is_test).map(|(p, _)| SelectedTest::full(p, reason)).collect();
-            AdapterSelection { adapter: a.name(), full: Some(reason.to_string()), total_tests: selected.len(), selected }
+            AdapterSelection { adapter: a.name(), full: Some(reason.to_string()), total_tests: selected.len(), selected, reached: Vec::new() }
         })
         .collect();
     Selection { baseline: "none".into(), changed: vec![], unobserved: vec![], adapters: out }
@@ -2568,6 +2573,25 @@ mod tests {
         let sel = select(&sc, &adapters, &cfg, &b, &[], None, Tier::Static).unwrap();
         assert!(sel.adapters[0].selected.is_empty());
         assert_eq!(sel.unobserved, vec!["docs/x.txt".to_string()]);
+    }
+
+    /// `reached` lists, per adapter, the changed files its tests reach (a `[map]` hit included) and omits the rest.
+    #[test]
+    fn reached_is_filled_per_adapter_including_a_map_hit() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path();
+        std::fs::create_dir_all(p.join("docs")).unwrap();
+        std::fs::write(p.join("docs/x.txt"), "1\n").unwrap();
+        std::fs::write(p.join("docs/y.txt"), "1\n").unwrap();
+        std::fs::write(p.join("test_a.py"), "X = 2\n").unwrap();
+        let adapters: Vec<Box<dyn Adapter>> = vec![Box::new(Reader)];
+        let mut cfg = cfg_default();
+        cfg.map.insert("docs/x.txt".to_string(), vec!["test_a.py".to_string()]);
+        let sc = scan(p, &adapters, &cfg, None).unwrap();
+        let b = Baseline::Git { changed: vec!["docs/x.txt".into(), "docs/y.txt".into()], deleted: vec![], ancestors: vec![], label: "t".into(), merge_base: "HEAD".into() };
+        let sel = select(&sc, &adapters, &cfg, &b, &[], None, Tier::Static).unwrap();
+        assert_eq!(sel.adapters[0].reached, vec!["docs/x.txt".to_string()]);
+        assert_eq!(sel.unobserved, vec!["docs/y.txt".to_string()]);
     }
 
     /// `Reader` whose `conftest.py` applies to every test below it, like pytest's.

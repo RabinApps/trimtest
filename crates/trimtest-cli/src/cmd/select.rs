@@ -216,7 +216,7 @@ mod tests {
             baseline: "HEAD~1".into(),
             changed: vec!["a.swift".into()],
             unobserved: vec![],
-            adapters: vec![AdapterSelection { adapter: adapter.into(), full: full.map(Into::into), total_tests: total, selected: picks }],
+            adapters: vec![AdapterSelection { adapter: adapter.into(), full: full.map(Into::into), total_tests: total, selected: picks, reached: Vec::new() }],
         }
     }
 
