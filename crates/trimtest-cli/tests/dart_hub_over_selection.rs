@@ -186,7 +186,7 @@ fn the_stored_selection_stays_small_and_bounded() {
     assert!(len < 2_000_000, "last-selection.json is {len} bytes");
     let sel: Value = serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap();
     for t in sel["adapters"][0]["selected"].as_array().unwrap() {
-        assert!(t["reasons"].as_array().unwrap().len() <= 21, "{t}");
+        assert!(t["reasons"].as_array().unwrap().len() <= 20, "{t}");
     }
 }
 

@@ -635,6 +635,13 @@ pub struct SelectedTest {
     /// Keys of the changed units (functions, classes, statements) behind a function-level pick.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub units: Vec<String>,
+    /// How many more distinct reasons the test had than `reasons` holds (capped, see `MAX_REASONS`).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub more_reasons: usize,
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
 }
 
 #[derive(Debug, Serialize, Clone)]
@@ -676,7 +683,17 @@ pub enum Tier {
 impl SelectedTest {
     /// A test picked because the whole adapter runs (`tier` is `full`).
     fn full(test: &str, reason: &str) -> SelectedTest {
-        SelectedTest { test: test.to_string(), reason: reason.to_string(), rank: 2, reasons: vec![reason.to_string()], tier: "full".into(), recorded_only: false, files: Vec::new(), units: Vec::new() }
+        SelectedTest {
+            test: test.to_string(),
+            reason: reason.to_string(),
+            rank: 2,
+            reasons: vec![reason.to_string()],
+            tier: "full".into(),
+            recorded_only: false,
+            files: Vec::new(),
+            units: Vec::new(),
+            more_reasons: 0,
+        }
     }
 }
 
@@ -685,7 +702,12 @@ struct Chosen<'a> {
     graph: &'a BTreeMap<String, CacheEntry>,
     picked: BTreeMap<String, SelectedTest>,
     /// Reasons left out past `MAX_REASONS`, per test.
-    dropped: BTreeMap<String, usize>,
+    dropped: BTreeMap<String, std::collections::BTreeSet<u64>>,
+}
+
+/// A reason later code looks for by name (`is_new`, result reuse, the budget): never dropped, never counted.
+fn is_marker_reason(r: &str) -> bool {
+    r == "new test" || r == "failed last run" || r == UNSKIPPABLE_REASON
 }
 
 /// Most reasons kept per selected test; the rest are counted.
@@ -705,22 +727,31 @@ impl Chosen<'_> {
                 s.rank = s.rank.min(rank);
                 s.recorded_only &= neutral;
                 if !s.reasons.contains(&reason) {
-                    if s.reasons.len() < MAX_REASONS {
+                    // Marker reasons carry meaning for later code and are always kept; they do not count against the cap.
+                    if is_marker_reason(&reason) || s.reasons.iter().filter(|r| !is_marker_reason(r)).count() < MAX_REASONS {
                         s.reasons.push(reason.clone());
                     } else {
                         // Thousands of chains per test would make the stored selection gigabytes (issue 109).
-                        *self.dropped.entry(t.to_string()).or_default() += 1;
-                    }
-                }
-                if let Some(n) = self.dropped.get(t) {
-                    let more = format!("... and {n} more reasons");
-                    match s.reasons.len() > MAX_REASONS {
-                        true => *s.reasons.last_mut().unwrap() = more,
-                        false => s.reasons.push(more),
+                        // Only a hash is kept, so the count stays exact without holding the strings.
+                        let mut h = std::collections::hash_map::DefaultHasher::new();
+                        std::hash::Hash::hash(&reason, &mut h);
+                        let seen = self.dropped.entry(t.to_string()).or_default();
+                        seen.insert(std::hash::Hasher::finish(&h));
+                        s.more_reasons = seen.len();
                     }
                 }
             })
-            .or_insert(SelectedTest { test: t.to_string(), reason: reason.clone(), rank, reasons: vec![reason], tier: tier.to_string(), recorded_only: neutral, files: Vec::new(), units: Vec::new() });
+            .or_insert(SelectedTest {
+                test: t.to_string(),
+                reason: reason.clone(),
+                rank,
+                reasons: vec![reason],
+                tier: tier.to_string(),
+                recorded_only: neutral,
+                files: Vec::new(),
+                units: Vec::new(),
+                more_reasons: 0,
+            });
     }
 
     /// Record the changed file (and unit) behind the pick just made for `t`.
@@ -2705,18 +2736,52 @@ mod tests {
         assert!(sel.adapters.iter().flat_map(|a| a.selected.iter()).any(|t| t.test == "test_a.py"), "the test naming a.json must be selected: {:?}", sel.adapters);
     }
 
+    fn one_test_graph() -> BTreeMap<String, CacheEntry> {
+        let mut graph = BTreeMap::new();
+        graph.insert("t".to_string(), CacheEntry { fp: String::new(), ex: Extracted { imports: vec![], provides: vec![], is_test: true, reads: vec![] }, edges: vec![], units: None });
+        graph
+    }
+
     /// Issue 109: a test reached by thousands of chains keeps a bounded list of reasons, so the stored selection stays small.
     #[test]
     fn reasons_per_test_are_bounded() {
-        let mut graph = BTreeMap::new();
-        graph.insert("t".to_string(), CacheEntry { fp: String::new(), ex: Extracted { imports: vec![], provides: vec![], is_test: true, reads: vec![] }, edges: vec![], units: None });
+        let graph = one_test_graph();
         let mut chosen = Chosen { graph: &graph, picked: BTreeMap::new(), dropped: BTreeMap::new() };
         for i in 0..1000 {
             chosen.add("t", format!("f{i} -> t"), 2, "static");
         }
-        let r = &chosen.picked["t"].reasons;
-        assert_eq!(r.len(), MAX_REASONS + 1, "{r:?}");
-        assert_eq!(r.last().unwrap(), &format!("... and {} more reasons", 1000 - MAX_REASONS));
+        let s = &chosen.picked["t"];
+        assert_eq!(s.reasons.len(), MAX_REASONS, "{:?}", s.reasons);
+        assert_eq!(s.more_reasons, 1000 - MAX_REASONS);
+    }
+
+    #[test]
+    fn a_repeated_overflow_reason_counts_once() {
+        let graph = one_test_graph();
+        let mut chosen = Chosen { graph: &graph, picked: BTreeMap::new(), dropped: BTreeMap::new() };
+        for i in 0..MAX_REASONS {
+            chosen.add("t", format!("f{i} -> t"), 2, "static");
+        }
+        chosen.add("t", "extra -> t".to_string(), 2, "static");
+        chosen.add("t", "extra -> t".to_string(), 2, "static");
+        assert_eq!(chosen.picked["t"].more_reasons, 1);
+    }
+
+    #[test]
+    fn marker_reasons_survive_the_cap() {
+        let graph = one_test_graph();
+        let mut chosen = Chosen { graph: &graph, picked: BTreeMap::new(), dropped: BTreeMap::new() };
+        for i in 0..25 {
+            chosen.add("t", format!("f{i} -> t"), 2, "static");
+        }
+        chosen.add("t", "new test".to_string(), 1, "rule");
+        chosen.add("t", "failed last run".to_string(), 0, "rule");
+        chosen.add("t", UNSKIPPABLE_REASON.to_string(), 0, "rule");
+        let s = &chosen.picked["t"];
+        for m in ["new test", "failed last run", UNSKIPPABLE_REASON] {
+            assert!(s.reasons.iter().any(|r| r == m), "{m} lost: {:?}", s.reasons);
+        }
+        assert_eq!(s.more_reasons, 5);
     }
 
     /// `unskippable` tests run even when nothing they reach changed, and say why.

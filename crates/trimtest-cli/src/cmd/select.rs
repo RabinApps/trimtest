@@ -208,7 +208,7 @@ mod tests {
     use trimtest_core::select::{AdapterSelection, SelectedTest};
 
     fn pick(test: &str, tier: &str) -> SelectedTest {
-        SelectedTest { test: test.into(), reason: "x".into(), rank: 2, reasons: vec![], tier: tier.into(), recorded_only: tier == "recorded", files: vec![], units: vec![] }
+        SelectedTest { test: test.into(), reason: "x".into(), rank: 2, reasons: vec![], tier: tier.into(), recorded_only: tier == "recorded", files: vec![], units: vec![], more_reasons: 0 }
     }
 
     fn sel(adapter: &str, total: usize, picks: Vec<SelectedTest>, full: Option<&str>) -> Selection {
