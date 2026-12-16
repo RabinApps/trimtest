@@ -27,12 +27,7 @@ fn swift_directive(node: Node, src: &[u8]) -> Option<SwiftDirective> {
 /// Split sibling nodes into conditional branches. Each declaration is visited with its branch key prefix
 /// (`if#1.b0.`), and one whole-file skeleton unit is returned per `#if` run for the directive lines and conditions.
 /// Nested, unpaired or unknown directives return `None`, which keeps the file at file level.
-fn swift_fold_branches<'a>(
-    nodes: &[Node<'a>],
-    src: &[u8],
-    next_if: &std::cell::Cell<usize>,
-    mut visit: impl FnMut(Node<'a>, &str) -> bool,
-) -> Option<Vec<RawUnit>> {
+fn swift_fold_branches<'a>(nodes: &[Node<'a>], src: &[u8], next_if: &std::cell::Cell<usize>, mut visit: impl FnMut(Node<'a>, &str) -> bool) -> Option<Vec<RawUnit>> {
     struct Open {
         number: usize,
         branch: usize,
@@ -79,14 +74,7 @@ fn swift_fold_branches<'a>(
                 SwiftDirective::EndIf => {
                     let mut state = open.take()?;
                     directive_tokens(node, &mut state.skeleton);
-                    skeletons.push(RawUnit {
-                        key: format!("if#{}.skeleton", state.number),
-                        kind: RawKind::Stmt,
-                        tokens: state.skeleton,
-                        names: vec![],
-                        refs: vec![],
-                        body: (0, 0),
-                    });
+                    skeletons.push(RawUnit { key: format!("if#{}.skeleton", state.number), kind: RawKind::Stmt, tokens: state.skeleton, names: vec![], refs: vec![], body: (0, 0) });
                 }
             }
         } else {
@@ -405,7 +393,6 @@ fn swift_type(node: Node, prefix: &str, src: &[u8], units: &mut Vec<RawUnit>, us
     }
     Some(())
 }
-
 
 /// What a Swift file declares and names, for file-to-file edges.
 ///

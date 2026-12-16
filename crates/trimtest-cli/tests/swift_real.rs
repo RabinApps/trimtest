@@ -102,11 +102,7 @@ fn swift_conditional_branches_are_function_level_with_real_coverage() {
     let text = String::from_utf8_lossy(&o.stdout).to_string() + &String::from_utf8_lossy(&o.stderr);
     assert!(o.status.success() && text.contains("2 measured"), "both tests must be measured:\n{text}");
 
-    let (active_old, active_new, inactive_old, inactive_new) = if cfg!(target_os = "macos") {
-        ("{ 1 }", "{ 1 + 0 }", "{ 2 }", "{ 2 + 0 }")
-    } else {
-        ("{ 2 }", "{ 2 + 0 }", "{ 1 }", "{ 1 + 0 }")
-    };
+    let (active_old, active_new, inactive_old, inactive_new) = if cfg!(target_os = "macos") { ("{ 1 }", "{ 1 + 0 }", "{ 2 }", "{ 2 + 0 }") } else { ("{ 2 }", "{ 2 + 0 }", "{ 1 }", "{ 1 + 0 }") };
     write(root, "Sources/Lib/Cond.swift", &lib.replacen(active_old, active_new, 1));
     assert_eq!(selected(root), set(&["Tests/LibTests/BranchTests.swift"]), "an edit to the active conditional function");
     write(root, "Sources/Lib/Cond.swift", &lib.replacen(inactive_old, inactive_new, 1));

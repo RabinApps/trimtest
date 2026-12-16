@@ -16,9 +16,7 @@
 use super::*;
 use trimtest_core::map::CacheEntry;
 use trimtest_core::UnitKind;
-use trimtest_graph::{
-    SWIFT_META_ATTR, SWIFT_META_IN, SWIFT_META_PRIVATE, SWIFT_META_PROTOCOL, SWIFT_META_RISKY, SWIFT_META_TYPE,
-};
+use trimtest_graph::{SWIFT_META_ATTR, SWIFT_META_IN, SWIFT_META_PRIVATE, SWIFT_META_PROTOCOL, SWIFT_META_RISKY, SWIFT_META_TYPE};
 
 /// Extension members that run without being named (see `swift_declare_extension`).
 const IMPLICIT: &[&str] = &[
