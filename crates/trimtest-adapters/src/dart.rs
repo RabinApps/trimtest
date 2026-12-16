@@ -884,6 +884,50 @@ mod tests {
         assert!(!ex.reads.iter().any(|g| g.contains("*.*")), "{:?}", ex.reads);
     }
 
+    /// Select with `changed` against a generated Dart package; returns (selected tests, unobserved files).
+    fn dart_select(files: &[(&str, &str)], changed: &str) -> (Vec<String>, Vec<String>) {
+        let d = tempfile::tempdir().unwrap();
+        for (rel, body) in files {
+            let p = d.path().join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, body).unwrap();
+        }
+        let adapters: Vec<Box<dyn Adapter>> = vec![Box::new(plain_dart())];
+        let cfg = trimtest_core::config::Config::default();
+        let sc = trimtest_core::select::scan(d.path(), &adapters, &cfg, None).unwrap();
+        let base = trimtest_core::select::Baseline::Git { changed: vec![changed.into()], deleted: vec![], ancestors: vec![], label: "t".into(), merge_base: "HEAD".into() };
+        let sel = trimtest_core::select::select(&sc, &adapters, &cfg, &base, &[], None, trimtest_core::select::Tier::Static).unwrap();
+        (sel.adapters[0].selected.iter().map(|t| t.test.clone()).collect(), sel.unobserved)
+    }
+
+    /// A path built by interpolation and handed to a helper (not a recognised file call) names no file we can see.
+    /// A changed data file only such a test could read is either run or reported unobserved, never silently skipped.
+    #[test]
+    fn a_dynamic_path_through_a_helper_never_silently_skips_the_data_file() {
+        let (picked, unobserved) = dart_select(
+            &[
+                ("lib/a.dart", "int a() => 1;\n"),
+                ("test/helpers.dart", "String loadFixture(String p) => p;\n"),
+                ("test/golden_test.dart", "import 'helpers.dart';\nvoid main() { loadFixture('$goldenDir/$name'); }\n"),
+                ("test/goldens/foo.png", "x\n"),
+            ],
+            "test/goldens/foo.png",
+        );
+        // Either the test is run (it sits in a directory holding the file) or the file is unobserved, so `--strict` and
+        // `on_unobserved = "full"` run the suite. Silently skipping both is the unsound outcome.
+        assert!(picked == ["test/golden_test.dart"] || unobserved == ["test/goldens/foo.png"], "skipped and traced: {picked:?} {unobserved:?}");
+    }
+
+    /// URL and format strings are not paths: a changed image is not tied to them.
+    #[test]
+    fn url_strings_do_not_make_an_unrelated_data_file_a_dynamic_read() {
+        let (picked, _) = dart_select(
+            &[("lib/u.dart", "String u(String b, int id) => '$b/users/$id';\n"), ("test/u_test.dart", "import 'package:p/u.dart';\nvoid main() {}\n"), ("assets/logo.png", "x\n")],
+            "assets/logo.png",
+        );
+        assert!(picked.is_empty(), "{picked:?}");
+    }
+
     #[test]
     fn a_hub_with_url_strings_does_not_select_unrelated_tests() {
         let d = tempfile::tempdir().unwrap();
