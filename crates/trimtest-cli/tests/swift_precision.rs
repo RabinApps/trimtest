@@ -216,7 +216,12 @@ fn a_recorded_edit_inside_a_conditional_selects_only_its_executed_branch() {
         let test = format!("Tests/LibTests/{name}Tests.swift");
         inject_swift_condition_rec(d.path(), &test, &[lib, &test], serde_json::json!({ lib: ["if#1.b0.active"] }));
     }
-    inject_swift_condition_rec(d.path(), "Tests/LibTests/PlainTests.swift", &["Sources/Lib/Plain.swift", "Tests/LibTests/PlainTests.swift"], serde_json::json!({ "Sources/Lib/Plain.swift": ["plain"] }));
+    inject_swift_condition_rec(
+        d.path(),
+        "Tests/LibTests/PlainTests.swift",
+        &["Sources/Lib/Plain.swift", "Tests/LibTests/PlainTests.swift"],
+        serde_json::json!({ "Sources/Lib/Plain.swift": ["plain"] }),
+    );
 
     write(d.path(), lib, &CONDITIONAL_LIB.replace("{ 1 }", "{ 9 }"));
     assert_eq!(selected(d.path(), &[]), set(&["Active", "OtherActive"]), "active branch body");

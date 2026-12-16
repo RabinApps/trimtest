@@ -1259,9 +1259,7 @@ impl<'a> Pass<'a> {
                                 None => true,
                             };
                             changed && (nu.kind == UnitKind::Stmt || nu.kind == UnitKind::Class)
-                        }) || o.iter().any(|ou| {
-                            !n.iter().any(|nu| nu.key == ou.key) && (ou.kind == UnitKind::Stmt || ou.kind == UnitKind::Class)
-                        });
+                        }) || o.iter().any(|ou| !n.iter().any(|nu| nu.key == ou.key) && (ou.kind == UnitKind::Stmt || ou.kind == UnitKind::Class));
                         if changed_stmt {
                             Some(format!("executes {f} (recorded)"))
                         } else {
