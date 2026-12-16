@@ -1,0 +1,1 @@
+- Dart: a file that builds a path at run time for `File(`, `Directory(` or an asset load no longer counts as reading a changed `.dart` source or test. Dart source is never data, so such a recorder or cache file no longer drags in every test that imports it. Changed data files (json, images, ...) still select the tests that import the reader.

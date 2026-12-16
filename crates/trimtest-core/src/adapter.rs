@@ -177,6 +177,12 @@ pub trait Adapter: Send + Sync {
     }
     /// Does this adapter parse/track this repo-relative file?
     fn owns(&self, rel: &str) -> bool;
+    /// True when a `reads` glob never names this adapter's own source files: a file that builds a path at run time
+    /// (`File('$dir/$name')`) widens its reads to everything, but that source is code, never data, so it must not
+    /// "read" a changed source file and pull in every test that imports the reader. Data files still match.
+    fn reads_exclude_sources(&self) -> bool {
+        false
+    }
     /// Semantic fingerprint: must not change for formatting/comment-only edits,
     /// and must change for anything that can alter behavior.
     fn fingerprint(&self, rel: &str, src: &str) -> String;

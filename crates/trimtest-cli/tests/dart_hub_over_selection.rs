@@ -36,7 +36,7 @@ String export(String dir) => '$dir/export.csv';
 String settingsPath() => '${DomainSettings.host}/settings/${DomainSettings.tenant}';
 "#;
 
-const DOMAIN: &str = "class DomainSettings {\n  static const host = 'h';\n  static const tenant = 't';\n  static String url(String p) => '$host/$p/${tenant}';\n}\n";
+const DOMAIN: &str = "import 'package:admin/common/sip/sip_call_recorder.dart';\n\nclass DomainSettings {\n  static const host = 'h';\n  static const tenant = 't';\n  static String url(String p) => '$host/$p/${tenant}';\n}\n";
 
 /// A Flutter app shaped like the report: two hubs full of interpolated strings, many pages and generated tests that
 /// reach the hubs through `test/helpers/test_app.dart`, helpers under both `test/helpers` and `lib/test/helpers`.
@@ -46,6 +46,8 @@ fn project() -> tempfile::TempDir {
     write(r, "pubspec.yaml", "name: admin\nenvironment:\n  sdk: ^3.0.0\ndependencies:\n  flutter:\n    sdk: flutter\ndev_dependencies:\n  flutter_test:\n    sdk: flutter\n");
     write(r, "lib/utils.dart", UTILS);
     write(r, "lib/DomainSettings.dart", DOMAIN);
+    // A recorder that builds its file path at run time (`File('$dir/$name')`), reached from the hub (the #109 follow-up).
+    write(r, "lib/common/sip/sip_call_recorder.dart", "import 'dart:io';\n\nString record(String dir, String name) => File('$dir/$name').readAsStringSync();\n");
     write(r, "lib/test/helpers/js_stub.dart", "int stub() => 1;\n");
     write(r, "lib/common/tile_container.dart", "import 'package:flutter/widgets.dart';\n\nclass TileContainer extends StatelessWidget {\n  const TileContainer({super.key});\n  @override\n  Widget build(BuildContext c) => const SizedBox();\n}\n");
     write(
@@ -191,14 +193,14 @@ fn the_stored_selection_stays_small_and_bounded() {
 }
 
 /// Soundness of the narrower read globs: a data file a Dart file names through an interpolation still selects the
-/// tests that import the reader.
+/// tests that import the reader. The recorder reads any file too, so its importers (here: nearly everything) run as well.
 #[test]
 fn a_fixture_read_through_an_interpolation_still_selects_its_reader() {
     let d = project();
     let r = d.path();
     write(r, "fixtures/user.json", "{\"a\":1}\n");
-    assert_eq!(selected(r), tests(&["test/loader_test.dart"]));
+    assert!(selected(r).contains("test/loader_test.dart"));
     git(r, &["checkout", "-q", "--", "."]);
     write(r, "assets/data/other.json", "{\"a\":1}\n");
-    assert_eq!(selected(r), tests(&["test/loader_test.dart"]));
+    assert!(selected(r).contains("test/loader_test.dart"));
 }

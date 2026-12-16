@@ -1098,7 +1098,7 @@ impl<'a> Pass<'a> {
         let mut seeds: Vec<(String, Option<String>)> = all_changed.iter().filter(|c| a.owns(c)).map(|c| (c.clone(), None)).collect();
         for c in all_changed {
             for (f, e) in graph.iter() {
-                if e.ex.reads.iter().any(|g| glob::matches(g, c)) {
+                if !(a.reads_exclude_sources() && a.owns(c)) && e.ex.reads.iter().any(|g| glob::matches(g, c)) {
                     seeds.push((f.clone(), Some(c.clone())));
                 }
             }
