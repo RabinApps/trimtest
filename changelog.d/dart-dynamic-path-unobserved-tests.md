@@ -1,0 +1,1 @@
+- Dart: tests pin that a changed data file which only a dynamically built path (`loadFixture('$dir/$name')`) could read is either run (the test sits in its directory) or reported as unobserved, so `--strict` and `on_unobserved = "full"` still run the suite, and that URL strings tie no data file to a test. No behaviour change.
