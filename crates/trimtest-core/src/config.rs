@@ -91,6 +91,12 @@ pub struct Playwright {
     /// Globs of files Playwright leaves out, like `testIgnore`.
     #[serde(default)]
     pub test_ignore: Vec<String>,
+    /// Globs of files where Playwright's static import graph stops. A change to a matching file selects no spec
+    /// through imports, and a spec does not depend on every file because of what such a file imports: `[map]` is
+    /// the link to them. A spec that itself starts processes or imports a computed path, or does so through a file
+    /// that does not match, still depends on matching files. Tests of other runners keep the full graph.
+    #[serde(default)]
+    pub stop_at: Vec<String>,
 }
 
 impl Playwright {
@@ -369,6 +375,7 @@ impl Config {
                 .chain(self.unobserved_exclude.iter_mut())
                 .chain(self.playwright.test_match.iter_mut())
                 .chain(self.playwright.test_ignore.iter_mut())
+                .chain(self.playwright.stop_at.iter_mut())
             {
                 fix(g);
             }
@@ -402,6 +409,7 @@ impl Config {
             .chain(self.unobserved_exclude.iter())
             .chain(self.tests.iter())
             .chain(self.unskippable.iter())
+            .chain(self.playwright.stop_at.iter())
             .chain(self.map.keys())
             .chain(self.map.values().flatten());
         for g in globs {
@@ -500,6 +508,17 @@ mod tests {
         assert_eq!(c.playwright.test_dir.as_deref(), Some("web/e2e"));
         assert_eq!(c.playwright.test_match, ["web/e2e/**/*.spec.ts"]);
         assert_eq!(c.playwright.test_ignore, ["web/e2e/skip/**"]);
+    }
+
+    #[test]
+    fn playwright_stop_at_is_validated_normalised_and_declares_nothing() {
+        let c = load("[playwright]\nstop_at = [\"lib/**\"]\n").unwrap();
+        assert_eq!(c.playwright.stop_at, ["lib/**"]);
+        assert!(!c.playwright.declared(), "stop_at says nothing about which files are specs");
+        assert!(load("[playwright]\nstop_at = [\"a/[b\"]\n").is_err());
+        let mut w: Config = toml::from_str("[playwright]\nstop_at = ['web\\lib\\**']\n").unwrap();
+        w.normalize_separators(true);
+        assert_eq!(w.playwright.stop_at, ["web/lib/**"]);
     }
 
     #[test]

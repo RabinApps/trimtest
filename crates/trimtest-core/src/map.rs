@@ -42,6 +42,10 @@ pub struct RecEntry {
     /// Coverage tool version the recording was made with (empty = not recorded).
     #[serde(default)]
     pub tool: String,
+    /// The `[playwright] stop_at` globs `files` was built with. Under other globs it may leave out files the test
+    /// depends on, so the recording is not used.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stop_at: Vec<String>,
     /// Wall time, in milliseconds, of the isolated run that measured this test. Only `--shard`
     /// balancing reads it; selection never does. Absent in recordings made before it existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
