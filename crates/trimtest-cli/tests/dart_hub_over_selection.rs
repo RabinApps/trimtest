@@ -71,7 +71,7 @@ fn project() -> tempfile::TempDir {
         write(
             r,
             &format!("test/gen/g_{i}_test.dart"),
-            &format!("import 'package:flutter_test/flutter_test.dart';\nimport '../helpers/test_app.dart';\n\nvoid main() => test('g', () => expect(app(), isNotEmpty));\n"),
+            "import 'package:flutter_test/flutter_test.dart';\nimport '../helpers/test_app.dart';\n\nvoid main() => test('g', () => expect(app(), isNotEmpty));\n",
         );
     }
     for t in ["tile_container_test", "tile_container_coverage_increase_test"] {
