@@ -82,6 +82,11 @@ pub fn source_signal(src: &str) -> Option<Flavor> {
 /// Does the source load code through a non-literal `require(x)` / `import(x)`? Static-only runners
 /// cannot trace those, so such a test must depend on every project file.
 pub fn has_dynamic_load(src: &str) -> bool {
+    dynamic_load_at(src).is_some()
+}
+
+/// Where the first such load starts.
+pub fn dynamic_load_at(src: &str) -> Option<usize> {
     static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     // First argument that is not a plain string: an identifier or call, a literal glued to something with `+`,
     // or a template literal with `${}`. `require.context` loads a whole directory, so it always counts.
@@ -92,7 +97,8 @@ pub fn has_dynamic_load(src: &str) -> bool {
         ))
         .unwrap()
     })
-    .is_match(src)
+    .find(src)
+    .map(|m| m.start())
 }
 
 /// Escape glob metacharacters for runners that treat file arguments as globs (Cypress, WebdriverIO,

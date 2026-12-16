@@ -368,6 +368,20 @@ impl Js {
     }
 }
 
+impl Js {
+    /// Where the source first says it starts processes.
+    fn spawn_at(&self, src: &str) -> Option<std::ops::Range<usize>> {
+        static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+        static RUNTIME: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+        let found = crate::util::re(&RE, r#"child_process|\bexeca\b|\bcross-spawn\b|\bnew\s+Worker\s*\(|worker_threads|\bcluster\.fork\b|\bshelljs\b|\bzx\b"#).find(src);
+        let found = found.or_else(|| {
+            let runtime = crate::util::re(&RUNTIME, r#"\bDeno\.(?:Command|run)\b|\bBun\.(?:spawn|spawnSync|\$)\b|\bBun\.\$|from\s+['"]bun['"]"#);
+            runtime.find(src).filter(|_| matches!(self.flavor, Flavor::Bun | Flavor::Deno))
+        });
+        found.map(|m| m.range())
+    }
+}
+
 impl Adapter for Js {
     fn name(&self) -> String {
         let f = match self.flavor {
@@ -498,11 +512,22 @@ impl Adapter for Js {
         crate::util::tool_output(tool, &abs_root.join(&self.root))
     }
     fn spawns_processes(&self, src: &str) -> bool {
-        static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-        static RUNTIME: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-        crate::util::re(&RE, r#"child_process|\bexeca\b|\bcross-spawn\b|\bnew\s+Worker\s*\(|worker_threads|\bcluster\.fork\b|\bshelljs\b|\bzx\b"#).is_match(src)
-            || (matches!(self.flavor, Flavor::Bun | Flavor::Deno)
-                && crate::util::re(&RUNTIME, r#"\bDeno\.(?:Command|run)\b|\bBun\.(?:spawn|spawnSync|\$)\b|\bBun\.\$|from\s+['"]bun['"]"#).is_match(src))
+        self.spawn_at(src).is_some()
+    }
+    fn every_file_cause(&self, rel: &str, src: &str, is_test: bool) -> Option<String> {
+        let line = |at: usize| src[..at].matches('\n').count() + 1;
+        if let Some(m) = self.spawn_at(src) {
+            return Some(format!("which starts processes (line {}: {})", line(m.start), &src[m]));
+        }
+        if let Some(at) = crate::jsrunners::dynamic_load_at(src).filter(|_| is_test) {
+            let text = src[at..].lines().next().unwrap_or("").trim();
+            return Some(format!("which loads code through a computed path (line {}: {})", line(at), text.chars().take(80).collect::<String>()));
+        }
+        let imports = js_imports(Lang::from_path(rel)?, src);
+        if imports.iter().any(|spec| spec == ANY) {
+            return Some("which does not parse, so its imports cannot be read".to_string());
+        }
+        imports.iter().find(|spec| covered_by_unreadable_alias(&self.aliases, spec)).map(|spec| format!("which imports `{spec}` through a path alias that cannot be read"))
     }
     fn resolve(&self, from: &str, spec: &str, idx: &Index) -> Vec<String> {
         let mut out = Vec::new();

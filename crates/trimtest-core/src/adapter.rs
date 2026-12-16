@@ -275,6 +275,11 @@ pub trait Adapter: Send + Sync {
     fn verify_ran(&self, _tests: &[String], _started: std::time::SystemTime) -> Vec<String> {
         Vec::new()
     }
+    /// Why this file makes itself, or the tests that reach it, depend on every project file, worded to follow the
+    /// file's name ("lib/jobs.ts, which starts processes"). `None` when it does not. Only `explain` reads this.
+    fn every_file_cause(&self, _rel: &str, src: &str, _is_test: bool) -> Option<String> {
+        self.spawns_processes(src).then(|| "which starts processes".to_string())
+    }
     /// Does this test source start other processes (CLI binaries, scripts)? Coverage of the test
     /// process cannot see what children execute, so such a test is recorded as depending on
     /// every file of the project rather than on the measured subset.

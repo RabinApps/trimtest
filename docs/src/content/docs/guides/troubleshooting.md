@@ -12,6 +12,23 @@ causes: no baseline yet, a lockfile or build config changed, a deleted file noth
 If the change is to a file that is knowingly not test input (an agent skill, an example), acknowledge it with
 `unobserved_exclude` in `trimtest.toml` so it stops triggering this. See [the config reference](/reference/config/).
 
+## Every test is selected for a file none of them imports
+
+Run `trimtest explain <test>`. A line starting with `depends on every file:` names the cause and the imports leading to it:
+
+```
+depends on every file: e2e/billing.spec.ts -> e2e/helpers.ts -> lib/jobs.ts, which starts processes (line 2: child_process)
+```
+
+- **starts processes**: a file the test reaches mentions `child_process`, `execa`, `new Worker(` or similar. A child
+  process can run any file, so the test depends on all of them.
+- **loads code through a computed path**: the test calls `require(x)` or `import(x)` with something other than a plain string.
+- **does not parse**: trimtest cannot read the file's imports, so it assumes all of them.
+
+Remove the import that leads there, or measure what the tests really run with `trimtest record --coverage`. For Playwright
+suites that drive a running app, `[playwright] stop_at` cuts the graph at your app code and leaves `[map]` to link the two;
+see [the config reference](/reference/config/).
+
 ## `record --run` says "tests failed; baseline not recorded"
 
 `record --run` only records a baseline from a green run. Fix the failing tests, or use `record --coverage --lenient`

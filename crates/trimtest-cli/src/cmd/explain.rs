@@ -7,10 +7,11 @@
 
 use anyhow::{Context, Result};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::path::Path;
-use trimtest_core::adapter::Index;
+use trimtest_core::adapter::{Index, ANY_SPEC, ANY_UNBUILT_SPEC};
 use trimtest_core::config::Config;
+use trimtest_core::glob;
 use trimtest_core::select::{scan, Scan, Tier};
 use trimtest_core::{Adapter, Map};
 
@@ -36,6 +37,7 @@ pub(crate) fn edge_label(kind: &str) -> &'static str {
     match kind {
         "recorded_coverage" => "recorded coverage edge",
         "static_import_chain" => "static import chain",
+        "depends_on_all" => "depends on every file",
         _ => "rule",
     }
 }
@@ -174,12 +176,89 @@ pub(crate) fn explain(root: &Path, path: &str, json: bool, base: Option<String>)
     let path = path.trim_start_matches("./");
     let (sel, source) = load_selection(root, &base)?;
     let mut report = report(root, path, &sel, &source);
+    if report["selected"] == true && report["tier"] == "static" {
+        add_every_file_causes(root, path, &mut report)?;
+    }
     let adapter = report["adapter"].as_str().or(report["verdict"]["adapter"].as_str()).map(String::from);
     report["notes"] = json!(adapter_notes(root, adapter.as_deref())?);
     if json {
         println!("{}", serde_json::to_string_pretty(&report)?);
     } else {
         print_report(&report);
+    }
+    Ok(())
+}
+
+/// A chain may hold a hop no import backs: the importer depends on every file. Relabel those chains and say what
+/// makes the importer depend on everything, with the imports that lead there.
+fn add_every_file_causes(root: &Path, test: &str, report: &mut Value) -> Result<()> {
+    let cfg = Config::load(root)?;
+    let adapters = trimtest_adapters::detect(root, &cfg);
+    let map = Map::load(root)?;
+    let sc = scan(root, &adapters, &cfg, map.as_ref())?;
+    let name = report["adapter"].as_str().unwrap_or("").to_string();
+    let Some((a, g)) = adapters.iter().zip(&sc.graphs).find(|(a, _)| a.name() == name) else { return Ok(()) };
+    let mut idx = Index::default();
+    for (p, e) in g {
+        idx.files.insert(p.clone());
+        for sym in &e.ex.provides {
+            idx.provides.entry(sym.clone()).or_default().push(p.clone());
+        }
+    }
+    let imports = |from: &str, to: &str| g.get(from).is_some_and(|e| e.ex.imports.iter().filter(|s| s.as_str() != ANY_SPEC).any(|s| a.resolve(from, s, &idx).iter().any(|t| t == to)));
+    let broad = |f: &str| g.get(f).is_some_and(|e| e.ex.imports.iter().any(|s| s == ANY_SPEC) || e.edges.iter().any(|t| t == ANY_SPEC || t == ANY_UNBUILT_SPEC));
+    let stop: &[String] = if name.starts_with("playwright") { &cfg.playwright.stop_at } else { &[] };
+    // The imports from `from` to the nearest file that says why, with what it says.
+    let cause = |from: &str| -> Option<String> {
+        let mut parent: BTreeMap<&str, &str> = BTreeMap::new();
+        let mut queue = VecDeque::from([from]);
+        while let Some(f) = queue.pop_front() {
+            let Some((f, entry)) = g.get_key_value(f) else { continue };
+            if !entry.ex.is_test && stop.iter().any(|p| glob::matches(p, f)) {
+                continue;
+            }
+            if let Some(why) = sc.sources.get(f).and_then(|src| a.every_file_cause(f, src, entry.ex.is_test)) {
+                let mut path = vec![f.as_str()];
+                while let Some(&p) = parent.get(path[path.len() - 1]) {
+                    path.push(p);
+                }
+                path.reverse();
+                return Some(format!("{}, {why}", path.join(" -> ")));
+            }
+            for to in &entry.edges {
+                if to != from && !parent.contains_key(to.as_str()) && g.contains_key(to) && imports(f, to) {
+                    parent.insert(to.as_str(), f.as_str());
+                    queue.push_back(to.as_str());
+                }
+            }
+        }
+        None
+    };
+    let mut causes: Vec<String> = Vec::new();
+    for edge in report["edges"].as_array_mut().into_iter().flatten() {
+        if edge["kind"] != "static_import_chain" {
+            continue;
+        }
+        let reason = edge["reason"].as_str().unwrap_or("").to_string();
+        let hops: Vec<&str> = reason.split(" -> ").collect();
+        for i in 0..hops.len().saturating_sub(1) {
+            let (dep, importer) = (hops[i], hops[i + 1]);
+            if !broad(importer) || imports(importer, dep) {
+                continue;
+            }
+            let Some(found) = cause(importer) else { continue };
+            // From the test down to the importer, then on to the file behind it.
+            let mut lead: Vec<&str> = hops[i + 2..].to_vec();
+            lead.reverse();
+            let full = if lead.last() == Some(&test) || lead.first() == Some(&test) { format!("{} -> {found}", lead.join(" -> ")) } else { found };
+            edge["kind"] = "depends_on_all".into();
+            if !causes.contains(&full) {
+                causes.push(full);
+            }
+        }
+    }
+    if !causes.is_empty() {
+        report["depends_on_all"] = json!(causes);
     }
     Ok(())
 }
@@ -312,6 +391,9 @@ fn why_not(root: &Path, path: &str, sel: &Value) -> Result<Value> {
     } else {
         detail.push("no changed file is reachable from it in the static import graph".to_string());
     }
+    if a.name().starts_with("playwright") && !cfg.playwright.stop_at.is_empty() {
+        detail.push(format!("[playwright] stop_at is set ({}): a change to a matching file selects a spec only through [map]", cfg.playwright.stop_at.join(", ")));
+    }
     if valid.is_none() && rec.is_none() {
         caveats.push("it has no recording, so only the import graph was consulted: a dynamic dependency would be invisible (`trimtest record --coverage` measures them)".to_string());
     }
@@ -355,6 +437,9 @@ fn print_report(r: &Value) {
         }
         for e in r["edges"].as_array().into_iter().flatten() {
             println!("  - {}  [{}]", e["reason"].as_str().unwrap_or("?"), edge_label(e["kind"].as_str().unwrap_or("")));
+        }
+        for c in strs(&r["depends_on_all"]) {
+            println!("  depends on every file: {c}");
         }
         if let Some(n) = r["more_reasons"].as_u64().filter(|n| *n > 0) {
             println!("  - ... and {n} more reasons");

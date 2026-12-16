@@ -571,7 +571,10 @@ pub fn scan(root: &Path, adapters: &[Box<dyn Adapter>], cfg: &Config, old: Optio
             }
             out
         };
-        let reaches = with_importers(&|_, src| a.spawns_processes(src), &|_| true);
+        // Behind a `stop_at` file, what spawns processes is no concern of the tests in front of it.
+        let stop = stop_globs(cfg, &a.name());
+        let open = |f: &str| entries[f].ex.is_test || !is_stopped(stop, f);
+        let reaches = with_importers(&|f, src| open(f) && a.spawns_processes(src), &open);
         // What is only run from build output is out of a started process's reach unless the test looks for it.
         let built_only = froms.iter().any(|f| a.runs_only_when_built(f));
         // Passed on through test code alone: nothing else can use what a test file says.
@@ -901,9 +904,27 @@ fn broad_tests<'a>(graph: &'a BTreeMap<String, CacheEntry>, old_cache: Option<&'
     out
 }
 
+/// The `[playwright] stop_at` globs, for the adapters they apply to.
+fn stop_globs<'a>(cfg: &'a Config, adapter: &str) -> &'a [String] {
+    let playwright = adapter.strip_prefix("playwright").is_some_and(|rest| rest.is_empty() || rest.starts_with(['@', '#']));
+    if playwright {
+        &cfg.playwright.stop_at
+    } else {
+        &[]
+    }
+}
+
+fn is_stopped(stop: &[String], path: &str) -> bool {
+    stop.iter().any(|g| glob::matches(g, path))
+}
+
 /// Add to `seen` every file that imports one in `queue`, directly or through others, noting how it got there.
-fn walk_importers<'a>(rev: &HashMap<&'a str, Vec<&'a str>>, queue: &mut VecDeque<&'a str>, seen: &mut BTreeSet<&'a str>, parent: &mut HashMap<&'a str, &'a str>) {
+/// The importers of a file `open` rejects are not followed.
+fn walk_importers<'a>(rev: &HashMap<&'a str, Vec<&'a str>>, open: &dyn Fn(&str) -> bool, queue: &mut VecDeque<&'a str>, seen: &mut BTreeSet<&'a str>, parent: &mut HashMap<&'a str, &'a str>) {
     while let Some(n) = queue.pop_front() {
+        if !open(n) {
+            continue;
+        }
         for &imp in rev.get(n).into_iter().flatten() {
             if seen.insert(imp) {
                 parent.insert(imp, n);
@@ -1103,6 +1124,8 @@ impl<'a> Pass<'a> {
                 }
             }
         }
+        let stop = stop_globs(self.ch.cfg, &a.name());
+        let open = |f: &str| !is_stopped(stop, f) || graph.get(f).is_some_and(|e| e.ex.is_test);
         let mut orphan_deleted: Option<String> = None;
         let by_unit_all = self.reach_by_units(&seeds);
         for (seed, via) in &seeds {
@@ -1124,7 +1147,7 @@ impl<'a> Pass<'a> {
             if let Some(files) = &by_unit {
                 named_by_a_test = self.names_unrecorded_test(seed);
                 let (mut file_seen, mut file_queue) = (seen.clone(), queue.clone());
-                walk_importers(rev, &mut file_queue, &mut file_seen, &mut HashMap::new());
+                walk_importers(rev, &open, &mut file_queue, &mut file_seen, &mut HashMap::new());
                 linked_by_file = file_seen.iter().any(|r| graph.get(*r).is_some_and(|e| e.ex.is_test));
                 for (f, from) in files.iter() {
                     if let (Some((f, _)), Some((from, _))) = (graph.get_key_value(f), graph.get_key_value(from)) {
@@ -1134,19 +1157,19 @@ impl<'a> Pass<'a> {
                     }
                 }
             } else {
-                walk_importers(rev, &mut queue, &mut seen, &mut parent);
+                walk_importers(rev, &open, &mut queue, &mut seen, &mut parent);
             }
             let linked = linked_by_file || seen.iter().any(|r| graph.get(*r).is_some_and(|e| e.ex.is_test));
             // A broad test imports every file, so each seed reaches it in one step.
             let built_only = a.runs_only_when_built(seed);
             for (&b, &full) in &self.broad {
-                if (full || !built_only) && b != seed.as_str() && seen.insert(b) {
+                if (full || !built_only) && open(seed) && b != seed.as_str() && seen.insert(b) {
                     parent.insert(b, seed.as_str());
                     queue.push_back(b);
                 }
             }
             if by_unit.is_none() {
-                walk_importers(rev, &mut queue, &mut seen, &mut parent);
+                walk_importers(rev, &open, &mut queue, &mut seen, &mut parent);
             }
             // A change no declaration a test uses can see still belongs to a file a test names: nothing to run, but
             // not untraced.
