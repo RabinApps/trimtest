@@ -235,6 +235,7 @@ mod tests {
                         more_reasons: 0,
                     })
                     .collect(),
+                reached: Vec::new(),
             }],
         }
     }

@@ -26,7 +26,9 @@ A project with no tests runs no commands, so a nested example package does not m
 Workspace members that have their own Playwright config are detected as Playwright projects of their own; see
 [JavaScript and TypeScript](/languages/javascript/#playwright).
 
-A changed file counts as unobserved only when no test in any project reaches it.
+A changed file counts as unobserved only when no test in any project reaches it. With `--project`, a file that only
+a project you did not select reaches or owns is not reported, since that project's own run covers it; a file no
+project owns or reaches still is.
 
 ## Controlling detection
 

@@ -860,7 +860,7 @@ mod budget_tests {
             baseline: "b".into(),
             changed: vec![],
             unobserved: vec![],
-            adapters: adapters.into_iter().map(|(a, selected)| AdapterSelection { adapter: a.into(), full: None, total_tests: selected.len(), selected }).collect(),
+            adapters: adapters.into_iter().map(|(a, selected)| AdapterSelection { adapter: a.into(), full: None, total_tests: selected.len(), selected, reached: Vec::new() }).collect(),
         }
     }
 
