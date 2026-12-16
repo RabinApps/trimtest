@@ -17,8 +17,7 @@ use super::*;
 use trimtest_core::map::CacheEntry;
 use trimtest_core::UnitKind;
 use trimtest_graph::{
-    SWIFT_META_ATTR, SWIFT_META_IN, SWIFT_META_PRIVATE, SWIFT_META_PROTOCOL, SWIFT_META_RISKY, SWIFT_META_TYPE, SWIFT_REGION_DECL, SWIFT_REGION_MEMBER, SWIFT_REGION_OPAQUE,
-    SWIFT_REGION_TYPE,
+    SWIFT_META_ATTR, SWIFT_META_IN, SWIFT_META_PRIVATE, SWIFT_META_PROTOCOL, SWIFT_META_RISKY, SWIFT_META_TYPE,
 };
 
 /// Extension members that run without being named (see `swift_declare_extension`).
@@ -42,19 +41,9 @@ const IMPLICIT: &[&str] = &[
     "deinit",
 ];
 
-/// The names a unit declares (the metadata the graph adds to `names` is not one; a conditional-compilation region
-/// keeps what it declares among its references).
+/// The names a unit declares (the metadata the graph adds to `names` is not one).
 fn declared(u: &Unit) -> Vec<&str> {
-    let mut out: Vec<&str> = u.names.iter().map(String::as_str).filter(|n| !n.starts_with('\u{1}')).collect();
-    out.extend(u.refs.iter().filter_map(|r| r.strip_prefix(SWIFT_REGION_DECL).or_else(|| r.strip_prefix(SWIFT_REGION_MEMBER))));
-    out
-}
-
-/// What a conditional-compilation region declares: top-level names, member names, and the types the members belong to.
-fn region_names(u: &Unit) -> Option<(Vec<&str>, Vec<&str>, Vec<&str>)> {
-    let by = |p: &str| -> Vec<&str> { u.refs.iter().filter_map(|r| r.strip_prefix(p)).collect() };
-    let (top, members, types) = (by(SWIFT_REGION_DECL), by(SWIFT_REGION_MEMBER), by(SWIFT_REGION_TYPE));
-    (!top.is_empty() || !members.is_empty()).then_some((top, members, types))
+    u.names.iter().map(String::as_str).filter(|n| !n.starts_with('\u{1}')).collect()
 }
 
 fn meta<'a>(u: &'a Unit, tag: &str) -> Option<&'a str> {
@@ -195,14 +184,6 @@ impl Swift {
         let mut out: Vec<(usize, usize)> = Vec::new();
         let mut in_out: std::collections::HashSet<usize> = [seed_at].into_iter().collect();
         for (u, node) in seeds {
-            if let Some((top, members, types)) = region_names(u) {
-                for (f, p) in self.names_reach(w, seed_at, &top, &members, &types, &[]) {
-                    if in_out.insert(f) {
-                        out.push((f, p));
-                    }
-                }
-                continue;
-            }
             let mut walk = Walk::new(seed_at);
             match node {
                 Some(n) => walk.reach(n, seed_at),
@@ -388,7 +369,7 @@ impl Swift {
     /// Does this changed declaration run without anyone naming it, so that the walk by name would miss a user?
     fn unfollowable(&self, u: &Unit, own: Option<Node>, mentioned: &dyn Fn(&str, Option<Node>) -> bool) -> bool {
         let names = declared(u);
-        if has(u, SWIFT_META_ATTR) || has(u, SWIFT_META_PROTOCOL) || u.refs.iter().any(|r| r == SWIFT_REGION_OPAQUE) {
+        if has(u, SWIFT_META_ATTR) || has(u, SWIFT_META_PROTOCOL) {
             return true;
         }
         match u.kind {
