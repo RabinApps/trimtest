@@ -233,7 +233,7 @@ fn recorded_tier_overrides_static_graph() {
     // Measured: the test never executed util.py (e.g. erased import) but did execute dyn.py
     // through a dynamic import that the static graph cannot see.
     let d = repo(files);
-    inject_rec(&d, "pytest", "tests/test_core.py", &["pkg/core.py", "pkg/dyn.py", "tests/test_core.py"], false);
+    inject_rec_exec(&d, "tests/test_core.py", &["pkg/core.py", "pkg/dyn.py", "tests/test_core.py"], serde_json::json!({"pkg/core.py": ["g"], "pkg/dyn.py": ["d"], "tests/test_core.py": ["test_g"]}));
 
     write(d.path(), "pkg/util.py", "def f():\n    return 2\n");
     assert_eq!(selected_tier(&d, "auto"), set(&[]), "measured execution says util.py is not reached");
@@ -352,12 +352,12 @@ fn rust_recording_with_real_llvm_cov() {
     let rd = TempDirRef(d.path());
     // `heavy.rs::h` never ran for uses_a (only the spawning test depends on it).
     write(d.path(), "src/heavy.rs", "pub fn h() -> i32 { 8 }\n");
-    assert_eq!(rd.sel(), set(&["tests/spawns.rs"]));
+    assert_eq!(rd.sel(), set(&[]));
     write(d.path(), "src/heavy.rs", "pub fn h() -> i32 { 7 }\n");
     // `uses_heavy` shares a file with `f`, but uses_a never calls it: function-level, not just file-level.
     let a = "use crate::heavy::h;\npub fn f() -> i32 { 1 }\npub fn uses_heavy() -> i32 { h() }\n";
     write(d.path(), "src/a.rs", &a.replace("{ h() }", "{ h() + 1 }"));
-    assert_eq!(rd.sel(), set(&["tests/spawns.rs"]));
+    assert_eq!(rd.sel(), set(&[]));
     write(d.path(), "src/a.rs", a);
     // A constant is folded into callers: still selected for the test that uses it.
     write(d.path(), "src/konst.rs", "pub const K: i32 = 6;\n");

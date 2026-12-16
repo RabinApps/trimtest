@@ -174,6 +174,60 @@ fn unparsable_and_conditional_files_are_still_reached_by_name() {
     assert_eq!(after("Sources/Lib/Placement.swift", conditional), set(&["Placement"]));
 }
 
+const CONDITIONAL_LIB: &str = "#if DEBUG\npublic func active() -> Int { 1 }\n#else\npublic func active() -> Int { 2 }\n#endif\n";
+
+fn conditional_project() -> tempfile::TempDir {
+    let d = tempfile::tempdir().unwrap();
+    write(d.path(), "Package.swift", PKG);
+    write(d.path(), "Sources/Lib/Cond.swift", CONDITIONAL_LIB);
+    write(d.path(), "Sources/Lib/Plain.swift", "public func plain() -> Int { 0 }\n");
+    for (name, body) in [("Active", "_ = active()"), ("OtherActive", "_ = active()"), ("Plain", "_ = plain()")] {
+        write(d.path(), &format!("Tests/LibTests/{name}Tests.swift"), &case(name, body));
+    }
+    trimtest(d.path(), &["record"]);
+    d
+}
+
+/// Simulate the coverage data for a test: the files it ran and the function keys it executed in them.
+fn inject_swift_condition_rec(d: &Path, test: &str, files: &[&str], exec: serde_json::Value) {
+    let p = d.join(".trimtest/map.json");
+    let mut map: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
+    let fp = map["cache"]["swiftpm"][test]["fp"].as_str().unwrap().to_string();
+    let mut rec = map["rec"].as_object().cloned().unwrap_or_default();
+    let mut by_adapter = rec.remove("swiftpm").and_then(|v| v.as_object().cloned()).unwrap_or_default();
+    by_adapter.insert(test.to_string(), serde_json::json!({ "fp": fp, "files": files, "exec": exec }));
+    rec.insert("swiftpm".into(), by_adapter.into());
+    map["rec"] = rec.into();
+    std::fs::write(&p, map.to_string()).unwrap();
+}
+
+#[test]
+fn a_conditional_declaration_is_still_reached_by_name_without_a_recording() {
+    let d = conditional_project();
+    write(d.path(), "Sources/Lib/Cond.swift", &CONDITIONAL_LIB.replace("{ 1 }", "{ 9 }"));
+    assert_eq!(selected(d.path(), &[]), set(&["Active", "OtherActive"]));
+}
+
+#[test]
+fn a_recorded_edit_inside_a_conditional_selects_only_its_executed_branch() {
+    let d = conditional_project();
+    let lib = "Sources/Lib/Cond.swift";
+    for name in ["Active", "OtherActive"] {
+        let test = format!("Tests/LibTests/{name}Tests.swift");
+        inject_swift_condition_rec(d.path(), &test, &[lib, &test], serde_json::json!({ lib: ["if#1.b0.active"] }));
+    }
+    inject_swift_condition_rec(d.path(), "Tests/LibTests/PlainTests.swift", &["Sources/Lib/Plain.swift", "Tests/LibTests/PlainTests.swift"], serde_json::json!({ "Sources/Lib/Plain.swift": ["plain"] }));
+
+    write(d.path(), lib, &CONDITIONAL_LIB.replace("{ 1 }", "{ 9 }"));
+    assert_eq!(selected(d.path(), &[]), set(&["Active", "OtherActive"]), "active branch body");
+    write(d.path(), lib, &CONDITIONAL_LIB.replace("{ 2 }", "{ 9 }"));
+    assert_eq!(selected(d.path(), &[]), set(&[]), "inactive branch body");
+    write(d.path(), lib, &CONDITIONAL_LIB.replace("#if DEBUG", "#if RELEASE"));
+    assert_eq!(selected(d.path(), &[]), set(&["Active", "OtherActive"]), "condition change is whole-file");
+    write(d.path(), lib, &CONDITIONAL_LIB.replace("#else", "#elseif OTHER"));
+    assert_eq!(selected(d.path(), &[]), set(&["Active", "OtherActive"]), "branch structure change is whole-file");
+}
+
 #[test]
 fn a_removed_declaration_keeps_its_users_against_a_git_base() {
     let d = project();

@@ -36,6 +36,8 @@ A package with a single large target (one library holding most of the code) gets
 graph: a change to any file can select nearly every test. Measured on a 1,191-file target with 477 tests, the same
 one-line edit selected 476 tests statically and 14 with `record --coverage`. Record coverage for that case.
 
+Top-level and type-body `#if` branches are split into their own functions and types, so an edit inside an active branch is function-level with a recording. Changing a condition or branch marker selects every test that ran the file. Nested conditionals, unknown directives and files that do not parse stay at file level.
+
 **Objective-C** sits beside Swift in the same adapter: the `.m`, `.mm`, `.h`, `.c`, `.cpp`, `.hpp` and `.modulemap`
 files of a SwiftPM target are tracked, and an XCTest class written in Objective-C is a test when it is in a test target
 and has a `- (void)testX` method (or is a `*Tests : XCTestCase` class). Edges come from `@import Module;`,

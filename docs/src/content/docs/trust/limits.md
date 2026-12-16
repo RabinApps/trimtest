@@ -115,7 +115,7 @@ order selected tests, but that is ordering, not detection.
 ## Granularity
 
 File-level, except tests with a `--coverage` recording in Python, Jest/Vitest, Mocha, `node:test`, Rust, Java, Kotlin, Go,
-Dart/Flutter and Swift (function-level). Ruby, PHP, .NET, Objective-C, Bun and Deno recordings are file-level. Files with `#if` (Swift), build constraints, `//line` directives or cgo (Go), `part` directives (Dart) and files
+Dart/Flutter and Swift (function-level). Ruby, PHP, .NET, Objective-C, Bun and Deno recordings are file-level. Swift files split top-level and type-body `#if` branches into functions and types; nested or malformed conditionals stay at file level. Files with build constraints, `//line` directives or cgo (Go), `part` directives (Dart) and files
 that do not parse stay at file level.
 
 ## Platform
