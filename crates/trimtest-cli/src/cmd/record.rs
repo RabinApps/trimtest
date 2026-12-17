@@ -37,7 +37,7 @@ pub(crate) fn record(root: &Path, o: RecordOpts, level: Level) -> Result<()> {
         if old.is_some() {
             // Only the affected tests need to pass for the new baseline to be trustworthy.
             let c = compute(root, None, false, Tier::Auto, &Scope::default())?;
-            print_selection(&c.sel, level);
+            print_selection(&c.sel, &c.untracked, level);
             let code = run_selection(&RunOpts {
                 root,
                 adapters: &c.adapters,
