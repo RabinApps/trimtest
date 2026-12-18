@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 use trimtest_core::adapter::{join, normalize, parent};
+use trimtest_graph::{js_dirname_consts, Lang};
 
 /// Alias / test-glob prefix: the rest is a regular expression (JS syntax, matched with the Rust engine).
 pub const RE_PREFIX: &str = "re:";
@@ -182,7 +183,8 @@ pub fn bundler_aliases(root: &Path, dir: &str) -> Vec<(String, Vec<String>)> {
         let Ok(text) = std::fs::read_to_string(abs.join(&n)) else { continue };
         if vite {
             out.extend(config_delegates(&text).then(unreadable_everything));
-            out.extend(vite_aliases(&text, dir));
+            let dirs = js_dirname_consts(Lang::from_path(&n).unwrap_or(Lang::JavaScript), &text);
+            out.extend(vite_aliases(&text, dir, &dirs));
         } else {
             // A delegated Jest config may supply `moduleNameMapper` entries this reader cannot see.
             out.extend(config_delegates(&text).then(unreadable_mapper));
@@ -218,15 +220,16 @@ fn config_delegates(text: &str) -> bool {
     re.is_match(text)
 }
 
-/// Vite `resolve.alias`: an object (`{ '@': dir }`) or a list of `{ find, replacement }`.
-fn vite_aliases(text: &str, dir: &str) -> Vec<(String, Vec<String>)> {
+/// Vite `resolve.alias`: an object (`{ '@': dir }`) or a list of `{ find, replacement }`. `dirs` names the
+/// config's constants that hold its own directory (see [`js_dirname_consts`]).
+fn vite_aliases(text: &str, dir: &str, dirs: &[String]) -> Vec<(String, Vec<String>)> {
     let mut out = Vec::new();
     for v in key_values(text, "alias") {
         match v {
             Some(Lit::Map(entries)) => {
                 for (key, val) in entries {
                     match key {
-                        Some(k) => match vite_target(&val, dir) {
+                        Some(k) => match vite_target(&val, dir, dirs) {
                             Some(d) => out.push((k, vec![d])),
                             None => out.push((k, vec![UNREADABLE.to_string()])),
                         },
@@ -242,12 +245,17 @@ fn vite_aliases(text: &str, dir: &str) -> Vec<(String, Vec<String>)> {
                     };
                     let field = |name: &str| entries.iter().find(|(k, _)| k.as_deref() == Some(name)).map(|(_, v)| v.clone());
                     match (field("find"), field("replacement")) {
-                        (Some(Lit::Str(f)), Some(r)) => match vite_target(&r, dir) {
+                        (Some(Lit::Str(f)), Some(r)) => match vite_target(&r, dir, dirs) {
                             Some(d) => out.push((f, vec![d])),
                             None => out.push((f, vec![UNREADABLE.to_string()])),
                         },
-                        // A pattern: only the specifiers it matches may be covered.
-                        (Some(Lit::Re(src)), Some(_)) => out.push(re_entry(&src, vec![UNREADABLE.to_string()])),
+                        // `^name$` matches exactly one specifier and Vite replaces all of it: an exact alias. A
+                        // `$` in the replacement means something to `String.replace`, so it is not read.
+                        (Some(Lit::Re(src)), Some(r)) => match (anchored_literal(&src), vite_target(&r, dir, dirs)) {
+                            (Some(name), Some(d)) if !replacement_text(&r).contains('$') => out.push(re_entry(&format!("^{}$", regex::escape(&name)), vec![d])),
+                            // A pattern: only the specifiers it matches may be covered.
+                            _ => out.push(re_entry(&src, vec![UNREADABLE.to_string()])),
+                        },
                         _ => out.push(unreadable_everything()),
                     }
                 }
@@ -258,22 +266,53 @@ fn vite_aliases(text: &str, dir: &str) -> Vec<(String, Vec<String>)> {
     out
 }
 
-/// A Vite alias target: a string, or `path.resolve(__dirname, 'x')` / `fileURLToPath(new URL('x', import.meta.url))`.
-fn vite_target(v: &Lit, dir: &str) -> Option<String> {
+/// A Vite alias target: a string, `path.resolve(base, 'x')` / `path.join(base, 'x')` where `base` is
+/// `__dirname`, `import.meta.dirname` or one of `dirs`, or `fileURLToPath(new URL('x', import.meta.url))`.
+fn vite_target(v: &Lit, dir: &str, dirs: &[String]) -> Option<String> {
     static DIRNAME: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     static URL: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     let lit = match v {
         Lit::Str(s) => s.clone(),
         Lit::Expr(raw) => {
-            let dirname = DIRNAME.get_or_init(|| regex::Regex::new(r#"^(?:path\.)?(?:resolve|join)\(\s*__dirname\s*,\s*['"`]([^'"`]*)['"`]\s*\)$"#).unwrap());
+            let dirname = DIRNAME.get_or_init(|| regex::Regex::new(r#"^(?:path\.)?(?:resolve|join)\(\s*(import\.meta\.dirname|[A-Za-z_$][\w$]*)\s*,\s*['"`]([^'"`]*)['"`]\s*,?\s*\)$"#).unwrap());
             let url = URL.get_or_init(|| regex::Regex::new(r#"^fileURLToPath\(\s*new URL\(\s*['"`]([^'"`]*)['"`]\s*,\s*import\.meta\.url\s*\)\s*\)$"#).unwrap());
-            let caps = dirname.captures(raw).or_else(|| url.captures(raw))?;
-            caps[1].to_string()
+            match dirname.captures(raw) {
+                Some(caps) if matches!(&caps[1], "__dirname" | "import.meta.dirname") || dirs.iter().any(|d| d == &caps[1]) => caps[2].to_string(),
+                Some(_) => return None,
+                None => url.captures(raw)?[1].to_string(),
+            }
         }
         _ => return None,
     };
     let rel = lit.trim_start_matches("./").trim_start_matches('/');
     normalize(&join(dir, rel))
+}
+
+/// The text a replacement is written with, for the `$` check of a regex alias.
+fn replacement_text(v: &Lit) -> &str {
+    match v {
+        Lit::Str(s) | Lit::Expr(s) => s,
+        _ => "",
+    }
+}
+
+/// The name a JS regex source `^name$` matches when it is that and nothing else: no metacharacter, and
+/// escapes only of `/ . - @`. `None` for anything else.
+fn anchored_literal(src: &str) -> Option<String> {
+    let body = src.strip_prefix('^')?.strip_suffix('$')?;
+    let mut out = String::new();
+    let mut chars = body.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => match chars.next()? {
+                e @ ('/' | '.' | '-' | '@') => out.push(e),
+                _ => return None,
+            },
+            '.' | '^' | '$' | '*' | '+' | '?' | '(' | ')' | '[' | ']' | '{' | '}' | '|' => return None,
+            c => out.push(c),
+        }
+    }
+    (!out.is_empty()).then_some(out)
 }
 
 /// Jest `moduleNameMapper` (regex -> target, or a list of targets), `modulePaths` and `moduleDirectories`.
@@ -509,7 +548,7 @@ fn quoted(s: &str) -> Vec<String> {
 #[derive(Debug, Clone, PartialEq)]
 enum Lit {
     Str(String),
-    /// A regex literal `/.../flags`; only the source is kept.
+    /// A regex literal `/.../flags`: the source, with the `i`, `m` and `s` flags as an inline `(?ims)` prefix.
     Re(String),
     List(Vec<Lit>),
     /// `(key, value)`; `None` for a computed key or a spread, whose keys this reader cannot see.
@@ -604,12 +643,15 @@ impl<'a> Reader<'a> {
                 _ => self.i += 1,
             }
         }
-        let src = self.s.get(start..self.i)?.to_string();
+        let src = self.s.get(start..self.i)?;
         self.i += 1;
+        let flags_start = self.i;
         while self.peek().is_some_and(|c| c.is_ascii_alphabetic()) {
             self.i += 1;
         }
-        Some(src)
+        // Flags that change what matches become inline flags, which the Rust engine reads the same way.
+        let inline: String = self.s[flags_start..self.i].chars().filter(|f| matches!(f, 'i' | 'm' | 's')).collect();
+        Some(if inline.is_empty() { src.to_string() } else { format!("(?{inline}){src}") })
     }
 
     /// Source text of an expression, up to a `,` or closing bracket at depth 0.
@@ -1198,5 +1240,118 @@ mod tests {
         let names: Vec<String> = workspace_packages(d.path(), "").into_iter().map(|p| p.name).collect();
         assert!(names.contains(&"p1".to_string()), "{names:?}");
         assert!(names.contains(&"deep".to_string()), "{names:?}");
+    }
+    fn vite(config: &str) -> Vec<(String, Vec<String>)> {
+        let d = project(&[("vite.config.ts", config)]);
+        bundler_aliases(d.path(), "")
+    }
+
+    const ESM: &str = "import { fileURLToPath } from 'node:url'\nimport path, { dirname } from 'node:path'\n";
+
+    #[test]
+    fn esm_dirname_constants_are_read_as_the_config_directory() {
+        let shared = vec![("@shared".to_string(), vec!["shared/index.ts".to_string()])];
+        for (prelude, call) in [
+            ("const here = path.dirname(fileURLToPath(import.meta.url))", "path.resolve(here, 'shared/index.ts')"),
+            ("const root = dirname(fileURLToPath(import.meta.url));", "path.join(root, './shared/index.ts')"),
+            ("export const dir = import.meta.dirname", "resolve(dir, \"shared/index.ts\")"),
+            ("", "path.resolve(import.meta.dirname, 'shared/index.ts')"),
+            ("const here: string = path.dirname(fileURLToPath(import.meta.url));\nconst f = () => here", "path.resolve(here, 'shared/index.ts')"),
+            ("", "path.resolve(\n      __dirname,\n      'shared/index.ts',\n    )"),
+        ] {
+            let config = format!("{ESM}{prelude}\nexport default defineConfig({{ resolve: {{ alias: [{{ find: '@shared', replacement: {call} }}] }} }})\n");
+            assert_eq!(vite(&config), shared, "{config}");
+            // the object form of `alias` takes the same targets
+            let config = format!("{ESM}{prelude}\nexport default defineConfig({{ resolve: {{ alias: {{ '@shared': {call} }} }} }})\n");
+            assert_eq!(vite(&config), shared, "{config}");
+        }
+    }
+
+    #[test]
+    fn esm_dirname_constant_is_read_from_a_javascript_config() {
+        let d = project(&[("vitest.config.mjs", "import path from 'node:path'\nimport { fileURLToPath } from 'node:url'\nconst here = path.dirname(fileURLToPath(import.meta.url))\nconst setup = `${here}/setup.js`\nexport default { root: here, resolve: { alias: { '@shared': path.resolve(here, 'shared') } } }\n")]);
+        assert_eq!(bundler_aliases(d.path(), ""), vec![("@shared".to_string(), vec!["shared".to_string()])]);
+    }
+
+    #[test]
+    fn dirname_constants_that_may_name_something_else_stay_unreadable() {
+        let unreadable = vec![("@shared".to_string(), vec![UNREADABLE.to_string()])];
+        for prelude in [
+            // not a constant
+            "let here = path.dirname(fileURLToPath(import.meta.url))",
+            "var here = path.dirname(fileURLToPath(import.meta.url))",
+            "let here = path.dirname(fileURLToPath(import.meta.url))\nhere = '/elsewhere'",
+            // another initializer
+            "const here = path.dirname(fileURLToPath(other))",
+            "const here = path.dirname(fileURLToPath(import.meta.url)) + '/sub'",
+            "const here = process.cwd()",
+            // a different name than the alias uses
+            "const there = path.dirname(fileURLToPath(import.meta.url))",
+            // declared in a nested scope only
+            "function f() { const here = path.dirname(fileURLToPath(import.meta.url)); return here }",
+            // shadowed or bound again elsewhere
+            "const here = path.dirname(fileURLToPath(import.meta.url))\nconst f = (here) => here",
+            "const here = path.dirname(fileURLToPath(import.meta.url))\nfunction g() { const here = 'x'; return here }",
+            "const here = path.dirname(fileURLToPath(import.meta.url))\nconst { here: other } = obj; for (const here of xs) {}",
+            "const here = path.dirname(fileURLToPath(import.meta.url))\ntry {} catch (here) {}",
+            "const here = path.dirname(fileURLToPath(import.meta.url))\n;({ here } = obj)",
+            "const here = path.dirname(fileURLToPath(import.meta.url))\nhere = '/elsewhere'",
+            "const here = path.dirname(fileURLToPath(import.meta.url))\nclass here {}",
+            "const here = path.dirname(fileURLToPath(import.meta.url))\nfunction here() {}",
+            "const here = path.dirname(fileURLToPath(import.meta.url))\nhere++",
+            "import { here } from 'pkg'\nconst here = path.dirname(fileURLToPath(import.meta.url))",
+            "const here = path.dirname(fileURLToPath(import.meta.url)), here2 = 1\nconst here = 'x'",
+        ] {
+            let config = format!("{ESM}{prelude}\nexport default defineConfig({{ resolve: {{ alias: [{{ find: '@shared', replacement: path.resolve(here, 'shared/index.ts') }}] }} }})\n");
+            assert_eq!(vite(&config), unreadable, "{config}");
+        }
+        // a computed second argument or more segments is not a literal
+        for call in ["path.resolve(__dirname, name)", "path.resolve(__dirname, 'a', 'b')", "path.resolve(import.meta.dirname + '/x', 'a')"] {
+            let config = format!("export default {{ resolve: {{ alias: [{{ find: '@shared', replacement: {call} }}] }} }}\n");
+            assert_eq!(vite(&config), unreadable, "{config}");
+        }
+    }
+
+    #[test]
+    fn anchored_literal_regex_alias_is_an_exact_alias() {
+        for find in ["/^@shared$/", r"/^\@shared$/"] {
+            let config = format!("export default {{ resolve: {{ alias: [{{ find: {find}, replacement: path.resolve(__dirname, 'shared/index.ts') }}] }} }}\n");
+            assert_eq!(vite(&config), vec![("re:^@shared$".to_string(), vec!["shared/index.ts".to_string()])], "{config}");
+        }
+        let config = r"export default { resolve: { alias: [{ find: /^@my\-org\/ui\.kit$/, replacement: './packages/ui/src/index.ts' }] } }";
+        assert_eq!(vite(config), vec![(r"re:^@my\-org/ui\.kit$".to_string(), vec!["packages/ui/src/index.ts".to_string()])]);
+    }
+
+    #[test]
+    fn regex_aliases_that_are_not_an_exact_name_stay_unreadable() {
+        for (find, replacement) in [
+            // capture groups and `$n`
+            (r"/^@shared\/(.*)$/", "path.resolve(__dirname, 'shared/$1')"),
+            ("/^@(shared)$/", "path.resolve(__dirname, '$1/index.ts')"),
+            // a `$` pattern in the replacement means something to String.replace
+            ("/^@shared$/", "'./shared/$&.ts'"),
+            // only part of the name is replaced when the pattern is not anchored at both ends
+            ("/^@shared/", "path.resolve(__dirname, 'shared')"),
+            ("/@shared$/", "path.resolve(__dirname, 'shared')"),
+            // metacharacters, alternation, flags
+            ("/^@shared.x$/", "path.resolve(__dirname, 'shared')"),
+            ("/^@(a|b)$/", "path.resolve(__dirname, 'shared')"),
+            ("/^@shared$/i", "path.resolve(__dirname, 'shared')"),
+            (r"/^@shared\d$/", "path.resolve(__dirname, 'shared')"),
+            // an unreadable replacement
+            ("/^@shared$/", "makeDir()"),
+        ] {
+            let config = format!("export default {{ resolve: {{ alias: [{{ find: {find}, replacement: {replacement} }}] }} }}\n");
+            let got = vite(&config);
+            assert_eq!(got.len(), 1, "{config}");
+            assert_eq!(got[0].1, vec![UNREADABLE.to_string()], "{config}");
+        }
+    }
+
+    #[test]
+    fn regex_flags_are_kept_for_unreadable_regex_aliases() {
+        // `/^@shared$/i` also covers `@SHARED`
+        let got = vite("export default { resolve: { alias: [{ find: /^@shared$/i, replacement: x() }] } }\n");
+        assert_eq!(got, vec![("re:(?i)^@shared$".to_string(), vec![UNREADABLE.to_string()])]);
     }
 }

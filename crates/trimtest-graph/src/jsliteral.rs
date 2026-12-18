@@ -68,6 +68,72 @@ pub fn js_config(lang: Lang, src: &str) -> Lit {
     exported.map(|n| eval(n, bytes, &consts, 0)).unwrap_or(Lit::Opaque)
 }
 
+/// Top-level constants that hold the config file's own directory: `const here =
+/// path.dirname(fileURLToPath(import.meta.url))` (or `dirname(..)`, or `import.meta.dirname`). A name is
+/// listed only when nothing else in the file binds or assigns it, so every `here` the file reads is that
+/// directory: `let`, a nested declaration, a parameter or a second binding of the same name leave it out.
+pub fn js_dirname_consts(lang: Lang, src: &str) -> Vec<String> {
+    const DIRNAME: [&str; 5] = [
+        "import.meta.dirname",
+        "path.dirname(fileURLToPath(import.meta.url))",
+        "dirname(fileURLToPath(import.meta.url))",
+        "path.dirname(url.fileURLToPath(import.meta.url))",
+        "dirname(url.fileURLToPath(import.meta.url))",
+    ];
+    let Some(tree) = parse(lang, src) else { return Vec::new() };
+    let root = tree.root_node();
+    if root.has_error() {
+        return Vec::new();
+    }
+    let bytes = src.as_bytes();
+    let mut found: Vec<(String, Node)> = Vec::new();
+    let mut c = root.walk();
+    for stmt in root.named_children(&mut c) {
+        let decl = match stmt.kind() {
+            "export_statement" => stmt.child_by_field_name("declaration"),
+            _ => Some(stmt),
+        };
+        let Some(decl) = decl.filter(|d| d.kind() == "lexical_declaration") else { continue };
+        if decl.child_by_field_name("kind").or_else(|| decl.child(0)).map(|k| text(k, bytes)) != Some("const") {
+            continue;
+        }
+        let mut dc = decl.walk();
+        for d in decl.named_children(&mut dc).filter(|n| n.kind() == "variable_declarator") {
+            let (Some(name), Some(value)) = (d.child_by_field_name("name"), d.child_by_field_name("value")) else { continue };
+            let compact: String = text(value, bytes).chars().filter(|c| !c.is_whitespace()).collect();
+            if name.kind() == "identifier" && DIRNAME.contains(&compact.as_str()) {
+                found.push((text(name, bytes).to_string(), name));
+            }
+        }
+    }
+    // Every other mention of the name must be a read in a place that can never bind or assign it; anything
+    // else (a parameter, a pattern, a class or function name, an assignment target) leaves the name out.
+    found
+        .into_iter()
+        .filter(|(name, decl)| {
+            let mut only_reads = true;
+            walk(root, &mut |n| {
+                if !matches!(n.kind(), "identifier" | "shorthand_property_identifier_pattern" | "type_identifier") || text(n, bytes) != name || n.id() == decl.id() {
+                    return;
+                }
+                let is = |p: Node, field: &str| p.child_by_field_name(field).is_some_and(|v| v.id() == n.id());
+                let read = n.kind() == "identifier"
+                    && n.parent().is_some_and(|p| match p.kind() {
+                        "arguments" | "return_statement" | "template_substitution" | "binary_expression" => true,
+                        "pair" | "variable_declarator" => is(p, "value"),
+                        "arrow_function" => is(p, "body"),
+                        "member_expression" | "subscript_expression" => is(p, "object"),
+                        "assignment_expression" => is(p, "right"),
+                        _ => false,
+                    });
+                only_reads &= read;
+            });
+            only_reads
+        })
+        .map(|(name, _)| name)
+        .collect()
+}
+
 /// Names written to after their declaration (`a.b = ..`, `a.push(..)`), and names handed to a function that
 /// could do so. `module` is listed when something is assigned below `module.exports`.
 fn mutations(root: Node, src: &[u8]) -> (Vec<String>, Vec<String>) {
