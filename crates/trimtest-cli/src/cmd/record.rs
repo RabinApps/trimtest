@@ -253,6 +253,7 @@ pub(crate) fn record_coverage(
             } else if !covered.opaque.is_empty() || (covered.extends_static && !files.is_empty()) {
                 let mut seen: std::collections::BTreeSet<&str> = Default::default();
                 let mut stack: Vec<&str> = vec![test.as_str()];
+                let mut any_source_done = false;
                 while let Some(n) = stack.pop() {
                     // As in selection: nothing is followed out of a `stop_at` file, and only a test's own computed
                     // import leads into one.
@@ -265,6 +266,16 @@ pub(crate) fn record_coverage(
                                 for f in graph.keys().filter(|f| !unbuilt || !a.runs_only_when_built(f)) {
                                     if seen.insert(f.as_str()) {
                                         stack.push(f.as_str());
+                                    }
+                                }
+                            } else if d == trimtest_core::adapter::ANY_SOURCE_SPEC {
+                                // A computed load: an edge to every non-test file but this one. Past the test itself
+                                // the same files every time, so they are listed once.
+                                if computed || !std::mem::replace(&mut any_source_done, true) {
+                                    for (f, _) in graph.iter().filter(|(f, g)| !g.ex.is_test && f.as_str() != n) {
+                                        if (computed || !stopped(f)) && seen.insert(f.as_str()) {
+                                            stack.push(f.as_str());
+                                        }
                                     }
                                 }
                             } else if (computed || !stopped(d)) && seen.insert(d.as_str()) {

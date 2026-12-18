@@ -6,7 +6,18 @@ use std::path::{Path, PathBuf};
 
 /// Most `ignore`-matched files whose content is fingerprinted; beyond this nothing is stored.
 pub const MAX_IGNORED_TRACKED: usize = 20_000;
-pub const MAP_VERSION: u32 = 4;
+/// 5: a computed load is stored as one `ANY_SOURCE_SPEC` edge instead of an edge to every non-test file. An older
+/// trimtest would read that marker as an edge to a file that does not exist and select too few tests, so it must
+/// not load these maps.
+pub const MAP_VERSION: u32 = 5;
+/// The oldest format this trimtest still reads. A version-4 map names every file a computed load reaches, which
+/// selection still follows, so its recordings survive the upgrade.
+pub const OLDEST_READABLE_MAP_VERSION: u32 = 4;
+
+/// Can this trimtest read a map written in format `version`?
+pub fn readable_version(version: u32) -> bool {
+    (OLDEST_READABLE_MAP_VERSION..=MAP_VERSION).contains(&version)
+}
 /// Written into every map; extractions cached by another trimtest version are not reused.
 pub const TOOL_VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -101,7 +112,7 @@ impl Map {
         };
         match serde_json::from_str::<Map>(&text) {
             // An older format is treated as "no map" rather than trusted.
-            Ok(map) if map.version == MAP_VERSION => Ok(Some(map)),
+            Ok(map) if readable_version(map.version) => Ok(Some(map)),
             Ok(_) => Ok(None),
             Err(e) => {
                 eprintln!("trimtest: warning: {} is corrupt ({e}); treating it as missing, run `trimtest record` to rebuild it", p.display());
