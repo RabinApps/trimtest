@@ -17,14 +17,21 @@ pub struct Extracted {
 }
 
 /// Reserved import spec: "this file loads code through a computed path (`require(x)`, `importlib.import_module(x)`,
-/// `Class.forName(x)`, `plugin.Open(x)`), so it may use any file". `select::scan` adds an edge to every
-/// non-test file the adapter owns, on top of whatever the adapter's own `resolve` returns for it. Adapters emit it
-/// from `extract`, for test files and only when the argument is not a literal; a literal load resolves precisely.
+/// `Class.forName(x)`, `plugin.Open(x)`), so it may use any file". `select::scan` makes the file depend on
+/// every non-test file the adapter owns (the [`ANY_SOURCE_SPEC`] edge), on top of whatever the adapter's own `resolve`
+/// returns for it. Adapters emit it from `extract`, for test files and only when the argument is not a literal; a
+/// literal load resolves precisely.
 pub const ANY_SPEC: &str = "trimtest:any";
 
 /// Reserved edge: [`ANY_SPEC`] without the files only run from build output ([`Adapter::runs_only_when_built`]). A
 /// test that starts processes but never looks for that output gets this one.
 pub const ANY_UNBUILT_SPEC: &str = "trimtest:any-unbuilt";
+
+/// Reserved edge: what an [`ANY_SPEC`] import resolves to, every non-test file of the adapter but the file itself.
+/// `select::scan` stores this one marker instead of an edge to each such file: one computed load in every file of a
+/// large project would otherwise cost files² edges in every adapter. Each reader of `edges` expands it (selection,
+/// renames, the result cache, `record`): it covers the files that are not tests in the graph the edge belongs to.
+pub const ANY_SOURCE_SPEC: &str = "trimtest:any-source";
 
 /// All files an adapter owns, plus a symbol -> files table.
 #[derive(Default)]

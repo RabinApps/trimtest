@@ -532,20 +532,22 @@ pub fn scan(root: &Path, adapters: &[Box<dyn Adapter>], cfg: &Config, old: Optio
             entries.insert(rel.clone(), CacheEntry { fp, ex, edges: Vec::new(), units });
         }
         let froms: Vec<String> = entries.keys().cloned().collect();
-        // Files a computed load could reach: everything but tests (a test that is edited is selected anyway).
-        let non_test: Vec<String> = entries.iter().filter(|(_, e)| !e.ex.is_test).map(|(p, _)| p.clone()).collect();
         let mut base: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-        for from in &froms {
+        // Files with a computed load: they import every non-test file but themselves (a test that is edited is
+        // selected anyway). One marker edge says so; an edge to each file would make the graph quadratic.
+        let mut any_source: Vec<&str> = Vec::new();
+        for (from, entry) in &entries {
             let mut edges: BTreeSet<String> = BTreeSet::new();
-            for spec in &entries[from].ex.imports {
+            for spec in &entry.ex.imports {
                 for target in a.resolve(from, spec, &idx) {
                     if target != *from && idx.has(&target) {
                         edges.insert(target);
                     }
                 }
-                if spec == crate::adapter::ANY_SPEC {
-                    edges.extend(non_test.iter().filter(|t| *t != from).cloned());
-                }
+            }
+            if entry.ex.imports.iter().any(|s| s == crate::adapter::ANY_SPEC) {
+                edges.insert(crate::adapter::ANY_SOURCE_SPEC.to_string());
+                any_source.push(from.as_str());
             }
             base.insert(from.clone(), edges);
         }
@@ -562,8 +564,12 @@ pub fn scan(root: &Path, adapters: &[Box<dyn Adapter>], cfg: &Config, old: Optio
         let with_importers = |matches: &dyn Fn(&String, &str) -> bool, through: &dyn Fn(&str) -> bool| {
             let mut out: BTreeSet<String> = froms.iter().filter(|f| sources.get(*f).is_some_and(|src| matches(f, src))).cloned().collect();
             let mut queue: Vec<String> = out.iter().cloned().collect();
+            // The files with a computed load import every non-test file: they join once, at the first one.
+            let mut any_joined = false;
             while let Some(file) = queue.pop() {
-                for importer in importers.get(file.as_str()).into_iter().flatten() {
+                let any = !any_joined && !entries[&file].ex.is_test;
+                any_joined |= any;
+                for &importer in importers.get(file.as_str()).into_iter().flatten().chain(any_source.iter().filter(|_| any)) {
                     if through(importer) && out.insert(importer.to_string()) {
                         queue.push(importer.to_string());
                     }
@@ -798,7 +804,7 @@ struct Pass<'a> {
     graph: &'a BTreeMap<String, CacheEntry>,
     tests: &'a [&'a String],
     /// Reverse dependency graph: importee -> importers.
-    rev: HashMap<&'a str, Vec<&'a str>>,
+    rev: Rev<'a>,
     /// Tests that depend on every file (the broad marker). They are importers of every file, kept out of `rev`.
     broad: BTreeMap<&'a str, bool>,
     /// Recordings usable for this adapter (`None` on the static tier).
@@ -810,6 +816,8 @@ struct Pass<'a> {
     coarse: std::cell::OnceCell<Option<HashMap<&'a str, Vec<&'a str>>>>,
     /// See [`Pass::guesses`].
     guesses: std::cell::OnceCell<HashMap<&'a str, BTreeSet<String>>>,
+    /// The files behind the computed-load marker, by each file they name (see [`Pass::naming_importers`]).
+    named_by_any: std::cell::OnceCell<HashMap<String, Vec<&'a str>>>,
     /// The git revision the change is measured against, when there is no baseline map.
     base: Option<&'a str>,
 }
@@ -866,29 +874,143 @@ fn full_run_reason(ch: &Change, a: &dyn Adapter, force_full: &Option<String>, ha
     full_reason
 }
 
-/// Stage 2: reverse dependency graph: current edges plus edges recorded in the map (covers deletions).
-fn reverse_graph<'a>(graph: &'a BTreeMap<String, CacheEntry>, old_cache: Option<&'a BTreeMap<String, CacheEntry>>) -> HashMap<&'a str, Vec<&'a str>> {
-    let mut rev: HashMap<&str, Vec<&str>> = HashMap::new();
-    for (p, e) in graph {
-        for t in e.edges.iter().filter(|t| !is_broad(t)) {
-            rev.entry(t.as_str()).or_default().push(p.as_str());
+/// The importers of one file, in the order [`Rev::new`] met them.
+#[derive(Default)]
+struct Importers<'a> {
+    list: Vec<&'a str>,
+    /// `list[..cur]` come from current edges, `list[cur..old]` from recorded ones, the rest from names removed since
+    /// (`Pass::keep_users_of_removed_names`).
+    cur: usize,
+    old: usize,
+}
+
+/// The files whose edges hold [`crate::adapter::ANY_SOURCE_SPEC`]: each imports every non-test file but itself.
+/// `cur` are those of the current graph, which cover its non-test files; `old` those of the recorded graph that are
+/// still present, which cover the files that were not tests there. Exactly what their explicit edges used to reach.
+/// Both are sorted, as the importers in [`Rev`] are.
+struct AnySource<'a> {
+    graph: &'a BTreeMap<String, CacheEntry>,
+    old_cache: Option<&'a BTreeMap<String, CacheEntry>>,
+    cur: Vec<&'a str>,
+    old: Vec<&'a str>,
+}
+
+impl<'a> AnySource<'a> {
+    fn new(graph: &'a BTreeMap<String, CacheEntry>, old_cache: Option<&'a BTreeMap<String, CacheEntry>>) -> AnySource<'a> {
+        let has = |e: &CacheEntry| e.edges.iter().any(|t| t == crate::adapter::ANY_SOURCE_SPEC);
+        let cur = graph.iter().filter(|(_, e)| has(e)).map(|(p, _)| p.as_str()).collect();
+        let old = old_cache.into_iter().flatten().filter(|(p, e)| graph.contains_key(*p) && has(e)).map(|(p, _)| p.as_str()).collect();
+        AnySource { graph, old_cache, cur, old }
+    }
+
+    /// Do the current markers, and the recorded ones, reach `n`?
+    fn covers(&self, n: &str) -> (bool, bool) {
+        let cur = !self.cur.is_empty() && self.graph.get(n).is_some_and(|e| !e.ex.is_test);
+        let old = !self.old.is_empty() && self.old_cache.and_then(|c| c.get(n)).is_some_and(|e| !e.ex.is_test);
+        (cur, old)
+    }
+
+    /// Is `f` behind the current marker, the recorded one, or both?
+    fn holds(&self, f: &str) -> (bool, bool) {
+        (self.cur.binary_search(&f).is_ok(), self.old.binary_search(&f).is_ok())
+    }
+}
+
+/// Stage 2: reverse dependency graph (importee -> importers): current edges plus edges recorded in the map (covers
+/// deletions). Broad markers stay out of it; the computed-load marker is expanded where it is read (see
+/// [`AnySource`]).
+struct Rev<'a> {
+    map: HashMap<&'a str, Importers<'a>>,
+    any: AnySource<'a>,
+}
+
+impl<'a> Rev<'a> {
+    fn new(graph: &'a BTreeMap<String, CacheEntry>, old_cache: Option<&'a BTreeMap<String, CacheEntry>>) -> Rev<'a> {
+        let mut map: HashMap<&str, Importers> = HashMap::new();
+        for (p, e) in graph {
+            for t in e.edges.iter().filter(|t| !is_marker(t)) {
+                map.entry(t.as_str()).or_default().list.push(p.as_str());
+            }
+        }
+        map.values_mut().for_each(|i| i.cur = i.list.len());
+        if let Some(old_cache) = old_cache {
+            for (p, e) in old_cache {
+                if !graph.contains_key(p) {
+                    continue;
+                }
+                for t in e.edges.iter().filter(|t| !is_marker(t)) {
+                    map.entry(t.as_str()).or_default().list.push(p.as_str());
+                }
+            }
+        }
+        map.values_mut().for_each(|i| i.old = i.list.len());
+        Rev { map, any: AnySource::new(graph, old_cache) }
+    }
+
+    /// Record one more importer, after the current and recorded ones.
+    fn push(&mut self, to: &'a str, from: &'a str) {
+        self.map.entry(to).or_default().list.push(from);
+    }
+
+    /// Call `f` on each importer of `n` in the order explicit edges listed them, with the files that import it
+    /// through the current or the recorded computed-load marker only when `with` says so: pass what
+    /// [`AnySource::covers`] says for `n`, or `false` for a marker whose files the caller has already met.
+    fn each(&self, n: &str, with: (bool, bool), mut f: impl FnMut(&'a str)) {
+        let (list, cur, old): (&[&'a str], usize, usize) = match self.map.get(n) {
+            Some(i) => (&i.list, i.cur, i.old),
+            None => (&[], 0, 0),
+        };
+        merge_sorted(&list[..cur], if with.0 { &self.any.cur } else { &[] }, n, &mut f);
+        merge_sorted(&list[cur..old], if with.1 { &self.any.old } else { &[] }, n, &mut f);
+        list[old..].iter().for_each(|&p| f(p));
+    }
+
+    /// Every importer of `n`, the computed-load marker's included.
+    fn all(&self, n: &str) -> Vec<&'a str> {
+        let mut out = Vec::new();
+        self.each(n, self.any.covers(n), |p| out.push(p));
+        out
+    }
+}
+
+/// Merge two sorted lists into `f`, once per path, leaving `skip` out of `extra` (a file does not import itself).
+fn merge_sorted<'a>(list: &[&'a str], extra: &[&'a str], skip: &str, f: &mut impl FnMut(&'a str)) {
+    let (mut i, mut j) = (0, 0);
+    loop {
+        if extra.get(j) == Some(&skip) {
+            j += 1;
+            continue;
+        }
+        match (list.get(i), extra.get(j)) {
+            (Some(&x), Some(&y)) if x == y => {
+                f(x);
+                i += 1;
+                j += 1;
+            }
+            (Some(&x), Some(&y)) if x < y => {
+                f(x);
+                i += 1;
+            }
+            (_, Some(&y)) => {
+                f(y);
+                j += 1;
+            }
+            (Some(&x), None) => {
+                f(x);
+                i += 1;
+            }
+            (None, None) => return,
         }
     }
-    if let Some(old_cache) = old_cache {
-        for (p, e) in old_cache {
-            if !graph.contains_key(p) {
-                continue;
-            }
-            for t in e.edges.iter().filter(|t| !is_broad(t)) {
-                rev.entry(t.as_str()).or_default().push(p.as_str());
-            }
-        }
-    }
-    rev
 }
 
 fn is_broad(edge: &str) -> bool {
     edge == crate::adapter::ANY_SPEC || edge == crate::adapter::ANY_UNBUILT_SPEC
+}
+
+/// An edge that stands for many files rather than naming one.
+pub fn is_marker(edge: &str) -> bool {
+    is_broad(edge) || edge == crate::adapter::ANY_SOURCE_SPEC
 }
 
 /// Tests that depend on every file through a broad marker (see the spawning pass in `scan`), each with whether that
@@ -920,29 +1042,35 @@ pub fn is_stopped(stop: &[String], path: &str) -> bool {
 
 /// Add to `seen` every file that imports one in `queue`, directly or through others, noting how it got there.
 /// The importers of a file `open` rejects are not followed.
-fn walk_importers<'a>(rev: &HashMap<&'a str, Vec<&'a str>>, open: &dyn Fn(&str) -> bool, queue: &mut VecDeque<&'a str>, seen: &mut BTreeSet<&'a str>, parent: &mut HashMap<&'a str, &'a str>) {
+fn walk_importers<'a>(rev: &Rev<'a>, open: &dyn Fn(&str) -> bool, queue: &mut VecDeque<&'a str>, seen: &mut BTreeSet<&'a str>, parent: &mut HashMap<&'a str, &'a str>) {
+    // The files behind a computed-load marker import every file it covers. Once met they are all in `seen`, so they
+    // are not listed again: that keeps the walk linear.
+    let mut fresh = (true, true);
     while let Some(n) = queue.pop_front() {
         if !open(n) {
             continue;
         }
-        for &imp in rev.get(n).into_iter().flatten() {
+        let covers = rev.any.covers(n);
+        rev.each(n, (fresh.0 && covers.0, fresh.1 && covers.1), |imp| {
             if seen.insert(imp) {
                 parent.insert(imp, n);
                 queue.push_back(imp);
             }
-        }
+        });
+        fresh = (fresh.0 && !covers.0, fresh.1 && !covers.1);
     }
 }
 
 impl<'a> Pass<'a> {
     fn new(ch: &'a Change<'a>, a: &'a dyn Adapter, graph: &'a BTreeMap<String, CacheEntry>, tests: &'a [&'a String]) -> Pass<'a> {
-        let rev = reverse_graph(graph, ch.old_map.and_then(|m| m.cache.get(&a.name())));
+        let rev = Rev::new(graph, ch.old_map.and_then(|m| m.cache.get(&a.name())));
         // Recorded tier: only trust a recording made against the current version of the test file.
         let rec: Option<&BTreeMap<String, RecEntry>> = if ch.tier == Tier::Auto { ch.recorded.and_then(|m| m.rec.get(&a.name())) } else { None };
         // A recording is also stale when the coverage tool changed since it was made.
         let cur_tool = if rec.is_some() { a.tool_version(&ch.scan.root) } else { String::new() };
         let broad = broad_tests(graph, ch.old_map.and_then(|m| m.cache.get(&a.name())));
-        let mut pass = Pass { ch, a, graph, tests, rev, broad, rec, cur_tool, rec_hit: BTreeSet::new(), coarse: Default::default(), guesses: Default::default(), base: None };
+        let mut pass =
+            Pass { ch, a, graph, tests, rev, broad, rec, cur_tool, rec_hit: BTreeSet::new(), coarse: Default::default(), guesses: Default::default(), named_by_any: Default::default(), base: None };
         if let Some(r) = rec {
             for (t, e) in r {
                 if pass.valid_rec(t).is_some() {
@@ -1008,17 +1136,48 @@ impl<'a> Pass<'a> {
         })
     }
 
+    /// The importers of `n` that name it: a file with a guessed edge only counts where it names `n`.
+    fn naming_importers(&self, n: &str) -> Vec<&'a str> {
+        let guesses = self.guesses();
+        let mut out = Vec::new();
+        self.rev.each(n, (false, false), |imp| {
+            if guesses.get(imp).is_none_or(|named| named.contains(n)) {
+                out.push(imp);
+            }
+        });
+        // A file behind the computed-load marker has a guessed edge to every file it covers, so only the ones it
+        // names count; look those up by name rather than walking every such file.
+        let covers = self.rev.any.covers(n);
+        if covers != (false, false) {
+            let by_name = self.named_by_any.get_or_init(|| {
+                let mut by_name: HashMap<String, Vec<&'a str>> = HashMap::new();
+                for &f in self.rev.any.cur.iter().chain(&self.rev.any.old) {
+                    for name in guesses.get(f).into_iter().flatten() {
+                        by_name.entry(name.clone()).or_default().push(f);
+                    }
+                }
+                by_name
+            });
+            for &f in by_name.get(n).into_iter().flatten() {
+                let holds = self.rev.any.holds(f);
+                if f != n && ((covers.0 && holds.0) || (covers.1 && holds.1)) {
+                    out.push(f);
+                }
+            }
+        }
+        out
+    }
+
     /// Does a test reach `seed` through names alone, with no guessed edge on the way?
     fn test_names(&self, seed: &str) -> bool {
-        let guesses = self.guesses();
         let mut seen: BTreeSet<&str> = BTreeSet::from([seed]);
         let mut queue: Vec<&str> = vec![seed];
         while let Some(n) = queue.pop() {
             if self.graph.get(n).is_some_and(|e| e.ex.is_test) {
                 return true;
             }
-            for &imp in self.rev.get(n).into_iter().flatten() {
-                if guesses.get(imp).is_none_or(|named| named.contains(n)) && seen.insert(imp) {
+            for imp in self.naming_importers(n) {
+                if seen.insert(imp) {
                     queue.push(imp);
                 }
             }
@@ -1029,15 +1188,14 @@ impl<'a> Pass<'a> {
     /// Does a test that no recording rules out name `seed`, directly or through other files (a guessed edge is not a
     /// name)? That is what makes a change no declaration of it can carry still a traced one.
     fn names_unrecorded_test(&self, seed: &str) -> bool {
-        let guesses = self.guesses();
         let mut seen: BTreeSet<&str> = BTreeSet::from([seed]);
         let mut queue: Vec<&str> = vec![seed];
         while let Some(n) = queue.pop() {
             if n != seed && self.graph.get(n).is_some_and(|e| e.ex.is_test) && self.valid_rec(n).is_none() {
                 return true;
             }
-            for &imp in self.rev.get(n).into_iter().flatten() {
-                if guesses.get(imp).is_none_or(|named| named.contains(n)) && seen.insert(imp) {
+            for imp in self.naming_importers(n) {
+                if seen.insert(imp) {
                     queue.push(imp);
                 }
             }
@@ -1102,7 +1260,7 @@ impl<'a> Pass<'a> {
             for spec in &e.ex.imports {
                 for target in self.a.resolve(from, spec, &old) {
                     if let Some((to, _)) = self.graph.get_key_value(&target) {
-                        self.rev.entry(to.as_str()).or_default().push(from.as_str());
+                        self.rev.push(to.as_str(), from.as_str());
                     }
                 }
             }
@@ -1328,7 +1486,7 @@ impl<'a> Pass<'a> {
                 let mut unit_key = String::new();
                 let reason = match (new_units, old_units, e.exec.get(f)) {
                     (Some(n), Some(o), Some(exec)) => {
-                        let mut importers: Vec<&str> = rev.get(f.as_str()).map(|v| v.iter().copied().filter(|g| e.files.iter().any(|x| x == g)).collect()).unwrap_or_default();
+                        let mut importers: Vec<&str> = rev.all(f).into_iter().filter(|g| e.files.iter().any(|x| x == g)).collect();
                         let built_only = a.runs_only_when_built(f);
                         importers.extend(self.broad.iter().filter(|(_, full)| **full || !built_only).map(|(g, _)| *g).filter(|g| *g != f.as_str() && e.files.iter().any(|x| x == g)));
                         unit_decision(f, o, n, exec, e, &importers, old_cache).map(|(r, k)| {
@@ -1355,7 +1513,7 @@ impl<'a> Pass<'a> {
                         if changed_stmt {
                             Some(format!("executes {f} (recorded)"))
                         } else {
-                            let mut importers: Vec<&str> = rev.get(f.as_str()).map(|v| v.iter().copied().filter(|g| e.files.iter().any(|x| x == g)).collect()).unwrap_or_default();
+                            let mut importers: Vec<&str> = rev.all(f).into_iter().filter(|g| e.files.iter().any(|x| x == g)).collect();
                             let built_only = a.runs_only_when_built(f);
                             importers.extend(self.broad.iter().filter(|(_, full)| **full || !built_only).map(|(g, _)| *g).filter(|g| *g != f.as_str() && e.files.iter().any(|x| x == g)));
                             unit_decision(f, o, n, &[], e, &importers, old_cache).map(|(r, k)| {
@@ -1946,6 +2104,9 @@ fn unit_decision(file: &str, old: &[Unit], new: &[Unit], exec: &[String], rec: &
 }
 
 #[cfg(test)]
+mod any_source_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::adapter::UnitKind;
@@ -2351,9 +2512,17 @@ mod tests {
     #[test]
     fn older_version_map_loads_as_no_map() {
         let (d, _cfg, mut map) = ignored_fixture();
-        map.version = crate::map::MAP_VERSION - 1;
+        map.version = crate::map::OLDEST_READABLE_MAP_VERSION - 1;
         map.save(d.path()).unwrap();
         assert!(Map::load(d.path()).unwrap().is_none());
+        // A newer format than this trimtest knows is not trusted either.
+        map.version = crate::map::MAP_VERSION + 1;
+        map.save(d.path()).unwrap();
+        assert!(Map::load(d.path()).unwrap().is_none());
+        // Version 4 named every file a computed load reaches; those edges are still followed.
+        map.version = 4;
+        map.save(d.path()).unwrap();
+        assert!(Map::load(d.path()).unwrap().is_some());
         map.version = crate::map::MAP_VERSION;
         map.save(d.path()).unwrap();
         assert!(Map::load(d.path()).unwrap().is_some());
