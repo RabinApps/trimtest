@@ -1,5 +1,6 @@
 //! The word `alias` in a Vite/Vitest config only counts where it is the `alias` key (#123): a comment
-//! or a string that mentions it must not make every bare import depend on every file.
+//! or a string that mentions it must not make every bare import depend on every file. The same holds
+//! for a delegation (`mergeConfig(`, `...base`, a relative import) named only in a comment or a string.
 use std::path::Path;
 use std::process::Command;
 
@@ -56,6 +57,26 @@ fn an_alias_key_that_cannot_be_read_still_widens() {
         "import { aliases } from 'shared';\n// the alias map\nexport default { resolve: { alias: aliases }, test: { include: ['tests/**/*.test.ts'] } };\n",
         "import alias from 'shared';\nexport default { resolve: { alias }, test: { include: ['tests/**/*.test.ts'] } };\n",
         "import { aliases } from 'shared';\nexport default { resolve: { \"alias\": aliases }, test: { include: ['tests/**/*.test.ts'] } };\n",
+    ] {
+        assert_eq!(selected_after_a_change(config), ["tests/a.test.ts", "tests/b.test.ts"], "{config}");
+    }
+}
+
+#[test]
+fn a_delegation_named_only_in_a_comment_or_a_string_does_not_widen() {
+    for config in [
+        "import { defineConfig } from \"vitest/config\";\n// We used to mergeConfig(base, ...) with ...shared from './vite.base'.\nexport default defineConfig({ test: { include: ['tests/**/*.test.ts'] } });\n",
+        "export default { test: { name: 'from ./src ...all', include: ['tests/**/*.test.ts'] } };\n",
+    ] {
+        assert_eq!(selected_after_a_change(config), ["tests/a.test.ts"], "{config}");
+    }
+}
+
+#[test]
+fn a_delegation_in_code_still_widens() {
+    for config in [
+        "import { mergeConfig } from 'vitest/config';\nimport base from './vite.base';\n// the base config\nexport default mergeConfig(base, { test: { include: ['tests/**/*.test.ts'] } });\n",
+        "import base from 'shared-config';\nexport default { ...base, test: { include: ['tests/**/*.test.ts'] } };\n",
     ] {
         assert_eq!(selected_after_a_change(config), ["tests/a.test.ts", "tests/b.test.ts"], "{config}");
     }

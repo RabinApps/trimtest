@@ -213,11 +213,13 @@ fn unreadable_mapper() -> (String, Vec<String>) {
 
 /// Does a bundler/Jest config take part of its settings from elsewhere (`mergeConfig(...)`, a spread
 /// `...base`, or a relative import/require of another file)? Such a config's aliases may live in a file
-/// this reader does not follow, so its alias map is unreadable.
+/// this reader does not follow, so its alias map is unreadable. A mention inside a comment or a plain
+/// string (`// we used mergeConfig(...)`) is not a delegation; anything [`prose`] cannot place stays code.
 fn config_delegates(text: &str) -> bool {
     static DELEGATE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     let re = DELEGATE.get_or_init(|| regex::Regex::new(r#"mergeConfig\s*\(|\.\.\.\s*[\w$(\[]|(?:\bfrom\s*|\brequire\s*\(\s*|\bimport\s*\(\s*)['"`]\.\.?/"#).unwrap());
-    re.is_match(text)
+    let p = prose(text);
+    re.find_iter(text).any(|m| !p.hidden[m.start()])
 }
 
 /// Vite `resolve.alias`: an object (`{ '@': dir }`) or a list of `{ find, replacement }`. `dirs` names the
@@ -1113,6 +1115,40 @@ mod tests {
         let d = project(&[("vite.config.ts", "export default { ...base, plugins: [] }\n")]);
         let t = load_tsconfig(d.path(), "");
         assert!(t.aliases.contains(&(String::new(), vec![UNREADABLE.to_string()])), "{:?}", t.aliases);
+    }
+
+    #[test]
+    fn delegation_mentioned_in_a_comment_or_a_string_does_not_widen() {
+        // a comment or a string that only names a delegation is not one
+        for text in [
+            "// we used to mergeConfig(base, ...) here\nexport default { test: {} }\n",
+            "/* see ...base in the old setup, and require('./old') */\nexport default { test: {} }\n",
+            "// import x from './shared'\nexport default { test: {} }\n",
+            "export default { test: { name: 'from ./src ...all' } }\n",
+            "export default { test: { name: \"import('./x') and mergeConfig(a)\" } }\n",
+        ] {
+            assert!(!config_delegates(text), "{text}");
+            assert!(!vite(text).contains(&unreadable_everything()), "{text}: {:?}", vite(text));
+            let d = project(&[("jest.config.js", text)]);
+            assert!(load_tsconfig(d.path(), "").aliases.is_empty(), "jest {text}");
+        }
+    }
+
+    #[test]
+    fn delegation_in_code_next_to_comments_and_strings_still_widens() {
+        for text in [
+            "// a comment\nexport default mergeConfig(base, { test: {} })\n",
+            "import base from './vite.base' // the base config\nexport default base\n",
+            "const b = require('./base') /* old */\nmodule.exports = b\n",
+            "export default { name: 'x', ...base }\n",
+            "export default { url: 'http://x', ...base }\n",
+            "const r = /'/; export default { ...base }\n",
+            "export default { s: `a ${x} b`, ...base }\n",
+            "export default { s: 'unterminated, ...base }\n",
+            "export default defineConfig(async () => ({ ...(await import('./base')).default }))\n",
+        ] {
+            assert!(config_delegates(text), "{text}");
+        }
     }
 
     fn vite(text: &str) -> Vec<(String, Vec<String>)> {
