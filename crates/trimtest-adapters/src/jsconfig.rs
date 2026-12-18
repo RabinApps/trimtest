@@ -724,11 +724,158 @@ impl<'a> Reader<'a> {
     }
 }
 
+/// Where a JS/JSON config's comments and string literals are, so a key is looked for in code only.
+struct Prose {
+    /// Per byte: inside a comment, or between the quotes of a plain string literal.
+    hidden: Vec<bool>,
+    /// `(start, end)` of each plain string literal, quotes included.
+    strings: Vec<(usize, usize)>,
+}
+
+/// Find comments and plain string literals. Whatever this cannot place for certain stays code, so a
+/// key there is still read (and widens if unreadable): a regex literal, a template literal with
+/// `${...}`, an unterminated string.
+fn prose(text: &str) -> Prose {
+    let b = text.as_bytes();
+    let mut p = Prose { hidden: vec![false; b.len()], strings: Vec::new() };
+    let mut i = 0;
+    // The last code byte that is not whitespace: decides whether a `/` starts a regex literal.
+    let mut prev: Option<u8> = None;
+    while i < b.len() {
+        let c = b[i];
+        if c == b'/' && b.get(i + 1) == Some(&b'/') {
+            let end = text[i..].find('\n').map_or(b.len(), |n| i + n);
+            p.hidden[i..end].fill(true);
+            i = end;
+        } else if c == b'/' && b.get(i + 1) == Some(&b'*') {
+            let end = text[i + 2..].find("*/").map_or(b.len(), |n| i + 2 + n + 2);
+            p.hidden[i..end].fill(true);
+            i = end;
+        } else if c == b'/' && prev.is_none_or(|q| b"(,=:[!&|?{};".contains(&q)) {
+            // A regex literal: skipped so a quote or `//` inside it starts nothing; it stays code.
+            i = regex_end(b, i).unwrap_or(i + 1);
+            prev = Some(b'/');
+        } else if c == b'\'' || c == b'"' {
+            match quoted_end(b, i, c) {
+                Some(end) => {
+                    p.hidden[i + 1..end - 1].fill(true);
+                    p.strings.push((i, end));
+                    i = end;
+                }
+                None => i += 1,
+            }
+            prev = Some(c);
+        } else if c == b'`' {
+            // A template literal is hidden only when it has no `${...}`, which is code.
+            match template_end(b, i) {
+                Some((end, plain)) => {
+                    if plain {
+                        p.hidden[i + 1..end - 1].fill(true);
+                    }
+                    i = end;
+                }
+                None => i += 1,
+            }
+            prev = Some(c);
+        } else {
+            if !c.is_ascii_whitespace() {
+                prev = Some(c);
+            }
+            i += 1;
+        }
+    }
+    p
+}
+
+/// End (exclusive) of a `'`/`"` string opening at `i`; `None` if a line ends first.
+fn quoted_end(b: &[u8], i: usize, q: u8) -> Option<usize> {
+    let mut j = i + 1;
+    while j < b.len() {
+        match b[j] {
+            b'\\' => j += 2,
+            b'\n' => return None,
+            c if c == q => return Some(j + 1),
+            _ => j += 1,
+        }
+    }
+    None
+}
+
+/// End (exclusive) of a template literal opening at `i`, and whether it has no `${...}`.
+fn template_end(b: &[u8], i: usize) -> Option<(usize, bool)> {
+    let mut j = i + 1;
+    let mut plain = true;
+    while j < b.len() {
+        match b[j] {
+            b'\\' => j += 2,
+            b'`' => return Some((j + 1, plain)),
+            b'$' if b.get(j + 1) == Some(&b'{') => {
+                plain = false;
+                j += 2;
+                let mut depth = 1;
+                while depth > 0 {
+                    match *b.get(j)? {
+                        b'{' => depth += 1,
+                        b'}' => depth -= 1,
+                        q @ (b'\'' | b'"') => {
+                            j = quoted_end(b, j, q)?;
+                            continue;
+                        }
+                        b'`' => {
+                            j = template_end(b, j)?.0;
+                            continue;
+                        }
+                        _ => {}
+                    }
+                    j += 1;
+                }
+            }
+            _ => j += 1,
+        }
+    }
+    None
+}
+
+/// End (exclusive) of a regex literal opening at `i`, flags included; `None` if a line ends first.
+fn regex_end(b: &[u8], i: usize) -> Option<usize> {
+    let mut j = i + 1;
+    let mut class = false;
+    loop {
+        match *b.get(j)? {
+            b'\\' => j += 2,
+            b'\n' => return None,
+            b'[' => {
+                class = true;
+                j += 1;
+            }
+            b']' => {
+                class = false;
+                j += 1;
+            }
+            b'/' if !class => break,
+            _ => j += 1,
+        }
+    }
+    j += 1;
+    while b.get(j).is_some_and(|c| c.is_ascii_alphabetic()) {
+        j += 1;
+    }
+    Some(j)
+}
+
 /// Each occurrence of `key` in `text` (as a bare or quoted name), read as the value after its colon.
 /// `None` where the occurrence is not followed by a readable value: such a config cannot be trusted.
+/// Occurrences in comments and inside other strings (`// no alias here`, `'see alias docs'`) are not
+/// the key and are skipped; a shorthand `{ alias }` or `resolve.alias = x` is code, so still `None`.
 fn key_values(text: &str, key: &str) -> Vec<Option<Lit>> {
     let re = regex::Regex::new(&format!(r#"["']?\b{}\b["']?"#, regex::escape(key))).unwrap();
+    let p = prose(text);
     re.find_iter(text)
+        .filter(|m| {
+            // The key itself sits at the first word byte of the match.
+            let k = m.start() + m.as_str().find(|c: char| c != '"' && c != '\'').unwrap_or(0);
+            !p.hidden[k] || p.strings.contains(&(m.start(), m.end()))
+        })
         .map(|m| {
             let mut r = Reader::at(text, m.end());
             r.ws();
@@ -924,6 +1071,67 @@ mod tests {
         let d = project(&[("vite.config.ts", "export default { ...base, plugins: [] }\n")]);
         let t = load_tsconfig(d.path(), "");
         assert!(t.aliases.contains(&(String::new(), vec![UNREADABLE.to_string()])), "{:?}", t.aliases);
+    }
+
+    fn vite(text: &str) -> Vec<(String, Vec<String>)> {
+        let d = project(&[("vitest.config.ts", text)]);
+        bundler_aliases(d.path(), "")
+    }
+
+    #[test]
+    fn the_word_alias_in_a_comment_or_a_string_is_not_the_alias_key() {
+        // #123: each of these used to make every bare import depend on every file
+        for text in [
+            "import { defineConfig } from 'vitest/config';\n\n// No alias is configured here.\nexport default defineConfig({ test: {} });\n",
+            "/* resolve.alias is not\n   needed: no alias */\nexport default { test: {} };\n",
+            "export default { test: { name: 'no alias here' } };\n",
+            "export default { test: { name: \"the \\\"alias\\\" docs\" } };\n",
+            "export default { test: { name: `no alias here` } };\n",
+            "export default { test: { env: { DOCS: 'https://example.com/a' } } }; // alias docs\n",
+            "export default { test: { include: [/\\/\\//.source] } }; // alias\n",
+            "export default { aliasMap: 1, test: {} };\n",
+        ] {
+            assert!(vite(text).is_empty(), "{text}: {:?}", vite(text));
+        }
+        // the key is still read around comments and strings that mention it
+        let text = "// the alias below maps '@'\nexport default { test: { name: 'alias test' }, resolve: { alias: { '@': '/src' } } }; /* alias */\n";
+        assert_eq!(vite(text), vec![("@".to_string(), vec!["src".to_string()])]);
+        let text = "export default { resolve: { \"alias\": { '@': '/src' } } };\n";
+        assert_eq!(vite(text), vec![("@".to_string(), vec!["src".to_string()])]);
+    }
+
+    #[test]
+    fn an_alias_key_that_comments_or_strings_cannot_hide_stays_unreadable() {
+        let everything = (String::new(), vec![UNREADABLE.to_string()]);
+        for text in [
+            // shorthand: the map is a variable this reader cannot see
+            "import alias from 'shared';\nexport default { resolve: { alias } };\n",
+            "const x = { alias, test: {} };\n",
+            "config.resolve.alias = aliases;\n",
+            "config.resolve['alias'] = aliases;\n",
+            // a `//` inside a string or a regex is not a comment
+            "export default { base: 'https://cdn.example.com/', resolve: { alias: aliases } };\n",
+            "export default { test: { include: [/https?:\\/\\//], x: 1 }, resolve: { alias: aliases } };\n",
+            "export default { test: { include: [/'/], x: 1 }, resolve: { alias: aliases } };\n",
+            // a template literal with `${...}` is code
+            "export default { resolve: { alias: `${dir}` } };\n",
+            "export default { name: `${ { alias: aliases } }` };\n",
+            // an unterminated string hides nothing
+            "export default { name: 'x, resolve: { alias: aliases } };\n",
+        ] {
+            assert!(vite(text).contains(&everything), "{text}: {:?}", vite(text));
+        }
+    }
+
+    #[test]
+    fn jest_keys_in_comments_or_strings_are_not_read() {
+        let d = project(&[("jest.config.js", "// moduleNameMapper and modulePaths come later, see moduleDirectories\nmodule.exports = { displayName: 'no moduleNameMapper here' };\n")]);
+        assert!(load_tsconfig(d.path(), "").aliases.is_empty(), "{:?}", load_tsconfig(d.path(), "").aliases);
+        let d = project(&[("jest.config.js", "/* testMatch: nope */\nmodule.exports = { testRegex: '\\\\.unit\\\\.js$' }; // testMatch\n")]);
+        assert_eq!(runner_config(d.path(), "", &["jest.config.js".to_string()]).test_globs, vec!["re:\\.unit\\.js$"]);
+        // a real but unreadable key still widens
+        let d = project(&[("jest.config.js", "// moduleNameMapper below\nmodule.exports = { moduleNameMapper: mapper };\n")]);
+        assert!(load_tsconfig(d.path(), "").aliases.contains(&unreadable_mapper()));
     }
 
     #[test]
