@@ -1241,7 +1241,7 @@ mod tests {
         assert!(names.contains(&"p1".to_string()), "{names:?}");
         assert!(names.contains(&"deep".to_string()), "{names:?}");
     }
-    fn vite(config: &str) -> Vec<(String, Vec<String>)> {
+    fn vite_config(config: &str) -> Vec<(String, Vec<String>)> {
         let d = project(&[("vite.config.ts", config)]);
         bundler_aliases(d.path(), "")
     }
@@ -1260,10 +1260,10 @@ mod tests {
             ("", "path.resolve(\n      __dirname,\n      'shared/index.ts',\n    )"),
         ] {
             let config = format!("{ESM}{prelude}\nexport default defineConfig({{ resolve: {{ alias: [{{ find: '@shared', replacement: {call} }}] }} }})\n");
-            assert_eq!(vite(&config), shared, "{config}");
+            assert_eq!(vite_config(&config), shared, "{config}");
             // the object form of `alias` takes the same targets
             let config = format!("{ESM}{prelude}\nexport default defineConfig({{ resolve: {{ alias: {{ '@shared': {call} }} }} }})\n");
-            assert_eq!(vite(&config), shared, "{config}");
+            assert_eq!(vite_config(&config), shared, "{config}");
         }
     }
 
@@ -1303,12 +1303,12 @@ mod tests {
             "const here = path.dirname(fileURLToPath(import.meta.url)), here2 = 1\nconst here = 'x'",
         ] {
             let config = format!("{ESM}{prelude}\nexport default defineConfig({{ resolve: {{ alias: [{{ find: '@shared', replacement: path.resolve(here, 'shared/index.ts') }}] }} }})\n");
-            assert_eq!(vite(&config), unreadable, "{config}");
+            assert_eq!(vite_config(&config), unreadable, "{config}");
         }
         // a computed second argument or more segments is not a literal
         for call in ["path.resolve(__dirname, name)", "path.resolve(__dirname, 'a', 'b')", "path.resolve(import.meta.dirname + '/x', 'a')"] {
             let config = format!("export default {{ resolve: {{ alias: [{{ find: '@shared', replacement: {call} }}] }} }}\n");
-            assert_eq!(vite(&config), unreadable, "{config}");
+            assert_eq!(vite_config(&config), unreadable, "{config}");
         }
     }
 
@@ -1316,10 +1316,10 @@ mod tests {
     fn anchored_literal_regex_alias_is_an_exact_alias() {
         for find in ["/^@shared$/", r"/^\@shared$/"] {
             let config = format!("export default {{ resolve: {{ alias: [{{ find: {find}, replacement: path.resolve(__dirname, 'shared/index.ts') }}] }} }}\n");
-            assert_eq!(vite(&config), vec![("re:^@shared$".to_string(), vec!["shared/index.ts".to_string()])], "{config}");
+            assert_eq!(vite_config(&config), vec![("re:^@shared$".to_string(), vec!["shared/index.ts".to_string()])], "{config}");
         }
         let config = r"export default { resolve: { alias: [{ find: /^@my\-org\/ui\.kit$/, replacement: './packages/ui/src/index.ts' }] } }";
-        assert_eq!(vite(config), vec![(r"re:^@my\-org/ui\.kit$".to_string(), vec!["packages/ui/src/index.ts".to_string()])]);
+        assert_eq!(vite_config(config), vec![(r"re:^@my\-org/ui\.kit$".to_string(), vec!["packages/ui/src/index.ts".to_string()])]);
     }
 
     #[test]
@@ -1342,7 +1342,7 @@ mod tests {
             ("/^@shared$/", "makeDir()"),
         ] {
             let config = format!("export default {{ resolve: {{ alias: [{{ find: {find}, replacement: {replacement} }}] }} }}\n");
-            let got = vite(&config);
+            let got = vite_config(&config);
             assert_eq!(got.len(), 1, "{config}");
             assert_eq!(got[0].1, vec![UNREADABLE.to_string()], "{config}");
         }
@@ -1351,7 +1351,7 @@ mod tests {
     #[test]
     fn regex_flags_are_kept_for_unreadable_regex_aliases() {
         // `/^@shared$/i` also covers `@SHARED`
-        let got = vite("export default { resolve: { alias: [{ find: /^@shared$/i, replacement: x() }] } }\n");
+        let got = vite_config("export default { resolve: { alias: [{ find: /^@shared$/i, replacement: x() }] } }\n");
         assert_eq!(got, vec![("re:(?i)^@shared$".to_string(), vec![UNREADABLE.to_string()])]);
     }
 }
