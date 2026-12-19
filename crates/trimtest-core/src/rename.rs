@@ -20,7 +20,7 @@
 //! runs once and tests that statically reach a moved source file are still selected; only recorded tests whose
 //! executed units are identical skip it.
 
-use crate::adapter::{under_root, Adapter, ANY_SPEC};
+use crate::adapter::{under_root, Adapter, ANY_SOURCE_SPEC, ANY_SPEC};
 use crate::map::{CacheEntry, Map};
 use crate::select::{Scan, SelectedTest};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -99,15 +99,45 @@ pub fn valid_moves(old: &BTreeMap<String, CacheEntry>, new: &BTreeMap<String, Ca
             importers.entry(t.as_str()).or_default().push(p.as_str());
         }
     }
+    // A file with a computed load imports every non-test file through one marker edge (`ANY_SOURCE_SPEC`). The edges
+    // compared below are what that marker stands for, as if each file were named.
+    let any = |e: &CacheEntry| e.edges.iter().any(|t| t == ANY_SOURCE_SPEC);
+    let old_any: Vec<&str> = old.iter().filter(|(_, e)| any(e)).map(|(p, _)| p.as_str()).collect();
+    let new_non_test: BTreeSet<&str> = new.iter().filter(|(_, e)| !e.ex.is_test).map(|(p, _)| p.as_str()).collect();
     loop {
+        let mapped_path = |t: &'_ str| -> String { cand.get(t).cloned().unwrap_or_else(|| t.to_string()) };
+        let old_non_test: BTreeSet<String> = old.iter().filter(|(_, e)| !e.ex.is_test).map(|(p, _)| mapped_path(p)).collect();
+        let differ: Vec<&str> = old_non_test.iter().map(String::as_str).filter(|p| !new_non_test.contains(p)).chain(new_non_test.iter().copied().filter(|p| !old_non_test.contains(*p))).collect();
         // `f` is unchanged text whose resolution maps one to one onto the new graph.
         let consistent = |f: &str| -> bool {
             let target = cand.get(f).map(String::as_str).unwrap_or(f);
             let (Some(o), Some(n)) = (old.get(f), new.get(target)) else { return false };
-            let mapped: BTreeSet<&str> = o.edges.iter().map(|t| cand.get(t).map(String::as_str).unwrap_or(t.as_str())).collect();
-            o.fp == n.fp && mapped == n.edges.iter().map(String::as_str).collect::<BTreeSet<_>>()
+            if o.fp != n.fp {
+                return false;
+            }
+            let mapped: BTreeSet<&str> = o.edges.iter().filter(|t| *t != ANY_SOURCE_SPEC).map(|t| cand.get(t).map(String::as_str).unwrap_or(t.as_str())).collect();
+            let now: BTreeSet<&str> = n.edges.iter().filter(|t| *t != ANY_SOURCE_SPEC).map(String::as_str).collect();
+            // The files each side's marker adds (never the file itself).
+            let (old_marker, new_marker) = (any(o), any(n));
+            let in_old = |x: &str| old_marker && x != target && old_non_test.contains(x);
+            let in_new = |x: &str| new_marker && x != target && new_non_test.contains(x);
+            mapped.iter().all(|x| now.contains(x) || in_new(x))
+                && now.iter().all(|x| mapped.contains(x) || in_old(x))
+                && match (old_marker, new_marker) {
+                    (false, false) => true,
+                    (true, true) => differ.iter().all(|x| *x == target || if old_non_test.contains(*x) { now.contains(x) } else { mapped.contains(x) }),
+                    (true, false) => old_non_test.iter().all(|x| x == target || now.contains(x.as_str())),
+                    (false, true) => new_non_test.iter().all(|x| *x == target || mapped.contains(x)),
+                }
         };
-        let bad: Vec<String> = cand.keys().filter(|c| !(consistent(c) && importers.get(c.as_str()).map(|v| v.iter().all(|i| consistent(i))).unwrap_or(true))).cloned().collect();
+        // The files with a computed load import every file that was not a test.
+        let any_consistent = old_any.iter().all(|f| consistent(f));
+        let imported_by_any = |c: &str| old.get(c).is_some_and(|e| !e.ex.is_test);
+        let bad: Vec<String> = cand
+            .keys()
+            .filter(|c| !(consistent(c) && importers.get(c.as_str()).map(|v| v.iter().all(|i| consistent(i))).unwrap_or(true) && (any_consistent || !imported_by_any(c))))
+            .cloned()
+            .collect();
         if bad.is_empty() {
             return cand;
         }

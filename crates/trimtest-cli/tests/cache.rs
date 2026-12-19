@@ -73,9 +73,9 @@ fn key_is_stable_and_names_version_tool_and_commit() {
     assert!(a.status.success(), "{}", out(&a));
     assert_eq!(a.stdout, b.stdout);
     let key = String::from_utf8_lossy(&a.stdout).trim().to_string();
-    assert_eq!(key, format!("trimtest-map-v4-{}-{head}", env!("CARGO_PKG_VERSION")));
+    assert_eq!(key, format!("trimtest-map-v5-{}-{head}", env!("CARGO_PKG_VERSION")));
     let ns = tm(d.path(), &["cache", "key", "--namespace", "web.app-1"]);
-    assert_eq!(String::from_utf8_lossy(&ns.stdout).trim(), format!("trimtest-map-web.app-1-v4-{}-{head}", env!("CARGO_PKG_VERSION")));
+    assert_eq!(String::from_utf8_lossy(&ns.stdout).trim(), format!("trimtest-map-web.app-1-v5-{}-{head}", env!("CARGO_PKG_VERSION")));
     let bad = tm(d.path(), &["cache", "key", "--namespace", "../x"]);
     assert_eq!(bad.status.code(), Some(2), "{}", out(&bad));
 }
@@ -88,7 +88,7 @@ fn directory_round_trip_into_a_fresh_clone_selects_correctly() {
     assert!(o.status.success(), "{}", out(&o));
     let names = entries(st.path());
     assert_eq!(names.len(), 1, "{names:?}");
-    assert!(names[0].starts_with("trimtest-map-v4-") && names[0].ends_with(".json"), "{names:?}");
+    assert!(names[0].starts_with("trimtest-map-v5-") && names[0].ends_with(".json"), "{names:?}");
 
     let c = clone_of(d.path());
     assert!(!map_path(c.path()).exists());
@@ -379,7 +379,7 @@ fi
         let args = std::fs::read_to_string(log.path().join("args")).unwrap();
         let lines: Vec<&str> = args.lines().collect();
         assert!(lines.contains(&"PUT") && lines.contains(&"-T"), "{args}");
-        assert!(lines.iter().any(|l| l.starts_with("https://cache.example.test/team/maps/trimtest-map-v4-") && l.ends_with(".json")), "{args}");
+        assert!(lines.iter().any(|l| l.starts_with("https://cache.example.test/team/maps/trimtest-map-v5-") && l.ends_with(".json")), "{args}");
         assert!(!args.contains(token) && !args.contains("Bearer"), "token must not be in argv: {args}");
         // It travels on stdin, in curl's config syntax.
         let stdin: String = std::fs::read_dir(log.path())
