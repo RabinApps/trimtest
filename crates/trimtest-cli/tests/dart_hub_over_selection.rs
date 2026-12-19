@@ -36,16 +36,30 @@ String export(String dir) => '$dir/export.csv';
 String settingsPath() => '${DomainSettings.host}/settings/${DomainSettings.tenant}';
 "#;
 
+const RECORDER_IMPORT: &str = "import 'package:admin/common/sip/sip_call_recorder.dart';\n\n";
+
 const DOMAIN: &str = "class DomainSettings {\n  static const host = 'h';\n  static const tenant = 't';\n  static String url(String p) => '$host/$p/${tenant}';\n}\n";
 
 /// A Flutter app shaped like the report: two hubs full of interpolated strings, many pages and generated tests that
 /// reach the hubs through `test/helpers/test_app.dart`, helpers under both `test/helpers` and `lib/test/helpers`.
 fn project() -> tempfile::TempDir {
+    project_with(true)
+}
+
+/// `recorder` adds `lib/common/sip/sip_call_recorder.dart` (it builds a file path at run time, so it may read any data
+/// file) and the `DomainSettings` import of it; without it no Dart file reads anything but `fixtures/` and `assets/data/`.
+fn project_with(recorder: bool) -> tempfile::TempDir {
     let d = tempfile::tempdir().unwrap();
     let r = d.path();
     write(r, "pubspec.yaml", "name: admin\nenvironment:\n  sdk: ^3.0.0\ndependencies:\n  flutter:\n    sdk: flutter\ndev_dependencies:\n  flutter_test:\n    sdk: flutter\n");
     write(r, "lib/utils.dart", UTILS);
-    write(r, "lib/DomainSettings.dart", DOMAIN);
+    if recorder {
+        write(r, "lib/DomainSettings.dart", &format!("{RECORDER_IMPORT}{DOMAIN}"));
+        // A recorder that builds its file path at run time (`File('$dir/$name')`), reached from the hub (the #109 follow-up).
+        write(r, "lib/common/sip/sip_call_recorder.dart", "import 'dart:io';\n\nString record(String dir, String name) => File('$dir/$name').readAsStringSync();\n");
+    } else {
+        write(r, "lib/DomainSettings.dart", DOMAIN);
+    }
     write(r, "lib/test/helpers/js_stub.dart", "int stub() => 1;\n");
     write(r, "lib/common/tile_container.dart", "import 'package:flutter/widgets.dart';\n\nclass TileContainer extends StatelessWidget {\n  const TileContainer({super.key});\n  @override\n  Widget build(BuildContext c) => const SizedBox();\n}\n");
     write(
@@ -190,15 +204,30 @@ fn the_stored_selection_stays_small_and_bounded() {
     }
 }
 
-/// Soundness of the narrower read globs: a data file a Dart file names through an interpolation still selects the
-/// tests that import the reader.
+/// Soundness of the narrower read globs: a data file a Dart file names through an interpolation selects the tests that
+/// import its reader, and no others (without a run-time-path reader elsewhere in the app).
 #[test]
 fn a_fixture_read_through_an_interpolation_still_selects_its_reader() {
-    let d = project();
+    let d = project_with(false);
     let r = d.path();
     write(r, "fixtures/user.json", "{\"a\":1}\n");
     assert_eq!(selected(r), tests(&["test/loader_test.dart"]));
     git(r, &["checkout", "-q", "--", "."]);
     write(r, "assets/data/other.json", "{\"a\":1}\n");
     assert_eq!(selected(r), tests(&["test/loader_test.dart"]));
+}
+
+/// The recorder (legitimately) may read any data file, so a data change also selects every test that imports it,
+/// directly or transitively: here `DomainSettings` is imported by the hub, the pages and the shared test helper.
+#[test]
+fn a_run_time_path_reader_widens_a_data_change_to_its_importers() {
+    let d = project();
+    let r = d.path();
+    write(r, "fixtures/user.json", "{\"a\":1}\n");
+    let got = selected(r);
+    assert!(got.contains("test/loader_test.dart") && got.contains("test/utils_test.dart"), "{} selected", got.len());
+    assert!(got.contains("test/pages/page_0_test.dart") && got.contains("test/gen/g_0_test.dart"));
+    // Every test of this fixture reaches the recorder (the loader test through its own read).
+    assert_eq!(got.len(), total(), "{} of {} selected", got.len(), total());
+    assert!(got.len() > 1);
 }

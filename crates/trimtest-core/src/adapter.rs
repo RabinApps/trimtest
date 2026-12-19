@@ -177,6 +177,12 @@ pub trait Adapter: Send + Sync {
     }
     /// Does this adapter parse/track this repo-relative file?
     fn owns(&self, rel: &str) -> bool;
+    /// True when this read glob must not count as reading `changed`, e.g. a catch-all glob (`**`, from a path built
+    /// at run time) and a source file: source is code, never data, so such a reader must not pull in every test
+    /// that imports it. Data files and globs with a literal directory still match.
+    fn reads_skip(&self, _glob: &str, _changed: &str) -> bool {
+        false
+    }
     /// Semantic fingerprint: must not change for formatting/comment-only edits,
     /// and must change for anything that can alter behavior.
     fn fingerprint(&self, rel: &str, src: &str) -> String;
