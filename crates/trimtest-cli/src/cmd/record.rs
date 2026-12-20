@@ -5,6 +5,7 @@ use std::path::Path;
 use trimtest_core::config::Config;
 use trimtest_core::map::RecEntry;
 use trimtest_core::select::{full_selection, scan, Tier};
+use trimtest_core::select::{is_stopped, stop_globs};
 use trimtest_core::CoverageRun;
 use trimtest_core::{Adapter, Map};
 
@@ -36,14 +37,13 @@ pub(crate) fn record(root: &Path, o: RecordOpts, level: Level) -> Result<()> {
         if old.is_some() {
             // Only the affected tests need to pass for the new baseline to be trustworthy.
             let c = compute(root, None, false, Tier::Auto, &Scope::default())?;
-            print_selection(&c.sel, level);
+            print_selection(&c.sel, &c.untracked, level);
             let code = run_selection(&RunOpts {
                 root,
                 adapters: &c.adapters,
                 sel: &c.sel,
                 dry_run: false,
                 base_id: &c.base_id,
-                partial: false,
                 level,
                 timeout,
                 total: limit(cfg.total_timeout),
@@ -69,7 +69,6 @@ pub(crate) fn record(root: &Path, o: RecordOpts, level: Level) -> Result<()> {
             sel: &sel,
             dry_run: false,
             base_id: "",
-            partial: false,
             level,
             timeout,
             total: limit(cfg.total_timeout),
@@ -92,10 +91,10 @@ pub(crate) fn record(root: &Path, o: RecordOpts, level: Level) -> Result<()> {
             // Provably renamed or moved files keep their recordings under the new path.
             let moved = trimtest_core::rename::Renames::detect(o, &sc, &adapters).apply(o);
             let o = moved.as_ref().unwrap_or(o);
-            merge_recorded(&mut reused, reuse_recordings(&o.snap, &o.rec, &adapters, &sc));
+            merge_recorded(&mut reused, reuse_recordings(&o.snap, &o.rec, &adapters, &sc, &cfg));
         }
         if let Some(p) = &progress {
-            merge_recorded(&mut reused, reuse_recordings(&p.snap, &p.rec, &adapters, &sc));
+            merge_recorded(&mut reused, reuse_recordings(&p.snap, &p.rec, &adapters, &sc, &cfg));
         }
     }
     let kept: usize = reused.values().map(|m| m.len()).sum();
@@ -143,7 +142,7 @@ pub(crate) fn merge_recorded(into: &mut Recorded, from: Recorded) {
 
 /// Recordings from an earlier snapshot (`snap`, `rec`) that are still valid for the current tree:
 /// the test file and every file it executed are unchanged.
-pub(crate) fn reuse_recordings(snap: &std::collections::BTreeMap<String, String>, rec: &Recorded, adapters: &[Box<dyn Adapter>], sc: &trimtest_core::select::Scan) -> Recorded {
+pub(crate) fn reuse_recordings(snap: &std::collections::BTreeMap<String, String>, rec: &Recorded, adapters: &[Box<dyn Adapter>], sc: &trimtest_core::select::Scan, cfg: &Config) -> Recorded {
     let mut out: Recorded = Default::default();
     for (a, graph) in adapters.iter().zip(&sc.graphs) {
         let Some(recs) = rec.get(&a.name()) else { continue };
@@ -154,7 +153,8 @@ pub(crate) fn reuse_recordings(snap: &std::collections::BTreeMap<String, String>
             // A narrow recording made before this check cannot be trusted for a test that reaches spawning code.
             let finds_now = graph.get(test).is_some_and(|g| g.edges.iter().any(|d| d == trimtest_core::adapter::ANY_SPEC));
             let checked = e.spawn_checked || !graph.get(test).is_some_and(|g| g.edges.iter().any(|d| d == trimtest_core::adapter::ANY_SPEC || d == trimtest_core::adapter::ANY_UNBUILT_SPEC));
-            if unchanged_test && unchanged_deps && checked && !(e.unbuilt && finds_now) {
+            let same_stop = e.stop_at == stop_globs(cfg, &a.name());
+            if unchanged_test && unchanged_deps && checked && same_stop && !(e.unbuilt && finds_now) {
                 out.entry(a.name()).or_default().insert(test.clone(), e.clone());
             }
         }
@@ -171,6 +171,7 @@ pub(crate) fn record_coverage(
     reused: Recorded,
     checkpoint: &mut dyn FnMut(&Recorded),
 ) -> Result<Recorded> {
+    let cfg = Config::load(root)?;
     let scratch_root = Map::dir(root).join("tmp");
     let mut out: Recorded = reused;
     let mut failed: Vec<String> = Vec::new();
@@ -178,6 +179,8 @@ pub(crate) fn record_coverage(
         let tests: Vec<(&String, &trimtest_core::map::CacheEntry)> = graph.iter().filter(|(_, e)| e.ex.is_test).collect();
         let mut supported = false;
         let tool = a.tool_version(root);
+        let stop = stop_globs(&cfg, &a.name());
+        let stopped = |f: &str| is_stopped(stop, f) && !graph.get(f).is_some_and(|e| e.ex.is_test);
         for (i, (test, entry)) in tests.iter().enumerate() {
             if out.get(&a.name()).map(|m| m.contains_key(*test)).unwrap_or(false) {
                 println!("[{}/{}] {} {} (recording still valid)", i + 1, tests.len(), a.name(), test);
@@ -250,8 +253,12 @@ pub(crate) fn record_coverage(
             } else if !covered.opaque.is_empty() || (covered.extends_static && !files.is_empty()) {
                 let mut seen: std::collections::BTreeSet<&str> = Default::default();
                 let mut stack: Vec<&str> = vec![test.as_str()];
+                let mut any_source_done = false;
                 while let Some(n) = stack.pop() {
-                    if let Some(e) = graph.get(n) {
+                    // As in selection: nothing is followed out of a `stop_at` file, and only a test's own computed
+                    // import leads into one.
+                    if let Some(e) = graph.get(n).filter(|_| !stopped(n)) {
+                        let computed = n == test.as_str() && e.ex.imports.iter().any(|s| s == trimtest_core::adapter::ANY_SPEC);
                         for d in &e.edges {
                             // The broad marker reaches every file, as the explicit edges to each file used to.
                             let unbuilt = d == trimtest_core::adapter::ANY_UNBUILT_SPEC;
@@ -261,7 +268,17 @@ pub(crate) fn record_coverage(
                                         stack.push(f.as_str());
                                     }
                                 }
-                            } else if seen.insert(d.as_str()) {
+                            } else if d == trimtest_core::adapter::ANY_SOURCE_SPEC {
+                                // A computed load: an edge to every non-test file but this one. Past the test itself
+                                // the same files every time, so they are listed once.
+                                if computed || !std::mem::replace(&mut any_source_done, true) {
+                                    for (f, _) in graph.iter().filter(|(f, g)| !g.ex.is_test && f.as_str() != n) {
+                                        if (computed || !stopped(f)) && seen.insert(f.as_str()) {
+                                            stack.push(f.as_str());
+                                        }
+                                    }
+                                }
+                            } else if (computed || !stopped(d)) && seen.insert(d.as_str()) {
                                 stack.push(d.as_str());
                             }
                         }
@@ -297,7 +314,7 @@ pub(crate) fn record_coverage(
                 }
                 a.spawns_processes(&code)
             };
-            if sc.sources.get(*test).is_some_and(|src| a.spawns_processes(&a.runnable_source(src))) || files.iter().any(|f| spawns(f)) {
+            if sc.sources.get(*test).is_some_and(|src| a.spawns_processes(&a.runnable_source(src))) || files.iter().any(|f| !stopped(f) && spawns(f)) {
                 println!("  {test} starts other processes; recording it as depending on every project file");
                 // As in the static tier: what is only run from build output needs a test that looks for it.
                 files.extend(graph.keys().filter(|f| !unbuilt || !a.runs_only_when_built(f)).cloned());
@@ -311,9 +328,10 @@ pub(crate) fn record_coverage(
                 eprintln!("  warning: the measurement of {test} does not include the test file itself (it did not run under coverage); it keeps using the static graph");
                 continue;
             }
-            out.entry(a.name())
-                .or_default()
-                .insert((*test).clone(), RecEntry { spawn_checked: true, unbuilt, fp: entry.fp.clone(), files: files.into_iter().collect(), exec, tool: tool.clone(), dur: Some(dur_ms) });
+            out.entry(a.name()).or_default().insert(
+                (*test).clone(),
+                RecEntry { spawn_checked: true, unbuilt, fp: entry.fp.clone(), files: files.into_iter().collect(), exec, tool: tool.clone(), stop_at: stop.to_vec(), dur: Some(dur_ms) },
+            );
             checkpoint(&out);
         }
         if !supported && !tests.is_empty() {

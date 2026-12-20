@@ -7,11 +7,12 @@
 
 use anyhow::{Context, Result};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::Path;
-use trimtest_core::adapter::Index;
+use trimtest_core::adapter::{Index, ANY_SPEC, ANY_UNBUILT_SPEC};
 use trimtest_core::config::Config;
-use trimtest_core::select::{scan, Scan, Tier};
+use trimtest_core::map::CacheEntry;
+use trimtest_core::select::{is_stopped, scan, stop_globs, Scan, Tier};
 use trimtest_core::{Adapter, Map};
 
 use super::shared::compute;
@@ -36,6 +37,7 @@ pub(crate) fn edge_label(kind: &str) -> &'static str {
     match kind {
         "recorded_coverage" => "recorded coverage edge",
         "static_import_chain" => "static import chain",
+        "depends_on_all" => "depends on every file",
         _ => "rule",
     }
 }
@@ -157,19 +159,151 @@ fn linking_names(adapters: &[Box<dyn Adapter>], sc: &Scan, adapter: &str, from: 
             }
         }
     }
-    entry.ex.imports.iter().filter_map(|spec| spec.strip_prefix("sym:").filter(|_| a.resolve(from, spec, &idx).iter().any(|t| t == to))).take(3).map(String::from).collect()
+    let by_symbol: Vec<String> =
+        entry.ex.imports.iter().filter_map(|spec| spec.strip_prefix("sym:").filter(|_| a.resolve(from, spec, &idx).iter().any(|t| t == to))).take(3).map(String::from).collect();
+    if !by_symbol.is_empty() {
+        return by_symbol;
+    }
+    // Followed declaration by declaration (`Adapter::reach_units`): what a unit of `from` mentions that a unit of `to` declares.
+    let (Some(users), Some(declared)) = (entry.units.as_ref(), g.get(to).and_then(|e| e.units.as_ref())) else { return vec![] };
+    let names: std::collections::BTreeSet<&str> = declared.iter().flat_map(|u| u.names.iter().map(String::as_str)).filter(|n| !n.starts_with('\u{1}')).collect();
+    let mut found: Vec<String> = users.iter().flat_map(|u| u.refs.iter()).filter(|r| names.contains(r.as_str())).cloned().collect::<std::collections::BTreeSet<_>>().into_iter().collect();
+    found.truncate(3);
+    found
 }
 
 pub(crate) fn explain(root: &Path, path: &str, json: bool, base: Option<String>) -> Result<()> {
     let path = path.trim_start_matches("./");
     let (sel, source) = load_selection(root, &base)?;
-    let report = report(root, path, &sel, &source);
+    let mut report = report(root, path, &sel, &source);
+    if report["selected"] == true && report["tier"] == "static" {
+        add_every_file_causes(root, path, &mut report)?;
+    }
+    let adapter = report["adapter"].as_str().or(report["verdict"]["adapter"].as_str()).map(String::from);
+    report["notes"] = json!(adapter_notes(root, adapter.as_deref())?);
     if json {
         println!("{}", serde_json::to_string_pretty(&report)?);
     } else {
         print_report(&report);
     }
     Ok(())
+}
+
+/// A hop of a chain as (imported file, importing file).
+pub(crate) type Hop = (String, String);
+
+/// Most causes named for one hop.
+const MAX_CAUSES: usize = 5;
+
+/// The hops of a static chain reason, in order.
+pub(crate) fn hops_of(reason: &str) -> Vec<Hop> {
+    let files: Vec<&str> = reason.split(" -> ").collect();
+    files.windows(2).map(|w| (w[0].to_string(), w[1].to_string())).collect()
+}
+
+/// Of the hops given per adapter, the ones no import backs because the importer depends on every file. Each comes
+/// with what makes it so: the imports from the importer to a file that says why, and that reason.
+pub(crate) fn every_file_hops(root: &Path, wanted: &BTreeMap<String, BTreeSet<Hop>>) -> Result<BTreeMap<Hop, Vec<String>>> {
+    let mut out = BTreeMap::new();
+    if wanted.values().all(|h| h.is_empty()) {
+        return Ok(out);
+    }
+    let cfg = Config::load(root)?;
+    let adapters = trimtest_adapters::detect(root, &cfg);
+    let map = Map::load(root)?;
+    let sc = scan(root, &adapters, &cfg, map.as_ref())?;
+    for (a, g) in adapters.iter().zip(&sc.graphs) {
+        let name = a.name();
+        let Some(hops) = wanted.get(&name) else { continue };
+        let mut idx = Index::default();
+        for (p, e) in g {
+            idx.files.insert(p.clone());
+            for sym in &e.ex.provides {
+                idx.provides.entry(sym.clone()).or_default().push(p.clone());
+            }
+        }
+        // A deleted or renamed file is gone from the tree, but the import that names it is still an import.
+        idx.files.extend(hops.iter().map(|(dep, _)| dep.clone()));
+        let old = map.as_ref().and_then(|m| m.cache.get(&name));
+        let resolves = |e: &CacheEntry, from: &str, to: &str| e.ex.imports.iter().filter(|s| s.as_str() != ANY_SPEC).any(|s| a.resolve(from, s, &idx).iter().any(|t| t == to));
+        let imports = |from: &str, to: &str| g.get(from).is_some_and(|e| resolves(e, from, to)) || (!g.contains_key(to) && old.and_then(|c| c.get(from)).is_some_and(|e| resolves(e, from, to)));
+        let broad = |f: &str| g.get(f).is_some_and(|e| e.ex.imports.iter().any(|s| s == ANY_SPEC) || e.edges.iter().any(|t| t == ANY_SPEC || t == ANY_UNBUILT_SPEC));
+        let stop = stop_globs(&cfg, &name);
+        let causes = |from: &str| -> Vec<String> {
+            let mut found = Vec::new();
+            let mut parent: BTreeMap<&str, &str> = BTreeMap::new();
+            let mut queue = VecDeque::from([from]);
+            while let Some(f) = queue.pop_front() {
+                let Some((f, entry)) = g.get_key_value(f) else { continue };
+                if !entry.ex.is_test && is_stopped(stop, f) {
+                    continue;
+                }
+                if let Some(why) = sc.sources.get(f).and_then(|src| a.every_file_cause(f, src, entry.ex.is_test)) {
+                    let mut path = vec![f.as_str()];
+                    while let Some(&p) = parent.get(path[path.len() - 1]) {
+                        path.push(p);
+                    }
+                    path.reverse();
+                    found.push(format!("{}, {why}", path.join(" -> ")));
+                    if found.len() == MAX_CAUSES {
+                        break;
+                    }
+                }
+                for to in &entry.edges {
+                    if to != from && !parent.contains_key(to.as_str()) && g.contains_key(to) && imports(f, to) {
+                        parent.insert(to.as_str(), f.as_str());
+                        queue.push_back(to.as_str());
+                    }
+                }
+            }
+            found
+        };
+        for hop in hops {
+            if broad(&hop.1) && !imports(&hop.1, &hop.0) {
+                let found = causes(&hop.1);
+                if !found.is_empty() {
+                    out.insert(hop.clone(), found);
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Relabel the chains of a selected test that hold an every-file hop, and say what is behind them.
+fn add_every_file_causes(root: &Path, test: &str, report: &mut Value) -> Result<()> {
+    let adapter = report["adapter"].as_str().unwrap_or("").to_string();
+    let chains: Vec<Vec<Hop>> =
+        report["edges"].as_array().into_iter().flatten().map(|e| if e["kind"] == "static_import_chain" { hops_of(e["reason"].as_str().unwrap_or("")) } else { Vec::new() }).collect();
+    let found = every_file_hops(root, &BTreeMap::from([(adapter, chains.iter().flatten().cloned().collect())]))?;
+    let mut causes: Vec<String> = Vec::new();
+    for (i, hops) in chains.iter().enumerate() {
+        for (j, hop) in hops.iter().enumerate() {
+            let Some(behind) = found.get(hop) else { continue };
+            report["edges"][i]["kind"] = "depends_on_all".into();
+            // From the test down to the importer, then on to the file behind it.
+            let mut lead: Vec<&str> = hops[j + 1..].iter().map(|(_, importer)| importer.as_str()).collect();
+            lead.reverse();
+            for cause in behind {
+                let full = if lead.first() == Some(&test) { format!("{} -> {cause}", lead.join(" -> ")) } else { cause.clone() };
+                if !causes.contains(&full) {
+                    causes.push(full);
+                }
+            }
+        }
+    }
+    if !causes.is_empty() {
+        report["depends_on_all"] = json!(causes);
+    }
+    Ok(())
+}
+
+/// The notes of the named adapter (see `Adapter::notes`), found by detecting the project's adapters again.
+fn adapter_notes(root: &Path, adapter: Option<&str>) -> Result<Vec<String>> {
+    let Some(name) = adapter else { return Ok(Vec::new()) };
+    let cfg = Config::load(root)?;
+    let adapters = trimtest_adapters::detect(root, &cfg);
+    Ok(adapters.iter().find(|a| a.name() == name).map(|a| a.notes()).unwrap_or_default())
 }
 
 fn report(root: &Path, path: &str, sel: &Value, source: &str) -> Value {
@@ -197,6 +331,7 @@ fn report(root: &Path, path: &str, sel: &Value, source: &str) -> Value {
             r["tier"] = t["tier"].as_str().filter(|x| !x.is_empty()).unwrap_or("static").into();
             r["reasons"] = json!(reasons);
             r["edges"] = json!(edges);
+            r["more_reasons"] = t.get("more_reasons").cloned().unwrap_or(json!(0));
             r["changed_files"] = t.get("files").cloned().unwrap_or(json!([]));
             r["changed_units"] = t.get("units").cloned().unwrap_or(json!([]));
             return r;
@@ -291,6 +426,9 @@ fn why_not(root: &Path, path: &str, sel: &Value) -> Result<Value> {
     } else {
         detail.push("no changed file is reachable from it in the static import graph".to_string());
     }
+    if a.name().starts_with("playwright") && !cfg.playwright.stop_at.is_empty() {
+        detail.push(format!("[playwright] stop_at is set ({}): a change to a matching file selects a spec only through [map]", cfg.playwright.stop_at.join(", ")));
+    }
     if valid.is_none() && rec.is_none() {
         caveats.push("it has no recording, so only the import graph was consulted: a dynamic dependency would be invisible (`trimtest record --coverage` measures them)".to_string());
     }
@@ -335,6 +473,12 @@ fn print_report(r: &Value) {
         for e in r["edges"].as_array().into_iter().flatten() {
             println!("  - {}  [{}]", e["reason"].as_str().unwrap_or("?"), edge_label(e["kind"].as_str().unwrap_or("")));
         }
+        for c in strs(&r["depends_on_all"]) {
+            println!("  depends on every file: {c}");
+        }
+        if let Some(n) = r["more_reasons"].as_u64().filter(|n| *n > 0) {
+            println!("  - ... and {n} more reasons");
+        }
     } else if r["changed_file"] == true {
         let pulled = r["pulled_in"].as_array().cloned().unwrap_or_default();
         if r["no_known_test"] == true {
@@ -364,5 +508,8 @@ fn print_report(r: &Value) {
         for c in strs(&v["caveats"]) {
             println!("  ! {c}");
         }
+    }
+    for n in strs(&r["notes"]) {
+        println!("  note: {n}");
     }
 }

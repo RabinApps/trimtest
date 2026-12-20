@@ -186,6 +186,34 @@ pub struct Project {
     pub targets: Vec<Target>,
     /// Repo-relative directories of local Swift packages the project depends on.
     pub local_packages: Vec<String>,
+    /// Repo-relative directories of other Xcode projects whose targets this one builds or links (`""`: unknown
+    /// location). Their files are in no target listed here.
+    pub external: Vec<String>,
+    /// `project.pbxproj` exists but could not be read: nothing about the targets is known.
+    pub unreadable: bool,
+}
+
+/// A project that could not be read.
+pub fn unreadable() -> Project {
+    Project { unreadable: true, ..Default::default() }
+}
+
+/// Values of `key` in an `.xcconfig` file, `#include`s followed (a bounded depth). `read` maps a repo-relative path to its text.
+fn xcconfig_values(read: &dyn Fn(&str) -> Option<String>, path: &str, key: &str, depth: usize) -> Vec<String> {
+    let mut out = Vec::new();
+    let Some(text) = read(path).filter(|_| depth < 8) else { return out };
+    for line in text.lines() {
+        let line = line.split("//").next().unwrap_or("").trim();
+        if let Some(inc) = line.strip_prefix("#include") {
+            let inc = inc.trim_start_matches('?').trim().trim_matches('"');
+            out.extend(xcconfig_values(read, &join_norm(path.rsplit_once('/').map(|(d, _)| d).unwrap_or(""), inc), key, depth + 1));
+        } else if let Some((k, v)) = line.split_once('=') {
+            if k.trim().split('[').next().unwrap_or("").trim() == key {
+                out.push(v.trim().trim_matches('"').to_string());
+            }
+        }
+    }
+    out
 }
 
 /// Join and normalise `a/b` and `../c` without touching the filesystem.
@@ -219,7 +247,13 @@ fn expand(v: &str, name: &str, product: &str) -> String {
 }
 
 /// Read the project description in `project.pbxproj`. `dir` is the repo-relative directory that holds the `.xcodeproj` bundle.
+#[cfg(test)]
 pub fn read(text: &str, dir: &str) -> Option<Project> {
+    read_with(text, dir, &|_| None)
+}
+
+/// [`read`], also following `.xcconfig` files a configuration is based on (`read_file`: repo-relative path to text).
+pub fn read_with(text: &str, dir: &str, read_file: &dyn Fn(&str) -> Option<String>) -> Option<Project> {
     let root = parse(text)?;
     let objects = root.get("objects")?;
     let obj = |id: &str| objects.get(id);
@@ -264,20 +298,29 @@ pub fn read(text: &str, dir: &str) -> Option<Project> {
     let path_of = |id: &str| node_path(id, objects, &parent, &project_dir, 0);
     let _ = source_root;
 
-    // Build settings of a target, every configuration at once (a value set in any of them counts).
-    let settings = |target: &V, key: &str| -> Vec<String> {
+    // Build settings, every configuration at once (a value set in any of them counts): the target's own, those of the
+    // `.xcconfig` it is based on, then the project's.
+    let list_settings = |list: Option<&V>, key: &str| -> Vec<String> {
         let mut out = Vec::new();
-        if let Some(list) = target.str_of("buildConfigurationList").and_then(obj) {
-            for c in list.strs("buildConfigurations") {
-                if let Some(v) = obj(c).and_then(|c| c.get("buildSettings")).and_then(|s| s.get(key)) {
-                    match v {
-                        V::S(s) => out.push(s.clone()),
-                        V::A(a) => out.extend(a.iter().filter_map(V::s).map(String::from)),
-                        V::D(_) => {}
-                    }
+        for c in list.map(|l| l.strs("buildConfigurations")).unwrap_or_default() {
+            let Some(c) = obj(c) else { continue };
+            if let Some(v) = c.get("buildSettings").and_then(|s| s.get(key)) {
+                match v {
+                    V::S(s) => out.push(s.clone()),
+                    V::A(a) => out.extend(a.iter().filter_map(V::s).map(String::from)),
+                    V::D(_) => {}
                 }
             }
+            if let Some(path) = c.str_of("baseConfigurationReference").and_then(path_of) {
+                out.extend(xcconfig_values(read_file, &path, key, 0));
+            }
         }
+        out
+    };
+    let project_list = project_obj.and_then(|p| p.str_of("buildConfigurationList")).and_then(obj);
+    let settings = |target: &V, key: &str| -> Vec<String> {
+        let mut out = list_settings(target.str_of("buildConfigurationList").and_then(obj), key);
+        out.extend(list_settings(project_list, key));
         out
     };
 
@@ -285,7 +328,7 @@ pub fn read(text: &str, dir: &str) -> Option<Project> {
         V::D(all) => all.keys().map(String::as_str).collect(),
         _ => vec![],
     };
-    let targets_ids: Vec<&str> = ids.iter().copied().filter(|id| class(id) == "PBXNativeTarget").collect();
+    let targets_ids: Vec<&str> = ids.iter().copied().filter(|id| matches!(class(id), "PBXNativeTarget" | "PBXAggregateTarget" | "PBXLegacyTarget")).collect();
     // Product file name of each target (`App.app`) -> target name, for TEST_HOST and linked products.
     let mut by_product: BTreeMap<String, String> = BTreeMap::new();
     let mut by_id: BTreeMap<&str, String> = BTreeMap::new();
@@ -337,6 +380,24 @@ pub fn read(text: &str, dir: &str) -> Option<Project> {
                     tgt.deps.insert(n.clone());
                 } else if let Some(n) = v.split('/').find_map(|c| c.strip_suffix(".app")).filter(|n| target_named(n)) {
                     tgt.deps.insert(n.to_string());
+                }
+            }
+        }
+        // Files only a build setting names: they are in no build phase but change what the target builds.
+        let expand_path = |v: &str| -> Option<String> {
+            let v = ["$(SRCROOT)", "${SRCROOT}", "$(PROJECT_DIR)", "${PROJECT_DIR}"].iter().fold(v.trim().to_string(), |a, k| a.replace(k, "."));
+            let v = expand(&v, &tgt.name, &product);
+            (!v.is_empty() && !v.contains("$(") && !v.contains("${") && !v.starts_with('/') && !v.starts_with('~')).then(|| join_norm(&project_dir, &v))
+        };
+        for key in ["INFOPLIST_FILE", "SWIFT_OBJC_BRIDGING_HEADER", "GCC_PREFIX_HEADER", "CODE_SIGN_ENTITLEMENTS", "MODULEMAP_FILE", "PRODUCT_DEFINITION_PLIST"] {
+            tgt.files.extend(settings(t, key).iter().filter_map(|v| expand_path(v)));
+        }
+        for key in ["HEADER_SEARCH_PATHS", "USER_HEADER_SEARCH_PATHS"] {
+            for v in settings(t, key) {
+                let v = v.trim().trim_matches('"').trim_end_matches("/**").trim_end_matches("/*");
+                // The project directory itself would make every file a member.
+                if let Some(d) = expand_path(v).filter(|d| *d != project_dir) {
+                    tgt.files.insert(d);
                 }
             }
         }
@@ -392,7 +453,23 @@ pub fn read(text: &str, dir: &str) -> Option<Project> {
     }
     local_packages.sort();
     local_packages.dedup();
-    Some(Project { targets, local_packages })
+    // Another project's targets (a cross-project dependency or reference proxy) are built from files not listed here.
+    let root_id = root.str_of("rootObject").unwrap_or("");
+    let mut external = Vec::new();
+    for id in &ids {
+        if class(id) != "PBXContainerItemProxy" {
+            continue;
+        }
+        let portal = obj(id).and_then(|o| o.str_of("containerPortal")).unwrap_or("");
+        if portal == root_id {
+            continue;
+        }
+        let dir = path_of(portal).map(|p| p.rsplit_once('/').map(|(d, _)| d.to_string()).unwrap_or_default());
+        external.push(dir.unwrap_or_default());
+    }
+    external.sort();
+    external.dedup();
+    Some(Project { targets, local_packages, external, unreadable: false })
 }
 
 #[cfg(test)]
@@ -451,5 +528,69 @@ mod tests {
     fn module_names_are_identifiers() {
         assert_eq!(identifier("My App-Core"), "My_App_Core");
         assert_eq!(identifier("2Fast"), "_2Fast");
+    }
+
+    const SETTINGS_PROJECT: &str = r#"{ objects = {
+  P = { isa = PBXProject; mainGroup = G; projectDirPath = ""; buildConfigurationList = PL; };
+  PL = { isa = XCConfigurationList; buildConfigurations = ( PC ); };
+  PC = { isa = XCBuildConfiguration; buildSettings = { SDKROOT = iphoneos; TEST_HOST = "$(BUILT_PRODUCTS_DIR)/App.app/App"; }; name = Debug; };
+  G = { isa = PBXGroup; children = ( X, A, H ); sourceTree = "<group>"; };
+  X = { isa = PBXFileReference; path = Shared.xcconfig; sourceTree = "<group>"; };
+  A = { isa = PBXFileReference; path = App.app; sourceTree = BUILT_PRODUCTS_DIR; };
+  H = { isa = PBXFileReference; path = Config; sourceTree = "<group>"; };
+  AT = { isa = PBXNativeTarget; name = App; productName = App; productReference = A; productType = "com.apple.product-type.application"; buildConfigurationList = AL; };
+  AL = { isa = XCConfigurationList; buildConfigurations = ( AC ); };
+  AC = { isa = XCBuildConfiguration; buildSettings = { INFOPLIST_FILE = "$(SRCROOT)/App/Info.plist"; SWIFT_OBJC_BRIDGING_HEADER = "App/App-Bridging-Header.h"; GCC_PREFIX_HEADER = "$(PROJECT_DIR)/App/Prefix.pch"; CODE_SIGN_ENTITLEMENTS = "$(TARGET_NAME)/App.entitlements"; }; name = Debug; };
+  T = { isa = PBXNativeTarget; name = Tests; productType = "com.apple.product-type.bundle.unit-test"; buildConfigurationList = TL; };
+  TL = { isa = XCConfigurationList; buildConfigurations = ( TC ); };
+  TC = { isa = XCBuildConfiguration; baseConfigurationReference = X; buildSettings = { }; name = Debug; };
+}; rootObject = P; }"#;
+
+    #[test]
+    fn files_named_only_by_build_settings_belong_to_the_target() {
+        let p = read(SETTINGS_PROJECT, "app").unwrap();
+        let app = p.targets.iter().find(|t| t.name == "App").unwrap();
+        for f in ["app/App/Info.plist", "app/App/App-Bridging-Header.h", "app/App/Prefix.pch", "app/App/App.entitlements"] {
+            assert!(app.files.contains(f), "{f} in {:?}", app.files);
+        }
+    }
+
+    #[test]
+    fn project_level_settings_and_xcconfig_files_are_read() {
+        let cfg = |path: &str| (path == "app/Shared.xcconfig").then(|| "// shared\nPRODUCT_MODULE_NAME = Shared-Mod\nSDKROOT = tvos\n".to_string());
+        let p = read_with(SETTINGS_PROJECT, "app", &cfg).unwrap();
+        let tests = p.targets.iter().find(|t| t.name == "Tests").unwrap();
+        assert!(tests.deps.contains("App"), "project-level TEST_HOST names the host: {:?}", tests.deps);
+        assert_eq!(tests.module, "Shared_Mod", "PRODUCT_MODULE_NAME from the target's xcconfig");
+        assert_eq!(tests.sdk, "tvos", "SDKROOT from the target's xcconfig");
+        let app = p.targets.iter().find(|t| t.name == "App").unwrap();
+        assert_eq!(app.sdk, "iphoneos", "project-level SDKROOT");
+    }
+
+    #[test]
+    fn aggregate_targets_and_other_projects_are_not_dead_ends() {
+        let text = r#"{ objects = {
+  P = { isa = PBXProject; mainGroup = G; projectDirPath = ""; };
+  G = { isa = PBXGroup; children = ( LIB ); sourceTree = "<group>"; };
+  LIB = { isa = PBXFileReference; lastKnownFileType = "wrapper.pb-project"; path = "../Lib/Lib.xcodeproj"; sourceTree = "<group>"; };
+  AGG = { isa = PBXAggregateTarget; name = Everything; dependencies = ( D1, D2 ); };
+  D1 = { isa = PBXTargetDependency; target = APP; };
+  D2 = { isa = PBXTargetDependency; name = LibFramework; targetProxy = PX; };
+  PX = { isa = PBXContainerItemProxy; containerPortal = LIB; proxyType = 1; remoteGlobalIDString = ZZ; remoteInfo = LibFramework; };
+  APP = { isa = PBXNativeTarget; name = App; productType = "com.apple.product-type.application"; };
+  T = { isa = PBXNativeTarget; name = Tests; productType = "com.apple.product-type.bundle.unit-test"; dependencies = ( D3 ); };
+  D3 = { isa = PBXTargetDependency; target = AGG; };
+}; rootObject = P; }"#;
+        let p = read(text, "app").unwrap();
+        let agg = p.targets.iter().find(|t| t.name == "Everything").expect("an aggregate target is a target");
+        assert!(agg.deps.contains("App") && agg.deps.contains("LibFramework"), "{:?}", agg.deps);
+        assert_eq!(p.external, vec!["Lib"], "targets of another project are built from files this one does not list");
+    }
+
+    #[test]
+    fn an_unreadable_project_is_reported_not_dropped() {
+        assert!(read("{ objects = ", "").is_none());
+        let p = unreadable();
+        assert!(p.unreadable && p.targets.is_empty());
     }
 }

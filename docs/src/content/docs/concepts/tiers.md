@@ -15,8 +15,11 @@ dynamic features (reflection, dependency injection, `eval`, macros, named Zig mo
 Swift has no per-file imports inside a module, so a file depends on the files that declare a name it uses: types,
 top-level declarations, extension members, and, for extensions, the extended type or the project protocol conformed to.
 Only the file's own target and the targets it depends on in `Package.swift` count; dependencies that are computed
-rather than written out are not restricted, and if the manifest adds dependencies after declaring a target, or
-computes a target's name or `path:`, uses `#if`, or sets a target's path or name afterwards, no target is. `private` and `fileprivate` declarations are not reachable by name, and a
+rather than written out are not restricted. A dependency added to a target after it is declared, by a name the manifest
+spells out (`package.targets.first { $0.name == "X" }?.dependencies.append("Y")`), adds exactly those names; a computed
+one unrestricts that target. A `#if` in the manifest does not unrestrict anything, and `package.dependencies` changes
+do not touch a target. If the manifest computes a target's name or `path:`, or sets a target's path or name
+afterwards, no target is restricted. Code in a non-test target never reaches a test target's files. `private` and `fileprivate` declarations are not reachable by name, and a
 member added by an extension of a project class, struct, enum or actor is reached through that type.
 trimtest reads the syntax, not the compiler's types, so a common member name can link more files than the compiler
 would. It falls back to the whole module when names cannot carry the dependency: macro targets, C-family sources,
@@ -155,9 +158,17 @@ never calls does not count. Where the coverage tool cannot tell which functions 
 A recording made by an earlier version is not trusted for such a test until `record` measures it again. Node children inherit the V8 coverage environment, so Jest
 and Vitest are measured normally.
 
-A SwiftPM test file or `.executableTarget` is only run by a process from build output. A test that starts processes
+A SwiftPM file of a package target (test, `.executableTarget` or library) is only run by a process from build output. A test that starts processes
 therefore depends on them through those processes only when its test code (the test, or a helper only tests use)
 looks for that output: `Bundle(for:)`, `Bundle.allBundles`, `Bundle.main.bundleURL`, `productsDirectory`,
 `BUILT_PRODUCTS_DIR`, a `.build/` path, `swift run` or `swift build`, a `...BIN...` environment variable, or a
-package script that does one of these. Library code is always covered. If your tests receive a binary's path some
+package script that does one of these. A library edit reaches a test that starts processes only by the names the
+test uses, like any other test. If your tests receive a binary's path some
 other way, name the build output in the test helper that reads it.
+
+For Swift, the static tier follows names declaration by declaration. A change to something the engine or the app
+reaches (a hub type, common member names such as `start`, `run`, `status`) reaches nearly every test that way, and
+`select` says so when more than 80% of a project's tests are selected by name links alone. Run
+`trimtest record --coverage` (and share it through the baseline cache) and the same edits select only the tests
+that executed the changed function: on a 594-test package, real edits selected 3 to 22 tests with a recording against
+all 594 without one.

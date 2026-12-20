@@ -129,3 +129,56 @@ fn flutter_recording_with_testwidgets() {
     write(d, "lib/widgets.dart", &WIDGETS.replace("'count $n'", "'count: $n'"));
     assert_eq!(selected(d), set(&["test/counter_test.dart"]), "pumped widget");
 }
+
+/// #85: a test whose code starts an isolate is recorded with what it ran, not with every project file, and the
+/// isolate's own code is still measured.
+fn isolate_records_only_what_ran(d: &Path, pkg: &str, test_import: &str) {
+    write(d, "lib/spawner.dart", "import 'dart:isolate';\n\nint twice(int x) => x * 2;\n\nFuture<int> twiceInIsolate(int x) async {\n  final port = ReceivePort();\n  await Isolate.spawn(_run, [port.sendPort, x]);\n  final r = await port.first as int;\n  port.close();\n  return r;\n}\n\nvoid _run(List<Object> args) {\n  (args[0] as SendPort).send(twice(args[1] as int));\n}\n");
+    write(d, "lib/math.dart", "int add(int a, int b) => a + b;\n");
+    write(d, "test/spawner_test.dart", &format!("import 'package:{pkg}/spawner.dart';\nimport '{test_import}';\n\nvoid main() => test('twice', () async => expect(await twiceInIsolate(2), 4));\n"));
+    write(d, "test/math_test.dart", &format!("import 'package:{pkg}/math.dart';\nimport '{test_import}';\n\nvoid main() => test('add', () => expect(add(1, 2), 3));\n"));
+    let o = tm(d, &["record", "--coverage"]);
+    let text = String::from_utf8_lossy(&o.stdout).to_string() + &String::from_utf8_lossy(&o.stderr);
+    assert!(o.status.success() && text.contains("2 measured"), "{text}");
+    let map = std::fs::read_to_string(d.join(".trimtest/map.json")).unwrap();
+    assert!(!text.contains("starts other processes"), "{text}");
+    assert!(!map.contains("trimtest:any"), "no broad marker: {map}");
+    write(d, "lib/math.dart", "int add(int a, int b) => b + a;\n");
+    assert_eq!(selected(d), set(&["test/math_test.dart"]));
+    // The code that ran inside the isolate is still measured.
+    write(d, "lib/spawner.dart", &std::fs::read_to_string(d.join("lib/spawner.dart")).unwrap().replace("x * 2", "x + x"));
+    assert!(selected(d).contains("test/spawner_test.dart"));
+}
+
+#[test]
+fn dart_isolate_spawn_records_only_what_ran() {
+    if !have("dart") {
+        common::skip_or_fail("dart", "dart not available");
+        return;
+    }
+    let d = tempfile::tempdir().unwrap();
+    write(d.path(), "pubspec.yaml", "name: dpk\nenvironment:\n  sdk: ^3.0.0\ndev_dependencies:\n  test: ^1.25.0\n");
+    let o = Command::new("dart").arg("pub").arg("get").current_dir(d.path()).env("PATH", path_env()).output().unwrap();
+    if !o.status.success() {
+        common::skip_or_fail("dart", &format!("dart pub get failed (no network?): {}", String::from_utf8_lossy(&o.stderr)));
+        return;
+    }
+    isolate_records_only_what_ran(d.path(), "dpk", "package:test/test.dart");
+}
+
+/// The same check under `flutter test --coverage`, which runs tests in `flutter_tester` and collects lcov itself.
+#[test]
+fn flutter_isolate_spawn_records_only_what_ran() {
+    if !have("flutter") {
+        common::skip_or_fail("flutter", "flutter not available");
+        return;
+    }
+    let d = tempfile::tempdir().unwrap();
+    write(d.path(), "pubspec.yaml", "name: fpk\nenvironment:\n  sdk: ^3.0.0\ndependencies:\n  flutter:\n    sdk: flutter\ndev_dependencies:\n  flutter_test:\n    sdk: flutter\n");
+    let o = Command::new("flutter").arg("pub").arg("get").current_dir(d.path()).env("PATH", path_env()).env("CI", "true").output().unwrap();
+    if !o.status.success() {
+        common::skip_or_fail("flutter", &format!("flutter pub get failed (no network?): {}", String::from_utf8_lossy(&o.stderr)));
+        return;
+    }
+    isolate_records_only_what_ran(d.path(), "fpk", "package:flutter_test/flutter_test.dart");
+}

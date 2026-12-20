@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use crate::adapter::{ANY_SPEC, ANY_UNBUILT_SPEC};
+use crate::adapter::{ANY_SOURCE_SPEC, ANY_SPEC, ANY_UNBUILT_SPEC};
 use crate::hash_str;
 use crate::map::{write_atomic, CacheEntry, Map, RecEntry};
 
@@ -122,11 +122,21 @@ pub fn unit_key(snap: &BTreeMap<String, String>, graph: &BTreeMap<String, CacheE
     closure.extend(rec.files.iter().cloned());
     let mut queue: Vec<String> = closure.iter().cloned().collect();
     let mut everything = false;
+    let mut any_source = false;
     while let Some(p) = queue.pop() {
         let Some(e) = graph.get(&p) else { continue };
         for edge in &e.edges {
             if edge == ANY_SPEC || edge == ANY_UNBUILT_SPEC {
                 everything = true;
+            } else if edge == ANY_SOURCE_SPEC {
+                // A computed load reaches every non-test file (and what those import); once is enough.
+                if !std::mem::replace(&mut any_source, true) {
+                    for (f, _) in graph.iter().filter(|(_, g)| !g.ex.is_test) {
+                        if closure.insert(f.clone()) {
+                            queue.push(f.clone());
+                        }
+                    }
+                }
             } else if closure.insert(edge.clone()) {
                 queue.push(edge.clone());
             }
@@ -160,7 +170,7 @@ mod tests {
     }
 
     fn rec(fp: &str, files: &[&str]) -> RecEntry {
-        RecEntry { fp: fp.into(), files: files.iter().map(|s| s.to_string()).collect(), exec: Default::default(), spawn_checked: true, unbuilt: false, tool: "t1".into(), dur: None }
+        RecEntry { fp: fp.into(), files: files.iter().map(|s| s.to_string()).collect(), exec: Default::default(), spawn_checked: true, unbuilt: false, tool: "t1".into(), stop_at: vec![], dur: None }
     }
 
     /// test/a.py executes src/a.py, which imports src/b.py.

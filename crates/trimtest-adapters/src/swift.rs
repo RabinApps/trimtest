@@ -2,11 +2,14 @@ use crate::util::*;
 use regex::Regex;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 use trimtest_core::adapter::{join, strip_root, under_root};
+use trimtest_core::map::CacheEntry;
 use trimtest_core::{Adapter, Command, CoverageRun, Covered, Extracted, Index, Unit};
 use trimtest_graph::{swift_suites, swift_symbols, swift_units, swift_xctest_names};
+
+mod reach;
 
 pub(crate) const SWIFT_STYLE: Style = Style {
     line_comment: "//",
@@ -81,6 +84,53 @@ pub struct SwiftTarget {
     pub deps: Vec<String>,
     /// The dependencies could not be read from the manifest, so this target may depend on any other.
     pub open_deps: bool,
+    /// Paths (relative to the target directory) the manifest declares as `resources:`; `""` is the whole directory.
+    pub resources: Vec<String>,
+}
+
+/// SwiftPM processes these without a `resources:` declaration, so they are in the bundle wherever they sit.
+const AUTO_RESOURCE_DIRS: &[&str] = &["xcassets", "xcdatamodeld", "xcdatamodel", "xcmappingmodel", "lproj", "xcstrings"];
+const AUTO_RESOURCE_FILES: &[&str] = &["storyboard", "xib", "strings", "stringsdict", "xcstrings", "metal", "xcprivacy"];
+
+/// `.process("x")` / `.copy("x")` / `.embedInCode("x")` paths of a `resources:` list. A `resources:` that is not a
+/// literal list of those means any file of the target may be one: `""`.
+fn declared_resources(args: &str) -> Vec<String> {
+    static CALL: OnceLock<Regex> = OnceLock::new();
+    static LABEL: OnceLock<Regex> = OnceLock::new();
+    let label = LABEL.get_or_init(|| Regex::new(r"\bresources\s*:\s*").unwrap());
+    let Some(m) = label.find(args) else { return vec![] };
+    let rest = &args[m.end()..];
+    if !rest.starts_with('[') {
+        return vec![String::new()];
+    }
+    let Some(close) = matching(rest, 0) else { return vec![String::new()] };
+    let list = &rest[1..close];
+    let call = CALL.get_or_init(|| Regex::new(r#"\.(?:process|copy|embedInCode)\s*\(\s*"([^"\\]*)"\s*[,)]"#).unwrap());
+    let found: Vec<String> = call.captures_iter(list).map(|c| c[1].trim_start_matches("./").trim_matches('/').to_string()).collect();
+    let calls = list.matches(".process(").count() + list.matches(".copy(").count() + list.matches(".embedInCode(").count();
+    if found.len() != calls || (found.is_empty() && !list.trim().is_empty()) {
+        return vec![String::new()];
+    }
+    found
+}
+
+/// Directories of the packages a manifest depends on by path (`.package(path:)`), repo-relative to `root`. `None`
+/// entries are paths the manifest computes: they may name anything.
+fn local_package_paths(text: &str) -> Vec<Option<String>> {
+    static CALL: OnceLock<Regex> = OnceLock::new();
+    let call = CALL.get_or_init(|| Regex::new(r"\.package\s*\(").unwrap());
+    static PATH: OnceLock<Regex> = OnceLock::new();
+    let path = PATH.get_or_init(|| Regex::new(r#"(?:^|,)\s*path\s*:\s*("[^"\\]*")?"#).unwrap());
+    let code = blank_c_comments(text);
+    let mut out = Vec::new();
+    for m in call.find_iter(&code) {
+        let open = m.end() - 1;
+        let Some(close) = matching(&code, open) else { continue };
+        let args = &code[open + 1..close];
+        let Some(c) = path.captures(args) else { continue };
+        out.push(c.get(1).map(|q| q.as_str().trim_matches('"').to_string()));
+    }
+    out
 }
 
 /// Index of the `)` / `]` matching the opener at `open`, skipping string literals.
@@ -150,6 +200,252 @@ fn literal_dependencies(args: &str) -> bool {
     entries.iter().map(|e| e.trim()).all(|e| e.is_empty() || (entry.is_match(e) && whole(e)))
 }
 
+/// The names in a list of plain string literals, `"A", "B"`; anything else (a variable, an escape, an interpolation,
+/// a trailing comma) is not read, so `None`.
+fn literal_names(args: &str) -> Option<Vec<String>> {
+    let mut out = Vec::new();
+    for part in args.split(',') {
+        let inner = part.trim().strip_prefix('"')?.strip_suffix('"')?;
+        if inner.is_empty() || inner.contains(['\\', '"', '(']) {
+            return None;
+        }
+        out.push(inner.to_string());
+    }
+    Some(out)
+}
+
+/// The target a receiver `package.targets[N]` names, read from the one literal `targets:` list when its count is exact:
+/// no `#if` anywhere, no comments, and every entry a whole plain declaration. Otherwise `None`, and the edit opens everything.
+fn target_at_index(text: &str, receiver: &str) -> Option<String> {
+    static POSITION: OnceLock<Regex> = OnceLock::new();
+    static CONDITIONAL: OnceLock<Regex> = OnceLock::new();
+    static LABEL: OnceLock<Regex> = OnceLock::new();
+    static DECL: OnceLock<Regex> = OnceLock::new();
+    let position = POSITION.get_or_init(|| Regex::new(r"(?:^|[^\w.])package\s*\.\s*targets\s*\[\s*(\d+)\s*\]$").unwrap());
+    let n: usize = position.captures(receiver)?[1].parse().ok()?;
+    if CONDITIONAL.get_or_init(|| Regex::new(r"(?m)^[ \t]*#if\b").unwrap()).is_match(text) || text.contains("//") || text.contains("/*") {
+        return None;
+    }
+    // Any change to the list itself, or to one of its positions, moves the declarations the count reads.
+    static CHANGED: OnceLock<Regex> = OnceLock::new();
+    let changed = CHANGED.get_or_init(|| {
+        Regex::new(r"\btargets\s*(?:\[[^\]\n]*\]\s*)?(?:\+=|=[^=]|\.\s*(?:insert|append|remove\w*|sort\w*|reverse\w*|swap\w*|replace\w*|pop\w*|move\w*|shuffle\w*|modify)\b)").unwrap()
+    });
+    if changed.is_match(text) {
+        return None;
+    }
+    let labels: Vec<_> = LABEL.get_or_init(|| Regex::new(r"\btargets\s*:").unwrap()).find_iter(text).collect();
+    let [label] = labels.as_slice() else { return None };
+    let after = text[label.end()..].trim_start();
+    if !after.starts_with('[') {
+        return None;
+    }
+    let open = text.len() - after.len();
+    let close = matching(text, open)?;
+    let body = &text[open + 1..close];
+    // Split the list at its top-level commas, as `literal_dependencies` does.
+    let (mut depth, mut start, mut quoted) = (0i32, 0, false);
+    let mut entries: Vec<&str> = Vec::new();
+    for (i, c) in body.char_indices() {
+        match c {
+            '"' => quoted = !quoted,
+            '(' | '[' if !quoted => depth += 1,
+            ')' | ']' if !quoted => depth -= 1,
+            ',' if !quoted && depth == 0 => {
+                entries.push(body[start..i].trim());
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    entries.push(body[start..].trim());
+    // A trailing comma leaves one empty entry; any other empty entry is not a declaration and fails below.
+    if entries.last() == Some(&"") {
+        entries.pop();
+    }
+    let decl = DECL.get_or_init(|| Regex::new(r#"^\.(?:target|executableTarget|testTarget|macro|plugin|systemLibrary)\s*\(\s*name\s*:\s*"([^"\\]+)"\s*(?:,|\))"#).unwrap());
+    // Every entry must be one whole declaration, or the position of each cannot be trusted.
+    let whole = |e: &str| e.find('(').and_then(|o| matching(e, o)) == Some(e.len() - 1);
+    if !entries.iter().all(|e| decl.is_match(e) && whole(e)) {
+        return None;
+    }
+    let name = decl.captures(entries.get(n)?)?[1].to_string();
+    Some(name)
+}
+
+/// Why `parse_package` opens every target: one note per manifest construct that does so, naming its line in
+/// `Package.swift`. It runs the same tests as `parse_package` (which it does not call, and which keeps its result),
+/// so the two must be changed together.
+pub fn visibility_notes(text: &str) -> Vec<String> {
+    let line_of = |at: usize| text[..at].matches('\n').count() + 1;
+    // The statement's text from the start of its line, which names the receiver of an edit.
+    let line_start = |at: usize| text[..at].rfind('\n').map_or(0, |i| i + 1);
+    let mut out = Vec::new();
+    let edit = Regex::new(r"\.dependencies\s*(?:\[[^\]\n]*\]\s*)?(?:\.\s*(?:append|insert)|\+=|=[^=])").unwrap();
+    for e in edit.find_iter(text) {
+        let shown = text[line_start(e.start())..e.start()].trim().trim_end_matches(['?', '!']).trim();
+        match classify_edit(text, e.start(), e.end(), e.as_str()) {
+            EditEffect::Package | EditEffect::Known(..) => {}
+            EditEffect::Named(name) => out.push(format!("Package.swift:{}: a dependency edit on `{shown}` opens target `{name}`, which may then reach any target", line_of(e.start()))),
+            EditEffect::Any => out.push(format!("Package.swift:{}: a dependency edit on `{shown}` that is not traced to one named target opens every target", line_of(e.start()))),
+        }
+    }
+    if let Some(at) = opaque_target_list(text) {
+        let shown = text[line_start(at)..].lines().next().unwrap_or("").trim();
+        out.push(format!(
+            "Package.swift:{}: `{shown}` declares or adds a target that is not a literal `.target(name:)` declaration, so the targets it names are not known; opens every target",
+            line_of(at)
+        ));
+    }
+    let assign = Regex::new(r"\.(?:path|name)\s*(?:=[^=]|\+=)").unwrap();
+    for a in assign.find_iter(text) {
+        let shown = text[line_start(a.start())..].lines().next().unwrap_or("").trim();
+        out.push(format!("Package.swift:{}: `{shown}` sets a target's path or name after it is declared, so its files are not known; opens every target", line_of(a.start())));
+    }
+    let kind = Regex::new(r"\.(target|executableTarget|testTarget|macro|plugin|systemLibrary)\s*\(").unwrap();
+    let name_re = Regex::new(r#"^\s*name\s*:\s*"([^"\\]+)"\s*(?:,|$)"#).unwrap();
+    let path_re = Regex::new(r#"\bpath\s*:\s*"([^"]+)""#).unwrap();
+    let path_label = Regex::new(r"\bpath\s*:").unwrap();
+    let literal_path = Regex::new(r#"\bpath\s*:\s*"[^"\\]*"\s*(?:,|$)"#).unwrap();
+    for m in kind.captures_iter(text) {
+        let whole = m.get(0).unwrap();
+        let at = whole.start();
+        let open = whole.end() - 1;
+        let Some(close) = matching(text, open) else { continue };
+        let args = &text[open + 1..close];
+        let Some(name) = name_re.captures(&blank_c_comments(args)).map(|c| c[1].to_string()) else {
+            out.push(format!("Package.swift:{}: a `.{}` declaration whose name is not a string literal opens every target", line_of(at), &m[1]));
+            continue;
+        };
+        if path_label.find_iter(args).count() != literal_path.find_iter(args).count() {
+            out.push(format!("Package.swift:{}: target `{name}` has a computed `path:`, so its files are not known; opens every target", line_of(at)));
+        }
+        let path = path_re
+            .captures(args)
+            .map(|c| c[1].trim_start_matches("./").trim_matches('/').to_string())
+            .unwrap_or_else(|| format!("{}/{}", if &m[1] == "testTarget" { "Tests" } else { "Sources" }, name));
+        if path.split('/').any(|part| matches!(part, "" | "." | "..")) {
+            out.push(format!("Package.swift:{}: target `{name}` has path `{path}` with a `.`, `..` or empty part, which no file path matches; opens every target", line_of(at)));
+        }
+    }
+    out
+}
+
+/// What one dependency edit does to visibility. `parse_package` and `visibility_notes` both use it, so a note always
+/// says what the parse did.
+enum EditEffect {
+    /// The package's own dependencies (`package.dependencies`), which are not a target's.
+    Package,
+    /// A literal list of names added to the target `.0`: those edges are known exactly.
+    Known(String, Vec<String>),
+    /// An edit of the target `.0` that may connect it to anything.
+    Named(String),
+    /// An edit that cannot be traced to one target.
+    Any,
+}
+
+/// Does the statement end here? Only then is a literal list the whole of what an edit adds: `["B"] + shared` is not.
+fn ends_statement(rest: &str) -> bool {
+    let t = rest.trim_start_matches([' ', '\t']);
+    t.is_empty() || t.starts_with(['\n', '\r', ';', '}']) || t.starts_with("//")
+}
+
+/// Is the argument at `at` inside a product (`.executable(...)`, `.library(...)`, `.plugin(...)`), whose `targets:` names
+/// existing targets rather than declaring any?
+fn in_product(text: &str, at: usize) -> bool {
+    let bytes = text.as_bytes();
+    let (mut depth, mut i) = (0i32, at);
+    while i > 0 {
+        i -= 1;
+        match bytes[i] {
+            b')' => depth += 1,
+            b'(' if depth == 0 => {
+                let head = text[..i].trim_end();
+                let word: String = head.chars().rev().take_while(|c| c.is_alphanumeric() || *c == '_').collect::<Vec<_>>().into_iter().rev().collect();
+                return matches!(word.as_str(), "executable" | "library" | "plugin" | "product");
+            }
+            b'(' => depth -= 1,
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Is some target list (`targets: [...]`, `package.targets += [...]`, `.append(...)`, `.insert(...)`) given an entry
+/// that is not a whole literal declaration? Then the names it declares are not all read, so every target is open.
+fn opaque_target_list(text: &str) -> Option<usize> {
+    static LIST: OnceLock<Regex> = OnceLock::new();
+    static DECL: OnceLock<Regex> = OnceLock::new();
+    let decl = DECL.get_or_init(|| Regex::new(r#"^\.(?:target|executableTarget|testTarget|macro|plugin|systemLibrary)\s*\(\s*name\s*:\s*"([^"\\]+)"\s*(?:,|\))"#).unwrap());
+    let whole = |e: &str| e.find('(').and_then(|o| matching(e, o)) == Some(e.len() - 1);
+    static DIRECTIVE: OnceLock<Regex> = OnceLock::new();
+    let directive = DIRECTIVE.get_or_init(|| Regex::new(r"(?m)^[ \t]*#(?:if|elseif|else|endif)\b[^\n]*").unwrap());
+    let literal = |body: &str| {
+        // Comments and `#if` lines are not entries: the branches are read as one list (see `parse_package`).
+        let body = directive.replace_all(&blank_c_comments(body), "").into_owned();
+        let mut entries: Vec<&str> = Vec::new();
+        let (mut depth, mut start, mut quoted) = (0i32, 0, false);
+        for (i, c) in body.char_indices() {
+            match c {
+                '"' => quoted = !quoted,
+                '(' | '[' if !quoted => depth += 1,
+                ')' | ']' if !quoted => depth -= 1,
+                ',' if !quoted && depth == 0 => {
+                    entries.push(body[start..i].trim());
+                    start = i + 1;
+                }
+                _ => {}
+            }
+        }
+        entries.push(body[start..].trim());
+        if entries.last() == Some(&"") {
+            entries.pop();
+        }
+        entries.iter().all(|e| decl.is_match(e) && whole(e))
+    };
+    let list = LIST.get_or_init(|| Regex::new(r"\btargets\s*(?::\s*\[|\+=\s*\[|\.\s*(?:append|insert)\s*\()").unwrap());
+    list.find_iter(text)
+        .filter(|m| !in_product(text, m.start()))
+        .find(|m| {
+            let open = m.end() - 1;
+            match matching(text, open) {
+                Some(close) => !literal(&text[open + 1..close]),
+                None => true,
+            }
+        })
+        .map(|m| m.start())
+}
+
+fn classify_edit(text: &str, at: usize, end: usize, op: &str) -> EditEffect {
+    let package_receiver = Regex::new(r"(?:^|[^\w.])package$").unwrap();
+    let looked_up = Regex::new(r#"\.\s*targets\s*\.\s*first\s*(?:\{\s*\$0\.name\s*==\s*"([^"\\]+)"\s*\}|\(\s*where\s*:\s*\{\s*\$0\.name\s*==\s*"([^"\\]+)"\s*\}\s*\))$"#).unwrap();
+    let receiver = text[..at].trim_end().trim_end_matches(['?', '!']).trim_end();
+    if package_receiver.is_match(receiver) {
+        return EditEffect::Package;
+    }
+    // An indexed edit, `t.dependencies[0] = "X"` or `package.targets[1].dependencies += [...]`, opens the target it
+    // names and is never a literal add: it is not traced to a known edge.
+    let positional = target_at_index(text, receiver);
+    let indexed = op.contains('[') || positional.is_some();
+    let name = looked_up.captures(receiver).and_then(|c| c.get(1).or(c.get(2))).map(|m| m.as_str().to_string()).or(positional);
+    // `.append(...)` of a literal list, or `+= [...]`, adds exactly those names.
+    let rest = text[end..].trim_start();
+    let known = if indexed {
+        None
+    } else if op.ends_with("append") {
+        rest.strip_prefix('(').and_then(|r| r.find(')').and_then(|i| ends_statement(&r[i + 1..]).then(|| literal_names(&r[..i])).flatten()))
+    } else if op.ends_with("+=") {
+        rest.strip_prefix('[').and_then(|r| r.find(']').and_then(|i| ends_statement(&r[i + 1..]).then(|| literal_names(&r[..i])).flatten()))
+    } else {
+        None
+    };
+    match (name, known) {
+        (Some(name), Some(names)) => EditEffect::Known(name, names),
+        (Some(name), None) => EditEffect::Named(name),
+        (None, _) => EditEffect::Any,
+    }
+}
+
 /// Targets, their directories (default `Sources/<name>`, `Tests/<name>`) and dependencies.
 pub fn parse_package(text: &str) -> Vec<SwiftTarget> {
     let kind = Regex::new(r"\.(target|executableTarget|testTarget|macro|plugin|systemLibrary)\s*\(").unwrap();
@@ -160,14 +456,28 @@ pub fn parse_package(text: &str) -> Vec<SwiftTarget> {
     let path_label = Regex::new(r"\bpath\s*:").unwrap();
     let literal_path = Regex::new(r#"\bpath\s*:\s*"[^"\\]*"\s*(?:,|$)"#).unwrap();
     let mut by_name: BTreeMap<String, SwiftTarget> = BTreeMap::new();
-    // Dependencies added after the fact, or a target whose name is computed, can connect any two targets.
-    let mut all_open = Regex::new(r"\.dependencies\s*(?:\.\s*(?:append|insert)|\+=|=[^=])").unwrap().is_match(text);
+    // A dependency added after the fact can connect any two targets, unless its receiver is the package itself
+    // (`package.dependencies`, which is not a target's) or a target named by a literal lookup, which opens only that one.
+    // An indexed edit, `t.dependencies[0] = "X"`, is an edit of the same kind.
+    let edit = Regex::new(r"\.dependencies\s*(?:\[[^\]\n]*\]\s*)?(?:\.\s*(?:append|insert)|\+=|=[^=])").unwrap();
+    // A target list given an entry that is not a literal declaration declares targets this reading cannot see.
+    let mut all_open = opaque_target_list(text).is_some();
+    let mut named_open: BTreeSet<String> = BTreeSet::new();
+    let mut named_added: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for e in edit.find_iter(text) {
+        match classify_edit(text, e.start(), e.end(), e.as_str()) {
+            EditEffect::Package => {}
+            EditEffect::Known(name, names) => named_added.entry(name).or_default().extend(names),
+            EditEffect::Named(name) => {
+                named_open.insert(name);
+            }
+            EditEffect::Any => all_open = true,
+        }
+    }
     // So can a path or name set on a target after it is declared.
     all_open |= Regex::new(r"\.(?:path|name)\s*(?:=[^=]|\+=)").unwrap().is_match(text);
-    // Which branch of `#if` is compiled is not known here, so neither is the layout.
-    let conditional = Regex::new(r"(?m)^[ \t]*#if\b").unwrap().is_match(text);
-    all_open |= conditional;
     // Under `#if` a target may be declared once per branch, each somewhere else: every place is kept.
+    let conditional = Regex::new(r"(?m)^[ \t]*#if\b").unwrap().is_match(text);
     let mut declared: Vec<SwiftTarget> = Vec::new();
     for m in kind.captures_iter(text) {
         let whole = m.get(0).unwrap();
@@ -194,7 +504,16 @@ pub fn parse_package(text: &str) -> Vec<SwiftTarget> {
                 }
             }
         }
-        let t = SwiftTarget { name: name.clone(), path, test: is_test, exec: &m[1] == "executableTarget", is_macro: &m[1] == "macro", deps: deps.clone(), open_deps: !literal_dependencies(args) };
+        let t = SwiftTarget {
+            name: name.clone(),
+            path,
+            test: is_test,
+            exec: &m[1] == "executableTarget",
+            is_macro: &m[1] == "macro",
+            deps: deps.clone(),
+            open_deps: !literal_dependencies(args),
+            resources: declared_resources(args),
+        };
         if conditional {
             declared.push(t.clone());
         }
@@ -212,9 +531,15 @@ pub fn parse_package(text: &str) -> Vec<SwiftTarget> {
         }
     }
     let mut out: Vec<SwiftTarget> = by_name.into_values().collect();
+    // The same declaration in two branches is one target: its edges are those of both.
     for t in declared {
-        if !out.iter().any(|o| o.name == t.name && o.path == t.path) {
-            out.push(t);
+        match out.iter_mut().find(|o| o.name == t.name && o.path == t.path) {
+            Some(o) => {
+                let new: Vec<String> = t.deps.into_iter().filter(|d| !o.deps.contains(d)).collect();
+                o.deps.extend(new);
+                o.open_deps |= t.open_deps;
+            }
+            None => out.push(t),
         }
     }
     // `.target(name:)` in a dependency list reads as a plain target: it must not hide what the declaration says.
@@ -226,7 +551,16 @@ pub fn parse_package(text: &str) -> Vec<SwiftTarget> {
         });
         kinds
             .filter(|(name, k)| {
-                flag(&SwiftTarget { name: name.clone(), path: String::new(), test: k == "testTarget", exec: k == "executableTarget", is_macro: k == "macro", deps: Vec::new(), open_deps: false })
+                flag(&SwiftTarget {
+                    name: name.clone(),
+                    path: String::new(),
+                    test: k == "testTarget",
+                    exec: k == "executableTarget",
+                    is_macro: k == "macro",
+                    deps: Vec::new(),
+                    open_deps: false,
+                    resources: Vec::new(),
+                })
             })
             .map(|(name, _)| name)
             .collect()
@@ -234,13 +568,28 @@ pub fn parse_package(text: &str) -> Vec<SwiftTarget> {
     let (tests, execs, macros) = (named(|t| t.test), named(|t| t.exec), named(|t| t.is_macro));
     out.into_iter()
         .map(|t| SwiftTarget {
+            deps: t.deps.iter().chain(named_added.get(&t.name).into_iter().flatten()).cloned().collect(),
             test: t.test || tests.contains(&t.name),
             exec: t.exec || execs.contains(&t.name),
             is_macro: t.is_macro || macros.contains(&t.name),
-            open_deps: t.open_deps || all_open,
+            open_deps: t.open_deps || all_open || named_open.contains(&t.name),
             ..t
         })
         .collect()
+}
+
+/// The c99 module name SwiftPM gives a target: `Feature-Tests` is `Feature_Tests`.
+/// `Package@swift-5.9.swift`: a manifest SwiftPM picks for a newer toolchain, not a source file.
+fn is_versioned_manifest(name: &str) -> bool {
+    name.starts_with("Package@swift-") && name.ends_with(".swift")
+}
+
+fn module_name(target: &str) -> String {
+    let mut s: String = target.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' }).collect();
+    if s.starts_with(|c: char| c.is_ascii_digit()) {
+        s.insert(0, '_');
+    }
+    s
 }
 
 /// The most characters one filtered command carries, runner included. Windows stops at 32,767.
@@ -264,11 +613,17 @@ pub struct Swift {
     pub root: String,
     pub abs: PathBuf,
     pub targets: Vec<SwiftTarget>,
+    /// Why visibility is open for the whole package, from `visibility_notes`, read at discovery.
+    pub notes: Vec<String>,
     /// The command filters are appended to: `swift test`, or `[runner] swift`.
     pub test_cmd: Vec<String>,
     /// Where the coverage-instrumented test bundles are, once built; `None` when they cannot be launched directly.
     pub bundles: OnceLock<Option<PathBuf>>,
     pub complete: OnceLock<bool>,
+    /// Directories (relative to the root) that hold their own `Package.swift`, as the files under them are asked about.
+    pub manifests: Mutex<BTreeMap<String, bool>>,
+    /// Directories of the packages the root manifest builds from a path; `None` when it computes one.
+    pub linked: OnceLock<Option<Vec<String>>>,
 }
 
 /// How code says where a package's build output is, or has SwiftPM run it. A process cannot run a freshly built
@@ -484,6 +839,18 @@ impl Swift {
         }
     }
 
+    /// Is the file a resource of the target holding it: processed without a declaration (asset catalogs, strings,
+    /// Core Data models, storyboards) or named by the target's `resources:`?
+    fn is_resource(&self, rel: &str) -> bool {
+        let Some(t) = self.target_of(rel) else { return false };
+        let inside = strip_root(&self.root, rel).strip_prefix(&format!("{}/", t.path)).unwrap_or("");
+        let parts: Vec<&str> = inside.split('/').collect();
+        if parts.iter().any(|p| p.rsplit_once('.').is_some_and(|(_, e)| AUTO_RESOURCE_DIRS.contains(&e))) || AUTO_RESOURCE_FILES.contains(&ext(inside)) {
+            return true;
+        }
+        t.resources.iter().any(|r| r.is_empty() || inside == r || inside.starts_with(&format!("{r}/")))
+    }
+
     /// Does `src` name a script in the package that itself looks for build output (`swift run`, `.build/`)?
     fn names_launch_script(&self, src: &str) -> bool {
         static NAME: OnceLock<Regex> = OnceLock::new();
@@ -531,6 +898,8 @@ impl Swift {
         }
         let mut argv = Vec::new();
         for (target, names) in filters {
+            // SwiftPM matches the compiled module's name, in which every non-identifier character is `_`.
+            let target = module_name(&target);
             for n in names {
                 argv.push("--filter".into());
                 argv.push(if n.is_empty() { format!("{target}.") } else { format!("{target}.{n}") });
@@ -544,29 +913,86 @@ impl Swift {
     fn visible(&self, from: &str, to: &str) -> bool {
         let (f, t) = (self.target_info(from), self.target_info(to));
         // A script beside the package is compiled into no target, so nothing can name what is in it, or it in them.
-        // Only when every target was found where the manifest says: otherwise the file may belong to the missing one.
+        // Only when the manifest was read in full: otherwise the file may belong to a target it did not show.
         if from != to && (f.is_none() || t.is_none()) && self.complete() {
             return false;
         }
-        let (Some((_, from, _)), Some((_, to, _))) = (f, t) else { return true };
-        if from == to || self.targets.is_empty() {
+        // Two packages that do not build each other share no names.
+        if from != to && self.separate_package(from) != self.separate_package(to) {
+            return false;
+        }
+        let (Some((_, from_target, from_test)), Some((_, to_target, to_test))) = (f, t) else { return true };
+        if from_target == to_target || self.targets.is_empty() {
             return true;
         }
+        if self.test_code_unreachable(from, to, from_test, to_test) {
+            return false;
+        }
+        let (from, to) = (from_target, to_target);
         let mut seen = BTreeSet::new();
         let mut queue = vec![from.as_str()];
         while let Some(name) = queue.pop() {
-            let Some(t) = self.targets.iter().find(|t| t.name == name) else { continue };
-            if t.open_deps || t.deps.contains(&to) {
+            // A name declared more than once (once per `#if` branch, say) has every declaration's edges.
+            let declared: Vec<&SwiftTarget> = self.targets.iter().filter(|t| t.name == name).collect();
+            if declared.iter().any(|t| t.open_deps || t.deps.contains(&to)) {
                 return true;
             }
-            queue.extend(t.deps.iter().map(String::as_str).filter(|d| seen.insert(*d)));
+            queue.extend(declared.iter().flat_map(|t| t.deps.iter().map(String::as_str)).filter(|d| seen.insert(*d)));
         }
         false
     }
 
-    /// Does every declared target have sources where this reading of the manifest puts it, with nothing computed?
+    /// Can code of a non-test target never name a test target's file? SwiftPM never lets a non-test target depend on a
+    /// test target. Only when each file is under exactly one declared target path: where they overlap, the file may
+    /// belong to either, so nothing is ruled out.
+    fn test_code_unreachable(&self, from: &str, to: &str, from_test: bool, to_test: bool) -> bool {
+        let owners = |rel: &str| {
+            let r = strip_root(&self.root, rel);
+            self.targets.iter().filter(|t| r.starts_with(&format!("{}/", t.path))).count()
+        };
+        !from_test && to_test && owners(from) == 1 && owners(to) == 1
+    }
+
+    /// Can a literal runtime lookup in `from` reach the class in `to`? Not when `to` is a test target's file and `from`
+    /// is not. Code under `Tests/` is exempt, since test support may look up a test class while a test runs.
+    fn runtime_cannot_reach(&self, from: &str, to: &str) -> bool {
+        let (Some((_, _, from_test)), Some((_, _, to_test))) = (self.target_info(from), self.target_info(to)) else { return false };
+        !strip_root(&self.root, from).starts_with("Tests/") && self.test_code_unreachable(from, to, from_test, to_test)
+    }
+
+    /// The nested package a file belongs to when that package is not part of this one: its nearest ancestor directory
+    /// (below the root) holding a `Package.swift`, unless the root manifest builds a package from that path. Its files
+    /// are in no target here, and nothing in this package can name them (or they it) without a `.package(path:)`,
+    /// which `full_run_triggers` already turns into a full run. `None` for the package's own files, and wherever the
+    /// manifest computes a path.
+    fn separate_package(&self, rel: &str) -> Option<String> {
+        let linked = self.linked.get_or_init(|| {
+            let manifest = std::fs::read_to_string(self.abs.join("Package.swift")).ok()?;
+            local_package_paths(&manifest).into_iter().collect()
+        });
+        let linked = linked.as_ref()?;
+        let r = strip_root(&self.root, rel);
+        let mut dir = Path::new(r).parent()?;
+        while !dir.as_os_str().is_empty() {
+            let d = dir.to_string_lossy().into_owned();
+            let has = *self.manifests.lock().ok()?.entry(d.clone()).or_insert_with(|| self.abs.join(&d).join("Package.swift").is_file());
+            if has {
+                let inside = |p: &String| {
+                    let p = p.trim_start_matches("./").trim_end_matches('/');
+                    p == "." || d == p || d.starts_with(&format!("{p}/")) || p.starts_with(&format!("{d}/"))
+                };
+                return if linked.iter().any(inside) { None } else { Some(d) };
+            }
+            dir = dir.parent()?;
+        }
+        None
+    }
+
+    /// Is every target of the manifest known, with nothing computed? A target whose directory is absent here (one
+    /// declared under `#if os(Linux)`, on a Mac) holds no file, so it does not make the reading incomplete; a manifest
+    /// the scan could not read to the end (`notes`) does.
     fn complete(&self) -> bool {
-        *self.complete.get_or_init(|| !self.targets.is_empty() && self.targets.iter().all(|t| !t.open_deps && self.abs.join(&t.path).is_dir()))
+        *self.complete.get_or_init(|| !self.targets.is_empty() && self.notes.is_empty() && self.targets.iter().all(|t| !t.open_deps))
     }
 
     /// Files that declare what a literal runtime lookup of `name` spells.
@@ -702,7 +1128,7 @@ impl Swift {
             first
         };
         let binary = bundle_binary(&bundle)?;
-        let module = target.replace('-', "_");
+        let module = module_name(&target);
         let filter = names.iter().map(|n| format!("{module}.{n}")).collect::<Vec<_>>().join(",");
         let argv = vec!["xcrun".into(), "xctest".into(), "-XCTest".into(), filter, bundle.to_str()?.to_string()];
         let env = vec![("LLVM_PROFILE_FILE".to_string(), scratch.join("%m-%p.profraw").to_str()?.to_string())];
@@ -797,6 +1223,10 @@ impl Swift {
 }
 
 impl Adapter for Swift {
+    fn notes(&self) -> Vec<String> {
+        self.notes.clone()
+    }
+
     fn name(&self) -> String {
         if self.root.is_empty() {
             "swiftpm".into()
@@ -808,23 +1238,29 @@ impl Adapter for Swift {
         &self.root
     }
     fn owns(&self, rel: &str) -> bool {
-        if !under_root(&self.root, rel) || file_name(rel) == "Package.swift" {
+        let name = file_name(rel);
+        if !under_root(&self.root, rel) || name == "Package.swift" || is_versioned_manifest(name) {
             return false;
         }
         match ext(rel) {
             "swift" => true,
             e if NATIVE.contains(&e) => self.target_info(rel).is_some(),
-            _ => false,
+            _ => self.is_resource(rel),
         }
     }
     fn fingerprint(&self, rel: &str, src: &str) -> String {
         match ext(rel) {
             "swift" => fp_clike(src, &SWIFT_STYLE),
             "modulemap" => trimtest_core::hash_str(src),
-            _ => fp_native(rel, src),
+            e if NATIVE.contains(&e) => fp_native(rel, src),
+            _ => trimtest_core::hash_str(src),
         }
     }
     fn extract(&self, rel: &str, src: &str) -> Extracted {
+        if ext(rel) != "swift" && !NATIVE.contains(&ext(rel)) {
+            // A resource is data: the bundle's tests reach it through the target, it reaches nothing.
+            return Extracted { imports: vec![], provides: vec![], is_test: false, reads: vec![] };
+        }
         if ext(rel) != "swift" {
             // Every file of a target shares its module (`self:`); beyond that, what it imports from other targets.
             let mut imports = native_imports(src);
@@ -856,7 +1292,9 @@ impl Adapter for Swift {
             return self.named(from, name, idx);
         }
         if let Some(name) = spec.strip_prefix("rt:") {
-            return self.looked_up(name, idx);
+            let mut out = self.looked_up(name, idx);
+            out.retain(|f| !self.runtime_cannot_reach(from, f));
+            return out;
         }
         // C-family code is not read for names: it depends, and is depended on, by module.
         if ext(from) != "swift" || spec.starts_with("hdr:") {
@@ -874,18 +1312,21 @@ impl Adapter for Swift {
     }
     fn resolve_named(&self, from: &str, spec: &str, idx: &Index) -> Vec<String> {
         match spec.strip_prefix("rt:") {
-            Some(name) => self.looked_up_by_name(name, idx).into_iter().collect(),
+            Some(name) => self.looked_up_by_name(name, idx).into_iter().filter(|f| !self.runtime_cannot_reach(from, f)).collect(),
             None => self.resolve(from, spec, idx),
         }
     }
     fn resolves_by_name(&self) -> bool {
         true
     }
+    fn reach_units(&self, seeds: &[(&str, Option<&CacheEntry>)], graph: &BTreeMap<String, CacheEntry>) -> BTreeMap<String, Vec<(String, String)>> {
+        self.reach_units_of(seeds, graph)
+    }
     fn coarse_resolve(&self, from: &str, spec: &str, idx: &Index) -> Option<Vec<String>> {
         Some(self.module_level(from, spec, idx))
     }
     fn discovery_key(&self) -> String {
-        "swift-symbols-10".into()
+        "swift-symbols-11".into()
     }
     fn full_selection_is_unfiltered(&self) -> bool {
         true
@@ -894,7 +1335,23 @@ impl Adapter for Swift {
         Some(usize::MAX)
     }
     fn full_run_triggers(&self) -> Vec<String> {
-        ["Package.swift", "Package.resolved", "*.xcconfig", ".swift-version"].iter().map(|s| s.to_string()).collect()
+        let mut t: Vec<String> = ["Package.swift", "Package@swift-*.swift", "Package.resolved", "*.xcconfig", ".swift-version"].iter().map(|s| s.to_string()).collect();
+        // A package built from a path is compiled into this one, but its files are in no target here.
+        let manifest = std::fs::read_to_string(self.abs.join(&self.root).join("Package.swift")).unwrap_or_default();
+        for p in local_package_paths(&manifest) {
+            // A path the manifest computes may name anything.
+            let Some(p) = p else {
+                t.push("**".into());
+                continue;
+            };
+            // Beyond the repository nothing can change in it.
+            match trimtest_core::adapter::normalize(&join(&self.root, &p)) {
+                Some(dir) if dir.is_empty() => t.push("**".into()),
+                Some(dir) => t.push(format!("{dir}/**")),
+                None => {}
+            }
+        }
+        t
     }
     fn run_commands(&self, tests: &[String], all: bool) -> Vec<Command> {
         let command = |filters: &[String]| {
@@ -929,9 +1386,11 @@ impl Adapter for Swift {
         static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
         crate::util::re(&RE, r"\bProcess\(\)|\bNSTask\b|posix_spawn|\bPipe\(\)|\bNSPipe\b|\bpopen\(|\bsystem\(|\bfork\(|\bexecv[pe]?\(").is_match(src)
     }
+    /// Every file of a target counts, library code too: a test that starts a process may run anything built, but
+    /// what it runs from a library is reached by the names it uses (and by what it records), not by starting a process.
     fn runs_only_when_built(&self, rel: &str) -> bool {
         match self.target_of(rel) {
-            Some(t) => t.test || t.exec,
+            Some(_) => true,
             None => matches!(self.target_info(rel), Some((_, _, true))),
         }
     }
@@ -1102,6 +1561,265 @@ for t in package.targets { t.dependencies.append("B") }"#,
         assert!(later[0].open_deps);
     }
 
+    /// The issue's repro shape, the package's `targets:` list without the `let package` wrapper.
+    const ISSUE_82_TARGETS: &str =
+        r#".target(name: "Lib"), .executableTarget(name: "App", dependencies: ["Lib"]), .testTarget(name: "LibTests", dependencies: ["Lib"]), .testTarget(name: "AppTests", dependencies: ["App"])"#;
+
+    fn manifest_with(edit: &str) -> String {
+        format!("let package = Package(name: \"P\", targets: [{ISSUE_82_TARGETS}])\n{edit}")
+    }
+
+    fn open_targets(pkg: &str) -> Vec<String> {
+        parse_package(pkg).into_iter().filter(|t| t.open_deps).map(|t| t.name).collect()
+    }
+
+    #[test]
+    fn package_level_dependencies_open_no_target() {
+        let add = manifest_with(r#"package.dependencies += [.package(url: "https://example.com/x.git", from: "1.0.0")]"#);
+        assert!(open_targets(&add).is_empty(), "{:?}", open_targets(&add));
+        let append = manifest_with(r#"package.dependencies.append(.package(url: "https://example.com/x.git", from: "1.0.0"))"#);
+        assert!(open_targets(&append).is_empty(), "{:?}", open_targets(&append));
+    }
+
+    #[test]
+    fn a_target_looked_up_by_name_opens_only_that_target() {
+        let by_first = manifest_with(r#"package.targets.first { $0.name == "AppTests" }?.dependencies.append(extra)"#);
+        assert_eq!(open_targets(&by_first), vec!["AppTests"]);
+        let by_where = manifest_with(r#"package.targets.first(where: { $0.name == "LibTests" })!.dependencies += extras"#);
+        assert_eq!(open_targets(&by_where), vec!["LibTests"]);
+        let multi_line = manifest_with("package.targets.first { $0.name == \"App\" }?\n    .dependencies.append(extra)");
+        assert_eq!(open_targets(&multi_line), vec!["App"]);
+    }
+
+    #[test]
+    fn a_literal_dependency_added_to_a_named_target_is_a_known_edge() {
+        // The added names are read exactly, so the target stays closed and reaches what it was given.
+        let known = manifest_with(r#"package.targets.first { $0.name == "AppTests" }?.dependencies.append("Lib")"#);
+        assert!(open_targets(&known).is_empty());
+        let t = parse_package(&known).into_iter().find(|t| t.name == "AppTests").unwrap();
+        assert!(t.deps.contains(&"Lib".to_string()));
+        let list = manifest_with(r#"package.targets.first { $0.name == "LibTests" }?.dependencies += ["App", "Lib"]"#);
+        assert!(open_targets(&list).is_empty());
+        // A computed name, an interpolated or escaped string, or a trailing comma is not read: the target opens.
+        assert_eq!(open_targets(&manifest_with(r#"package.targets.first { $0.name == "AppTests" }?.dependencies.append("a\(b)")"#)), vec!["AppTests"]);
+        assert_eq!(open_targets(&manifest_with(r#"package.targets.first { $0.name == "AppTests" }?.dependencies.append("Lib",)"#)), vec!["AppTests"]);
+    }
+
+    #[test]
+    fn a_literal_list_followed_by_more_is_not_a_known_edge() {
+        // `["Lib"] + shared` adds whatever `shared` holds too: the target is open, as it is for any unread edit.
+        assert!(open_targets(&manifest_with(r#"package.targets.first { $0.name == "AppTests" }?.dependencies += ["Lib"] + shared"#)).contains(&"AppTests".to_string()));
+        assert!(open_targets(&manifest_with(r#"package.targets.first { $0.name == "AppTests" }?.dependencies.append("Lib") + shared"#)).contains(&"AppTests".to_string()));
+        // A literal list that ends the statement, even with a comment after it, stays a known edge.
+        assert!(open_targets(&manifest_with("package.targets.first { $0.name == \"AppTests\" }?.dependencies += [\"Lib\"] // note")).is_empty());
+    }
+
+    #[test]
+    fn a_target_list_entry_that_is_not_a_literal_declaration_opens_every_target() {
+        // Under `#if`, a target made by a call declares targets the reading cannot see: no target stays closed.
+        let computed_in_branch = manifest_with("#if os(Linux)\nlet gen = makeTarget()\npackage.targets.append(gen)\n#endif");
+        let all: Vec<String> = parse_package(&computed_in_branch).into_iter().map(|t| t.name).collect();
+        assert_eq!(open_targets(&computed_in_branch), all);
+        assert!(!all.is_empty());
+        // The same in the initial list, outside any `#if`.
+        let computed_in_list = r#"let package = Package(name: "P", targets: [.target(name: "Lib"), makeTarget()])"#;
+        assert!(parse_package(computed_in_list).iter().all(|t| t.open_deps));
+        // A `#if` around literal declarations alone opens nothing (see the test below).
+        assert!(open_targets(&manifest_with("#if os(Linux)\npackage.targets += [.systemLibrary(name: \"CZlib\", path: \"Sources/CZlib\")]\n#endif")).is_empty());
+        // A product names existing targets in `targets:`: that list declares nothing, so no target opens.
+        let product = "let package = Package(name: \"P\", products: [.executable(name: \"kinhin\", targets: [\"kinhin\"])], targets: [.target(name: \"Lib\")])";
+        assert!(open_targets(product).is_empty(), "{:?}", open_targets(product));
+    }
+
+    #[test]
+    fn commas_in_comments_inside_a_target_list_are_not_entries() {
+        let pkg = "let package = Package(name: \"P\", targets: [\n  // Doubles shared by all, fake shells, tart, forges.\n  .target(name: \"Lib\"),\n  // More, here.\n  .testTarget(name: \"LibTests\", dependencies: [\"Lib\"]),\n])";
+        assert!(open_targets(pkg).is_empty(), "{:?}", open_targets(pkg));
+        assert!(visibility_notes(pkg).is_empty(), "{:?}", visibility_notes(pkg));
+    }
+
+    #[test]
+    fn a_conditional_declaration_keeps_each_branch_and_opens_only_what_it_needs() {
+        let same_in_both_branches = r#"let package = Package(name: "P", targets: [
+  .target(name: "Lib"),
+#if os(Linux)
+  .executableTarget(name: "App", dependencies: ["Lib"]),
+#else
+  .executableTarget(name: "App", dependencies: ["Lib"]),
+#endif
+  .testTarget(name: "LibTests", dependencies: ["Lib"]),
+])"#;
+        assert!(open_targets(same_in_both_branches).is_empty(), "{:?}", open_targets(same_in_both_branches));
+        let open_in_branch = r#"let package = Package(name: "P", targets: [
+  .target(name: "Lib"),
+#if os(Linux)
+  .testTarget(name: "LinuxTests", dependencies: shared),
+#endif
+  .testTarget(name: "AppTests", dependencies: ["Lib"]),
+])"#;
+        assert_eq!(open_targets(open_in_branch), vec!["LinuxTests"]);
+    }
+
+    #[test]
+    fn a_conditional_declaration_keeps_the_dependencies_of_every_branch() {
+        let pkg = r#"let package = Package(name: "P", targets: [
+#if os(Linux)
+  .target(name: "X", dependencies: ["Y"]),
+#else
+  .target(name: "X", dependencies: ["Z"]),
+#endif
+  .target(name: "Y"), .target(name: "Z"),
+])"#;
+        let deps: Vec<String> = parse_package(pkg).iter().filter(|t| t.name == "X").flat_map(|t| t.deps.clone()).collect();
+        assert!(deps.contains(&"Y".to_string()) && deps.contains(&"Z".to_string()), "{deps:?}");
+    }
+
+    #[test]
+    fn an_indexed_dependency_assignment_opens_something() {
+        // An indexed edit used to match no pattern at all, so nothing opened.
+        assert!(!open_targets(&manifest_with(r#"let t = package.targets[0]; t.dependencies[0] = "X""#)).is_empty());
+        assert!(!open_targets(&manifest_with(r#"t.dependencies += ["Y"]"#)).is_empty());
+        assert!(!open_targets(&manifest_with(r#"package.targets[1].dependencies[0] = "X""#)).is_empty());
+        assert!(!open_targets(&manifest_with(r#"package.targets[1].dependencies += ["Y"]"#)).is_empty());
+    }
+
+    #[test]
+    fn a_literal_index_opens_the_declaration_at_that_position() {
+        // Index 1 is `App` in the issue's target list: only that target opens.
+        assert_eq!(open_targets(&manifest_with(r#"package.targets[1].dependencies += ["Y"]"#)), vec!["App"]);
+        assert_eq!(open_targets(&manifest_with(r#"package.targets[3]?.dependencies[0] = "X""#)), vec!["AppTests"]);
+        assert_eq!(open_targets(&manifest_with(r#"package.targets[0].dependencies.append("Y")"#)), vec!["Lib"]);
+        // A list changed after its declaration, or a position replaced, no longer has the counted order: everything opens.
+        // Five: the four of the issue's list plus the `New` declared in the same text, all of them open.
+        assert_eq!(
+            open_targets(&manifest_with(
+                r#"package.targets.insert(.target(name: "New"), at: 0)
+package.targets[1].dependencies += ["Y"]"#
+            ))
+            .len(),
+            5
+        );
+        assert_eq!(
+            open_targets(&manifest_with(
+                r#"package.targets[0] = .target(name: "New")
+package.targets[1].dependencies += ["Y"]"#
+            ))
+            .len(),
+            5
+        );
+        // Past the end of the list, or an index that is not a literal, cannot be resolved: everything opens.
+        assert_eq!(open_targets(&manifest_with(r#"package.targets[9].dependencies.append("Y")"#)).len(), 4);
+        assert_eq!(open_targets(&manifest_with(r#"package.targets[i].dependencies.append("Y")"#)).len(), 4);
+    }
+
+    #[test]
+    fn a_literal_index_is_not_resolved_across_conditional_declarations() {
+        // Which declaration sits at index 1 depends on the branch: every target opens.
+        let pkg = r#"let package = Package(name: "P", targets: [
+  .target(name: "Lib"),
+#if os(Linux)
+  .target(name: "Extra"),
+#endif
+  .testTarget(name: "AppTests", dependencies: ["Lib"]),
+])
+package.targets[1].dependencies += ["Y"]"#;
+        assert_eq!(open_targets(pkg).len(), 3, "{:?}", open_targets(pkg));
+    }
+
+    #[test]
+    fn a_name_declared_twice_uses_the_dependencies_of_every_declaration() {
+        // Each branch declares `Core` at its own path: the Linux one has no dependencies, the macOS one depends on `Util`.
+        let pkg = r#"let package = Package(name: "P", targets: [
+#if os(Linux)
+  .target(name: "Core", path: "Sources/CoreLinux"),
+#else
+  .target(name: "Core", path: "Sources/CoreMac", dependencies: ["Util"]),
+#endif
+  .target(name: "Util"),
+  .target(name: "Feature", dependencies: ["Core"]),
+])"#;
+        let s = swift(pkg);
+        assert!(s.visible("Sources/CoreLinux/A.swift", "Sources/Util/U.swift"));
+        assert!(s.visible("Sources/Feature/F.swift", "Sources/Util/U.swift"));
+        assert!(!s.visible("Sources/Util/U.swift", "Sources/CoreLinux/A.swift"));
+        assert_eq!(s.target_of("Sources/CoreMac/A.swift").unwrap().path, "Sources/CoreMac");
+        assert_eq!(s.target_of("Sources/CoreLinux/A.swift").unwrap().path, "Sources/CoreLinux");
+        // An open dependency list in the second declaration opens the walk from the first one's files too.
+        let open = swift(
+            r#"let package = Package(name: "P", targets: [
+#if os(Linux)
+  .target(name: "Core", path: "Sources/CoreLinux"),
+#else
+  .target(name: "Core", path: "Sources/CoreMac", dependencies: shared),
+#endif
+  .target(name: "Util"), .target(name: "Other"),
+])"#,
+        );
+        assert!(open.visible("Sources/CoreLinux/A.swift", "Sources/Util/U.swift"));
+    }
+
+    #[test]
+    fn a_dependency_edit_not_traced_to_one_target_opens_all() {
+        let edits = [
+            r#"package.targets.first { $0.name == target }?.dependencies.append("Lib")"#,
+            r#"package.targets.first { $0.name.hasPrefix("App") }?.dependencies.append("Lib")"#,
+            r#"package.targets.filter { $0.name != "Lib" }.first?.dependencies.append("Lib")"#,
+            r#"for t in package.targets.filter { $0.name == "App" } { t.dependencies.append("Lib") }"#,
+            r#"let t = package.targets[0]; t.dependencies.append("Lib")"#,
+            r#"let mine = package.targets.first!; mine.dependencies.append("Lib")"#,
+            r##"#if os(Linux)
+let t = package.targets[0]
+t.dependencies.append("Lib")
+#endif"##,
+            r#"mypkg.dependencies += [.package(url: "https://example.com/x.git", from: "1.0.0")]"#,
+            r#"package.dependencies += []
+for t in package.targets { t.dependencies.append("Lib") }"#,
+        ];
+        for edit in edits {
+            assert_eq!(open_targets(&manifest_with(edit)).len(), 4, "{edit}");
+        }
+    }
+
+    /// The manifest's own line numbers are the point of each note, so the tests check the `Package.swift:N:` prefixes.
+    fn note_lines_of(notes: &[String]) -> Vec<usize> {
+        let mut lines: Vec<usize> = notes.iter().map(|n| n.strip_prefix("Package.swift:").and_then(|r| r.split(':').next()).and_then(|l| l.parse().ok()).expect(n)).collect();
+        lines.sort_unstable();
+        lines
+    }
+
+    #[test]
+    fn a_dependency_edit_that_opens_every_target_is_noted_with_its_line() {
+        let notes = visibility_notes(&manifest_with(r#"package.targets[1].dependencies += ["Lib"]"#));
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(notes[0].starts_with("Package.swift:2: ") && notes[0].contains("`package.targets[1]`"), "{notes:?}");
+    }
+
+    #[test]
+    fn an_edit_under_a_conditional_is_noted_on_its_own_line() {
+        let notes = visibility_notes(&manifest_with("#if os(Linux)\nlet t = package.targets[0]\nt.dependencies.append(\"Lib\")\n#endif"));
+        assert_eq!(note_lines_of(&notes), vec![4], "{notes:?}");
+    }
+
+    #[test]
+    fn every_construct_that_opens_all_targets_is_noted() {
+        let pkg = "let package = Package(name: \"P\", targets: [\n  .target(name: \"Lib\", path: \"Sources/../Lib\"),\n  .target(name: someName),\n  .target(name: \"App\", path: computedPath),\n])\npackage.targets[0].path = \"x\"";
+        let notes = visibility_notes(pkg);
+        // Line 1 is the list itself: it holds an entry (`someName`) that is not a literal declaration.
+        assert_eq!(note_lines_of(&notes), vec![1, 2, 3, 4, 6], "{notes:?}");
+    }
+
+    #[test]
+    fn constructs_that_open_no_target_or_one_named_target_have_no_note() {
+        // A literal name is a known edge, and the package's own dependencies are not a target's: no note.
+        for edit in [r#"package.targets.first { $0.name == "Lib" }?.dependencies.append("App")"#, "package.dependencies += []"] {
+            assert!(visibility_notes(&manifest_with(edit)).is_empty(), "{edit}");
+        }
+        // A computed name opens target `Lib` (as `parse_package` does), so the note names it.
+        let notes = visibility_notes(&manifest_with(r#"package.targets.first { $0.name == "Lib" }?.dependencies.append(target)"#));
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(notes[0].contains("opens target `Lib`"), "{notes:?}");
+    }
+
     #[test]
     fn package_targets() {
         let pkg = r#"
@@ -1121,10 +1839,98 @@ let package = Package(name: "P", targets: [
     }
 
     fn swift(targets: &str) -> Swift {
-        Swift { root: String::new(), abs: PathBuf::new(), targets: parse_package(targets), test_cmd: vec!["swift".into(), "test".into()], bundles: Default::default(), complete: Default::default() }
+        Swift {
+            root: String::new(),
+            abs: PathBuf::new(),
+            targets: parse_package(targets),
+            notes: Vec::new(),
+            test_cmd: vec!["swift".into(), "test".into()],
+            bundles: Default::default(),
+            complete: Default::default(),
+            manifests: Default::default(),
+            linked: Default::default(),
+        }
     }
 
     const PKG: &str = r#".target(name: "Core"), .target(name: "Feature", dependencies: ["Core"]), .testTarget(name: "FeatureTests", dependencies: ["Feature"])"#;
+
+    #[test]
+    fn no_target_can_name_a_test_target_file() {
+        // Open dependencies would let Feature reach anything, but nothing can depend on a test target.
+        let open = swift(r#".target(name: "Core"), .target(name: "Feature", dependencies: shared), .testTarget(name: "FeatureTests", dependencies: ["Feature"])"#);
+        assert!(!open.visible("Sources/Feature/A.swift", "Tests/FeatureTests/B.swift"));
+        assert!(!open.visible("Sources/Core/A.swift", "Tests/FeatureTests/B.swift"));
+        // A non-test target reaching a test target through a declared dependency is just as impossible.
+        let declared = swift(PKG);
+        assert!(!declared.visible("Sources/Core/A.swift", "Tests/FeatureTests/B.swift"));
+        assert!(!declared.visible("Sources/Feature/A.swift", "Tests/FeatureTests/B.swift"));
+    }
+
+    #[test]
+    fn a_test_target_still_sees_non_test_targets() {
+        let open = swift(r#".target(name: "Core"), .target(name: "Feature", dependencies: shared), .testTarget(name: "FeatureTests", dependencies: ["Feature"])"#);
+        assert!(open.visible("Tests/FeatureTests/B.swift", "Sources/Feature/A.swift"));
+        assert!(open.visible("Tests/FeatureTests/B.swift", "Sources/Core/A.swift"));
+        assert!(swift(PKG).visible("Tests/FeatureTests/B.swift", "Sources/Feature/A.swift"));
+        assert!(swift(PKG).visible("Tests/FeatureTests/B.swift", "Sources/Core/A.swift"));
+    }
+
+    #[test]
+    fn non_test_targets_see_each_other_as_before() {
+        let open = swift(r#".target(name: "Core"), .target(name: "Feature", dependencies: shared)"#);
+        assert!(open.visible("Sources/Feature/A.swift", "Sources/Core/B.swift"));
+        assert!(swift(PKG).visible("Sources/Feature/A.swift", "Sources/Core/B.swift"));
+        assert!(!swift(PKG).visible("Sources/Core/A.swift", "Sources/Feature/B.swift"));
+    }
+
+    #[test]
+    fn test_targets_see_test_targets_they_share_helpers_with() {
+        let pkg = r#".target(name: "Core"), .testTarget(name: "TestSupport", dependencies: ["Core"]), .testTarget(name: "CoreTests", dependencies: ["Core", "TestSupport"]), .testTarget(name: "FeatureTests", dependencies: ["TestSupport"])"#;
+        let s = swift(pkg);
+        // Test-to-test edges along declared dependencies stay allowed: a shared helper is reached by both suites.
+        assert!(s.visible("Tests/CoreTests/C.swift", "Tests/TestSupport/S.swift"));
+        assert!(s.visible("Tests/FeatureTests/F.swift", "Tests/TestSupport/S.swift"));
+        // No dependency path between the two suites themselves, so this is still unreachable as before.
+        assert!(!s.visible("Tests/TestSupport/S.swift", "Tests/FeatureTests/F.swift"));
+    }
+
+    #[test]
+    fn executables_and_macros_keep_their_edges_to_tests() {
+        // A test may import an executable's module (it runs the built binary), and a macro's expansions are plain code.
+        let s = swift(r#".target(name: "Core"), .executableTarget(name: "Tool", dependencies: ["Core"]), .macro(name: "Macros"), .testTarget(name: "ToolTests", dependencies: ["Tool", "Macros"])"#);
+        assert!(s.visible("Tests/ToolTests/T.swift", "Sources/Tool/M.swift"));
+        assert!(s.visible("Tests/ToolTests/T.swift", "Sources/Macros/Q.swift"));
+        assert!(s.visible("Sources/Tool/M.swift", "Sources/Core/C.swift"));
+        assert!(!s.visible("Sources/Tool/M.swift", "Tests/ToolTests/T.swift"));
+    }
+
+    #[test]
+    fn a_file_under_two_target_paths_is_not_narrowed() {
+        // Overlapping paths: the file may belong to the test target or to the library, so the edge is kept.
+        let s = swift(r#".target(name: "Feature", path: "Sources/Feature", dependencies: shared), .testTarget(name: "FeatureTests", path: "Sources/Feature/Tests", dependencies: ["Feature"])"#);
+        assert!(s.visible("Sources/Feature/A.swift", "Sources/Feature/Tests/B.swift"));
+    }
+
+    #[test]
+    fn a_runtime_lookup_from_source_does_not_reach_a_test_class() {
+        // A name a non-test file looks up at run time cannot be a class of a test target, but test code may look one up.
+        let a = swift(PKG);
+        let mut idx = Index::default();
+        idx.files.insert("Tests/FeatureTests/W.swift".to_string());
+        idx.provides.insert("n:Worker".to_string(), vec!["Tests/FeatureTests/W.swift".to_string()]);
+        assert!(!a.resolve("Sources/Feature/A.swift", "rt:Worker", &idx).contains(&"Tests/FeatureTests/W.swift".to_string()));
+        assert!(!a.resolve("Sources/Core/A.swift", "rt:Worker", &idx).contains(&"Tests/FeatureTests/W.swift".to_string()));
+        assert!(a.resolve("Tests/FeatureTests/B.swift", "rt:Worker", &idx).contains(&"Tests/FeatureTests/W.swift".to_string()));
+    }
+
+    #[test]
+    fn unknown_files_are_unchanged() {
+        let open = swift(r#".target(name: "Feature", dependencies: shared), .testTarget(name: "FeatureTests", dependencies: ["Feature"])"#);
+        assert!(open.visible("Scripts/run.swift", "Tests/FeatureTests/B.swift"));
+        assert!(open.visible("Tests/FeatureTests/B.swift", "Scripts/run.swift"));
+        assert!(open.visible("Sources/Feature/A.swift", "Scripts/run.swift"));
+        assert!(open.visible("Scripts/run.swift", "Sources/Feature/A.swift"));
+    }
 
     #[test]
     fn objc_imports_cover_every_way_to_name_another_target() {
@@ -1302,5 +2108,62 @@ let package = Package(name: "P", targets: [
         let run = a.swift_test_coverage("Tests/ATests/ATests.swift", dir.path()).unwrap();
         std::fs::write(codecov.join("p.json"), r#"{"data":[{"files":[]}]}"#).unwrap();
         assert!((run.parse)().unwrap().unmapped);
+    }
+
+    #[test]
+    fn a_hyphenated_target_is_filtered_by_its_module_name() {
+        let a = swift(r#".target(name: "Core"), .testTarget(name: "Feature-Tests", dependencies: ["Core"])"#);
+        let cmds = a.run_commands(&["Tests/Feature-Tests/A.swift".to_string()], false);
+        let argv = &cmds[0].argv;
+        assert!(argv.iter().any(|x| x.starts_with("Feature_Tests.")), "SwiftPM matches the c99 module name: {argv:?}");
+        assert!(!argv.iter().any(|x| x.contains("Feature-Tests")), "{argv:?}");
+    }
+
+    #[test]
+    fn versioned_manifests_trigger_a_full_run_and_are_not_sources() {
+        let a = swift(PKG);
+        assert!(!a.owns("Package@swift-5.9.swift") && !a.owns("Package.swift"));
+        assert!(a.full_run_triggers().iter().any(|g| g == "Package@swift-*.swift"), "{:?}", a.full_run_triggers());
+    }
+
+    #[test]
+    fn local_path_dependencies_trigger_a_full_run() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("app")).unwrap();
+        std::fs::write(
+            dir.path().join("app/Package.swift"),
+            r#"let package = Package(name: "P", dependencies: [.package(path: "../Sibling"), .package(name: "V", path: "Vendor/Lib"), .package(url: "https://x/y", from: "1.0.0"), .package(path: "../../outside")], targets: [])"#,
+        )
+        .unwrap();
+        let a = Swift { root: "app".into(), abs: dir.path().to_path_buf(), ..swift("") };
+        let t = a.full_run_triggers();
+        assert!(t.iter().any(|g| g == "Sibling/**") && t.iter().any(|g| g == "app/Vendor/Lib/**"), "{t:?}");
+        assert!(!t.iter().any(|g| g.contains("outside")), "a package outside the repository cannot change in it: {t:?}");
+        // A path the manifest computes could be anywhere.
+        std::fs::write(dir.path().join("app/Package.swift"), "let package = Package(name: \"P\", dependencies: [.package(path: libs)], targets: [])").unwrap();
+        assert!(a.full_run_triggers().iter().any(|g| g == "**"));
+    }
+
+    #[test]
+    fn resources_belong_to_their_target() {
+        let a = swift(r#".target(name: "Core", resources: [.process("Fixtures"), .copy("data.bin")]), .target(name: "Plain"), .testTarget(name: "CoreTests", dependencies: ["Core"])"#);
+        for owned in [
+            "Sources/Core/Assets.xcassets/Contents.json",
+            "Sources/Core/en.lproj/Localizable.strings",
+            "Sources/Core/Model.xcdatamodeld/M.xcdatamodel/contents",
+            "Sources/Core/Fixtures/a.json",
+            "Sources/Core/data.bin",
+            "Sources/Plain/Main.storyboard",
+        ] {
+            assert!(a.owns(owned), "{owned}");
+        }
+        assert!(!a.owns("Sources/Core/notes.md") && !a.owns("Sources/Plain/a.json"), "undeclared files are not resources");
+        let mut idx = Index::default();
+        idx.files.extend(["Sources/Core/Fixtures/a.json".to_string(), "Sources/Core/Core.swift".to_string(), "Sources/Plain/Main.storyboard".to_string()]);
+        let got = a.resolve("Tests/CoreTests/T.swift", "mod:Core", &idx);
+        assert!(got.contains(&"Sources/Core/Fixtures/a.json".to_string()), "a test of the target reaches its resources: {got:?}");
+        let e = a.extract("Sources/Core/Fixtures/a.json", "{\"x\": 1}");
+        assert!(!e.is_test && e.imports.is_empty());
+        assert_ne!(a.fingerprint("Sources/Core/Fixtures/a.json", "{\"x\":1}"), a.fingerprint("Sources/Core/Fixtures/a.json", "{\"x\":2}"));
     }
 }

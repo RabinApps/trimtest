@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 use trimtest_core::adapter::{join, normalize, parent};
+use trimtest_graph::{js_dirname_consts, Lang};
 
 /// Alias / test-glob prefix: the rest is a regular expression (JS syntax, matched with the Rust engine).
 pub const RE_PREFIX: &str = "re:";
@@ -121,10 +122,43 @@ fn load_file(root: &Path, rel: &str, depth: u32) -> Option<Loaded> {
 /// Jest configs added: they decide what a bare specifier resolves to just as `paths` does.
 pub fn load_tsconfig(root: &Path, dir: &str) -> TsConfig {
     let mut cfg = TsConfig::default();
+    let mut primary = None;
     for name in ["tsconfig.json", "jsconfig.json"] {
         if let Some(l) = load_file(root, &join(dir, name), 0) {
             cfg = TsConfig { aliases: l.paths.into_iter().collect(), base_url: l.base_url };
+            primary = Some(join(dir, name));
             break;
+        }
+    }
+    // Solution-style projects keep `paths` in `tsconfig.app.json` and friends, reached through `references`
+    // or just sitting next to the main file: an alias from any of them may be what an import means.
+    let mut pending: Vec<String> = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(root.join(dir)) {
+        for e in rd.flatten() {
+            let n = e.file_name().to_string_lossy().to_string();
+            if (n.starts_with("tsconfig") || n.starts_with("jsconfig")) && n.ends_with(".json") {
+                pending.push(join(dir, &n));
+            }
+        }
+    }
+    pending.extend(primary.clone());
+    let mut seen: std::collections::BTreeSet<String> = Default::default();
+    while let Some(rel) = pending.pop() {
+        if !seen.insert(rel.clone()) || seen.len() > 64 {
+            continue;
+        }
+        if primary.as_deref() != Some(rel.as_str()) {
+            if let Some(l) = load_file(root, &rel, 0) {
+                cfg.aliases.extend(l.paths);
+            }
+        }
+        let Some(v) = std::fs::read_to_string(root.join(&rel)).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&strip_jsonc(&t)).ok()) else { continue };
+        for r in v["references"].as_array().into_iter().flatten().filter_map(|r| r["path"].as_str()) {
+            let Some(mut p) = normalize(&join(parent(&rel), r)) else { continue };
+            if !p.ends_with(".json") {
+                p = join(&p, "tsconfig.json");
+            }
+            pending.push(p);
         }
     }
     cfg.aliases.extend(bundler_aliases(root, dir));
@@ -149,7 +183,8 @@ pub fn bundler_aliases(root: &Path, dir: &str) -> Vec<(String, Vec<String>)> {
         let Ok(text) = std::fs::read_to_string(abs.join(&n)) else { continue };
         if vite {
             out.extend(config_delegates(&text).then(unreadable_everything));
-            out.extend(vite_aliases(&text, dir));
+            let dirs = js_dirname_consts(Lang::from_path(&n).unwrap_or(Lang::JavaScript), &text);
+            out.extend(vite_aliases(&text, dir, &dirs));
         } else {
             // A delegated Jest config may supply `moduleNameMapper` entries this reader cannot see.
             out.extend(config_delegates(&text).then(unreadable_mapper));
@@ -178,22 +213,25 @@ fn unreadable_mapper() -> (String, Vec<String>) {
 
 /// Does a bundler/Jest config take part of its settings from elsewhere (`mergeConfig(...)`, a spread
 /// `...base`, or a relative import/require of another file)? Such a config's aliases may live in a file
-/// this reader does not follow, so its alias map is unreadable.
+/// this reader does not follow, so its alias map is unreadable. A mention inside a comment or a plain
+/// string (`// we used mergeConfig(...)`) is not a delegation; anything [`prose`] cannot place stays code.
 fn config_delegates(text: &str) -> bool {
     static DELEGATE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     let re = DELEGATE.get_or_init(|| regex::Regex::new(r#"mergeConfig\s*\(|\.\.\.\s*[\w$(\[]|(?:\bfrom\s*|\brequire\s*\(\s*|\bimport\s*\(\s*)['"`]\.\.?/"#).unwrap());
-    re.is_match(text)
+    let p = prose(text);
+    re.find_iter(text).any(|m| !p.hidden[m.start()])
 }
 
-/// Vite `resolve.alias`: an object (`{ '@': dir }`) or a list of `{ find, replacement }`.
-fn vite_aliases(text: &str, dir: &str) -> Vec<(String, Vec<String>)> {
+/// Vite `resolve.alias`: an object (`{ '@': dir }`) or a list of `{ find, replacement }`. `dirs` names the
+/// config's constants that hold its own directory (see [`js_dirname_consts`]).
+fn vite_aliases(text: &str, dir: &str, dirs: &[String]) -> Vec<(String, Vec<String>)> {
     let mut out = Vec::new();
     for v in key_values(text, "alias") {
         match v {
             Some(Lit::Map(entries)) => {
                 for (key, val) in entries {
                     match key {
-                        Some(k) => match vite_target(&val, dir) {
+                        Some(k) => match vite_target(&val, dir, dirs) {
                             Some(d) => out.push((k, vec![d])),
                             None => out.push((k, vec![UNREADABLE.to_string()])),
                         },
@@ -209,12 +247,17 @@ fn vite_aliases(text: &str, dir: &str) -> Vec<(String, Vec<String>)> {
                     };
                     let field = |name: &str| entries.iter().find(|(k, _)| k.as_deref() == Some(name)).map(|(_, v)| v.clone());
                     match (field("find"), field("replacement")) {
-                        (Some(Lit::Str(f)), Some(r)) => match vite_target(&r, dir) {
+                        (Some(Lit::Str(f)), Some(r)) => match vite_target(&r, dir, dirs) {
                             Some(d) => out.push((f, vec![d])),
                             None => out.push((f, vec![UNREADABLE.to_string()])),
                         },
-                        // A pattern: only the specifiers it matches may be covered.
-                        (Some(Lit::Re(src)), Some(_)) => out.push(re_entry(&src, vec![UNREADABLE.to_string()])),
+                        // `^name$` matches exactly one specifier and Vite replaces all of it: an exact alias. A
+                        // `$` in the replacement means something to `String.replace`, so it is not read.
+                        (Some(Lit::Re(src)), Some(r)) => match (anchored_literal(&src), vite_target(&r, dir, dirs)) {
+                            (Some(name), Some(d)) if !replacement_text(&r).contains('$') => out.push(re_entry(&format!("^{}$", regex::escape(&name)), vec![d])),
+                            // A pattern: only the specifiers it matches may be covered.
+                            _ => out.push(re_entry(&src, vec![UNREADABLE.to_string()])),
+                        },
                         _ => out.push(unreadable_everything()),
                     }
                 }
@@ -225,22 +268,53 @@ fn vite_aliases(text: &str, dir: &str) -> Vec<(String, Vec<String>)> {
     out
 }
 
-/// A Vite alias target: a string, or `path.resolve(__dirname, 'x')` / `fileURLToPath(new URL('x', import.meta.url))`.
-fn vite_target(v: &Lit, dir: &str) -> Option<String> {
+/// A Vite alias target: a string, `path.resolve(base, 'x')` / `path.join(base, 'x')` where `base` is
+/// `__dirname`, `import.meta.dirname` or one of `dirs`, or `fileURLToPath(new URL('x', import.meta.url))`.
+fn vite_target(v: &Lit, dir: &str, dirs: &[String]) -> Option<String> {
     static DIRNAME: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     static URL: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     let lit = match v {
         Lit::Str(s) => s.clone(),
         Lit::Expr(raw) => {
-            let dirname = DIRNAME.get_or_init(|| regex::Regex::new(r#"^(?:path\.)?(?:resolve|join)\(\s*__dirname\s*,\s*['"`]([^'"`]*)['"`]\s*\)$"#).unwrap());
+            let dirname = DIRNAME.get_or_init(|| regex::Regex::new(r#"^(?:path\.)?(?:resolve|join)\(\s*(import\.meta\.dirname|[A-Za-z_$][\w$]*)\s*,\s*['"`]([^'"`]*)['"`]\s*,?\s*\)$"#).unwrap());
             let url = URL.get_or_init(|| regex::Regex::new(r#"^fileURLToPath\(\s*new URL\(\s*['"`]([^'"`]*)['"`]\s*,\s*import\.meta\.url\s*\)\s*\)$"#).unwrap());
-            let caps = dirname.captures(raw).or_else(|| url.captures(raw))?;
-            caps[1].to_string()
+            match dirname.captures(raw) {
+                Some(caps) if matches!(&caps[1], "__dirname" | "import.meta.dirname") || dirs.iter().any(|d| d == &caps[1]) => caps[2].to_string(),
+                Some(_) => return None,
+                None => url.captures(raw)?[1].to_string(),
+            }
         }
         _ => return None,
     };
     let rel = lit.trim_start_matches("./").trim_start_matches('/');
     normalize(&join(dir, rel))
+}
+
+/// The text a replacement is written with, for the `$` check of a regex alias.
+fn replacement_text(v: &Lit) -> &str {
+    match v {
+        Lit::Str(s) | Lit::Expr(s) => s,
+        _ => "",
+    }
+}
+
+/// The name a JS regex source `^name$` matches when it is that and nothing else: no metacharacter, and
+/// escapes only of `/ . - @`. `None` for anything else.
+fn anchored_literal(src: &str) -> Option<String> {
+    let body = src.strip_prefix('^')?.strip_suffix('$')?;
+    let mut out = String::new();
+    let mut chars = body.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => match chars.next()? {
+                e @ ('/' | '.' | '-' | '@') => out.push(e),
+                _ => return None,
+            },
+            '.' | '^' | '$' | '*' | '+' | '?' | '(' | ')' | '[' | ']' | '{' | '}' | '|' => return None,
+            c => out.push(c),
+        }
+    }
+    (!out.is_empty()).then_some(out)
 }
 
 /// Jest `moduleNameMapper` (regex -> target, or a list of targets), `modulePaths` and `moduleDirectories`.
@@ -321,13 +395,12 @@ pub fn package_imports(root: &Path, dir: &str) -> Vec<(String, Vec<String>)> {
     let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else { return vec![] };
     let mut out = Vec::new();
     for (k, val) in v["imports"].as_object().into_iter().flatten() {
-        let target = match val {
-            serde_json::Value::String(s) => Some(s.clone()),
-            serde_json::Value::Object(o) => o.values().find_map(|x| x.as_str().map(String::from)),
-            _ => None,
-        };
-        if let Some(t) = target.and_then(|t| normalize(&join(dir, t.trim_end_matches('*')))) {
-            out.push((k.trim_end_matches('*').to_string(), vec![t]));
+        // Conditions nest (`{"node": {"import": ...}, "default": ...}`): every leaf is a candidate target.
+        let mut targets = Vec::new();
+        collect_strings(val, &mut targets);
+        let dirs: Vec<String> = targets.iter().filter_map(|t| normalize(&join(dir, t.trim_end_matches('*')))).collect();
+        if !dirs.is_empty() {
+            out.push((k.trim_end_matches('*').to_string(), dirs));
         }
     }
     out
@@ -382,7 +455,27 @@ pub fn workspace_packages(root: &Path, dir: &str) -> Vec<WsPkg> {
     let mut members: Vec<String> = Vec::new();
     for p in patterns.iter().filter(|p| !p.starts_with('!')) {
         let p = p.trim_start_matches("./").trim_end_matches('/');
-        if let Some(base) = p.strip_suffix("/*").or_else(|| p.strip_suffix("/**")) {
+        if p.contains('*') && p.strip_suffix("/*").is_none_or(|b| b.contains('*')) {
+            // Any other glob (`packages/*/plugins/*`, `apps/**`): match it against every directory below.
+            let pat = join(&ws_root, p);
+            let mut stack = vec![ws_root.clone()];
+            let mut visited = 0usize;
+            while let Some(d) = stack.pop() {
+                let Ok(rd) = std::fs::read_dir(root.join(&d)) else { continue };
+                for e in rd.flatten() {
+                    let n = e.file_name().to_string_lossy().to_string();
+                    if !e.path().is_dir() || n == "node_modules" || n.starts_with('.') || visited > 20_000 {
+                        continue;
+                    }
+                    visited += 1;
+                    let rel = join(&d, &n);
+                    if trimtest_core::glob::matches(&pat, &rel) {
+                        members.push(rel.clone());
+                    }
+                    stack.push(rel);
+                }
+            }
+        } else if let Some(base) = p.strip_suffix("/*").or_else(|| p.strip_suffix("/**")) {
             if let Ok(rd) = std::fs::read_dir(root.join(join(&ws_root, base))) {
                 for e in rd.flatten() {
                     if e.path().is_dir() {
@@ -457,7 +550,7 @@ fn quoted(s: &str) -> Vec<String> {
 #[derive(Debug, Clone, PartialEq)]
 enum Lit {
     Str(String),
-    /// A regex literal `/.../flags`; only the source is kept.
+    /// A regex literal `/.../flags`: the source, with the `i`, `m` and `s` flags as an inline `(?ims)` prefix.
     Re(String),
     List(Vec<Lit>),
     /// `(key, value)`; `None` for a computed key or a spread, whose keys this reader cannot see.
@@ -552,12 +645,15 @@ impl<'a> Reader<'a> {
                 _ => self.i += 1,
             }
         }
-        let src = self.s.get(start..self.i)?.to_string();
+        let src = self.s.get(start..self.i)?;
         self.i += 1;
+        let flags_start = self.i;
         while self.peek().is_some_and(|c| c.is_ascii_alphabetic()) {
             self.i += 1;
         }
-        Some(src)
+        // Flags that change what matches become inline flags, which the Rust engine reads the same way.
+        let inline: String = self.s[flags_start..self.i].chars().filter(|f| matches!(f, 'i' | 'm' | 's')).collect();
+        Some(if inline.is_empty() { src.to_string() } else { format!("(?{inline}){src}") })
     }
 
     /// Source text of an expression, up to a `,` or closing bracket at depth 0.
@@ -672,11 +768,158 @@ impl<'a> Reader<'a> {
     }
 }
 
+/// Where a JS/JSON config's comments and string literals are, so a key is looked for in code only.
+struct Prose {
+    /// Per byte: inside a comment, or between the quotes of a plain string literal.
+    hidden: Vec<bool>,
+    /// `(start, end)` of each plain string literal, quotes included.
+    strings: Vec<(usize, usize)>,
+}
+
+/// Find comments and plain string literals. Whatever this cannot place for certain stays code, so a
+/// key there is still read (and widens if unreadable): a regex literal, a template literal with
+/// `${...}`, an unterminated string.
+fn prose(text: &str) -> Prose {
+    let b = text.as_bytes();
+    let mut p = Prose { hidden: vec![false; b.len()], strings: Vec::new() };
+    let mut i = 0;
+    // The last code byte that is not whitespace: decides whether a `/` starts a regex literal.
+    let mut prev: Option<u8> = None;
+    while i < b.len() {
+        let c = b[i];
+        if c == b'/' && b.get(i + 1) == Some(&b'/') {
+            let end = text[i..].find('\n').map_or(b.len(), |n| i + n);
+            p.hidden[i..end].fill(true);
+            i = end;
+        } else if c == b'/' && b.get(i + 1) == Some(&b'*') {
+            let end = text[i + 2..].find("*/").map_or(b.len(), |n| i + 2 + n + 2);
+            p.hidden[i..end].fill(true);
+            i = end;
+        } else if c == b'/' && prev.is_none_or(|q| b"(,=:[!&|?{};".contains(&q)) {
+            // A regex literal: skipped so a quote or `//` inside it starts nothing; it stays code.
+            i = regex_end(b, i).unwrap_or(i + 1);
+            prev = Some(b'/');
+        } else if c == b'\'' || c == b'"' {
+            match quoted_end(b, i, c) {
+                Some(end) => {
+                    p.hidden[i + 1..end - 1].fill(true);
+                    p.strings.push((i, end));
+                    i = end;
+                }
+                None => i += 1,
+            }
+            prev = Some(c);
+        } else if c == b'`' {
+            // A template literal is hidden only when it has no `${...}`, which is code.
+            match template_end(b, i) {
+                Some((end, plain)) => {
+                    if plain {
+                        p.hidden[i + 1..end - 1].fill(true);
+                    }
+                    i = end;
+                }
+                None => i += 1,
+            }
+            prev = Some(c);
+        } else {
+            if !c.is_ascii_whitespace() {
+                prev = Some(c);
+            }
+            i += 1;
+        }
+    }
+    p
+}
+
+/// End (exclusive) of a `'`/`"` string opening at `i`; `None` if a line ends first.
+fn quoted_end(b: &[u8], i: usize, q: u8) -> Option<usize> {
+    let mut j = i + 1;
+    while j < b.len() {
+        match b[j] {
+            b'\\' => j += 2,
+            b'\n' => return None,
+            c if c == q => return Some(j + 1),
+            _ => j += 1,
+        }
+    }
+    None
+}
+
+/// End (exclusive) of a template literal opening at `i`, and whether it has no `${...}`.
+fn template_end(b: &[u8], i: usize) -> Option<(usize, bool)> {
+    let mut j = i + 1;
+    let mut plain = true;
+    while j < b.len() {
+        match b[j] {
+            b'\\' => j += 2,
+            b'`' => return Some((j + 1, plain)),
+            b'$' if b.get(j + 1) == Some(&b'{') => {
+                plain = false;
+                j += 2;
+                let mut depth = 1;
+                while depth > 0 {
+                    match *b.get(j)? {
+                        b'{' => depth += 1,
+                        b'}' => depth -= 1,
+                        q @ (b'\'' | b'"') => {
+                            j = quoted_end(b, j, q)?;
+                            continue;
+                        }
+                        b'`' => {
+                            j = template_end(b, j)?.0;
+                            continue;
+                        }
+                        _ => {}
+                    }
+                    j += 1;
+                }
+            }
+            _ => j += 1,
+        }
+    }
+    None
+}
+
+/// End (exclusive) of a regex literal opening at `i`, flags included; `None` if a line ends first.
+fn regex_end(b: &[u8], i: usize) -> Option<usize> {
+    let mut j = i + 1;
+    let mut class = false;
+    loop {
+        match *b.get(j)? {
+            b'\\' => j += 2,
+            b'\n' => return None,
+            b'[' => {
+                class = true;
+                j += 1;
+            }
+            b']' => {
+                class = false;
+                j += 1;
+            }
+            b'/' if !class => break,
+            _ => j += 1,
+        }
+    }
+    j += 1;
+    while b.get(j).is_some_and(|c| c.is_ascii_alphabetic()) {
+        j += 1;
+    }
+    Some(j)
+}
+
 /// Each occurrence of `key` in `text` (as a bare or quoted name), read as the value after its colon.
 /// `None` where the occurrence is not followed by a readable value: such a config cannot be trusted.
+/// Occurrences in comments and inside other strings (`// no alias here`, `'see alias docs'`) are not
+/// the key and are skipped; a shorthand `{ alias }` or `resolve.alias = x` is code, so still `None`.
 fn key_values(text: &str, key: &str) -> Vec<Option<Lit>> {
     let re = regex::Regex::new(&format!(r#"["']?\b{}\b["']?"#, regex::escape(key))).unwrap();
+    let p = prose(text);
     re.find_iter(text)
+        .filter(|m| {
+            // The key itself sits at the first word byte of the match.
+            let k = m.start() + m.as_str().find(|c: char| c != '"' && c != '\'').unwrap_or(0);
+            !p.hidden[k] || p.strings.contains(&(m.start(), m.end()))
+        })
         .map(|m| {
             let mut r = Reader::at(text, m.end());
             r.ws();
@@ -723,7 +966,14 @@ pub fn runner_config(root: &Path, dir: &str, names: &[String]) -> RunnerConfig {
             Some(globs) => {
                 for g in globs {
                     let g = clean(&g);
-                    if !g.starts_with('!') {
+                    if g.starts_with('!') {
+                        continue;
+                    }
+                    // Extglobs (`@(spec|test)`) are not understood by our glob engine: silently matching
+                    // nothing would classify real tests as source files.
+                    if !crate::jsdiscovery::usable_glob(&g) {
+                        cfg.test_globs.push(UNREADABLE_TESTS.to_string());
+                    } else {
                         cfg.test_globs.push(if g.contains('/') && !dir.is_empty() { join(dir, &g) } else { g });
                     }
                 }
@@ -868,6 +1118,101 @@ mod tests {
     }
 
     #[test]
+    fn delegation_mentioned_in_a_comment_or_a_string_does_not_widen() {
+        // a comment or a string that only names a delegation is not one
+        for text in [
+            "// we used to mergeConfig(base, ...) here\nexport default { test: {} }\n",
+            "/* see ...base in the old setup, and require('./old') */\nexport default { test: {} }\n",
+            "// import x from './shared'\nexport default { test: {} }\n",
+            "export default { test: { name: 'from ./src ...all' } }\n",
+            "export default { test: { name: \"import('./x') and mergeConfig(a)\" } }\n",
+        ] {
+            assert!(!config_delegates(text), "{text}");
+            assert!(!vite(text).contains(&unreadable_everything()), "{text}: {:?}", vite(text));
+            let d = project(&[("jest.config.js", text)]);
+            assert!(load_tsconfig(d.path(), "").aliases.is_empty(), "jest {text}");
+        }
+    }
+
+    #[test]
+    fn delegation_in_code_next_to_comments_and_strings_still_widens() {
+        for text in [
+            "// a comment\nexport default mergeConfig(base, { test: {} })\n",
+            "import base from './vite.base' // the base config\nexport default base\n",
+            "const b = require('./base') /* old */\nmodule.exports = b\n",
+            "export default { name: 'x', ...base }\n",
+            "export default { url: 'http://x', ...base }\n",
+            "const r = /'/; export default { ...base }\n",
+            "export default { s: `a ${x} b`, ...base }\n",
+            "export default { s: 'unterminated, ...base }\n",
+            "export default defineConfig(async () => ({ ...(await import('./base')).default }))\n",
+        ] {
+            assert!(config_delegates(text), "{text}");
+        }
+    }
+
+    fn vite(text: &str) -> Vec<(String, Vec<String>)> {
+        let d = project(&[("vitest.config.ts", text)]);
+        bundler_aliases(d.path(), "")
+    }
+
+    #[test]
+    fn the_word_alias_in_a_comment_or_a_string_is_not_the_alias_key() {
+        // #123: each of these used to make every bare import depend on every file
+        for text in [
+            "import { defineConfig } from 'vitest/config';\n\n// No alias is configured here.\nexport default defineConfig({ test: {} });\n",
+            "/* resolve.alias is not\n   needed: no alias */\nexport default { test: {} };\n",
+            "export default { test: { name: 'no alias here' } };\n",
+            "export default { test: { name: \"the \\\"alias\\\" docs\" } };\n",
+            "export default { test: { name: `no alias here` } };\n",
+            "export default { test: { env: { DOCS: 'https://example.com/a' } } }; // alias docs\n",
+            "export default { test: { include: [/\\/\\//.source] } }; // alias\n",
+            "export default { aliasMap: 1, test: {} };\n",
+        ] {
+            assert!(vite(text).is_empty(), "{text}: {:?}", vite(text));
+        }
+        // the key is still read around comments and strings that mention it
+        let text = "// the alias below maps '@'\nexport default { test: { name: 'alias test' }, resolve: { alias: { '@': '/src' } } }; /* alias */\n";
+        assert_eq!(vite(text), vec![("@".to_string(), vec!["src".to_string()])]);
+        let text = "export default { resolve: { \"alias\": { '@': '/src' } } };\n";
+        assert_eq!(vite(text), vec![("@".to_string(), vec!["src".to_string()])]);
+    }
+
+    #[test]
+    fn an_alias_key_that_comments_or_strings_cannot_hide_stays_unreadable() {
+        let everything = (String::new(), vec![UNREADABLE.to_string()]);
+        for text in [
+            // shorthand: the map is a variable this reader cannot see
+            "import alias from 'shared';\nexport default { resolve: { alias } };\n",
+            "const x = { alias, test: {} };\n",
+            "config.resolve.alias = aliases;\n",
+            "config.resolve['alias'] = aliases;\n",
+            // a `//` inside a string or a regex is not a comment
+            "export default { base: 'https://cdn.example.com/', resolve: { alias: aliases } };\n",
+            "export default { test: { include: [/https?:\\/\\//], x: 1 }, resolve: { alias: aliases } };\n",
+            "export default { test: { include: [/'/], x: 1 }, resolve: { alias: aliases } };\n",
+            // a template literal with `${...}` is code
+            "export default { resolve: { alias: `${dir}` } };\n",
+            "export default { name: `${ { alias: aliases } }` };\n",
+            // an unterminated string hides nothing
+            "export default { name: 'x, resolve: { alias: aliases } };\n",
+        ] {
+            assert!(vite(text).contains(&everything), "{text}: {:?}", vite(text));
+        }
+    }
+
+    #[test]
+    fn jest_keys_in_comments_or_strings_are_not_read() {
+        let d = project(&[("jest.config.js", "// moduleNameMapper and modulePaths come later, see moduleDirectories\nmodule.exports = { displayName: 'no moduleNameMapper here' };\n")]);
+        assert!(load_tsconfig(d.path(), "").aliases.is_empty(), "{:?}", load_tsconfig(d.path(), "").aliases);
+        let d = project(&[("jest.config.js", "/* testMatch: nope */\nmodule.exports = { testRegex: '\\\\.unit\\\\.js$' }; // testMatch\n")]);
+        assert_eq!(runner_config(d.path(), "", &["jest.config.js".to_string()]).test_globs, vec!["re:\\.unit\\.js$"]);
+        // a real but unreadable key still widens
+        let d = project(&[("jest.config.js", "// moduleNameMapper below\nmodule.exports = { moduleNameMapper: mapper };\n")]);
+        assert!(load_tsconfig(d.path(), "").aliases.contains(&unreadable_mapper()));
+    }
+
+    #[test]
     fn alias_maps_that_cannot_be_read_are_marked_unreadable() {
         // imported from elsewhere: any bare specifier may be covered
         let d = project(&[("vite.config.ts", "import { aliasMap } from './aliases'\nexport default { resolve: { alias: aliasMap } }\n")]);
@@ -877,5 +1222,172 @@ mod tests {
         let d = project(&[("vite.config.ts", "export default { resolve: { alias: { '@': makeDir() } } }\n")]);
         let t = load_tsconfig(d.path(), "");
         assert!(t.aliases.contains(&("@".to_string(), vec![UNREADABLE.to_string()])), "{:?}", t.aliases);
+    }
+
+    fn tree(files: &[(&str, &str)]) -> tempfile::TempDir {
+        let d = tempfile::tempdir().unwrap();
+        for (rel, text) in files {
+            let p = d.path().join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, text).unwrap();
+        }
+        d
+    }
+
+    #[test]
+    fn jest_test_match_with_an_extglob_is_unreadable() {
+        let d = project(&[("jest.config.js", "module.exports = { testMatch: ['**/*.@(spec|test).js'] };")]);
+        let c = runner_config(d.path(), "", &["jest.config.js".to_string()]);
+        assert!(c.test_globs.contains(&UNREADABLE_TESTS.to_string()), "{:?}", c.test_globs);
+    }
+
+    #[test]
+    fn package_imports_read_nested_conditions() {
+        let d = tree(&[("package.json", r##"{"imports":{"#db":{"node":{"import":"./src/db-node.js","default":"./src/db.js"},"browser":"./src/db-web.js"}}}"##)]);
+        let got = package_imports(d.path(), "");
+        let targets: Vec<&String> = got.iter().filter(|(k, _)| k == "#db").flat_map(|(_, v)| v).collect();
+        for t in ["src/db-node.js", "src/db.js", "src/db-web.js"] {
+            assert!(targets.iter().any(|x| *x == t), "{t} missing from {targets:?}");
+        }
+    }
+
+    #[test]
+    fn tsconfig_references_and_sibling_configs_contribute_aliases() {
+        let d = tree(&[
+            ("tsconfig.json", r#"{"files":[],"references":[{"path":"./tsconfig.app.json"},{"path":"./packages/lib"}]}"#),
+            ("tsconfig.app.json", r##"{"compilerOptions":{"paths":{"@app/*":["src/app/*"]}}}"##),
+            ("packages/lib/tsconfig.json", r##"{"compilerOptions":{"paths":{"@lib/*":["src/*"]}}}"##),
+            ("tsconfig.node.json", r##"{"compilerOptions":{"paths":{"@node/*":["tools/*"]}}}"##),
+        ]);
+        let cfg = load_tsconfig(d.path(), "");
+        let keys: Vec<&str> = cfg.aliases.iter().map(|(k, _)| k.as_str()).collect();
+        for k in ["@app/", "@lib/", "@node/"] {
+            assert!(keys.contains(&k), "{k} missing from {keys:?}");
+        }
+    }
+
+    #[test]
+    fn workspace_globs_with_a_star_in_the_middle_are_expanded() {
+        let d = tree(&[
+            ("package.json", r#"{"workspaces":["packages/*/plugins/*","apps/**"]}"#),
+            ("packages/a/plugins/p1/package.json", r#"{"name":"p1","main":"index.js"}"#),
+            ("apps/web/deep/package.json", r#"{"name":"deep","main":"index.js"}"#),
+        ]);
+        let names: Vec<String> = workspace_packages(d.path(), "").into_iter().map(|p| p.name).collect();
+        assert!(names.contains(&"p1".to_string()), "{names:?}");
+        assert!(names.contains(&"deep".to_string()), "{names:?}");
+    }
+    fn vite_config(config: &str) -> Vec<(String, Vec<String>)> {
+        let d = project(&[("vite.config.ts", config)]);
+        bundler_aliases(d.path(), "")
+    }
+
+    const ESM: &str = "import { fileURLToPath } from 'node:url'\nimport path, { dirname } from 'node:path'\n";
+
+    #[test]
+    fn esm_dirname_constants_are_read_as_the_config_directory() {
+        let shared = vec![("@shared".to_string(), vec!["shared/index.ts".to_string()])];
+        for (prelude, call) in [
+            ("const here = path.dirname(fileURLToPath(import.meta.url))", "path.resolve(here, 'shared/index.ts')"),
+            ("const root = dirname(fileURLToPath(import.meta.url));", "path.join(root, './shared/index.ts')"),
+            ("export const dir = import.meta.dirname", "resolve(dir, \"shared/index.ts\")"),
+            ("", "path.resolve(import.meta.dirname, 'shared/index.ts')"),
+            ("const here: string = path.dirname(fileURLToPath(import.meta.url));\nconst f = () => here", "path.resolve(here, 'shared/index.ts')"),
+            ("", "path.resolve(\n      __dirname,\n      'shared/index.ts',\n    )"),
+        ] {
+            let config = format!("{ESM}{prelude}\nexport default defineConfig({{ resolve: {{ alias: [{{ find: '@shared', replacement: {call} }}] }} }})\n");
+            assert_eq!(vite_config(&config), shared, "{config}");
+            // the object form of `alias` takes the same targets
+            let config = format!("{ESM}{prelude}\nexport default defineConfig({{ resolve: {{ alias: {{ '@shared': {call} }} }} }})\n");
+            assert_eq!(vite_config(&config), shared, "{config}");
+        }
+    }
+
+    #[test]
+    fn esm_dirname_constant_is_read_from_a_javascript_config() {
+        let d = project(&[("vitest.config.mjs", "import path from 'node:path'\nimport { fileURLToPath } from 'node:url'\nconst here = path.dirname(fileURLToPath(import.meta.url))\nconst setup = `${here}/setup.js`\nexport default { root: here, resolve: { alias: { '@shared': path.resolve(here, 'shared') } } }\n")]);
+        assert_eq!(bundler_aliases(d.path(), ""), vec![("@shared".to_string(), vec!["shared".to_string()])]);
+    }
+
+    #[test]
+    fn dirname_constants_that_may_name_something_else_stay_unreadable() {
+        let unreadable = vec![("@shared".to_string(), vec![UNREADABLE.to_string()])];
+        for prelude in [
+            // not a constant
+            "let here = path.dirname(fileURLToPath(import.meta.url))",
+            "var here = path.dirname(fileURLToPath(import.meta.url))",
+            "let here = path.dirname(fileURLToPath(import.meta.url))\nhere = '/elsewhere'",
+            // another initializer
+            "const here = path.dirname(fileURLToPath(other))",
+            "const here = path.dirname(fileURLToPath(import.meta.url)) + '/sub'",
+            "const here = process.cwd()",
+            // a different name than the alias uses
+            "const there = path.dirname(fileURLToPath(import.meta.url))",
+            // declared in a nested scope only
+            "function f() { const here = path.dirname(fileURLToPath(import.meta.url)); return here }",
+            // shadowed or bound again elsewhere
+            "const here = path.dirname(fileURLToPath(import.meta.url))\nconst f = (here) => here",
+            "const here = path.dirname(fileURLToPath(import.meta.url))\nfunction g() { const here = 'x'; return here }",
+            "const here = path.dirname(fileURLToPath(import.meta.url))\nconst { here: other } = obj; for (const here of xs) {}",
+            "const here = path.dirname(fileURLToPath(import.meta.url))\ntry {} catch (here) {}",
+            "const here = path.dirname(fileURLToPath(import.meta.url))\n;({ here } = obj)",
+            "const here = path.dirname(fileURLToPath(import.meta.url))\nhere = '/elsewhere'",
+            "const here = path.dirname(fileURLToPath(import.meta.url))\nclass here {}",
+            "const here = path.dirname(fileURLToPath(import.meta.url))\nfunction here() {}",
+            "const here = path.dirname(fileURLToPath(import.meta.url))\nhere++",
+            "import { here } from 'pkg'\nconst here = path.dirname(fileURLToPath(import.meta.url))",
+            "const here = path.dirname(fileURLToPath(import.meta.url)), here2 = 1\nconst here = 'x'",
+        ] {
+            let config = format!("{ESM}{prelude}\nexport default defineConfig({{ resolve: {{ alias: [{{ find: '@shared', replacement: path.resolve(here, 'shared/index.ts') }}] }} }})\n");
+            assert_eq!(vite_config(&config), unreadable, "{config}");
+        }
+        // a computed second argument or more segments is not a literal
+        for call in ["path.resolve(__dirname, name)", "path.resolve(__dirname, 'a', 'b')", "path.resolve(import.meta.dirname + '/x', 'a')"] {
+            let config = format!("export default {{ resolve: {{ alias: [{{ find: '@shared', replacement: {call} }}] }} }}\n");
+            assert_eq!(vite_config(&config), unreadable, "{config}");
+        }
+    }
+
+    #[test]
+    fn anchored_literal_regex_alias_is_an_exact_alias() {
+        for find in ["/^@shared$/", r"/^\@shared$/"] {
+            let config = format!("export default {{ resolve: {{ alias: [{{ find: {find}, replacement: path.resolve(__dirname, 'shared/index.ts') }}] }} }}\n");
+            assert_eq!(vite_config(&config), vec![("re:^@shared$".to_string(), vec!["shared/index.ts".to_string()])], "{config}");
+        }
+        let config = r"export default { resolve: { alias: [{ find: /^@my\-org\/ui\.kit$/, replacement: './packages/ui/src/index.ts' }] } }";
+        assert_eq!(vite_config(config), vec![(r"re:^@my\-org/ui\.kit$".to_string(), vec!["packages/ui/src/index.ts".to_string()])]);
+    }
+
+    #[test]
+    fn regex_aliases_that_are_not_an_exact_name_stay_unreadable() {
+        for (find, replacement) in [
+            // capture groups and `$n`
+            (r"/^@shared\/(.*)$/", "path.resolve(__dirname, 'shared/$1')"),
+            ("/^@(shared)$/", "path.resolve(__dirname, '$1/index.ts')"),
+            // a `$` pattern in the replacement means something to String.replace
+            ("/^@shared$/", "'./shared/$&.ts'"),
+            // only part of the name is replaced when the pattern is not anchored at both ends
+            ("/^@shared/", "path.resolve(__dirname, 'shared')"),
+            ("/@shared$/", "path.resolve(__dirname, 'shared')"),
+            // metacharacters, alternation, flags
+            ("/^@shared.x$/", "path.resolve(__dirname, 'shared')"),
+            ("/^@(a|b)$/", "path.resolve(__dirname, 'shared')"),
+            ("/^@shared$/i", "path.resolve(__dirname, 'shared')"),
+            (r"/^@shared\d$/", "path.resolve(__dirname, 'shared')"),
+            // an unreadable replacement
+            ("/^@shared$/", "makeDir()"),
+        ] {
+            let config = format!("export default {{ resolve: {{ alias: [{{ find: {find}, replacement: {replacement} }}] }} }}\n");
+            let got = vite_config(&config);
+            assert_eq!(got.len(), 1, "{config}");
+            assert_eq!(got[0].1, vec![UNREADABLE.to_string()], "{config}");
+        }
+    }
+
+    #[test]
+    fn regex_flags_are_kept_for_unreadable_regex_aliases() {
+        // `/^@shared$/i` also covers `@SHARED`
+        let got = vite_config("export default { resolve: { alias: [{ find: /^@shared$/i, replacement: x() }] } }\n");
+        assert_eq!(got, vec![("re:(?i)^@shared$".to_string(), vec![UNREADABLE.to_string()])]);
     }
 }

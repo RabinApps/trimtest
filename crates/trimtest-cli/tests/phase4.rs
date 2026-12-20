@@ -133,8 +133,9 @@ fn conftest_scope_rule_defers_to_a_valid_recording() {
     let p = d.path().join(".trimtest/map.json");
     let mut m: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
     let fp = m["cache"]["pytest"]["tests/test_a.py"]["fp"].as_str().unwrap().to_string();
-    // test_a was measured and never ran util.py; test_b has no recording.
-    m["rec"] = serde_json::json!({ "pytest": { "tests/test_a.py": { "fp": fp, "files": ["pkg/core.py", "tests/test_a.py"] } } });
+    // test_a was measured and never ran util.py; test_b has no recording. A recording lists the conftest it ran
+    // (a scope file missing from it was added later, and the recording cannot speak for it).
+    m["rec"] = serde_json::json!({ "pytest": { "tests/test_a.py": { "fp": fp, "files": ["pkg/core.py", "tests/conftest.py", "tests/test_a.py"] } } });
     std::fs::write(&p, serde_json::to_string(&m).unwrap()).unwrap();
     write(d.path(), "pkg/util.py", "def f():\n    return 5\n");
     let got = selected(d.path());

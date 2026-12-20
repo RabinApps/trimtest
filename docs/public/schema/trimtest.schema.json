@@ -83,6 +83,14 @@
       "additionalProperties": false,
       "description": "`[playwright]`: state what an unreadable Playwright config resolves to, so the runner stops being\nuncertain. Only a config trimtest cannot read is replaced; a readable one is still read.",
       "properties": {
+        "stop_at": {
+          "default": [],
+          "description": "Globs of files where Playwright's static import graph stops. A change to a matching file selects no spec\nthrough imports, and a spec does not depend on every file because of what such a file imports: `[map]` is\nthe link to them. A spec that itself starts processes or imports a computed path, or does so through a file\nthat does not match, still depends on matching files. Tests of other runners keep the full graph.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "test_dir": {
           "default": null,
           "description": "Repo-relative directory the specs live in. Unset = the config's own directory.",

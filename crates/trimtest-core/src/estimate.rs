@@ -64,11 +64,11 @@ mod tests {
     use crate::select::{AdapterSelection, SelectedTest};
 
     fn entry(dur: Option<u64>) -> RecEntry {
-        RecEntry { fp: String::new(), files: vec![], exec: BTreeMap::new(), spawn_checked: false, unbuilt: false, tool: String::new(), dur }
+        RecEntry { fp: String::new(), files: vec![], exec: BTreeMap::new(), spawn_checked: false, unbuilt: false, tool: String::new(), stop_at: vec![], dur }
     }
 
     fn picked(test: &str) -> SelectedTest {
-        SelectedTest { test: test.into(), reason: "changed".into(), rank: 1, reasons: vec![], tier: "static".into(), recorded_only: false, files: vec![], units: vec![] }
+        SelectedTest { test: test.into(), reason: "changed".into(), rank: 1, reasons: vec![], tier: "static".into(), recorded_only: false, files: vec![], units: vec![], more_reasons: 0 }
     }
 
     fn selection(adapter: &str, total: usize, selected: &[&str]) -> Selection {
@@ -76,7 +76,7 @@ mod tests {
             baseline: "map".into(),
             changed: vec![],
             unobserved: vec![],
-            adapters: vec![AdapterSelection { adapter: adapter.into(), full: None, total_tests: total, selected: selected.iter().map(|t| picked(t)).collect() }],
+            adapters: vec![AdapterSelection { adapter: adapter.into(), full: None, total_tests: total, selected: selected.iter().map(|t| picked(t)).collect(), reached: Vec::new() }],
         }
     }
 

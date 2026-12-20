@@ -80,6 +80,37 @@ fn swift_recording_with_real_swift_test() {
     assert_eq!(selected(root), set(&["Tests/LibTests/ATests.swift"]), "an edit to the executed function");
 }
 
+#[test]
+fn swift_conditional_branches_are_function_level_with_real_coverage() {
+    let have = Command::new("swift").arg("--version").env("PATH", path_env()).output().map(|o| o.status.success()).unwrap_or(false);
+    if !have {
+        common::skip_or_fail("swift", "swift not available");
+        return;
+    }
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    write(root, "Package.swift", "// swift-tools-version:5.9\nimport PackageDescription\nlet package = Package(\n    name: \"sk\",\n    targets: [\n        .target(name: \"Lib\"),\n        .testTarget(name: \"LibTests\", dependencies: [\"Lib\"]),\n    ]\n)\n");
+    let lib = "#if canImport(Darwin)\npublic func branchValue() -> Int { 1 }\n#else\npublic func branchValue() -> Int { 2 }\n#endif\npublic func plainValue() -> Int { 10 }\n";
+    write(root, "Sources/Lib/Cond.swift", lib);
+    write(
+        root,
+        "Tests/LibTests/BranchTests.swift",
+        "import XCTest\n@testable import Lib\n\nfinal class BranchTests: XCTestCase {\n    func testIt() {\n#if canImport(Darwin)\n        XCTAssertEqual(branchValue(), 1)\n#else\n        XCTAssertEqual(branchValue(), 2)\n#endif\n    }\n}\n",
+    );
+    write(root, "Tests/LibTests/PlainTests.swift", &xctest("PlainTests", "XCTAssertEqual(plainValue(), 10)"));
+    let o = tm(root, &["record", "--coverage"]);
+    let text = String::from_utf8_lossy(&o.stdout).to_string() + &String::from_utf8_lossy(&o.stderr);
+    assert!(o.status.success() && text.contains("2 measured"), "both tests must be measured:\n{text}");
+
+    let (active_old, active_new, inactive_old, inactive_new) = if cfg!(target_os = "macos") { ("{ 1 }", "{ 1 + 0 }", "{ 2 }", "{ 2 + 0 }") } else { ("{ 2 }", "{ 2 + 0 }", "{ 1 }", "{ 1 + 0 }") };
+    write(root, "Sources/Lib/Cond.swift", &lib.replacen(active_old, active_new, 1));
+    assert_eq!(selected(root), set(&["Tests/LibTests/BranchTests.swift"]), "an edit to the active conditional function");
+    write(root, "Sources/Lib/Cond.swift", &lib.replacen(inactive_old, inactive_new, 1));
+    assert_eq!(selected(root), set(&[]), "an edit to the inactive branch");
+    write(root, "Sources/Lib/Cond.swift", &lib.replace("#if canImport(Darwin)", "#if os(macOS)"));
+    assert_eq!(selected(root), set(&["Tests/LibTests/BranchTests.swift", "Tests/LibTests/PlainTests.swift"]), "a condition edit selects every test that ran the file");
+}
+
 /// The precision fixture compiles, and breaking any of its behaviour fails only tests trimtest selects.
 #[test]
 fn swift_name_edges_miss_no_failing_test() {
@@ -248,7 +279,7 @@ fn a_recorded_spawning_test_does_not_depend_on_other_test_files() {
     write(root, "Tests/LibTests/BTests.swift", &xctest("BTests", "XCTAssertEqual(other(), 7)\n        XCTAssertTrue(true)"));
     assert_eq!(selected(root), set(&["Tests/LibTests/BTests.swift"]));
     write(root, "Tests/LibTests/BTests.swift", &xctest("BTests", "XCTAssertEqual(other(), 7)"));
-    // Library code stays covered: the spawning test may start anything built from it.
+    // Library code is not covered by a spawning test just because it spawns: only the tests that use it run.
     write(root, "Sources/Lib/B.swift", "public func other() -> Int { 8 }\n");
-    assert_eq!(selected(root), set(&["Tests/LibTests/ATests.swift", "Tests/LibTests/BTests.swift"]));
+    assert_eq!(selected(root), set(&["Tests/LibTests/BTests.swift"]));
 }

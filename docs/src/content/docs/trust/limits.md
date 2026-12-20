@@ -35,8 +35,10 @@ map-based `select` reports `(ignored paths too many to track)`), so against the 
 deletion of one is reported as `unobserved` (and `--strict` or `on_unobserved = "full"` runs everything). Files that
 are gitignored (when `respect_gitignore` is on) and directories such as `node_modules`, `target`, build output and
 virtualenvs are not hashed at all, since they are large and are not source: an edit there is invisible to the map
-baseline. With a git baseline, changes under those paths are reported as `unobserved`. `select --verbose` does not list
-this blind spot yet.
+baseline. With a git baseline the changed files come from `git diff` (tracked files) plus
+`git ls-files --others --exclude-standard`, so an untracked file that `.gitignore` matches never appears in the changes
+at all. A changed file that git does list under an `ignore` glob or a skipped directory such as `node_modules` is
+reported as `unobserved`. `select --verbose` does not list this blind spot yet.
 
 ## Where it errs toward running more
 
@@ -47,6 +49,16 @@ this blind spot yet.
 - Files coverage cannot vouch for (constants, statement-less files, macros, mocked or abstract classes) stay
   attached to every test that statically depends on them.
 - Tests that start other processes run on any change.
+
+## Flaky tests are not detected
+
+trimtest selects tests; it does not detect flaky ones. Flakiness is unobservable from a single run: a test that
+passes once and fails once is only visible if it runs twice. Without re-runs, trimtest cannot tell a flake from a
+real failure, so it does not try, and it does not skip a test because it "looks flaky".
+
+If you need flaky detection, run trimtest's selection with a detector on top: BuildPulse, Codecov Test Analytics,
+or an open-source detector such as flakeguard. trimtest's `history.json` records recent and frequent failures to
+order selected tests, but that is ordering, not detection.
 
 ## What it cannot see
 
@@ -65,7 +77,7 @@ this blind spot yet.
   depends on every non-test file of its project and is selected for any change there. Only test files and only
   non-literal arguments count: `require('./a')` and `import_module('pkg.a')` stay precise. Loads in non-test code
   (a plugin loader in the library itself) are still not traced by name; recording (`--coverage`) sees them.
-- Frameworks without a recording (Elixir, SQL, Cypress, WebdriverIO, Patrol, Maestro, Detox,
+- Frameworks without a recording (Elixir, Zig, SQL, Cypress, WebdriverIO, Patrol, Maestro, Detox,
   Android instrumented; and Ruby, PHP, .NET, Bun and Deno until `record --coverage` has run, or where it
   [steps aside](/concepts/tiers/)) are never trimmed below their static graph. Their config, lock files and native projects run
   everything, and dynamic loading (computed `require`/`import`, reflection, `eval`, Rails autoload, framework apps)
@@ -74,6 +86,18 @@ this blind spot yet.
   simulator is found; that is a warning, not proof nothing can run (Patrol can fall back to Chrome). Detox follows
   relative imports only. App code that no Maestro flow or Detox test imports is "unobserved": link it with `[map]` or
   set `on_unobserved = "full"`.
+- Zig: a module imported by a bare name (a named module from `build.zig`) is not a file and is not followed; only a
+  `build.zig` or `build.zig.zon` change forces a full run, so an edit to code reached only that way can select no test.
+- Reported by an internal review, not reproduced with a failing test yet, so treat them as possible gaps:
+  - Elixir/Phoenix: a router `scope` alias prefix may not be joined to the controller it names, and templates or
+    LiveViews reached only through a router may not be linked. Keep a scheduled full run for Phoenix apps.
+  - SQL: a pgTAP test that introspects the catalog (`*_are`, `information_schema`) or calls `runtests()` may not be
+    linked to every object it can see, and a `\i` whose path is computed may not always widen. Directories named
+    `migrations`, `migrate`, `flyway` and `liquibase` run everything, but Flyway's default `db/migration` and Prisma's
+    `prisma/` are not built-in triggers (add them under `[full_run] extra`).
+  - Dependency injection (Spring, CDI, Hilt, Dagger, Quarkus, Micronaut): Spring beans are matched by name and
+    qualifier, but wiring decided by classpath scanning or configuration the test never names may not be modelled for
+    every framework.
 - Python: unittest and nose2 see only `test*.py`; a hyphenated test name runs `unittest discover` (nose2: its whole
   directory). unittest is chosen only without a pytest marker and with a `TestCase` present.
 - Mocha with `spec` in `.mocharc` still runs the whole configured set, and flags that live only in `package.json`
@@ -90,8 +114,8 @@ this blind spot yet.
 
 ## Granularity
 
-File-level, except tests with a `--coverage` recording in Python, Jest/Vitest, Rust, Java, Kotlin, Go, Dart/Flutter and Swift
-(function-level). Files with `#if` (Swift), build constraints, `//line` directives or cgo (Go), `part` directives (Dart) and files
+File-level, except tests with a `--coverage` recording in Python, Jest/Vitest, Mocha, `node:test`, Rust, Java, Kotlin, Go,
+Dart/Flutter and Swift (function-level). Ruby, PHP, .NET, Objective-C, Bun and Deno recordings are file-level. Swift files split top-level and type-body `#if` branches into functions and types; nested or malformed conditionals stay at file level. Files with build constraints, `//line` directives or cgo (Go), `part` directives (Dart) and files
 that do not parse stay at file level.
 
 ## Platform

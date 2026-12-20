@@ -1,0 +1,4 @@
+.dart_tool/
+.trimtest/
+pubspec.lock
+pubspec_overrides.yaml

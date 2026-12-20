@@ -7,6 +7,8 @@ Before planning any task, run through the "Hard-won lessons" checklist below.
 
 ## Before you finish
 
+- Run `cargo fmt --all` before every commit, and check it with `cargo fmt --all --check`. CI's `fmt` job runs that
+  check and fails the whole PR on any diff, so an unformatted commit is a failed run.
 - `cargo test --workspace` and `cargo clippy --workspace` must be clean.
 - Every fix needs a regression test, written to fail first.
 - Soundness comes first: a change trimtest traces always selects at least the tests that reach it. A changed file
@@ -34,6 +36,8 @@ Before planning any task, run through the "Hard-won lessons" checklist below.
 - CI runs on the self-hosted `kinhin` fleet except for Windows. A `kinhin` job may land on Linux or macOS and has
   no root or apt, so write its steps to work on both.
 - Do not merge until the run for the latest commit has finished green. Skipped jobs on a draft are not a pass.
+- For a UI change, include a screenshot of the result in the pull request description.
+- For a CLI command change, include test output (or command output) as proof in the pull request description.
 
 ## Using trimtest in another repository
 

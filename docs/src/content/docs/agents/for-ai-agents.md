@@ -39,7 +39,12 @@ what the exit codes mean, and how to fall back to the full suite.
 trimtest select --json                 # structured: changed files, unobserved changes, selected tests with reasons
 trimtest select --paths                # just the test paths, one per line
 trimtest explain tests/test_core.py    # why one test was, or was not, selected
+trimtest explain tests/test_core.py --json   # machine-readable edges and evidence tier
 ```
+
+When a test you expected is missing, `trimtest explain <test> --json` lists the changed files, the graph edges
+that did (or did not) connect them, and the evidence tier, so you can tell a real miss from a conservative
+over-selection and self-correct (for example by recording coverage or adding a `[map]` entry).
 
 The [JSON shape](/reference/json-output/) is stable; new fields may be added. A non-empty `unobserved` list means a
 changed file is not known to reach any test, so consider `trimtest run --strict` or a full run.

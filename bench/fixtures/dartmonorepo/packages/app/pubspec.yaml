@@ -1,0 +1,12 @@
+name: acme_app
+publish_to: none
+resolution: workspace
+environment:
+  sdk: ^3.6.0
+dependencies:
+  acme_core:
+    path: ../core
+  acme_data:
+    path: ../data
+dev_dependencies:
+  test: ^1.25.0

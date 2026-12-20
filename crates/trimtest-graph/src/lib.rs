@@ -20,11 +20,13 @@ pub use dart::dart_units;
 pub use go::go_units;
 pub use java::java_units;
 pub use js::{js_imports, js_units};
-pub use jsliteral::{js_config, js_test_includes, Lit};
+pub use jsliteral::{js_config, js_dirname_consts, js_test_includes, Lit};
 pub use kotlin::kotlin_units;
 pub use python::{python_imports, python_units};
 pub use rust::rust_units;
-pub use swift::{swift_suites, swift_symbols, swift_units, swift_xctest_names, SwiftSymbols};
+pub use swift::{
+    swift_suites, swift_symbols, swift_units, swift_xctest_names, SwiftSymbols, SWIFT_META_ATTR, SWIFT_META_IN, SWIFT_META_PRIVATE, SWIFT_META_PROTOCOL, SWIFT_META_RISKY, SWIFT_META_TYPE,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Lang {

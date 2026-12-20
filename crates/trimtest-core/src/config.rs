@@ -91,6 +91,12 @@ pub struct Playwright {
     /// Globs of files Playwright leaves out, like `testIgnore`.
     #[serde(default)]
     pub test_ignore: Vec<String>,
+    /// Globs of files where Playwright's static import graph stops. A change to a matching file selects no spec
+    /// through imports, and a spec does not depend on every file because of what such a file imports: `[map]` is
+    /// the link to them. A spec that itself starts processes or imports a computed path, or does so through a file
+    /// that does not match, still depends on matching files. Tests of other runners keep the full graph.
+    #[serde(default)]
+    pub stop_at: Vec<String>,
 }
 
 impl Playwright {
@@ -107,6 +113,9 @@ pub enum OnUnobserved {
     Warn,
     Full,
 }
+
+/// The `[[project]] kind` values the adapters recognise.
+pub const PROJECT_KINDS: &[&str] = &["python", "js", "rust", "go", "dart", "jvm", "swift", "zig", "ruby", "php", "dotnet", "elixir", "sql", "patrol", "maestro", "detox", "android-instrumented"];
 
 /// `[[project]]`: force an adapter of `kind` at `dir`.
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -204,8 +213,8 @@ fn default_true() -> bool {
 /// dependency manifests. A change to one is a full-run trigger for each project it can apply to. A glob without a
 /// `/` matches the file name at any depth (see `glob::matches`).
 pub const DEFAULT_FULL_RUN: &[&str] = &[
-    ".github/workflows/**",
-    ".github/actions/**",
+    "**/.github/workflows/**",
+    "**/.github/actions/**",
     ".gitlab-ci.yml",
     ".gitlab-ci.yaml",
     ".gitlab/**",
@@ -285,12 +294,35 @@ pub const DEFAULT_FULL_RUN: &[&str] = &[
     "pubspec.lock",
     "Cargo.toml",
     "Cargo.lock",
+    "rust-toolchain",
+    "rust-toolchain.toml",
+    "**/.cargo/config",
+    "**/.cargo/config.toml",
+    "tsconfig*.json",
+    "jsconfig*.json",
+    "Containerfile",
+    "Containerfile.*",
+    "*.mk",
+    "CMakeLists.txt",
+    "*.proto",
+    "buf.yaml",
+    "buf.*.yaml",
+    "pytest.ini",
+    "WORKSPACE",
+    "WORKSPACE.bazel",
+    "MODULE.bazel",
+    "BUILD",
+    "BUILD.bazel",
+    "*.bzl",
+    ".bazelrc",
+    "Earthfile",
+    "trimtest.toml",
 ];
 
 impl FullRun {
     /// Does a built-in cross-cutting trigger fire for this changed path? (`exclude` globs are validated at load.)
     pub fn default_hit(&self, path: &str) -> bool {
-        self.defaults && DEFAULT_FULL_RUN.iter().any(|g| crate::glob::matches(g, path)) && !self.exclude.iter().any(|g| crate::glob::matches(g, path))
+        self.defaults && DEFAULT_FULL_RUN.iter().any(|g| crate::glob::matches_ignoring_case(g, path)) && !self.exclude.iter().any(|g| crate::glob::matches_ignoring_case(g, path))
     }
 }
 
@@ -340,8 +372,15 @@ impl Config {
                 .chain(self.ignore.iter_mut())
                 .chain(self.tests.iter_mut())
                 .chain(self.unskippable.iter_mut())
+                .chain(self.unobserved_exclude.iter_mut())
+                .chain(self.playwright.test_match.iter_mut())
+                .chain(self.playwright.test_ignore.iter_mut())
+                .chain(self.playwright.stop_at.iter_mut())
             {
                 fix(g);
+            }
+            if let Some(d) = &mut self.playwright.test_dir {
+                fix(d);
             }
             self.map = std::mem::take(&mut self.map)
                 .into_iter()
@@ -355,6 +394,11 @@ impl Config {
 
     /// Reject bad globs up front instead of silently matching nothing.
     pub fn validate(&self) -> Result<(), String> {
+        for p in &self.project {
+            if !PROJECT_KINDS.contains(&p.kind.as_str()) {
+                return Err(format!("[[project]] kind `{}` is not recognised ({})", p.kind, PROJECT_KINDS.join(", ")));
+            }
+        }
         let globs = self
             .flaky
             .quarantine
@@ -365,6 +409,7 @@ impl Config {
             .chain(self.unobserved_exclude.iter())
             .chain(self.tests.iter())
             .chain(self.unskippable.iter())
+            .chain(self.playwright.stop_at.iter())
             .chain(self.map.keys())
             .chain(self.map.values().flatten());
         for g in globs {
@@ -411,6 +456,69 @@ mod tests {
         let c = load("[full_run]\nexclude = [\"Dockerfile*\"]\n").unwrap();
         assert!(!c.full_run.default_hit("Dockerfile") && c.full_run.default_hit("Makefile"));
         assert!(load("[full_run]\nexclude = [\"a/[b\"]\n").is_err(), "a bad exclude glob is an error, never a silent skip");
+    }
+
+    #[test]
+    fn default_triggers_cover_toolchain_build_and_schema_files_in_any_case() {
+        let c = load("").unwrap();
+        for f in [
+            "rust-toolchain.toml",
+            "crates/a/.cargo/config.toml",
+            ".cargo/config",
+            "web/tsconfig.base.json",
+            "tsconfig.json",
+            "Containerfile",
+            "rules.mk",
+            "CMakeLists.txt",
+            "api/v1/x.proto",
+            "buf.gen.yaml",
+            "pytest.ini",
+            "WORKSPACE",
+            "BUILD.bazel",
+            "Earthfile",
+            "trimtest.toml",
+            "svc/.github/workflows/ci.yml",
+            "dockerfile",
+            "MAKEFILE",
+            "docs/DOCKERFILE.dev",
+            "Cargo.LOCK",
+        ] {
+            assert!(c.full_run.default_hit(f), "{f} must force a full run");
+        }
+        assert!(!c.full_run.default_hit("src/app.py") && !c.full_run.default_hit("README.md"));
+        let c = load("[full_run]\nexclude = [\"dockerfile*\"]\n").unwrap();
+        assert!(!c.full_run.default_hit("Dockerfile"), "exclude is case-insensitive too");
+    }
+
+    #[test]
+    fn an_unknown_project_kind_is_an_error() {
+        let e = load("[[project]]\nkind = \"pyhton\"\ndir = \"svc\"\n").unwrap_err().to_string();
+        assert!(e.contains("pyhton") && e.contains("python"), "{e}");
+        for kind in PROJECT_KINDS {
+            assert!(load(&format!("[[project]]\nkind = \"{kind}\"\ndir = \"svc\"\n")).is_ok(), "{kind}");
+        }
+    }
+
+    #[test]
+    fn windows_separators_are_converted_in_unobserved_exclude_and_playwright() {
+        let text = "unobserved_exclude = ['skills\\**']\n[playwright]\ntest_dir = 'web\\e2e'\ntest_match = ['web\\e2e\\**\\*.spec.ts']\ntest_ignore = ['web\\e2e\\skip\\**']\n";
+        let mut c: Config = toml::from_str(text).unwrap();
+        c.normalize_separators(true);
+        assert_eq!(c.unobserved_exclude, ["skills/**"]);
+        assert_eq!(c.playwright.test_dir.as_deref(), Some("web/e2e"));
+        assert_eq!(c.playwright.test_match, ["web/e2e/**/*.spec.ts"]);
+        assert_eq!(c.playwright.test_ignore, ["web/e2e/skip/**"]);
+    }
+
+    #[test]
+    fn playwright_stop_at_is_validated_normalised_and_declares_nothing() {
+        let c = load("[playwright]\nstop_at = [\"lib/**\"]\n").unwrap();
+        assert_eq!(c.playwright.stop_at, ["lib/**"]);
+        assert!(!c.playwright.declared(), "stop_at says nothing about which files are specs");
+        assert!(load("[playwright]\nstop_at = [\"a/[b\"]\n").is_err());
+        let mut w: Config = toml::from_str("[playwright]\nstop_at = ['web\\lib\\**']\n").unwrap();
+        w.normalize_separators(true);
+        assert_eq!(w.playwright.stop_at, ["web/lib/**"]);
     }
 
     #[test]

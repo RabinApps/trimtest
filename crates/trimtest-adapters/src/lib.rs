@@ -1,6 +1,8 @@
 //! Per-ecosystem adapters and project detection.
 mod android_instr;
 mod cov;
+#[cfg(test)]
+mod pw_cov_test;
 pub use cov::IncompleteCoverage;
 mod dart;
 mod detox;
@@ -72,6 +74,36 @@ fn gradle_project_dirs(groovy: &str, kts: &str) -> BTreeMap<String, String> {
     out
 }
 
+/// Import roots of a uv workspace: each `[tool.uv.workspace] members` directory (a flat package or a `src/` layout),
+/// so `import a_pkg` from a test reaches `packages/a/src/a_pkg`. Supports `*` as a whole path segment, which is the
+/// common `packages/*`. Any other glob shape is not expanded: no roots are added for it, so its modules fall back to
+/// the widening every unresolved import already gets.
+fn uv_workspace_roots(root: &Path, markers: &BTreeMap<String, Vec<String>>) -> Vec<String> {
+    let text = read(root, "", "pyproject.toml");
+    let Some(section) = text.split_once("[tool.uv.workspace]").map(|(_, rest)| rest.split("\n[").next().unwrap_or("")) else {
+        return Vec::new();
+    };
+    let members = regex::Regex::new(r"(?s)members\s*=\s*\[([^\]]*)\]").unwrap();
+    let quoted = regex::Regex::new(r#"['"]([^'"]+)['"]"#).unwrap();
+    let mut out = Vec::new();
+    for c in members.captures_iter(section) {
+        for p in quoted.captures_iter(&c[1]) {
+            let pattern: Vec<&str> = p[1].trim_matches('/').split('/').collect();
+            for dir in markers.keys() {
+                let segs: Vec<&str> = dir.split('/').collect();
+                let matches = !dir.is_empty() && segs.len() == pattern.len() && segs.iter().zip(&pattern).all(|(s, q)| *q == "*" || s == q);
+                if matches && markers[dir].iter().any(|n| n == "pyproject.toml") {
+                    out.push(dir.clone());
+                    out.push(join(dir, "src"));
+                }
+            }
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
 /// `pythonpath` entries and the doctest switch from pyproject.toml / pytest.ini / tox.ini / setup.cfg.
 fn pytest_config(root: &Path, dir: &str, names: &[String]) -> (Vec<String>, bool) {
     let mut text = String::new();
@@ -103,33 +135,114 @@ fn pubspec_name(spec: &str) -> String {
     spec.lines().find_map(|l| l.strip_prefix("name:")).map(|n| n.split('#').next().unwrap_or("").trim().trim_matches(|c| c == '"' || c == '\'').to_string()).unwrap_or_default()
 }
 
-/// Path dependencies and pub-workspace members of a pubspec: (package name, repo-relative dir).
-fn dart_local_packages(root: &Path, dir: &str, spec: &str) -> Vec<(String, String)> {
+/// Direct path dependencies and pub-workspace members of one pubspec: (package name, repo-relative dir).
+fn dart_direct_packages(root: &Path, dir: &str, spec: &str) -> Vec<(String, String)> {
+    let spec = spec.replace("\r\n", "\n");
     let mut out: Vec<(String, String)> = Vec::new();
     let nested = regex::Regex::new(r"(?m)^[ \t]+(\w+):[ \t]*\n[ \t]+path:[ \t]*(\S+)").unwrap();
     let inline = regex::Regex::new(r"(\w+):[ \t]*\{[^}]*path:[ \t]*([^,}\s]+)").unwrap();
-    for c in nested.captures_iter(spec).chain(inline.captures_iter(spec)) {
+    for c in nested.captures_iter(&spec).chain(inline.captures_iter(&spec)) {
         if let Some(d) = normalize(&join(dir, c[2].trim_matches(|ch| ch == '"' || ch == '\''))) {
             out.push((c[1].to_string(), d));
         }
     }
-    // pub workspaces: `workspace:` lists member directories.
-    if let Some(i) = spec.find("\nworkspace:") {
-        for l in spec[i + 1..].lines().skip(1) {
+    for d in dart_member_dirs(root, dir).into_iter().filter(|m| m != dir) {
+        let name = pubspec_name(&read(root, &d, "pubspec.yaml"));
+        if !name.is_empty() {
+            out.push((name, d));
+        }
+    }
+    out
+}
+
+/// Path dependencies and pub-workspace / melos members of a pubspec, closed transitively (a path dependency's own
+/// path dependencies count too): (package name, repo-relative dir).
+fn dart_local_packages(root: &Path, dir: &str, spec: &str) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    let mut seen: std::collections::BTreeSet<String> = std::collections::BTreeSet::from([dir.to_string()]);
+    let mut queue = dart_direct_packages(root, dir, spec);
+    while let Some((name, d)) = queue.pop() {
+        if !out.contains(&(name.clone(), d.clone())) {
+            out.push((name, d.clone()));
+        }
+        if seen.insert(d.clone()) {
+            let inner = read(root, &d, "pubspec.yaml");
+            queue.extend(dart_direct_packages(root, &d, &inner));
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// Where a full run of a workspace runs its tests: the root and each member that has a `test/` folder, each with its
+/// own tool. Empty for a lone package, which runs once at its root.
+fn dart_full_runs(root: &Path, dir: &str, flutter: bool, members: &[String]) -> Vec<(String, bool)> {
+    if members.is_empty() {
+        return Vec::new();
+    }
+    let has_tests = |d: &str| root.join(d).join("test").is_dir();
+    let mut out: Vec<(String, bool)> = Vec::new();
+    if has_tests(dir) {
+        out.push((dir.to_string(), flutter));
+    }
+    for m in members.iter().filter(|m| has_tests(m)) {
+        out.push((m.clone(), read(root, m, "pubspec.yaml").contains("sdk: flutter")));
+    }
+    out
+}
+
+/// Repo-relative directories of the packages a pub workspace (`workspace:` in the pubspec at `dir`) or a melos
+/// workspace (`packages:` in its `melos.yaml`) lists. An entry may be a glob; each must hold a `pubspec.yaml`.
+fn dart_member_dirs(root: &Path, dir: &str) -> Vec<String> {
+    let list = |text: &str, key: &str| -> Vec<String> {
+        let text = text.replace("\r\n", "\n");
+        let mut out = Vec::new();
+        let mut inside = false;
+        for l in text.lines() {
             let t = l.trim();
-            match t.strip_prefix("- ") {
-                Some(m) => {
-                    if let Some(d) = normalize(&join(dir, m.trim())) {
-                        let name = pubspec_name(&read(root, &d, "pubspec.yaml"));
-                        if !name.is_empty() {
-                            out.push((name, d));
-                        }
-                    }
+            if t.is_empty() || t.starts_with('#') {
+                continue;
+            }
+            if !l.starts_with([' ', '\t']) && !l.starts_with('-') {
+                inside = t.strip_prefix(key).is_some_and(|r| r.trim_start().starts_with(':'));
+                continue;
+            }
+            if let (true, Some(m)) = (inside, t.strip_prefix("- ")) {
+                let m = m.split(" #").next().unwrap_or("").trim().trim_matches(|c| c == '"' || c == '\'');
+                if !m.is_empty() && !m.starts_with('!') {
+                    out.push(m.trim_end_matches('/').to_string());
                 }
-                None if t.is_empty() || t.starts_with('#') => {}
-                None => break,
             }
         }
+        out
+    };
+    let mut patterns = list(&read(root, dir, "pubspec.yaml"), "workspace");
+    patterns.extend(list(&read(root, dir, "melos.yaml"), "packages"));
+    let mut out: Vec<String> = Vec::new();
+    let mut walked: Option<Vec<String>> = None;
+    for p in patterns {
+        let Some(pat) = normalize(&join(dir, &p)) else { continue };
+        if !pat.contains(['*', '?', '[', '{']) {
+            if root.join(&pat).join("pubspec.yaml").is_file() {
+                out.push(pat);
+            }
+            continue;
+        }
+        let dirs = walked.get_or_insert_with(|| {
+            WalkBuilder::new(root.join(dir))
+                .hidden(false)
+                .require_git(false)
+                .max_depth(Some(8))
+                .filter_entry(|e| !trimtest_core::select::skip_entry(e))
+                .build()
+                .flatten()
+                .filter(|e| e.file_name() == "pubspec.yaml")
+                .filter_map(|e| e.path().parent().and_then(|p| p.strip_prefix(root).ok()).map(|p| p.to_string_lossy().replace('\\', "/")))
+                .collect()
+        });
+        // `*` stays inside one directory unless the pattern says `**`.
+        out.extend(dirs.iter().filter(|d| trimtest_core::glob::matches(&pat, d) && (pat.contains("**") || d.matches('/').count() == pat.matches('/').count())).cloned());
     }
     out.sort();
     out.dedup();
@@ -142,7 +255,7 @@ fn dart_assets(dir: &str, spec: &str) -> Vec<String> {
     let clean = |v: &str| v.split(" #").next().unwrap_or("").trim().trim_matches(|c| c == '"' || c == '\'').to_string();
     let mut out: Vec<String> = Vec::new();
     let (mut in_flutter, mut section) = (false, "");
-    for l in spec.lines() {
+    for l in spec.replace("\r\n", "\n").lines() {
         let t = l.trim();
         if t.is_empty() || t.starts_with('#') {
             continue;
@@ -295,6 +408,7 @@ fn is_member(root: &Path, kind: &str, outer: &str, dir: &str, ws: &go::GoWorkspa
         // With workspace mode off a nested module is outside the outer one's `./...` patterns, so it
         // must run as its own project even when a `replace` also names it.
         "go" => ws.active() && go_local_modules(root, outer, ws).iter().any(|(_, d)| d == dir),
+        "dart" => dart_member_dirs(root, outer).iter().any(|m| m == dir),
         "python" => {
             let t = read(root, outer, "pyproject.toml");
             t.contains("tool.uv.workspace") || t.contains("tool.hatch.envs") || t.contains("tool.pdm") || t.contains("tool.poetry.packages")
@@ -385,6 +499,7 @@ pub(crate) fn detect_with(root: &Path, cfg: &trimtest_core::config::Config, ws: 
     let forced = |kind: &str, dir: &str| cfg.project.iter().any(|p| p.kind == kind && p.dir.trim_matches('/') == dir);
     let mut maestro_roots: std::collections::BTreeSet<String> = Default::default();
 
+    let uv_roots = uv_workspace_roots(root, &markers);
     for (dir, names) in &markers {
         // Python
         // A lone conftest.py only makes a project when no real Python project config encloses or sits below it.
@@ -400,7 +515,7 @@ pub(crate) fn detect_with(root: &Path, cfg: &trimtest_core::config::Config, ws: 
                     runner,
                     root: dir.clone(),
                     prefix: runner_prefix(cfg, runner.kinds(), root, dir, &[("uv.lock", &["uv", "run"]), ("poetry.lock", &["poetry", "run"])]),
-                    extra_roots: cfg.import_roots.iter().cloned().chain(pythonpath).collect(),
+                    extra_roots: cfg.import_roots.iter().cloned().chain(pythonpath).chain(uv_roots.iter().cloned()).collect(),
                     doctest,
                     test_files: python::pytest_test_files(root, dir, &markers),
                 }
@@ -543,7 +658,9 @@ pub(crate) fn detect_with(root: &Path, cfg: &trimtest_core::config::Config, ws: 
             let pkg: serde_json::Value = serde_json::from_str(&read(root, dir, "package.json")).unwrap_or_default();
             if detox_present(&pkg, names, forced("detox", dir)) && claim("detox", dir) {
                 let prefix = runner_prefix(cfg, &["detox", "js"], root, dir, &[("pnpm-lock.yaml", &["pnpm", "exec"]), ("yarn.lock", &["yarn"]), ("bun.lock", &["bunx"]), ("bun.lockb", &["bunx"])]);
-                out.push(Box::new(detox::Detox { root: dir.clone(), e2e_dirs: detox::e2e_dirs(dir, &detox_config_text(root, dir, names, &pkg)), prefix }));
+                let e2e_dirs = detox::e2e_dirs(dir, &detox_config_text(root, dir, names, &pkg));
+                let (aliases, test_globs) = detox_js_config(root, dir, &e2e_dirs);
+                out.push(Box::new(detox::Detox { root: dir.clone(), e2e_dirs, prefix, aliases, test_globs }));
             }
         }
         // Rust
@@ -574,7 +691,17 @@ pub(crate) fn detect_with(root: &Path, cfg: &trimtest_core::config::Config, ws: 
             let flutter = spec.contains("sdk: flutter");
             if claim("dart", dir) {
                 let patrol = dart::patrol_config(root, dir, &spec).or_else(|| forced("patrol", dir).then(Default::default));
-                let dart = dart::Dart { root: dir.clone(), package, flutter, local_packages: dart_local_packages(root, dir, &spec), assets: dart_assets(dir, &spec), patrol: patrol.clone() };
+                let local_packages = dart_local_packages(root, dir, &spec);
+                // A path dependency's assets are bundled into this package's tests too.
+                let mut assets = dart_assets(dir, &spec);
+                for (_, d) in &local_packages {
+                    assets.extend(dart_assets(d, &read(root, d, "pubspec.yaml")));
+                }
+                assets.sort();
+                assets.dedup();
+                let members = dart_member_dirs(root, dir);
+                let full_runs = dart_full_runs(root, dir, flutter, &members);
+                let dart = dart::Dart { root: dir.clone(), package, flutter, local_packages, members, assets, patrol: patrol.clone(), full_runs };
                 out.push(Box::new(dart.clone()));
                 if patrol.is_some() {
                     // Patrol tests run on a device through `patrol test`: a separate adapter over the same sources.
@@ -605,13 +732,17 @@ pub(crate) fn detect_with(root: &Path, cfg: &trimtest_core::config::Config, ws: 
             if test_cmd.is_empty() {
                 test_cmd = vec!["swift".into(), "test".into()];
             }
+            let manifest = read(root, dir, "Package.swift");
             out.push(Box::new(swift::Swift {
                 root: dir.clone(),
                 abs: root.join(dir),
-                targets: swift::parse_package(&read(root, dir, "Package.swift")),
+                targets: swift::parse_package(&manifest),
+                notes: swift::visibility_notes(&manifest),
                 test_cmd,
                 bundles: Default::default(),
                 complete: Default::default(),
+                manifests: Default::default(),
+                linked: Default::default(),
             }));
         }
         // Xcode projects: `Foo.xcodeproj/project.pbxproj`, one adapter per project bundle.
@@ -681,7 +812,7 @@ pub(crate) fn detect_with(root: &Path, cfg: &trimtest_core::config::Config, ws: 
                 runner,
                 prefix: runner_prefix(cfg, runner.kinds(), root, &dir, &[("uv.lock", &["uv", "run"]), ("poetry.lock", &["poetry", "run"])]),
                 root: dir,
-                extra_roots: cfg.import_roots.clone(),
+                extra_roots: cfg.import_roots.iter().cloned().chain(uv_roots.iter().cloned()).collect(),
                 doctest: false,
                 test_files: Default::default(),
             }));
@@ -720,6 +851,22 @@ fn detox_present(pkg: &serde_json::Value, names: &[String], forced: bool) -> boo
 }
 
 /// Text of every Detox configuration source (package.json `detox` key, `.detoxrc*`, `detox.config.*`).
+/// Path aliases (tsconfig `paths`, Jest `moduleNameMapper`) and Jest `testMatch` globs of the project and of each
+/// e2e directory: Detox suites usually keep their own `e2e/tsconfig.json` and `e2e/jest.config.js`.
+fn detox_js_config(root: &Path, dir: &str, e2e_dirs: &[String]) -> (Vec<(String, Vec<String>)>, Vec<String>) {
+    let (mut aliases, mut globs) = (Vec::new(), Vec::new());
+    for d in std::iter::once(dir).chain(e2e_dirs.iter().map(String::as_str)) {
+        aliases.extend(jsconfig::load_tsconfig(root, d).aliases);
+        let names: Vec<String> = std::fs::read_dir(root.join(d)).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        globs.extend(jsconfig::runner_config(root, d, &names).test_globs);
+    }
+    aliases.sort();
+    aliases.dedup();
+    globs.sort();
+    globs.dedup();
+    (aliases, globs)
+}
+
 fn detox_config_text(root: &Path, dir: &str, names: &[String], pkg: &serde_json::Value) -> String {
     let mut text = pkg.get("detox").map(|d| d.to_string()).unwrap_or_default();
     for n in names.iter().filter(|n| n.starts_with(".detoxrc") || n.starts_with("detox.config.")) {
@@ -829,7 +976,7 @@ mod arg_safety {
         assert_safe(&go.run_commands(&s(&["-dashx/a_test.go"]), false), "go");
 
         for flutter in [false, true] {
-            let d = dart::Dart { root: String::new(), package: "p".into(), flutter, local_packages: vec![], assets: vec![], patrol: None };
+            let d = dart::Dart { root: String::new(), package: "p".into(), flutter, local_packages: vec![], members: vec![], assets: vec![], patrol: None, full_runs: vec![] };
             assert_safe(&d.run_commands(&s(&["-dashx_test.dart"]), false), "dart");
             let p = dart::DartPatrol { dart: d, prefix: vec![] };
             assert_safe(&p.run_commands(&s(&["-dashx_test.dart"]), false), "patrol");
@@ -862,7 +1009,7 @@ mod arg_safety {
         assert_safe(&sql.run_commands(&s(&["-dashx.sql"]), false), "sql pgtap");
 
         assert_safe(&maestro::Maestro { root: String::new() }.run_commands(&s(&["-dashx.yaml"]), false), "maestro");
-        assert_safe(&detox::Detox { root: String::new(), e2e_dirs: vec!["e2e".into()], prefix: vec![] }.run_commands(&s(&["-dashx.test.js"]), false), "detox");
+        assert_safe(&detox::Detox { root: String::new(), e2e_dirs: vec!["e2e".into()], prefix: vec![], aliases: vec![], test_globs: vec![] }.run_commands(&s(&["-dashx.test.js"]), false), "detox");
     }
 
     #[test]
@@ -894,14 +1041,23 @@ mod arg_safety {
             all.push(Box::new(py(r)));
         }
         all.push(Box::new(go::Go { root: "g".into(), module: "m".into(), local_modules: vec![], work_dirs: vec![] }));
-        all.push(Box::new(dart::Dart { root: "d".into(), package: "p".into(), flutter: true, local_packages: vec![], assets: vec!["assets/**".into()], patrol: None }));
+        all.push(Box::new(dart::Dart {
+            root: "d".into(),
+            package: "p".into(),
+            flutter: true,
+            local_packages: vec![],
+            members: vec![],
+            assets: vec!["assets/**".into()],
+            patrol: None,
+            full_runs: vec![],
+        }));
         all.push(Box::new(ruby::Ruby { root: "r".into(), rspec: true, minitest: true, rails: false, has_rakefile: true, prefix: vec![], implicit: vec![] }));
         all.push(Box::new(php::Php { root: "x".into(), abs: d.path().into(), pest: false, framework: false, prefix: vec![], extra_triggers: vec![], rules: Default::default() }));
         all.push(Box::new(elixir::Elixir::from_texts("e", &[("e".into(), "def project, do: [app: :m]".into())])));
         all.push(Box::new(dotnet::Dotnet { root: "n".into(), abs: d.path().into(), projects: Default::default(), solutions: vec![] }));
         all.push(Box::new(sql::Sql { root: "q".into(), repo: d.path().into(), prefix: vec![] }));
         all.push(Box::new(maestro::Maestro { root: "m".into() }));
-        all.push(Box::new(detox::Detox { root: "t".into(), e2e_dirs: vec!["t/e2e".into()], prefix: vec![] }));
+        all.push(Box::new(detox::Detox { root: "t".into(), e2e_dirs: vec!["t/e2e".into()], prefix: vec![], aliases: vec![], test_globs: vec![] }));
         all.push(Box::new(rust::Rust { root: "u".into(), crates: Default::default(), opaque: Default::default(), expr: Default::default() }));
         for gradle in [true, false] {
             all.push(Box::new(jvm::Jvm {
@@ -938,5 +1094,179 @@ mod any_spec_sync {
     #[test]
     fn graph_and_core_agree_on_any_spec() {
         assert_eq!(trimtest_graph::ANY_SPEC, trimtest_core::adapter::ANY_SPEC);
+    }
+}
+
+#[cfg(test)]
+mod dart_workspace {
+    use super::*;
+
+    fn tree(files: &[(&str, &str)]) -> tempfile::TempDir {
+        let d = tempfile::tempdir().unwrap();
+        for (rel, body) in files {
+            let p = d.path().join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, body).unwrap();
+        }
+        d
+    }
+
+    fn names(root: &Path) -> Vec<String> {
+        detect(root, &trimtest_core::config::Config::default()).iter().filter(|a| a.name().starts_with("dart") || a.name().starts_with("flutter")).map(|a| a.name()).collect()
+    }
+
+    #[test]
+    fn a_nested_pubspec_the_workspace_does_not_list_gets_its_own_adapter() {
+        let d = tree(&[
+            (
+                "pubspec.yaml",
+                "name: outer
+workspace:
+  - packages/a
+",
+            ),
+            (
+                "packages/a/pubspec.yaml",
+                "name: a
+",
+            ),
+            (
+                "example/pubspec.yaml",
+                "name: example
+",
+            ),
+            (
+                "tools/gen/pubspec.yaml",
+                "name: gen
+",
+            ),
+        ]);
+        let n = names(d.path());
+        assert!(n.contains(&"dart@example".to_string()), "{n:?}");
+        assert!(n.contains(&"dart@tools/gen".to_string()), "{n:?}");
+        assert!(!n.contains(&"dart@packages/a".to_string()), "a listed member is absorbed: {n:?}");
+    }
+
+    #[test]
+    fn a_full_run_runs_each_member_that_has_tests_and_skips_a_root_without_any() {
+        let d = tree(&[
+            ("pubspec.yaml", "name: ws\nworkspace:\n  - packages/a\n  - packages/b\n  - packages/c\n"),
+            ("packages/a/pubspec.yaml", "name: a\n"),
+            ("packages/a/test/a_test.dart", "void main() {}\n"),
+            ("packages/b/pubspec.yaml", "name: b\ndependencies:\n  flutter:\n    sdk: flutter\n"),
+            ("packages/b/test/b_test.dart", "void main() {}\n"),
+            ("packages/c/pubspec.yaml", "name: c\n"),
+        ]);
+        let all = detect(d.path(), &trimtest_core::config::Config::default());
+        let dart = all.iter().find(|a| a.name() == "dart@example" || a.name().starts_with("dart")).unwrap();
+        let got: Vec<(String, String)> = dart.run_commands(&[], true).into_iter().map(|c| (c.cwd, c.argv.join(" "))).collect();
+        assert_eq!(got, vec![("packages/a".to_string(), "dart test".to_string()), ("packages/b".to_string(), "flutter test".to_string())]);
+    }
+
+    #[test]
+    fn an_unlisted_package_is_its_own_project_and_sees_its_path_dependency() {
+        let d = tree(&[
+            ("pubspec.yaml", "name: ws\nworkspace:\n  - packages/core\n"),
+            ("packages/core/pubspec.yaml", "name: core\n"),
+            ("packages/legacy/pubspec.yaml", "name: legacy\ndependencies:\n  core:\n    path: ../core\n"),
+        ]);
+        assert!(names(d.path()).contains(&"dart@packages/legacy".to_string()));
+        let spec = read(d.path(), "packages/legacy", "pubspec.yaml");
+        assert_eq!(dart_local_packages(d.path(), "packages/legacy", &spec), vec![("core".to_string(), "packages/core".to_string())]);
+    }
+
+    #[test]
+    fn a_nested_pubspec_without_any_workspace_is_its_own_project() {
+        let d = tree(&[
+            (
+                "pubspec.yaml",
+                "name: outer
+",
+            ),
+            (
+                "packages/a/pubspec.yaml",
+                "name: a
+",
+            ),
+        ]);
+        assert!(names(d.path()).contains(&"dart@packages/a".to_string()));
+    }
+
+    #[test]
+    fn melos_packages_globs_are_members() {
+        let d = tree(&[
+            (
+                "pubspec.yaml",
+                "name: ws
+",
+            ),
+            (
+                "melos.yaml",
+                "name: ws
+packages:
+  - \"packages/*\"
+",
+            ),
+            (
+                "packages/a/pubspec.yaml",
+                "name: a
+",
+            ),
+            (
+                "other/b/pubspec.yaml",
+                "name: b
+",
+            ),
+        ]);
+        let n = names(d.path());
+        assert!(!n.contains(&"dart@packages/a".to_string()), "{n:?}");
+        assert!(n.contains(&"dart@other/b".to_string()), "{n:?}");
+        assert_eq!(dart_member_dirs(d.path(), ""), vec!["packages/a".to_string()]);
+    }
+
+    #[test]
+    fn path_dependencies_close_transitively_and_read_every_member() {
+        let d = tree(&[
+            ("pubspec.yaml", "name: ws\nworkspace:\n  - packages/app\n"),
+            ("packages/app/pubspec.yaml", "name: app\ndependencies:\n  core:\n    path: ../core\n"),
+            ("packages/core/pubspec.yaml", "name: core\ndependencies:\n  util: {path: ../../libs/util}\n"),
+            ("libs/util/pubspec.yaml", "name: util\n"),
+        ]);
+        let spec = std::fs::read_to_string(d.path().join("pubspec.yaml")).unwrap();
+        let got = dart_local_packages(d.path(), "", &spec);
+        for want in ["app", "core", "util"] {
+            assert!(got.iter().any(|(n, _)| n == want), "{want} missing from {got:?}");
+        }
+    }
+
+    #[test]
+    fn a_path_dependency_cycle_terminates() {
+        let d = tree(&[("a/pubspec.yaml", "name: a\ndependencies:\n  b:\n    path: ../b\n"), ("b/pubspec.yaml", "name: b\ndependencies:\n  a:\n    path: ../a\n")]);
+        let spec = std::fs::read_to_string(d.path().join("a/pubspec.yaml")).unwrap();
+        let got = dart_local_packages(d.path(), "a", &spec);
+        assert!(got.iter().any(|(n, _)| n == "b"), "{got:?}");
+    }
+
+    #[test]
+    fn crlf_pubspecs_still_yield_path_dependencies_and_assets() {
+        let d = tree(&[("lib_a/pubspec.yaml", "name: lib_a\r\n")]);
+        let spec = "name: app\r\ndependencies:\r\n  lib_a:\r\n    path: ../lib_a\r\nflutter:\r\n  assets:\r\n    - assets/img/\r\n    - assets/a.json\r\n";
+        let got = dart_local_packages(d.path(), "app", spec);
+        assert_eq!(got, vec![("lib_a".to_string(), "lib_a".to_string())], "{got:?}");
+        assert_eq!(dart_assets("app", spec), vec!["app/assets/a.json".to_string(), "app/assets/img/**".to_string()]);
+        let ws = "name: ws\r\nworkspace:\r\n  - pkg\r\n";
+        assert_eq!(dart_local_packages(d.path(), "", ws).len(), 0, "member without a pubspec is skipped, not crashed");
+    }
+
+    #[test]
+    fn path_dependency_assets_and_pubspecs_are_full_run_triggers() {
+        let d = tree(&[("app/pubspec.yaml", "name: app\ndependencies:\n  core:\n    path: ../core\n"), ("core/pubspec.yaml", "name: core\nflutter:\n  assets:\n    - res/\n")]);
+        let a = detect(d.path(), &trimtest_core::config::Config::default());
+        let app = a.iter().find(|x| x.name() == "dart@app").expect("app adapter");
+        let t = app.full_run_triggers();
+        let hit = |p: &str| t.iter().any(|g| trimtest_core::glob::matches(g, p));
+        assert!(hit("core/res/logo.png"), "{t:?}");
+        assert!(hit("core/pubspec.yaml"), "{t:?}");
+        assert!(hit("app/pubspec_overrides.yaml") && hit("app/melos.yaml") && hit("app/sub/flutter_test_config.dart"), "{t:?}");
     }
 }

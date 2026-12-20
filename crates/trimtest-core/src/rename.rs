@@ -20,7 +20,7 @@
 //! runs once and tests that statically reach a moved source file are still selected; only recorded tests whose
 //! executed units are identical skip it.
 
-use crate::adapter::{under_root, Adapter, ANY_SPEC};
+use crate::adapter::{under_root, Adapter, ANY_SOURCE_SPEC, ANY_SPEC};
 use crate::map::{CacheEntry, Map};
 use crate::select::{Scan, SelectedTest};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -73,6 +73,13 @@ fn scope_chain<'a>(graph: &'a BTreeMap<String, CacheEntry>, test: &str, scope: &
     graph.iter().filter(|(p, _)| scope(p).map(|d| under_root(&d, test)).unwrap_or(false)).map(|(p, e)| (p.as_str(), e.fp.as_str())).collect()
 }
 
+/// A package `__init__.py`. A move may land on one: it only adds scope beneath the package, and the changed file's
+/// scope then selects every test there that has no valid recording. Leaving one is still blocked, because that
+/// removes scope from tests that may be selected only through it.
+fn is_package_init(p: &str) -> bool {
+    p.rsplit('/').next() == Some("__init__.py")
+}
+
 /// Keep the candidates (old path -> new path) whose move provably leaves resolution unchanged; see the module docs.
 pub fn valid_moves(old: &BTreeMap<String, CacheEntry>, new: &BTreeMap<String, CacheEntry>, mut cand: BTreeMap<String, String>, scope: &dyn Fn(&str) -> Option<String>) -> BTreeMap<String, String> {
     cand.retain(|from, to| {
@@ -81,7 +88,7 @@ pub fn valid_moves(old: &BTreeMap<String, CacheEntry>, new: &BTreeMap<String, Ca
         o.fp == n.fp
             && o.ex.is_test == n.ex.is_test
             && scope(from).is_none()
-            && scope(to).is_none()
+            && (scope(to).is_none() || is_package_init(to))
             && !opaque(o)
             && !opaque(n)
             && (!o.ex.is_test || scope_chain(old, from, scope) == scope_chain(new, to, scope))
@@ -92,15 +99,45 @@ pub fn valid_moves(old: &BTreeMap<String, CacheEntry>, new: &BTreeMap<String, Ca
             importers.entry(t.as_str()).or_default().push(p.as_str());
         }
     }
+    // A file with a computed load imports every non-test file through one marker edge (`ANY_SOURCE_SPEC`). The edges
+    // compared below are what that marker stands for, as if each file were named.
+    let any = |e: &CacheEntry| e.edges.iter().any(|t| t == ANY_SOURCE_SPEC);
+    let old_any: Vec<&str> = old.iter().filter(|(_, e)| any(e)).map(|(p, _)| p.as_str()).collect();
+    let new_non_test: BTreeSet<&str> = new.iter().filter(|(_, e)| !e.ex.is_test).map(|(p, _)| p.as_str()).collect();
     loop {
+        let mapped_path = |t: &'_ str| -> String { cand.get(t).cloned().unwrap_or_else(|| t.to_string()) };
+        let old_non_test: BTreeSet<String> = old.iter().filter(|(_, e)| !e.ex.is_test).map(|(p, _)| mapped_path(p)).collect();
+        let differ: Vec<&str> = old_non_test.iter().map(String::as_str).filter(|p| !new_non_test.contains(p)).chain(new_non_test.iter().copied().filter(|p| !old_non_test.contains(*p))).collect();
         // `f` is unchanged text whose resolution maps one to one onto the new graph.
         let consistent = |f: &str| -> bool {
             let target = cand.get(f).map(String::as_str).unwrap_or(f);
             let (Some(o), Some(n)) = (old.get(f), new.get(target)) else { return false };
-            let mapped: BTreeSet<&str> = o.edges.iter().map(|t| cand.get(t).map(String::as_str).unwrap_or(t.as_str())).collect();
-            o.fp == n.fp && mapped == n.edges.iter().map(String::as_str).collect::<BTreeSet<_>>()
+            if o.fp != n.fp {
+                return false;
+            }
+            let mapped: BTreeSet<&str> = o.edges.iter().filter(|t| *t != ANY_SOURCE_SPEC).map(|t| cand.get(t).map(String::as_str).unwrap_or(t.as_str())).collect();
+            let now: BTreeSet<&str> = n.edges.iter().filter(|t| *t != ANY_SOURCE_SPEC).map(String::as_str).collect();
+            // The files each side's marker adds (never the file itself).
+            let (old_marker, new_marker) = (any(o), any(n));
+            let in_old = |x: &str| old_marker && x != target && old_non_test.contains(x);
+            let in_new = |x: &str| new_marker && x != target && new_non_test.contains(x);
+            mapped.iter().all(|x| now.contains(x) || in_new(x))
+                && now.iter().all(|x| mapped.contains(x) || in_old(x))
+                && match (old_marker, new_marker) {
+                    (false, false) => true,
+                    (true, true) => differ.iter().all(|x| *x == target || if old_non_test.contains(*x) { now.contains(x) } else { mapped.contains(x) }),
+                    (true, false) => old_non_test.iter().all(|x| x == target || now.contains(x.as_str())),
+                    (false, true) => new_non_test.iter().all(|x| *x == target || mapped.contains(x)),
+                }
         };
-        let bad: Vec<String> = cand.keys().filter(|c| !(consistent(c) && importers.get(c.as_str()).map(|v| v.iter().all(|i| consistent(i))).unwrap_or(true))).cloned().collect();
+        // The files with a computed load import every file that was not a test.
+        let any_consistent = old_any.iter().all(|f| consistent(f));
+        let imported_by_any = |c: &str| old.get(c).is_some_and(|e| !e.ex.is_test);
+        let bad: Vec<String> = cand
+            .keys()
+            .filter(|c| !(consistent(c) && importers.get(c.as_str()).map(|v| v.iter().all(|i| consistent(i))).unwrap_or(true) && (any_consistent || !imported_by_any(c))))
+            .cloned()
+            .collect();
         if bad.is_empty() {
             return cand;
         }
@@ -268,6 +305,29 @@ mod tests {
     }
 
     #[test]
+    fn a_module_may_move_into_a_package_init() {
+        // `pkg/util.py` -> `pkg/util/__init__.py`: identical content, importers unchanged, and the new scope is the package.
+        let scope = |p: &str| (p == "pkg/util/__init__.py").then(|| "pkg/util".to_string());
+        let old = graph(&[("pkg/util.py", entry("U", &[], false)), ("app.py", entry("A", &["pkg/util.py"], false))]);
+        let new = graph(&[("pkg/util/__init__.py", entry("U", &[], false)), ("app.py", entry("A", &["pkg/util/__init__.py"], false))]);
+        assert_eq!(valid_moves(&old, &new, pair("pkg/util.py", "pkg/util/__init__.py"), &scope), pair("pkg/util.py", "pkg/util/__init__.py"));
+    }
+
+    #[test]
+    fn a_conftest_moving_in_and_a_package_init_leaving_still_do_not_move() {
+        // A conftest brings its scope to a new directory: still a full run, not a rename.
+        let scope = |p: &str| (p == "tests/conftest.py").then(|| "tests".to_string());
+        let old = graph(&[("helpers.py", entry("H", &[], false))]);
+        let new = graph(&[("tests/conftest.py", entry("H", &[], false))]);
+        assert!(valid_moves(&old, &new, pair("helpers.py", "tests/conftest.py"), &scope).is_empty());
+        // A package init leaving its package removes scope from the tests beneath it.
+        let scope = |p: &str| (p == "pkg/util/__init__.py").then(|| "pkg/util".to_string());
+        let old = graph(&[("pkg/util/__init__.py", entry("U", &[], false))]);
+        let new = graph(&[("pkg/util.py", entry("U", &[], false))]);
+        assert!(valid_moves(&old, &new, pair("pkg/util/__init__.py", "pkg/util.py"), &scope).is_empty());
+    }
+
+    #[test]
     fn a_moved_file_must_resolve_its_own_imports_to_the_same_files() {
         let old = graph(&[("a.py", entry("X", &["dep.py"], false)), ("dep.py", entry("D", &[], false))]);
         let same = graph(&[("sub/a.py", entry("X", &["dep.py"], false)), ("dep.py", entry("D", &[], false))]);
@@ -320,6 +380,7 @@ mod tests {
         use crate::map::RecEntry;
         let old_g = graph(&[("lib.py", entry("L", &[], false)), ("t.py", entry("T", &["lib.py"], true))]);
         let rec = RecEntry {
+            stop_at: Vec::new(),
             spawn_checked: false,
             unbuilt: false,
             fp: "T".into(),

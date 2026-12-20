@@ -298,8 +298,8 @@ fn absolute_path_in(m: &Map) -> Option<String> {
 /// Everything `Map::load` checks, on bytes that are not yet installed, plus that the map names `commit`.
 fn validate(bytes: &[u8], commit: &str) -> Result<()> {
     let m: Map = serde_json::from_slice(bytes).map_err(|e| anyhow::anyhow!("not a valid map ({e})"))?;
-    if m.version != MAP_VERSION {
-        bail!("map format v{} (this trimtest reads v{MAP_VERSION})", m.version);
+    if !trimtest_core::map::readable_version(m.version) {
+        bail!("map format v{} (this trimtest reads v{} to v{MAP_VERSION})", m.version, trimtest_core::map::OLDEST_READABLE_MAP_VERSION);
     }
     if m.tool != TOOL_VERSION {
         bail!("recorded by trimtest {:?}, this is {TOOL_VERSION}", m.tool);

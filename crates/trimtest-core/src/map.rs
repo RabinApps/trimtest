@@ -6,7 +6,18 @@ use std::path::{Path, PathBuf};
 
 /// Most `ignore`-matched files whose content is fingerprinted; beyond this nothing is stored.
 pub const MAX_IGNORED_TRACKED: usize = 20_000;
-pub const MAP_VERSION: u32 = 4;
+/// 5: a computed load is stored as one `ANY_SOURCE_SPEC` edge instead of an edge to every non-test file. An older
+/// trimtest would read that marker as an edge to a file that does not exist and select too few tests, so it must
+/// not load these maps.
+pub const MAP_VERSION: u32 = 5;
+/// The oldest format this trimtest still reads. A version-4 map names every file a computed load reaches, which
+/// selection still follows, so its recordings survive the upgrade.
+pub const OLDEST_READABLE_MAP_VERSION: u32 = 4;
+
+/// Can this trimtest read a map written in format `version`?
+pub fn readable_version(version: u32) -> bool {
+    (OLDEST_READABLE_MAP_VERSION..=MAP_VERSION).contains(&version)
+}
 /// Written into every map; extractions cached by another trimtest version are not reused.
 pub const TOOL_VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -42,6 +53,10 @@ pub struct RecEntry {
     /// Coverage tool version the recording was made with (empty = not recorded).
     #[serde(default)]
     pub tool: String,
+    /// The `[playwright] stop_at` globs `files` was built with. Under other globs it may leave out files the test
+    /// depends on, so the recording is not used.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stop_at: Vec<String>,
     /// Wall time, in milliseconds, of the isolated run that measured this test. Only `--shard`
     /// balancing reads it; selection never does. Absent in recordings made before it existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -97,7 +112,7 @@ impl Map {
         };
         match serde_json::from_str::<Map>(&text) {
             // An older format is treated as "no map" rather than trusted.
-            Ok(map) if map.version == MAP_VERSION => Ok(Some(map)),
+            Ok(map) if readable_version(map.version) => Ok(Some(map)),
             Ok(_) => Ok(None),
             Err(e) => {
                 eprintln!("trimtest: warning: {} is corrupt ({e}); treating it as missing, run `trimtest record` to rebuild it", p.display());
@@ -112,9 +127,21 @@ impl Map {
     }
 }
 
+/// Keep `.trimtest/` out of `git status` whether or not `trimtest init` ever ran: the directory ignores itself.
+/// An existing `.gitignore` there is the user's and is left alone. Best effort.
+fn ignore_in_git(dir: &Path) {
+    use std::io::Write;
+    if let Ok(mut f) = std::fs::OpenOptions::new().write(true).create_new(true).open(dir.join(".gitignore")) {
+        let _ = f.write_all(b"# Written by trimtest: everything in this directory is local state.\n*\n");
+    }
+}
+
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     let dir = path.parent().unwrap_or(Path::new("."));
     std::fs::create_dir_all(dir)?;
+    if dir.file_name().is_some_and(|n| n == ".trimtest") {
+        ignore_in_git(dir);
+    }
     let tmp = dir.join(format!(".{}.{}.tmp", path.file_name().and_then(|n| n.to_str()).unwrap_or("file"), std::process::id()));
     std::fs::write(&tmp, bytes)?;
     // On Windows a rename onto a file another process has open (an indexer, antivirus, a concurrent
@@ -148,13 +175,13 @@ struct Failed {
     tests: Vec<String>,
 }
 
-/// Tests that failed the last time they ran against this baseline. Failures seen against another
-/// baseline say nothing about this one.
+/// Tests that failed the last time they ran, whatever baseline that run used. A failure stays until a run of that
+/// test passes: a `--full` run, a re-record or a rebase changes the baseline but not the fact that the test failed.
 ///
 /// `None` means the record exists but cannot be read or parsed, so what failed last time is
 /// unknown (a warning is printed): callers that must not skip a failing test should run everything.
-/// A missing file or another baseline is `Some(vec![])`: there is nothing to carry over.
-pub fn load_failed_checked(root: &Path, base: &str) -> Option<Vec<String>> {
+/// A missing file is `Some(vec![])`: there is nothing to carry over.
+pub fn load_failed_checked(root: &Path, _base: &str) -> Option<Vec<String>> {
     let path = Map::dir(root).join("lastfailed.json");
     let text = match std::fs::read_to_string(&path) {
         Ok(t) => t,
@@ -165,8 +192,7 @@ pub fn load_failed_checked(root: &Path, base: &str) -> Option<Vec<String>> {
         }
     };
     match serde_json::from_str::<Failed>(&text) {
-        Ok(f) if f.base == base => Some(f.tests),
-        Ok(_) => Some(Vec::new()),
+        Ok(f) => Some(f.tests),
         Err(e) => {
             eprintln!("trimtest: warning: {} is corrupt ({e}); last run's failures are unknown", path.display());
             None
@@ -211,11 +237,11 @@ mod tests {
     }
 
     #[test]
-    fn failed_tests_are_scoped_to_a_baseline_and_writes_leave_no_temp_files() {
+    fn failed_tests_survive_a_new_baseline_and_writes_leave_no_temp_files() {
         let d = tempfile::tempdir().unwrap();
         save_failed(d.path(), "abc", &["t1".to_string(), "t2".to_string()]).unwrap();
         assert_eq!(load_failed(d.path(), "abc"), vec!["t1".to_string(), "t2".to_string()]);
-        assert!(load_failed(d.path(), "other").is_empty());
+        assert_eq!(load_failed(d.path(), "other"), vec!["t1".to_string(), "t2".to_string()], "failures outlive a change of baseline");
         let leftovers: Vec<_> = std::fs::read_dir(Map::dir(d.path())).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().ends_with(".tmp")).collect();
         assert!(leftovers.is_empty());
     }
@@ -229,6 +255,6 @@ mod tests {
         assert_eq!(load_failed_checked(d.path(), "abc"), None);
         save_failed(d.path(), "abc", &["t1".to_string()]).unwrap();
         assert_eq!(load_failed_checked(d.path(), "abc"), Some(vec!["t1".to_string()]));
-        assert_eq!(load_failed_checked(d.path(), "zzz"), Some(vec![]));
+        assert_eq!(load_failed_checked(d.path(), "zzz"), Some(vec!["t1".to_string()]));
     }
 }

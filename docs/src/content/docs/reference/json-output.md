@@ -148,7 +148,9 @@ commit or merge-base the run was measured against), `base_ref` (the `--base` giv
 }
 ```
 
-`edges[].kind` is `recorded_coverage`, `static_import_chain` or `rule`. When the test was not selected,
+`edges[].kind` is `recorded_coverage`, `static_import_chain`, `depends_on_all` or `rule`. A `depends_on_all` edge has a
+hop no import backs, because a file depends on every project file; the top-level `depends_on_all` array then says why,
+with the imports that lead to the cause. When the test was not selected,
 `selected` is `false` and the object has a `verdict` instead of `reasons`:
 
 | `verdict` field | Meaning |

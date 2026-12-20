@@ -1,0 +1,3 @@
+node_modules/
+.trimtest/
+pnpm-lock.yaml

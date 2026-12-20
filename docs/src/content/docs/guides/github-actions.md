@@ -25,7 +25,7 @@ jobs:
       - uses: actions/checkout@v6
         with: { fetch-depth: 0 }
 
-      # Installs the latest release to ~/.local/bin. Pin it with TRIMTEST_VERSION=v0.1.9.
+      # Installs the latest release to ~/.local/bin. Pin it with TRIMTEST_VERSION=v0.1.10.
       - name: Install trimtest
         run: |
           curl -fsSL https://raw.githubusercontent.com/RabinApps/trimtest/main/install.sh | sh
@@ -68,6 +68,11 @@ on:
 
 The `schedule` trigger and `github.event_name` checks stay as in the example above. The label name is yours to choose.
 Create it in the repository once, since a `labeled` event for a label that does not exist cannot happen.
+
+## Dart and Flutter
+
+A project that gets trimtest from pub.dev runs it through `dart run trimtest` in the job. The complete workflow is
+[examples/dart-github-actions.yml](https://github.com/RabinApps/trimtest/blob/main/examples/dart-github-actions.yml).
 
 ## Notes
 
@@ -125,7 +130,7 @@ so measure before raising it on a shared runner.
 `TRIMTEST_VERSION` pins only the binary. Fetch the script from the same tag to pin both:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/RabinApps/trimtest/v0.1.9/install.sh | TRIMTEST_VERSION=v0.1.9 sh
+curl -fsSL https://raw.githubusercontent.com/RabinApps/trimtest/v0.1.10/install.sh | TRIMTEST_VERSION=v0.1.10 sh
 echo "$HOME/.local/bin" >> "$GITHUB_PATH"   # the installer does this unless the directory is already on PATH
 ```
 
@@ -141,11 +146,11 @@ so a lockfile or manifest pins the version and nothing is fetched from a script:
 |---|---|---|
 | Python | `uv add --dev trimtest` | `uv run trimtest run --base ...` |
 | JavaScript | `npm install --save-dev --save-exact @trimtest/cli` | `npx trimtest run --base ...` |
-| Go | `go get -tool github.com/RabinApps/trimtest/cmd/trimtest@v0.1.9` | `go tool trimtest run --base ...` |
+| Go | `go get -tool github.com/RabinApps/trimtest/cmd/trimtest@v0.1.10` | `go tool trimtest run --base ...` |
 | Dart and Flutter | `dart pub add --dev trimtest` | `dart run trimtest run --base ...` |
 | Any runner with Homebrew | none | `brew install rabinapps/tap/trimtest` |
 
-`go get -tool` needs Go 1.24 or newer; with an older Go, run `go install github.com/RabinApps/trimtest/cmd/trimtest@v0.1.9`
+`go get -tool` needs Go 1.24 or newer; with an older Go, run `go install github.com/RabinApps/trimtest/cmd/trimtest@v0.1.10`
 in the job. The Go and Dart launchers download the binary on the first run, so the job needs network access then. See
 [Install](/start/install/) for every channel.
 

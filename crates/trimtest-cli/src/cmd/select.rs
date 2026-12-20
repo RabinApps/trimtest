@@ -23,7 +23,7 @@ pub(crate) struct SelectOpts {
 pub(crate) fn select_cmd(root: &Path, o: SelectOpts, level: Level) -> Result<()> {
     let SelectOpts { base, full, json, paths, tier, format, estimate, exit_code, scope } = o;
     let base_ref = base.clone();
-    let Computed { adapters, sel, base_id, .. } = compute(root, base, full, tier.into(), &scope)?;
+    let Computed { adapters, sel, base_id, untracked, .. } = compute(root, base, full, tier.into(), &scope)?;
     write_last(root, &sel, &LastCtx { base_ref: base_ref.as_deref().filter(|_| !full), base_id: &base_id, tier: tier.into() });
     let format = if json { Format::Json } else { format };
     let reasons = uncertainty(&adapters, &sel);
@@ -36,7 +36,7 @@ pub(crate) fn select_cmd(root: &Path, o: SelectOpts, level: Level) -> Result<()>
             }
         }
     } else {
-        print_selection(&sel, level);
+        print_selection(&sel, &untracked, level);
         if estimate {
             print_estimate(root, &sel)?;
         }
@@ -52,6 +52,12 @@ pub(crate) fn select_cmd(root: &Path, o: SelectOpts, level: Level) -> Result<()>
     if format != Format::Json {
         for r in &reasons {
             eprintln!("trimtest: uncertain: {r}");
+        }
+    }
+    // Notes are advisory and stderr only: they stay out of stdout and JSON, in every format.
+    for a in &adapters {
+        for line in note_lines(&a.name(), &a.notes()) {
+            eprintln!("{line}");
         }
     }
     if exit_code {
@@ -145,6 +151,11 @@ pub(crate) fn coverage_hint(sel: &Selection, base_commit: Option<&str>, static_t
     })
 }
 
+/// The stderr lines for one adapter's notes: `trimtest: {adapter}: {note}`.
+pub(crate) fn note_lines(adapter: &str, notes: &[String]) -> Vec<String> {
+    notes.iter().map(|n| format!("trimtest: {adapter}: {n}")).collect()
+}
+
 /// Why a selection may be missing tests (empty = nothing is in doubt): selected tests no runner can run
 /// here, and changed files no test is known to reach (unless everything is selected anyway).
 pub(crate) fn uncertainty(adapters: &[Box<dyn Adapter>], sel: &Selection) -> Vec<String> {
@@ -197,7 +208,7 @@ mod tests {
     use trimtest_core::select::{AdapterSelection, SelectedTest};
 
     fn pick(test: &str, tier: &str) -> SelectedTest {
-        SelectedTest { test: test.into(), reason: "x".into(), rank: 2, reasons: vec![], tier: tier.into(), recorded_only: tier == "recorded", files: vec![], units: vec![] }
+        SelectedTest { test: test.into(), reason: "x".into(), rank: 2, reasons: vec![], tier: tier.into(), recorded_only: tier == "recorded", files: vec![], units: vec![], more_reasons: 0 }
     }
 
     fn sel(adapter: &str, total: usize, picks: Vec<SelectedTest>, full: Option<&str>) -> Selection {
@@ -205,7 +216,7 @@ mod tests {
             baseline: "HEAD~1".into(),
             changed: vec!["a.swift".into()],
             unobserved: vec![],
-            adapters: vec![AdapterSelection { adapter: adapter.into(), full: full.map(Into::into), total_tests: total, selected: picks }],
+            adapters: vec![AdapterSelection { adapter: adapter.into(), full: full.map(Into::into), total_tests: total, selected: picks, reached: Vec::new() }],
         }
     }
 
@@ -253,5 +264,12 @@ mod tests {
     #[test]
     fn no_hint_for_other_adapters() {
         assert!(coverage_hint(&sel("cargo", 482, many(476, "static"), None), None, false).is_none());
+    }
+
+    #[test]
+    fn each_note_is_printed_once_with_its_adapter() {
+        let notes = vec!["Package.swift:4: a dependency edit opens every target".to_string(), "Package.swift:6: a computed path".to_string()];
+        assert_eq!(note_lines("swiftpm", &notes), vec!["trimtest: swiftpm: Package.swift:4: a dependency edit opens every target", "trimtest: swiftpm: Package.swift:6: a computed path"]);
+        assert!(note_lines("cargo", &[]).is_empty());
     }
 }

@@ -198,3 +198,21 @@ fn a_unit_selected_by_a_map_rule_is_never_skipped() {
     assert_eq!(runs(state.path()), 2, "the mapped file changed again: the test must run\n{}", out(&o));
     assert!(!out(&o).contains("cached (same inputs"), "{}", out(&o));
 }
+
+/// A data file the test could read at run time is not in its closure, but it is an input all the same: editing it
+/// must run the unit again instead of replaying the old pass.
+#[test]
+fn editing_an_untracked_data_file_runs_the_unit_again() {
+    if !node_ok() {
+        return;
+    }
+    let (d, s) = repo(true, "");
+    write(d.path(), "data/x.json", "{\"a\":1}\n");
+    let o = tm(d.path(), &["run", "--reuse-results"]);
+    assert!(matches!(o.status.code(), Some(0 | 3)), "{}", out(&o));
+    assert_eq!(runs(s.path()), 1);
+    write(d.path(), "data/x.json", "{\"a\":2}\n");
+    let o = tm(d.path(), &["run", "--reuse-results"]);
+    assert!(matches!(o.status.code(), Some(0 | 3)), "{}", out(&o));
+    assert_eq!(runs(s.path()), 2, "a changed data file must invalidate the cached pass\n{}", out(&o));
+}

@@ -25,7 +25,7 @@ fn default_name(rel: &str) -> bool {
 }
 
 /// Our glob engine has no extglobs (`?(c|m)`): such a pattern is unreadable rather than silently empty.
-fn usable_glob(g: &str) -> bool {
+pub(crate) fn usable_glob(g: &str) -> bool {
     !["?(", "+(", "@(", "!(", "*("].iter().any(|x| g.contains(x)) && trimtest_core::glob::validate(g).is_ok()
 }
 

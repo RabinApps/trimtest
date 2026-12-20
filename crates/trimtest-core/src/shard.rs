@@ -34,6 +34,15 @@ pub fn shard_of(test: &str, table: &HashMap<String, usize>, n: usize) -> usize {
     table.get(test).copied().unwrap_or_else(|| hash_shard(test, n.max(1)))
 }
 
+/// A short digest of the table: shard jobs that print different digests were given different maps and will not
+/// partition the tests (a test can land on two shards or on none). Same table, same digest, whatever the order.
+pub fn digest(table: &HashMap<String, usize>) -> String {
+    let mut rows: Vec<(&String, &usize)> = table.iter().collect();
+    rows.sort();
+    let text: String = rows.iter().map(|(t, s)| format!("{t}\0{s}\n")).collect();
+    crate::hash_str(&text).chars().take(10).collect()
+}
+
 /// The hash split used when durations are unknown.
 pub fn hash_shard(test: &str, n: usize) -> usize {
     let h = crate::hash_str(test).bytes().fold(0u64, |h, b| h.wrapping_mul(31).wrapping_add(b as u64));
@@ -73,6 +82,17 @@ mod tests {
         // input order does not matter
         let t2 = table(&ms(&[("w", 5), ("x", 5), ("y", 5), ("z", 5)]), 2);
         assert_eq!(t, t2);
+    }
+
+    #[test]
+    fn the_digest_follows_the_table_and_nothing_else() {
+        let a = table(&ms(&[("a", 7), ("b", 6), ("c", 5)]), 2);
+        let b = table(&ms(&[("c", 5), ("b", 6), ("a", 7)]), 2);
+        assert_eq!(digest(&a), digest(&b));
+        // A map with other durations moves a test: the digests tell the two jobs apart.
+        let other = table(&ms(&[("a", 1), ("b", 6), ("c", 5)]), 2);
+        assert_ne!(a, other);
+        assert_ne!(digest(&a), digest(&other));
     }
 
     #[test]

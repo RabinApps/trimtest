@@ -17,12 +17,12 @@ export const details = [
 export const sections = [
   ['Start', ['start/quick-start', 'start/install', 'start/install-channels']],
   ['For AI agents', ['agents/for-ai-agents']],
-  ['Concepts', ['concepts/how-it-works', 'concepts/tiers', 'concepts/safety-rules', 'concepts/function-level']],
+  ['Concepts', ['concepts/why-tests', 'concepts/how-it-works', 'concepts/how-languages-are-traced', 'concepts/tiers', 'concepts/safety-rules', 'concepts/function-level']],
   ['Languages', ['languages/python', 'languages/javascript', 'languages/rust', 'languages/jvm', 'languages/sql', 'languages/others']],
   ['Guides', ['guides/github-actions', 'guides/sharding', 'guides/monorepos', 'guides/shared-baseline-cache', 'guides/flaky-tests', 'guides/verify', 'guides/editor-integration', 'guides/timeouts', 'guides/windows', 'guides/troubleshooting']],
   ['Reference', ['reference/cli', 'reference/config', 'reference/exit-codes', 'reference/json-output', 'reference/support-matrix']],
   ['Compare', ['compare/test-impact-analysis', 'compare/pytest', 'compare/jest-vitest', 'compare/monorepo-tools', 'compare/launchable', 'compare/develocity', 'compare/datadog-tia']],
-  ['Trust', ['trust/soundness', 'trust/limits', 'trust/changelog']],
+  ['Trust', ['trust/soundness', 'trust/limits', 'trust/benchmarks', 'trust/changelog']],
   ['Blog', ['blog', 'blog/first-release']],
   ['Project', ['project/support']],
 ];

@@ -17,14 +17,21 @@ pub struct Extracted {
 }
 
 /// Reserved import spec: "this file loads code through a computed path (`require(x)`, `importlib.import_module(x)`,
-/// `Class.forName(x)`, `plugin.Open(x)`), so it may use any file". `select::scan` adds an edge to every
-/// non-test file the adapter owns, on top of whatever the adapter's own `resolve` returns for it. Adapters emit it
-/// from `extract`, for test files and only when the argument is not a literal; a literal load resolves precisely.
+/// `Class.forName(x)`, `plugin.Open(x)`), so it may use any file". `select::scan` makes the file depend on
+/// every non-test file the adapter owns (the [`ANY_SOURCE_SPEC`] edge), on top of whatever the adapter's own `resolve`
+/// returns for it. Adapters emit it from `extract`, for test files and only when the argument is not a literal; a
+/// literal load resolves precisely.
 pub const ANY_SPEC: &str = "trimtest:any";
 
 /// Reserved edge: [`ANY_SPEC`] without the files only run from build output ([`Adapter::runs_only_when_built`]). A
 /// test that starts processes but never looks for that output gets this one.
 pub const ANY_UNBUILT_SPEC: &str = "trimtest:any-unbuilt";
+
+/// Reserved edge: what an [`ANY_SPEC`] import resolves to, every non-test file of the adapter but the file itself.
+/// `select::scan` stores this one marker instead of an edge to each such file: one computed load in every file of a
+/// large project would otherwise cost files² edges in every adapter. Each reader of `edges` expands it (selection,
+/// renames, the result cache, `record`): it covers the files that are not tests in the graph the edge belongs to.
+pub const ANY_SOURCE_SPEC: &str = "trimtest:any-source";
 
 /// All files an adapter owns, plus a symbol -> files table.
 #[derive(Default)]
@@ -170,8 +177,19 @@ pub trait Adapter: Send + Sync {
     fn name(&self) -> String;
     /// Project root relative to the repo ("" for the repo root).
     fn root(&self) -> &str;
+    /// Advisory text about this adapter's view of the project, one entry per finding. `select` prints each on
+    /// stderr as `trimtest: {adapter}: {note}` and `explain` shows them. A note never changes what is selected.
+    fn notes(&self) -> Vec<String> {
+        Vec::new()
+    }
     /// Does this adapter parse/track this repo-relative file?
     fn owns(&self, rel: &str) -> bool;
+    /// True when this read glob must not count as reading `changed`, e.g. a catch-all glob (`**`, from a path built
+    /// at run time) and a source file: source is code, never data, so such a reader must not pull in every test
+    /// that imports it. Data files and globs with a literal directory still match.
+    fn reads_skip(&self, _glob: &str, _changed: &str) -> bool {
+        false
+    }
     /// Semantic fingerprint: must not change for formatting/comment-only edits,
     /// and must change for anything that can alter behavior.
     fn fingerprint(&self, rel: &str, src: &str) -> String;
@@ -194,6 +212,18 @@ pub trait Adapter: Send + Sync {
     fn scope_dir(&self, _rel: &str) -> Option<String> {
         None
     }
+    /// Directories outside the project root whose files the project builds from (a path dependency), relative to
+    /// the repo root the scan started from and starting with `../`. A change in one forces a full run.
+    fn external_roots(&self) -> Vec<String> {
+        Vec::new()
+    }
+    /// Is this non-zero exit a pass of the runner itself, not a failure? A runner that exits non-zero when a filter
+    /// matches no test (`dart test` with a tag that selects nothing: "No tests ran") says nothing about the tests.
+    /// Such a run counts as clean, and `verify_ran` still has to prove the tests ran. `output_tail` is the end of
+    /// the command's output.
+    fn tolerates_exit(&self, _argv: &[String], _code: i32, _output_tail: &str) -> bool {
+        false
+    }
     /// Native commands that run `tests` (or everything when `all`).
     fn run_commands(&self, tests: &[String], all: bool) -> Vec<Command>;
     /// Why any change this adapter owns must run its whole suite: it is configured, but what it runs
@@ -209,6 +239,15 @@ pub trait Adapter: Send + Sync {
     /// Does `resolve` follow declared names, so that a removed declaration leaves its users with no edge?
     fn resolves_by_name(&self) -> bool {
         false
+    }
+    /// Declaration-level reach, for adapters whose files are split into `units` and whose `resolve` follows names. For each
+    /// changed file `seeds` gives (with its entry at the baseline) the files holding a declaration that the change can
+    /// reach are returned, each with the file whose declaration led to it (the seed itself is not listed). `graph` holds every
+    /// file of this adapter. A seed missing from the answer cannot be followed declaration by declaration (a file that
+    /// does not split, a change to something the compiler or a framework calls without naming it): the file-level edges
+    /// decide for it, which selects more, never fewer.
+    fn reach_units(&self, _seeds: &[(&str, Option<&crate::map::CacheEntry>)], _graph: &BTreeMap<String, crate::map::CacheEntry>) -> BTreeMap<String, Vec<(String, String)>> {
+        BTreeMap::new()
     }
     /// For adapters whose `resolve` follows names: what the same import would mean module by module. A changed file
     /// no test reaches by name is traced through these instead, so a missed name never means "run nothing".
@@ -249,6 +288,11 @@ pub trait Adapter: Send + Sync {
     fn verify_ran(&self, _tests: &[String], _started: std::time::SystemTime) -> Vec<String> {
         Vec::new()
     }
+    /// Why this file makes itself, or the tests that reach it, depend on every project file, worded to follow the
+    /// file's name ("lib/jobs.ts, which starts processes"). `None` when it does not. Only `explain` reads this.
+    fn every_file_cause(&self, _rel: &str, src: &str, _is_test: bool) -> Option<String> {
+        self.spawns_processes(src).then(|| "which starts processes".to_string())
+    }
     /// Does this test source start other processes (CLI binaries, scripts)? Coverage of the test
     /// process cannot see what children execute, so such a test is recorded as depending on
     /// every file of the project rather than on the measured subset.
@@ -259,6 +303,12 @@ pub trait Adapter: Send + Sync {
     /// process started by a test does not depend on such a file unless the test finds that output.
     fn runs_only_when_built(&self, _rel: &str) -> bool {
         false
+    }
+    /// Is this an end-to-end runner (browser or device tests)? Its tests are not covered by another adapter's unit
+    /// tests reaching the same source, so a changed file none of its own tests reached stays unobserved.
+    fn is_e2e(&self) -> bool {
+        let name = self.name();
+        ["playwright", "cypress", "maestro", "detox", "patrol", "appium"].iter().any(|p| name.starts_with(p))
     }
     /// Is this file part of the tests (a test file, or a helper only tests use)?
     fn test_side(&self, _rel: &str) -> bool {

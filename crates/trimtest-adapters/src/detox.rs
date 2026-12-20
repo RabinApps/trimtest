@@ -14,6 +14,10 @@ pub struct Detox {
     pub e2e_dirs: Vec<String>,
     /// Launcher prefix (`pnpm exec`, `yarn`); empty = `npx`.
     pub prefix: Vec<String>,
+    /// tsconfig `paths` / Jest `moduleNameMapper` aliases (prefix without the trailing `*`, replacement directories).
+    pub aliases: Vec<(String, Vec<String>)>,
+    /// Jest `testMatch` globs of the e2e config, which name tests beyond `*.test.*` / `*.spec.*` / `*.e2e.*`.
+    pub test_globs: Vec<String>,
 }
 
 const EXTS: &[&str] = &["ts", "tsx", "js", "jsx", "mjs", "cjs", "mts", "cts"];
@@ -43,6 +47,11 @@ impl Detox {
     fn is_test_name(rel: &str) -> bool {
         let n = file_name(rel);
         n.contains(".test.") || n.contains(".spec.") || n.contains(".e2e.")
+    }
+    fn named_by_config(&self, rel: &str) -> bool {
+        use crate::jsconfig::{RE_PREFIX, UNREADABLE_TESTS};
+        // A `testMatch` this reader cannot read could name any file of the e2e directory: treat them all as tests.
+        self.test_globs.iter().any(|g| g == UNREADABLE_TESTS || (!g.starts_with(RE_PREFIX) && trimtest_core::glob::matches(g, rel)))
     }
     fn in_e2e(&self, rel: &str) -> bool {
         self.e2e_dirs.iter().any(|d| under_root(d, rel))
@@ -84,12 +93,23 @@ impl Adapter for Detox {
     }
     fn extract(&self, rel: &str, src: &str) -> Extracted {
         let imports = Lang::from_path(rel).map(|l| js_imports(l, src)).unwrap_or_default();
-        Extracted { imports, provides: vec![], is_test: self.in_e2e(rel) && Self::is_test_name(rel), reads: vec![] }
+        Extracted { imports, provides: vec![], is_test: self.in_e2e(rel) && (Self::is_test_name(rel) || self.named_by_config(rel)), reads: vec![] }
     }
     fn resolve(&self, from: &str, spec: &str, idx: &Index) -> Vec<String> {
         let mut out = Vec::new();
         if spec.starts_with('.') {
             Self::try_path(&join(parent(from), spec.split('?').next().unwrap_or(spec)), idx, &mut out);
+        } else {
+            for (prefix, dirs) in &self.aliases {
+                if prefix.starts_with(crate::jsconfig::RE_PREFIX) {
+                    continue;
+                }
+                if let Some(rest) = spec.strip_prefix(prefix.as_str()) {
+                    for d in dirs.iter().filter(|d| *d != crate::jsconfig::UNREADABLE) {
+                        Self::try_path(&join(d, rest.trim_start_matches('/')), idx, &mut out);
+                    }
+                }
+            }
         }
         out.sort();
         out.dedup();
@@ -142,7 +162,7 @@ mod tests {
     use super::*;
 
     fn d(root: &str) -> Detox {
-        Detox { root: root.into(), e2e_dirs: vec![join(root, "e2e")], prefix: vec![] }
+        Detox { root: root.into(), e2e_dirs: vec![join(root, "e2e")], prefix: vec![], aliases: vec![], test_globs: vec![] }
     }
 
     #[test]
@@ -161,6 +181,23 @@ mod tests {
         assert!(a.extract("app/e2e/flows/a.e2e.ts", "").is_test);
         assert!(!a.extract("app/e2e/helpers.js", "").is_test);
         assert!(!a.extract("app/src/a.test.js", "").is_test, "unit tests stay with jest");
+    }
+
+    #[test]
+    fn aliased_helpers_and_custom_test_match_are_followed() {
+        let mut a = d("");
+        a.aliases = vec![("@e2e/".into(), vec!["e2e/support".into()]), ("~".into(), vec!["src".into()])];
+        a.test_globs = vec!["e2e/**/*.flow.ts".into()];
+        let mut idx = Index::default();
+        for f in ["e2e/support/login.ts", "src/screens/index.ts"] {
+            idx.files.insert(f.to_string());
+        }
+        assert_eq!(a.resolve("e2e/a.test.js", "@e2e/login", &idx), ["e2e/support/login.ts"]);
+        assert_eq!(a.resolve("e2e/a.test.js", "~/screens", &idx), ["src/screens/index.ts"]);
+        assert!(a.extract("e2e/checkout.flow.ts", "").is_test, "a testMatch file is a test");
+        assert!(!a.extract("e2e/support/login.ts", "").is_test);
+        a.test_globs = vec![crate::jsconfig::UNREADABLE_TESTS.into()];
+        assert!(a.extract("e2e/anything.ts", "").is_test, "an unreadable testMatch widens to every e2e file");
     }
 
     #[test]
@@ -187,7 +224,7 @@ mod tests {
 
     #[test]
     fn run_commands_escape_paths_for_jest() {
-        let a = Detox { root: "app".into(), e2e_dirs: vec!["app/e2e".into()], prefix: vec!["pnpm".into(), "exec".into()] };
+        let a = Detox { root: "app".into(), e2e_dirs: vec!["app/e2e".into()], prefix: vec!["pnpm".into(), "exec".into()], aliases: vec![], test_globs: vec![] };
         assert_eq!(a.run_commands(&["app/e2e/a(1).test.js".into()], false)[0].argv, ["pnpm", "exec", "detox", "test", "e2e/a\\(1\\)\\.test\\.js"]);
         assert_eq!(d("").run_commands(&[], true)[0].argv, ["npx", "detox", "test"]);
     }

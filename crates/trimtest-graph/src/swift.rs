@@ -3,13 +3,91 @@ use super::*;
 const SWIFT_REFS: &[&str] = &["simple_identifier", "type_identifier"];
 const SWIFT_TYPES: &[&str] = &["class_declaration", "protocol_declaration"];
 
-fn swift_has_directive(node: Node) -> bool {
-    if node.kind() == "directive" {
-        return true;
+#[derive(Clone, Copy)]
+enum SwiftDirective {
+    If,
+    ElseIf,
+    Else,
+    EndIf,
+}
+
+fn swift_directive(node: Node, src: &[u8]) -> Option<SwiftDirective> {
+    if node.kind() != "directive" {
+        return None;
     }
-    let mut c = node.walk();
-    let found = node.children(&mut c).any(swift_has_directive);
-    found
+    match text(node.child(0)?, src) {
+        "#if" => Some(SwiftDirective::If),
+        "#elseif" => Some(SwiftDirective::ElseIf),
+        "#else" => Some(SwiftDirective::Else),
+        "#endif" => Some(SwiftDirective::EndIf),
+        _ => None,
+    }
+}
+
+/// Split sibling nodes into conditional branches. Each declaration is visited with its branch key prefix
+/// (`if#1.b0.`), and one whole-file skeleton unit is returned per `#if` run for the directive lines and conditions.
+/// Nested, unpaired or unknown directives return `None`, which keeps the file at file level.
+fn swift_fold_branches<'a>(nodes: &[Node<'a>], src: &[u8], next_if: &std::cell::Cell<usize>, mut visit: impl FnMut(Node<'a>, &str) -> bool) -> Option<Vec<RawUnit>> {
+    struct Open {
+        number: usize,
+        branch: usize,
+        else_seen: bool,
+        skeleton: String,
+    }
+    let directive_tokens = |node: Node, out: &mut String| {
+        let mut refs = std::collections::BTreeSet::new();
+        collect_k(node, src, &|_| false, out, &mut refs, SWIFT_REFS);
+    };
+    let mut open: Option<Open> = None;
+    let mut skeletons = Vec::new();
+    for &node in nodes {
+        if node.kind() == "directive" {
+            let kind = swift_directive(node, src)?;
+            match kind {
+                SwiftDirective::If => {
+                    if open.is_some() {
+                        return None;
+                    }
+                    let number = next_if.get() + 1;
+                    next_if.set(number);
+                    let mut skeleton = String::new();
+                    directive_tokens(node, &mut skeleton);
+                    open = Some(Open { number, branch: 0, else_seen: false, skeleton });
+                }
+                SwiftDirective::ElseIf => {
+                    let state = open.as_mut()?;
+                    if state.else_seen {
+                        return None;
+                    }
+                    state.branch += 1;
+                    directive_tokens(node, &mut state.skeleton);
+                }
+                SwiftDirective::Else => {
+                    let state = open.as_mut()?;
+                    if state.else_seen {
+                        return None;
+                    }
+                    state.else_seen = true;
+                    state.branch += 1;
+                    directive_tokens(node, &mut state.skeleton);
+                }
+                SwiftDirective::EndIf => {
+                    let mut state = open.take()?;
+                    directive_tokens(node, &mut state.skeleton);
+                    skeletons.push(RawUnit { key: format!("if#{}.skeleton", state.number), kind: RawKind::Stmt, tokens: state.skeleton, names: vec![], refs: vec![], body: (0, 0) });
+                }
+            }
+        } else {
+            let prefix = open.as_ref().map(|s| format!("if#{}.b{}.", s.number, s.branch)).unwrap_or_default();
+            if !visit(node, &prefix) {
+                return None;
+            }
+        }
+    }
+    if open.is_some() {
+        return None;
+    }
+    Some(skeletons)
 }
 
 /// Names bound by the non-function members of a type or by a top-level declaration: property patterns and
@@ -65,44 +143,146 @@ fn swift_member_name(m: Node, src: &[u8]) -> Option<String> {
     }
 }
 
-fn swift_func(node: Node, key: String, src: &[u8]) -> RawUnit {
+/// Does this node only introduce a name (a binding, a parameter, a function being declared, a case) rather than use one?
+fn swift_introduces(n: Node) -> bool {
+    let Some(p) = n.parent() else { return false };
+    match n.kind() {
+        "pattern" => matches!(p.kind(), "property_declaration" | "protocol_property_declaration"),
+        "simple_identifier" => match p.kind() {
+            "parameter" | "lambda_parameter" | "enum_entry" => true,
+            "function_declaration" | "protocol_function_declaration" => n.prev_sibling().is_some_and(|s| s.kind() == "func"),
+            _ => false,
+        },
+        "type_identifier" => matches!(p.kind(), "class_declaration" | "protocol_declaration" | "typealias_declaration" | "associatedtype_declaration"),
+        _ => false,
+    }
+}
+
+/// The names a unit uses: every identifier except the ones it only introduces, minus what `skip` leaves to other units.
+fn swift_uses(node: Node, src: &[u8], skip: &dyn Fn(Node) -> bool, out: &mut std::collections::BTreeSet<String>) {
+    if is_ignorable_comment(node, src) || skip(node) || swift_introduces(node) {
+        return;
+    }
+    if node.child_count() == 0 {
+        if SWIFT_REFS.contains(&node.kind()) {
+            out.insert(text(node, src).to_string());
+        }
+        return;
+    }
+    let mut c = node.walk();
+    for ch in node.children(&mut c) {
+        swift_uses(ch, src, skip, out);
+    }
+}
+
+/// A name in a unit's `names` that starts with this character is not a declared name but a fact about the unit
+/// `\u{1}in:Type`: a function-like unit is a member of `Type` (the extended type for an extension).
+pub const SWIFT_META_IN: &str = "\u{1}in:";
+/// `\u{1}type:Type`: a type header unit declares or extends `Type`.
+pub const SWIFT_META_TYPE: &str = "\u{1}type:";
+/// The unit, or the type it is a member of, carries something that can make the compiler or a framework call it
+/// without its name appearing: an attribute, a conformance, or it is an extension.
+pub const SWIFT_META_RISKY: &str = "\u{1}risky";
+/// Marks a declaration marked `private` or `fileprivate`: only its own file can name it.
+pub const SWIFT_META_PRIVATE: &str = "\u{1}private";
+/// The unit has an attribute this does not know to be harmless (`@objc`, `@main`, a property wrapper, ...).
+pub const SWIFT_META_ATTR: &str = "\u{1}attr";
+/// A protocol header: its requirements are not units, so a change to it can change any conforming type.
+pub const SWIFT_META_PROTOCOL: &str = "\u{1}protocol";
+
+/// Attributes that change nothing about who can reach a declaration at run time.
+const HARMLESS_ATTRIBUTES: &[&str] = &[
+    "available",
+    "MainActor",
+    "discardableResult",
+    "inlinable",
+    "usableFromInline",
+    "Sendable",
+    "preconcurrency",
+    "frozen",
+    "inline",
+    "_disfavoredOverload",
+    "_spi",
+    "unchecked",
+    "nonisolated",
+    "retroactive",
+];
+
+/// Attributes of a declaration that are not known to be harmless.
+fn swift_odd_attributes(node: Node, src: &[u8]) -> bool {
+    let mut c = node.walk();
+    let found = node.children(&mut c).filter(|k| k.kind() == "modifiers").any(|m| {
+        let t = text(m, src);
+        t.match_indices('@').any(|(at, _)| {
+            let name: String = t[at + 1..].chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
+            !HARMLESS_ATTRIBUTES.contains(&name.as_str())
+        })
+    });
+    found
+}
+
+/// What a member unit needs to know about the type around it.
+struct SwiftOwner {
+    /// The simple name of the type (of the extended type, for an extension).
+    name: String,
+    risky: bool,
+}
+
+fn swift_func(node: Node, key: String, src: &[u8], owner: Option<&SwiftOwner>) -> RawUnit {
     let mut tokens = String::new();
     let mut refs: std::collections::BTreeSet<String> = Default::default();
-    collect_k(node, src, &|_| false, &mut tokens, &mut refs, SWIFT_REFS);
-    RawUnit { key, kind: RawKind::Func, tokens, names: vec![], refs: refs.into_iter().collect(), body: (node.start_position().row as u32 + 1, node.end_position().row as u32 + 1) }
+    collect_k(node, src, &|_| false, &mut tokens, &mut Default::default(), SWIFT_REFS);
+    swift_uses(node, src, &|_| false, &mut refs);
+    let mut names: Vec<String> = swift_member_name(node, src).map(|n| n.strip_prefix("var:").unwrap_or(&n).to_string()).into_iter().collect();
+    if let Some(o) = owner {
+        names.push(format!("{SWIFT_META_IN}{}", o.name));
+        if o.risky {
+            names.push(SWIFT_META_RISKY.to_string());
+        }
+    }
+    if swift_odd_attributes(node, src) {
+        names.push(SWIFT_META_ATTR.to_string());
+    }
+    if swift_file_private(node, src) {
+        names.push(SWIFT_META_PRIVATE.to_string());
+    }
+    RawUnit { key, kind: RawKind::Func, tokens, names, refs: refs.into_iter().collect(), body: (node.start_position().row as u32 + 1, node.end_position().row as u32 + 1) }
 }
 
 /// Split a Swift file into units: functions, initializers, `deinit`, subscripts and computed properties are
 /// `Func`s whose range is the whole declaration (attributes and modifiers included); every `class`, `struct`,
 /// `enum`, `actor`, `extension` and `protocol` is a `Class` header (`class:Name`, `class:ext Name`) holding the
 /// rest (stored properties and their observers, enum cases, protocol requirements, inheritance, and the set of
-/// member keys); imports, top-level properties and type aliases are statements that always count. `None` when
-/// the file does not parse cleanly or uses conditional compilation (`#if`), which callers treat as file level.
+/// member keys); imports, top-level properties and type aliases are statements that always count. Top-level and
+/// type-body `#if` branches get their own units with branch-qualified keys, while one skeleton statement unit
+/// holds the directives and conditions. `None` when the file does not parse cleanly or has a directive the splitter
+/// cannot pair, which callers treat as file level.
 pub fn swift_units(src: &str) -> Option<Vec<RawUnit>> {
     let tree = parse(Lang::Swift, src)?;
-    if tree.root_node().has_error() || swift_has_directive(tree.root_node()) {
+    if tree.root_node().has_error() {
         return None;
     }
     let bytes = src.as_bytes();
     let mut units: Vec<RawUnit> = Vec::new();
     let mut used: std::collections::BTreeMap<String, usize> = Default::default();
     let mut positional = 0usize;
+    let next_if = std::cell::Cell::new(0usize);
     let mut c = tree.root_node().walk();
     let top: Vec<Node> = tree.root_node().named_children(&mut c).filter(|n| !is_ignorable_comment(*n, bytes)).collect();
-    for node in top {
+    let skeletons = swift_fold_branches(&top, bytes, &next_if, |node, prefix| {
         if node.kind() == "function_declaration" {
             if let Some(name) = swift_member_name(node, bytes) {
-                units.push(swift_func(node, unique_key(&mut used, name), bytes));
-                continue;
+                units.push(swift_func(node, unique_key(&mut used, format!("{prefix}{name}")), bytes, None));
+                return true;
             }
         }
         if SWIFT_TYPES.contains(&node.kind()) {
-            swift_type(node, "", bytes, &mut units, &mut used);
-            continue;
+            return swift_type(node, prefix, bytes, &mut units, &mut used, &next_if).is_some();
         }
         let mut tokens = String::new();
         let mut refs: std::collections::BTreeSet<String> = Default::default();
-        collect_k(node, bytes, &|_| false, &mut tokens, &mut refs, SWIFT_REFS);
+        collect_k(node, bytes, &|_| false, &mut tokens, &mut Default::default(), SWIFT_REFS);
+        swift_uses(node, bytes, &|_| false, &mut refs);
         let mut names: Vec<String> = Vec::new();
         match node.kind() {
             "property_declaration" => swift_bound_names(node, bytes, &mut names),
@@ -115,47 +295,86 @@ pub fn swift_units(src: &str) -> Option<Vec<RawUnit>> {
         names.sort();
         let key = if names.is_empty() {
             positional += 1;
-            format!("x:#{positional}")
+            format!("{prefix}x:#{positional}")
         } else {
-            unique_key(&mut used, format!("n:{}", names.join(",")))
+            unique_key(&mut used, format!("{prefix}n:{}", names.join(",")))
         };
         units.push(RawUnit { key, kind: RawKind::Stmt, tokens, names, refs: refs.into_iter().collect(), body: (0, 0) });
-    }
+        true
+    })?;
+    units.extend(skeletons);
     Some(units)
 }
 
-fn swift_type(node: Node, prefix: &str, src: &[u8], units: &mut Vec<RawUnit>, used: &mut std::collections::BTreeMap<String, usize>) {
+fn swift_type(node: Node, prefix: &str, src: &[u8], units: &mut Vec<RawUnit>, used: &mut std::collections::BTreeMap<String, usize>, next_if: &std::cell::Cell<usize>) -> Option<()> {
     let mut c = node.walk();
     let kids: Vec<Node> = node.children(&mut c).collect();
     let is_ext = kids.iter().any(|k| k.kind() == "extension");
     let type_name = kids.iter().find(|k| if is_ext { k.kind() == "user_type" } else { k.kind() == "type_identifier" }).map(|k| text(*k, src).to_string()).unwrap_or_default();
     let path = format!("{prefix}{}{type_name}", if is_ext { "ext " } else { "" });
-    let mut names: Vec<String> = vec![type_name.clone()];
+    // `extension Outer.Inner<T>` extends `Inner`: the name a use of it spells.
+    let simple = kids
+        .iter()
+        .find(|k| k.kind() == "user_type")
+        .filter(|_| is_ext)
+        .and_then(|u| {
+            let mut uc = u.walk();
+            let last = u.children(&mut uc).filter(|n| n.kind() == "type_identifier").last();
+            last.map(|n| text(n, src).to_string())
+        })
+        .unwrap_or_else(|| type_name.clone());
+    let inherits = kids.iter().any(|k| k.kind() == "inheritance_specifier");
+    let attributes = swift_odd_attributes(node, src);
+    let owner = SwiftOwner { name: simple.clone(), risky: is_ext || inherits || attributes };
+    let mut names: Vec<String> = vec![simple.clone(), format!("{SWIFT_META_TYPE}{simple}")];
+    if node.kind() == "protocol_declaration" {
+        names.push(SWIFT_META_PROTOCOL.to_string());
+    }
+    if attributes {
+        names.push(SWIFT_META_ATTR.to_string());
+    }
+    if swift_file_private(node, src) {
+        names.push(SWIFT_META_PRIVATE.to_string());
+    }
+    if is_ext {
+        // A conformance an extension adds is reached through the protocol, as well as through the type.
+        for k in kids.iter().filter(|k| k.kind() == "inheritance_specifier") {
+            let mut protocols = std::collections::BTreeSet::new();
+            swift_refs(*k, src, &mut protocols);
+            names.extend(protocols);
+        }
+    }
     let mut skip: Vec<usize> = Vec::new();
     let mut funcs: Vec<(Node, String)> = Vec::new();
-    let mut nested: Vec<Node> = Vec::new();
+    let mut nested: Vec<(Node, String)> = Vec::new();
     let body = kids.iter().find(|k| matches!(k.kind(), "class_body" | "enum_class_body" | "protocol_body"));
-    if let Some(body) = body {
+    let skeletons = if let Some(body) = body {
         let mut bc = body.walk();
-        for m in body.named_children(&mut bc) {
-            if is_ignorable_comment(m, src) {
-                continue;
-            }
+        let members: Vec<Node> = body.named_children(&mut bc).filter(|m| !is_ignorable_comment(*m, src)).collect();
+        swift_fold_branches(&members, src, next_if, |m, branch_prefix| {
             if let Some(name) = swift_member_name(m, src) {
                 skip.push(m.id());
-                let key = unique_key(used, format!("{path}.{name}"));
+                let key = unique_key(used, format!("{path}.{branch_prefix}{name}"));
                 funcs.push((m, key));
             } else if SWIFT_TYPES.contains(&m.kind()) {
                 skip.push(m.id());
-                nested.push(m);
+                nested.push((m, format!("{path}.{branch_prefix}")));
             } else {
                 swift_bound_names(m, src, &mut names);
+                if matches!(m.kind(), "typealias_declaration" | "associatedtype_declaration") {
+                    let mut mc = m.walk();
+                    names.extend(m.children(&mut mc).find(|n| n.kind() == "type_identifier").map(|n| text(n, src).to_string()));
+                }
             }
-        }
-    }
+            true
+        })?
+    } else {
+        Vec::new()
+    };
     let mut tokens = String::new();
     let mut refs: std::collections::BTreeSet<String> = Default::default();
-    collect_k(node, src, &|n| skip.contains(&n.id()), &mut tokens, &mut refs, SWIFT_REFS);
+    collect_k(node, src, &|n| skip.contains(&n.id()) || n.kind() == "directive", &mut tokens, &mut Default::default(), SWIFT_REFS);
+    swift_uses(node, src, &|n| skip.contains(&n.id()), &mut refs);
     // The member set is part of the header: an added overload or override can capture calls that ran another one.
     for (_, key) in &funcs {
         tokens.push('\u{2}');
@@ -165,12 +384,14 @@ fn swift_type(node: Node, prefix: &str, src: &[u8], units: &mut Vec<RawUnit>, us
     names.dedup();
     let key = unique_key(used, format!("class:{path}"));
     units.push(RawUnit { key, kind: RawKind::Class, tokens, names, refs: refs.into_iter().collect(), body: (0, 0) });
+    units.extend(skeletons);
     for (m, key) in funcs {
-        units.push(swift_func(m, key, src));
+        units.push(swift_func(m, key, src, Some(&owner)));
     }
-    for n in nested {
-        swift_type(n, &format!("{path}."), src, units, used);
+    for (n, nested_prefix) in nested {
+        swift_type(n, &nested_prefix, src, units, used, next_if)?;
     }
+    Some(())
 }
 
 /// What a Swift file declares and names, for file-to-file edges.

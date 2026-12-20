@@ -211,6 +211,114 @@ fn a_narrowed_run_ignores_untraced_files_its_projects_cover_or_exclude() {
     assert_eq!(out.status.code(), Some(0), "a file covered by a full selected project, or outside the selected projects, is not uncertain\n{text}");
 }
 
+/// Two python projects where a `[map]` rule ties the unowned `shared/data/x.json` to a test in `b`. Both are recorded,
+/// then the mapped file and an unrelated unowned file (`shared/data/y.json`, which nothing reaches) are edited.
+fn mapped_two_project_repo(change: &[&str]) -> TempDir {
+    let d = tempfile::tempdir().unwrap();
+    write(d.path(), "trimtest.toml", "[[project]]\nkind = \"python\"\ndir = \"a\"\n\n[[project]]\nkind = \"python\"\ndir = \"b\"\n\n[map]\n\"shared/data/x.json\" = [\"b/tests/test_b.py\"]\n");
+    for p in ["a", "b"] {
+        write(d.path(), &format!("{p}/pyproject.toml"), "[project]\nname='x'\n");
+        write(d.path(), &format!("{p}/tests/__init__.py"), "");
+        write(d.path(), &format!("{p}/tests/test_{p}.py"), "import unittest\n\nclass T(unittest.TestCase):\n    def test_it(self):\n        self.assertTrue(True)\n");
+    }
+    write(d.path(), "shared/data/x.json", "{\"v\": 1}\n");
+    write(d.path(), "shared/data/y.json", "{\"v\": 1}\n");
+    let out = bin().arg("--root").arg(d.path()).arg("record").output().unwrap();
+    assert!(out.status.success(), "record failed: {}", String::from_utf8_lossy(&out.stderr));
+    for f in change {
+        write(d.path(), f, "{\"v\": 2}\n");
+    }
+    d
+}
+
+fn select_exit(d: &TempDir) -> std::process::Output {
+    bin().arg("--root").arg(d.path()).args(["select", "--exit-code", "--project", "a"]).output().unwrap()
+}
+
+/// A file a `[map]` rule ties to a test in the unselected project `b` is covered by `b`, not unobserved for `--project a`.
+#[test]
+fn a_narrowed_run_ignores_a_file_an_unselected_project_reaches_through_a_map_rule() {
+    let d = mapped_two_project_repo(&["shared/data/x.json"]);
+    let out = run(&d, &["--project", "a"]);
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert_eq!(out.status.code(), Some(0), "x.json is reached by project b's test, so a narrowed run on a is not uncertain\n{text}");
+}
+
+/// The same file under `select --exit-code --project a` is not an uncertain selection.
+#[test]
+fn a_narrowed_select_ignores_a_file_an_unselected_project_reaches_through_a_map_rule() {
+    let d = mapped_two_project_repo(&["shared/data/x.json"]);
+    let out = select_exit(&d);
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert_eq!(out.status.code(), Some(0), "x.json is reached by project b, so select must not exit 3\n{text}");
+}
+
+/// A file nothing reaches stays unobserved under `--project a`, even when a mapped sibling is ignored.
+#[test]
+fn a_narrowed_run_still_exits_3_for_an_unowned_file_nothing_reaches() {
+    let d = mapped_two_project_repo(&["shared/data/x.json", "shared/data/y.json"]);
+    let out = run(&d, &["--project", "a"]);
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert_eq!(out.status.code(), Some(3), "y.json is reached by no project\n{text}");
+}
+
+#[test]
+fn a_narrowed_select_still_exits_3_for_an_unowned_file_nothing_reaches() {
+    let d = mapped_two_project_repo(&["shared/data/x.json", "shared/data/y.json"]);
+    let out = select_exit(&d);
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert_eq!(out.status.code(), Some(3), "y.json is reached by no project\n{text}");
+}
+
+/// `a` is a Maestro project owning `a/.maestro/*.js`; a `[map]` rule ties `a/.maestro/mapped.js` to a test in the python
+/// project `b`. Maestro's own flows reach neither script, so with no `--project` both are unobserved to `a`, and the
+/// mapped one is reached by `b`. Committed, then both scripts are edited.
+fn maestro_and_python_repo() -> TempDir {
+    let d = tempfile::tempdir().unwrap();
+    write(d.path(), "trimtest.toml", "[[project]]\nkind = \"maestro\"\ndir = \"a\"\n\n[[project]]\nkind = \"python\"\ndir = \"b\"\n\n[map]\n\"a/.maestro/mapped.js\" = [\"b/tests/test_b.py\"]\n");
+    write(d.path(), "a/.maestro/flow.yaml", "appId: com.x\n---\n- launchApp\n");
+    write(d.path(), "a/.maestro/mapped.js", "1\n");
+    write(d.path(), "a/.maestro/loose.js", "1\n");
+    write(d.path(), "b/pyproject.toml", "[project]\nname='x'\n");
+    write(d.path(), "b/tests/__init__.py", "");
+    write(d.path(), "b/tests/test_b.py", "import unittest\n\nclass T(unittest.TestCase):\n    def test_it(self):\n        self.assertTrue(True)\n");
+    write(d.path(), ".gitignore", ".trimtest\n");
+    let git = |args: &[&str]| {
+        let o = Command::new("git").current_dir(d.path()).args(["-c", "user.email=t@t", "-c", "user.name=t"]).args(args).output().unwrap();
+        assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
+    };
+    git(&["init", "-q", "."]);
+    git(&["add", "-A"]);
+    git(&["commit", "-q", "-m", "init"]);
+    write(d.path(), "a/.maestro/mapped.js", "2\n");
+    d
+}
+
+fn select_project_a(d: &TempDir) -> std::process::Output {
+    bin().arg("--root").arg(d.path()).args(["select", "--exit-code", "--base", "HEAD", "--project", "a"]).output().unwrap()
+}
+
+/// Regression for #117: a changed file a non-selected project reaches (here `b`, through a `[map]` rule) is not
+/// unobserved under `--project a`, so `select --exit-code` does not exit 3 for it.
+#[test]
+fn a_narrowed_select_does_not_count_a_file_a_non_selected_project_reaches_as_unobserved() {
+    let d = maestro_and_python_repo();
+    let out = select_project_a(&d);
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert_eq!(out.status.code(), Some(0), "mapped.js is reached by b, which --project a did not select\n{text}");
+}
+
+/// A file no project reaches is still unobserved under `--project a`, next to the mapped one.
+#[test]
+fn a_narrowed_select_still_exits_3_for_a_file_no_project_reaches_beside_a_mapped_one() {
+    let d = maestro_and_python_repo();
+    write(d.path(), "a/.maestro/loose.js", "2\n");
+    let out = select_project_a(&d);
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert_eq!(out.status.code(), Some(3), "loose.js is reached by no project\n{text}");
+    assert!(text.contains("loose.js") && !text.contains("  a/.maestro/mapped.js\n"), "only loose.js is reported unobserved\n{text}");
+}
+
 /// A workspace whose root manifest is a full-run trigger. Its member manifests are not triggers themselves, but the
 /// cargo project runs every test of the workspace in a full run, so a narrowed run that changes them must not exit 3.
 #[test]

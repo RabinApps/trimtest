@@ -1,6 +1,7 @@
 //! Pieces shared by the subcommands: computing a selection, printing it, running a runner command.
 
 use anyhow::{bail, Context, Result};
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::process::Command as Proc;
 use trimtest_core::config::Config;
@@ -29,7 +30,9 @@ pub(crate) fn narrow(adapters: Vec<Box<dyn Adapter>>, mut sel: Selection, scope:
         // A narrowed run covers only its selected projects. An untraced change a selected project runs in full is
         // covered by that run, and one a project it did not select owns is outside its scope: neither is reported as
         // unobserved. A file no project owns (a shared data file) still is, and keeps the run from passing silently.
-        let outside = |c: &str| adapters.iter().zip(&keep).any(|(a, k)| !*k && a.owns(c));
+        // A project that is not selected also covers a file its own tests reach (a `[map]` rule, a file a test names)
+        // even when it does not own it: that file is no concern of this run either.
+        let outside = |c: &str| adapters.iter().zip(&keep).zip(&sel.adapters).any(|((a, k), s)| !*k && (a.owns(c) || s.reached.iter().any(|r| r == c)));
         let covered = |c: &str| adapters.iter().zip(&keep).zip(&sel.adapters).any(|((a, k), s)| *k && s.full.is_some() && (a.owns(c) || trimtest_core::select::full_run_covers(a.as_ref(), c)));
         sel.unobserved.retain(|c| !(outside(c) || covered(c)));
         let mut it = keep.iter();
@@ -58,6 +61,11 @@ pub(crate) fn narrow(adapters: Vec<Box<dyn Adapter>>, mut sel: Selection, scope:
             // test's shard never depends on what else was selected (a leftover failure, another --base).
             let timed: Vec<(&str, u64)> = map.and_then(|m| m.rec.get(&a.adapter)).map(|r| r.iter().filter_map(|(t, e)| e.dur.map(|d| (t.as_str(), d))).collect()).unwrap_or_default();
             let table = trimtest_core::shard::table(&timed, n);
+            if !table.is_empty() && !a.selected.is_empty() {
+                // Every shard job must read the same map; a different one splits the tests differently, so a test
+                // could run on two shards or on none. Comparing these lines across jobs is the check.
+                eprintln!("trimtest: shard {i}/{n} {}: duration table {} ({} tests); every shard job must print the same digest", a.adapter, trimtest_core::shard::digest(&table), table.len());
+            }
             a.selected.retain(|t| trimtest_core::shard::shard_of(&t.test, &table, n) == i - 1);
         }
     }
@@ -75,6 +83,8 @@ pub(crate) struct Computed {
     pub(crate) names: Vec<String>,
     /// The recorded map the selection was made against, if any.
     pub(crate) map: Option<Map>,
+    /// Untracked files git counts as changed under `--base` (empty without it). Only for reporting.
+    pub(crate) untracked: BTreeSet<String>,
 }
 
 pub(crate) fn compute(root: &Path, base: Option<String>, full: bool, tier: Tier, scope: &Scope) -> Result<Computed> {
@@ -99,10 +109,12 @@ pub(crate) fn compute(root: &Path, base: Option<String>, full: bool, tier: Tier,
             });
         }
     }
+    let mut untracked = BTreeSet::new();
     let (sel, base_id) = if full {
         (full_selection(&sc, &adapters, "--full requested"), "full".to_string())
     } else if let Some(b) = base {
         let mut baseline = git_changes(root, &b)?;
+        untracked = untracked_files(root);
         if let (Baseline::Git { changed, .. }, Some(r)) = (&mut baseline, &report) {
             changed.retain(|c| c != r);
         }
@@ -162,7 +174,14 @@ pub(crate) fn compute(root: &Path, base: Option<String>, full: bool, tier: Tier,
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     order_selected(&mut sel, &History::load(root), now);
     let (adapters, sel) = narrow(adapters, sel, scope, map.as_ref())?;
-    Ok(Computed { adapters, sel, base_id, scan: sc, names, map })
+    Ok(Computed { adapters, sel, base_id, scan: sc, names, map, untracked })
+}
+
+/// Untracked, not gitignored files under `root`, as root-relative paths. Empty when git cannot say.
+fn untracked_files(root: &Path) -> BTreeSet<String> {
+    let out = Proc::new("git").args(["ls-files", "-z", "--others", "--exclude-standard"]).current_dir(root).output();
+    let Some(out) = out.ok().filter(|o| o.status.success()) else { return BTreeSet::new() };
+    String::from_utf8_lossy(&out.stdout).split('\0').filter(|p| !p.is_empty()).map(String::from).collect()
 }
 
 /// The untracked file under `root` that our standard output is redirected into, if any.
@@ -227,11 +246,14 @@ pub(crate) fn write_last(root: &Path, sel: &Selection, ctx: &LastCtx) {
     }
 }
 
-pub(crate) fn print_selection(sel: &Selection, level: Level) {
-    println!("trimtest: baseline {} · {} changed file(s)", sel.baseline, sel.changed.len());
+pub(crate) fn print_selection(sel: &Selection, untracked: &BTreeSet<String>, level: Level) {
+    // Under `--base` an untracked file is a change too; count them apart so the number can be held against `git diff`.
+    let n = sel.changed.iter().filter(|c| untracked.contains(*c)).count();
+    let note = if n > 0 { format!(", {n} untracked") } else { String::new() };
+    println!("trimtest: baseline {} · {} changed file(s){note}", sel.baseline, sel.changed.len());
     if level == Level::Verbose {
         for c in &sel.changed {
-            println!("  changed: {c}");
+            println!("  changed: {c}{}", if untracked.contains(c) { " (untracked)" } else { "" });
         }
     }
     for a in &sel.adapters {
@@ -239,6 +261,11 @@ pub(crate) fn print_selection(sel: &Selection, level: Level) {
             Some(r) => println!("\n{}: FULL RUN, {} tests ({r})", a.adapter, a.total_tests),
             None => {
                 println!("\n{}: {} of {} tests selected", a.adapter, a.selected.len(), a.total_tests);
+                // Name links reach through shared types and common member names, so a large selection made of nothing
+                // else is as wide as a recording can narrow.
+                if level != Level::Quiet && a.total_tests >= 20 && a.selected.len() * 5 > a.total_tests * 4 && a.selected.iter().all(|t| t.tier == "static" || t.tier == "rule") {
+                    println!("  (selected by name links alone; `trimtest record --coverage` narrows this to what each test executes)");
+                }
                 if level != Level::Quiet {
                     for t in &a.selected {
                         println!("  {}  [{}]", t.test, t.reason);
@@ -251,6 +278,10 @@ pub(crate) fn print_selection(sel: &Selection, level: Level) {
         println!("\nchanged files no test is known to reach:");
         for u in &sel.unobserved {
             println!("  {u}");
+        }
+        let stray = sel.unobserved.iter().filter(|u| untracked.contains(*u)).count();
+        if stray > 0 {
+            println!("({stray} of them are untracked; if they are generated or scratch files, add them to .gitignore and they will not count as changes)");
         }
     }
 }
