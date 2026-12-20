@@ -1,1 +1,0 @@
-- pub.dev: the launcher tries again, for up to five seconds, when putting the downloaded binary into its cache fails, as it can on Windows while a scanner holds a file. A first run no longer fails for that.

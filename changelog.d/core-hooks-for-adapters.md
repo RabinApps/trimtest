@@ -1,3 +1,0 @@
-- Selection: a changed `.cargo/config*` or `rust-toolchain*` at or above the project forces a full run, and so does a change in a directory an adapter declares as `external_roots` (a path dependency outside the project).
-- Selection: a scope file (such as `conftest.py`) added or deleted since the recording widens the tests below it, because a recording only knows the files that existed when it was made.
-- Run: an adapter can declare a non-zero runner exit as "no test matched" (`tolerates_exit`); such a run is not a failure, and the proof-it-ran check still applies.

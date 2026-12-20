@@ -1,1 +1,0 @@
-- Rust: `use super::*` inside an inline module of a test file no longer resolves to the crate root (`main.rs` or `lib.rs`). Before, the test depended on the whole crate, so an edit anywhere under `src/` reached it.

@@ -33,7 +33,7 @@ import (
 
 // version is the release that is downloaded. It is the workspace version in Cargo.toml, plus the suffix of a
 // pre-release tag (a test and packaging/go/check-version.sh check that). It is written here because the build information names the user's module under `go tool`.
-const version = "0.1.9-dev"
+const version = "0.1.9"
 
 const releases = "https://github.com/RabinApps/trimtest/releases/download/v"
 
