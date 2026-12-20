@@ -1,0 +1,5 @@
+- Dart/Flutter: a nested `pubspec.yaml` is absorbed into the outer package only when the outer `workspace:` (or `melos.yaml` `packages:`) lists it; any other (`example/`, a sibling package) now gets its own adapter instead of being skipped.
+- Dart/Flutter: path dependencies are followed transitively and read from every workspace member, and their assets, `pubspec.yaml` and `pubspec_overrides.yaml` now trigger a full run.
+- Dart/Flutter: `flutter_test_config.dart`, `pubspec_overrides.yaml` and `melos.yaml` are full-run triggers; pubspecs with CRLF line endings are read correctly.
+- Dart/Flutter: only `*_test.dart` files under `test/` (of the package or an absorbed member) count as tests, and a file whose `@TestOn` selector rules out the VM is no longer selected, since `dart test` exits 79 ("No tests ran") for it.
+- Dart/Flutter: path dependencies outside the package root are external roots (a change there forces a full run), and a "No tests ran" exit from a tag-gated file is no longer a failure.

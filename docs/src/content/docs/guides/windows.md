@@ -12,7 +12,7 @@ no misses observed (`bench/RESULTS.md` in the repository). WSL also works and be
 ```powershell
 # prebuilt binary: verifies the checksum, installs to %LOCALAPPDATA%\trimtest\bin and adds it to your PATH
 irm https://raw.githubusercontent.com/RabinApps/trimtest/main/install.ps1 | iex
-#   $env:TRIMTEST_VERSION = "v0.1.8" pins a release; $env:TRIMTEST_INSTALL_DIR changes the target
+#   $env:TRIMTEST_VERSION = "v0.1.9" pins a release; $env:TRIMTEST_INSTALL_DIR changes the target
 
 npm install --save-dev --save-exact @trimtest/cli   # in a JavaScript project, run as npx trimtest
 uv add --dev trimtest                  # in a Python project (or pip install trimtest), run as uv run trimtest

@@ -1,0 +1,2 @@
+- More files force a full run by default: `rust-toolchain*`, `.cargo/config*`, `tsconfig*.json`, `Containerfile`, `*.mk`, `CMakeLists.txt`, `*.proto`, `buf*.yaml`, `pytest.ini`, Bazel files, `Earthfile` and `trimtest.toml`. A `.github/workflows` folder at any depth counts. Built-in triggers and `[full_run] exclude` now match without regard to letter case.
+- `trimtest.toml` with an unknown `[[project]] kind` now fails with exit 2 instead of a warning. On Windows, `unobserved_exclude` and the `[playwright]` paths accept `\` separators.

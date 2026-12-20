@@ -1,0 +1,1 @@
+- A timeout or Ctrl-C now kills a runner's whole process group, so a descendant whose parent had already exited (reparented to init, invisible to the `pgrep` walk) no longer survives. Runners start in their own group on Unix.

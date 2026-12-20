@@ -33,7 +33,7 @@ pub(crate) fn narrow(adapters: Vec<Box<dyn Adapter>>, mut sel: Selection, scope:
         // A project that is not selected also covers a file its own tests reach (a `[map]` rule, a file a test names)
         // even when it does not own it: that file is no concern of this run either.
         let outside = |c: &str| adapters.iter().zip(&keep).zip(&sel.adapters).any(|((a, k), s)| !*k && (a.owns(c) || s.reached.iter().any(|r| r == c)));
-        let covered = |c: &str| adapters.iter().zip(&keep).zip(&sel.adapters).any(|((a, k), s)| *k && s.full.is_some() && a.owns(c));
+        let covered = |c: &str| adapters.iter().zip(&keep).zip(&sel.adapters).any(|((a, k), s)| *k && s.full.is_some() && (a.owns(c) || trimtest_core::select::full_run_covers(a.as_ref(), c)));
         sel.unobserved.retain(|c| !(outside(c) || covered(c)));
         let mut it = keep.iter();
         adapters.retain(|_| *it.next().unwrap());
