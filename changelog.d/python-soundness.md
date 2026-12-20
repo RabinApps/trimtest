@@ -1,5 +1,0 @@
-- Python: a literal name in `importlib.import_module` or `__import__` that is not a plain identifier (`'my-mod'`, `'.sibling'`) now depends on the project's Python files. Before, the name was ignored, so a change to the module it loaded could select no test.
-- Python (pytest): a change to a package `__init__.py` selects the tests below that package, as it already did for unittest and nose2.
-- Python (uv): the `members` of `[tool.uv.workspace]` and their `src/` directories are import roots. Only `dir/*` and literal member paths are expanded; other glob shapes add no roots.
-- Python (pytest recording): when the project's `addopts` sets workers (`-n auto`), the recording now passes `-n 0` instead of `-p no:xdist`, which made pytest reject the project's own option and fail the recording.
-- Renames: a module moved into a package `__init__.py` is recognised as a move again, instead of running the whole suite. Moving a package `__init__.py` away from its package still runs everything.

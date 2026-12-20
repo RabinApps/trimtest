@@ -1,5 +1,0 @@
-- Cypress: a full run now also runs component specs (`cypress run --component`) when the config declares any.
-- Playwright recording: popup pages and pages that already existed before recording started are marked incomplete, so the spec keeps its static graph instead of an under-recorded one.
-- Detox: helpers imported through tsconfig `paths`/Jest `moduleNameMapper` aliases are linked to their tests, and files matched by a custom `testMatch` are treated as tests (an unreadable `testMatch` widens to every e2e file).
-- Maestro: `android/**`, `ios/**`, `app.json`, `app.config.*` and `eas.json` force a full run; `#` lines are only dropped from the fingerprint of YAML flows, not `.js` scripts; web flows (`url:`) no longer need a device. Patrol's `.patrol.env` trigger is now anchored at the package root.
-- `trimtest init` names detected end-to-end suites and shows a `[map]` rule that links app code to them.

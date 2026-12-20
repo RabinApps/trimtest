@@ -1,2 +1,0 @@
-- Docs: a new Concepts page, "Why tests matter", explains what tests are for, the main types of tests, and where trimtest fits.
-- Docs: a new Concepts page, "How each language is traced and measured", draws the trace, measure and select steps for every supported language.
