@@ -1,1 +1,0 @@
-- JS/TS: tsconfig `references` and sibling `tsconfig*.json` files contribute path aliases; a Jest `testMatch` with an extglob (`@(spec|test)`) is now reported unreadable instead of silently matching nothing; package.json `imports` read nested conditions; workspace globs such as `packages/*/plugins/*` and `apps/**` are expanded.

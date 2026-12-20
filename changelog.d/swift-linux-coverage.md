@@ -1,1 +1,0 @@
-- Swift on Linux: with SwiftPM 6.4 and later, `--coverage` recording now measures every test target. SwiftPM builds one library per test target and its report describes only one, so tests in the other targets used to record no coverage for their own sources, and edits to those sources selected nothing. The libraries are now exported from the same profile.

@@ -1,1 +1,0 @@
-- Dart: `trimtest run --full` on a pub or melos workspace now runs `dart test` / `flutter test` in the root (when it has a `test/` folder) and in every member from its own directory, instead of only at the workspace root, which failed without a root `test/` and otherwise skipped every member's tests.

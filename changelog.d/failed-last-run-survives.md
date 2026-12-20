@@ -1,1 +1,0 @@
-- A test that failed last run is retried until a run of it passes, even after `run --full`, a re-record or a new baseline. The failed-test record used to be dropped when the baseline changed, or overwritten by a run that did not include the test.

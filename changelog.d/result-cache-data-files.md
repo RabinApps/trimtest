@@ -1,1 +1,0 @@
-- `--reuse-results` no longer replays a pass after a data, fixture, config or lock file changed. A test can read such a file without executing a line of it, so no recording names it; any change to one now changes every cached key.
