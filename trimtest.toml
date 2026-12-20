@@ -7,7 +7,10 @@
 on_unobserved = "full"
 
 # Prose and files that no trimtest test reads never force a full run.
-unobserved_exclude = ["**/*.md", "changelog.d/**", "docs/**", "examples/**", "LICENSE"]
+#
+# Cargo manifests are full-run triggers of the Rust adapter, so editing one (a version bump at release) already runs
+# the whole cargo suite and needs no unobserved warning on top. trimtest.toml is this tool's own config, read by no test.
+unobserved_exclude = ["**/*.md", "changelog.d/**", "docs/**", "examples/**", "LICENSE", "Cargo.toml", "crates/*/Cargo.toml", "trimtest.toml"]
 
 # Build output and the soundness bench's clones are not source.
 ignore = ["target/**", "bench/work/**"]
