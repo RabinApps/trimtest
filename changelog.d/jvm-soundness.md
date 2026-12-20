@@ -1,6 +1,0 @@
-- Java/Kotlin: a test that only inherits its `@Test` methods from a base class or interface, and `@TestTemplate` methods, are now found as tests.
-- Java/Kotlin: `@SpringJUnitConfig`, `@ContextConfiguration`, Spring runners and extensions, `@QuarkusTest`, `@MicronautTest`, Weld, Hilt and generated Dagger components make a test depend on every file.
-- Gradle: a selected test now runs `cleanTest` first so it cannot pass as UP-TO-DATE, and the run is checked against fresh `build/test-results` XML. Android and Kotlin Multiplatform modules, whose task is not `test`, are widened instead of run by a wrong task name.
-- JaCoCo: a missing report now leaves that one test on the static graph instead of aborting `record`; executed code in a file whose package does not match its directory records the test as depending on every file.
-- Kotlin/Java opaque files: any `inline` modifier, MockK (`@MockK lateinit var`, `mockkStatic`, `mockkObject`) and qualified or Kotlin `mock` forms now count.
-- Kotlin: top-level declarations after a same-line annotation are found, Java callers of `FooKt` (or `@file:JvmName`) link to the file, and backtick names and nested `${...}` string templates are fingerprinted whole.

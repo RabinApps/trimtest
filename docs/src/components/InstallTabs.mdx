@@ -23,7 +23,7 @@ curl -fsSL https://raw.githubusercontent.com/RabinApps/trimtest/main/install.sh 
 In CI, pin the installer script as well as the binary, so neither changes under you:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/RabinApps/trimtest/v0.1.9/install.sh | TRIMTEST_VERSION=v0.1.9 sh
+curl -fsSL https://raw.githubusercontent.com/RabinApps/trimtest/v0.1.10/install.sh | TRIMTEST_VERSION=v0.1.10 sh
 ```
 
 The installer adds its install directory to the `PATH` of later GitHub Actions steps when `GITHUB_PATH` is set and
@@ -42,8 +42,8 @@ irm https://raw.githubusercontent.com/RabinApps/trimtest/main/install.ps1 | iex
 To pin a release, in CI for example, set `TRIMTEST_VERSION` and take the script from the same tag:
 
 ```powershell
-$env:TRIMTEST_VERSION = "v0.1.9"
-irm https://raw.githubusercontent.com/RabinApps/trimtest/v0.1.9/install.ps1 | iex
+$env:TRIMTEST_VERSION = "v0.1.10"
+irm https://raw.githubusercontent.com/RabinApps/trimtest/v0.1.10/install.ps1 | iex
 ```
 
 See the [Windows guide](/guides/windows/) for the other options and for what to know about running on Windows.
@@ -95,14 +95,14 @@ For Linux, macOS and Windows, x86_64 and arm64. Pin it in a Go module, where `go
 newer; with an older Go, use `go install` below:
 
 ```bash
-go get -tool github.com/RabinApps/trimtest/cmd/trimtest@v0.1.9
+go get -tool github.com/RabinApps/trimtest/cmd/trimtest@v0.1.10
 go tool trimtest --version
 ```
 
 Or install the command for yourself:
 
 ```bash
-go install github.com/RabinApps/trimtest/cmd/trimtest@v0.1.9
+go install github.com/RabinApps/trimtest/cmd/trimtest@v0.1.10
 ```
 
 The Go module is a small launcher. The first run downloads the binary of the same version from the GitHub release,
