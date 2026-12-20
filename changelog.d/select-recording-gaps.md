@@ -1,0 +1,2 @@
+- Python: a `conftest.py` (or package `__init__.py`) added after a recording was made now applies to the recorded tests below it; before, a valid recording hid it.
+- JS/TS: a V8 recording keeps the JSON, CSS and other non-script files a test statically depends on, credits a `dist`/`build`/`lib`/`out` script to its `src` file, and treats TypeScript as opaque under ts-jest and Vitest `typecheck`.

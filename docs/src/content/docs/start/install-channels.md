@@ -10,15 +10,15 @@ on their first run, so installing them is not enough for a machine that is offli
 
 | Channel | `trimtest` is | The binary | Needed to run it | Pin a version with |
 |---|---|---|---|---|
-| Shell installer (macOS, Linux) | the native binary | downloaded from the GitHub release at install time | nothing else | `TRIMTEST_VERSION=v0.1.8` |
-| PowerShell installer (Windows) | the native binary | downloaded from the GitHub release at install time | nothing else | `$env:TRIMTEST_VERSION = "v0.1.8"` |
+| Shell installer (macOS, Linux) | the native binary | downloaded from the GitHub release at install time | nothing else | `TRIMTEST_VERSION=v0.1.9` |
+| PowerShell installer (Windows) | the native binary | downloaded from the GitHub release at install time | nothing else | `$env:TRIMTEST_VERSION = "v0.1.9"` |
 | Homebrew | the native binary | downloaded from the GitHub release by `brew` | nothing else | not pinnable: the formula follows the latest release |
-| npm | the native binary on macOS and Linux, a Node launcher on Windows | shipped in a platform package | Node 16 or newer | `@trimtest/cli@0.1.8` |
-| pip, uv | the native binary, inside the wheel | shipped in the platform wheel | Python 3.8 or newer | `trimtest==0.1.8` |
-| Go | a Go launcher that runs the binary | downloaded from the GitHub release on the first run | Go, to install the launcher | `@v0.1.8` |
-| pub.dev | a Dart launcher that runs the binary | downloaded from the GitHub release on the first run | Dart or Flutter, to install the launcher | `trimtest:0.1.8` |
-| `cargo install` | the native binary | compiled on your machine from the crates.io source | a stable Rust toolchain and a C compiler to build | `--version 0.1.8` |
-| `cargo binstall` | the native binary | downloaded from the GitHub release at install time | nothing else (0.1.7 also needs glibc 2.39 on Linux) | `cargo binstall trimtest@0.1.8` |
+| npm | the native binary on macOS and Linux, a Node launcher on Windows | shipped in a platform package | Node 16 or newer | `@trimtest/cli@0.1.9` |
+| pip, uv | the native binary, inside the wheel | shipped in the platform wheel | Python 3.8 or newer | `trimtest==0.1.9` |
+| Go | a Go launcher that runs the binary | downloaded from the GitHub release on the first run | Go, to install the launcher | `@v0.1.9` |
+| pub.dev | a Dart launcher that runs the binary | downloaded from the GitHub release on the first run | Dart or Flutter, to install the launcher | `trimtest:0.1.9` |
+| `cargo install` | the native binary | compiled on your machine from the crates.io source | a stable Rust toolchain and a C compiler to build | `--version 0.1.9` |
+| `cargo binstall` | the native binary | downloaded from the GitHub release at install time | nothing else (0.1.7 also needs glibc 2.39 on Linux) | `cargo binstall trimtest@0.1.9` |
 
 ## Shell and PowerShell installers
 
@@ -60,7 +60,7 @@ Where the script does not run (`--ignore-scripts`, a blocked install script, pnp
 command stays the launcher, which runs the binary.
 
 The binary is installed inside `node_modules`. With `npx @trimtest/cli` and no local install, the packages go to the `_npx`
-folder of your npm cache (`npm config get cache`); name a version, as in `npx @trimtest/cli@0.1.8`, to keep getting
+folder of your npm cache (`npm config get cache`); name a version, as in `npx @trimtest/cli@0.1.9`, to keep getting
 the same one.
 
 If you install with `--omit=optional` or `--no-optional`, there is no binary, and `trimtest` exits with an error that
@@ -101,7 +101,7 @@ it. It adds no Python module and no dependencies. `uvx trimtest` runs it without
 
 ## Go
 
-The Go module is a launcher: `go install github.com/RabinApps/trimtest/cmd/trimtest@v0.1.8`, or, with Go 1.24 or newer, `go get -tool` and
+The Go module is a launcher: `go install github.com/RabinApps/trimtest/cmd/trimtest@v0.1.9`, or, with Go 1.24 or newer, `go get -tool` and
 `go tool trimtest` in a module. The first run downloads the release archive for your platform, checks it against
 `SHA256SUMS` from the same release, and keeps the binary in your user cache directory. The checksum catches a
 damaged download, not a tampered release, as with the installers. The Go module proxy serves the release tag itself,

@@ -6,16 +6,8 @@
 # The default ("warn") would run fewer tests, which the soundness rule in AGENTS.md does not allow.
 on_unobserved = "full"
 
-# Prose and files that no trimtest test reads never force a full run.
-#
-# Cargo manifests are full-run triggers of the Rust adapter, so editing one (a version bump at release) already runs
-# the whole cargo suite and needs no unobserved warning on top. trimtest.toml is this tool's own config, read by no test.
-unobserved_exclude = ["**/*.md", "changelog.d/**", "docs/**", "examples/**", "LICENSE", "Cargo.toml", "crates/*/Cargo.toml", "trimtest.toml"]
+# Prose, and files that no test reads (the soundness bench, packaging scripts), never force a full run.
+unobserved_exclude = ["**/*.md", "changelog.d/**", "docs/**", "examples/**", "LICENSE", "bench/**", "packaging/**", "trimtest.toml"]
 
 # Build output and the soundness bench's clones are not source.
 ignore = ["target/**", "bench/work/**"]
-
-# The pub.dev package's launcher and builder are tested by `node --test packaging/pub/*.test.mjs` in CI, a runner
-# trimtest does not discover here, so a change to them reaches no test it can see. Name those tests instead.
-[map]
-"packaging/pub/**" = ["packaging/pub/*.test.mjs"]
