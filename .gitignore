@@ -10,3 +10,4 @@ docs/.astro/
 
 # python tests (packaging/pypi)
 __pycache__/
+docs/test-results/
