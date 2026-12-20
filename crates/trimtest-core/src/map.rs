@@ -127,9 +127,21 @@ impl Map {
     }
 }
 
+/// Keep `.trimtest/` out of `git status` whether or not `trimtest init` ever ran: the directory ignores itself.
+/// An existing `.gitignore` there is the user's and is left alone. Best effort.
+fn ignore_in_git(dir: &Path) {
+    use std::io::Write;
+    if let Ok(mut f) = std::fs::OpenOptions::new().write(true).create_new(true).open(dir.join(".gitignore")) {
+        let _ = f.write_all(b"# Written by trimtest: everything in this directory is local state.\n*\n");
+    }
+}
+
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     let dir = path.parent().unwrap_or(Path::new("."));
     std::fs::create_dir_all(dir)?;
+    if dir.file_name().is_some_and(|n| n == ".trimtest") {
+        ignore_in_git(dir);
+    }
     let tmp = dir.join(format!(".{}.{}.tmp", path.file_name().and_then(|n| n.to_str()).unwrap_or("file"), std::process::id()));
     std::fs::write(&tmp, bytes)?;
     // On Windows a rename onto a file another process has open (an indexer, antivirus, a concurrent

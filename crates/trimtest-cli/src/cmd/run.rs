@@ -164,12 +164,12 @@ pub(crate) fn run_cmd(root: &Path, o: RunCmdOpts, level: Level) -> Result<()> {
     let total = limit(total_timeout.or(cfg.total_timeout));
     let base_ref = base.clone();
     let tier: Tier = tier.into();
-    let Computed { adapters, sel, base_id, scan, names, map } = compute(root, base, full, tier, &scope)?;
+    let Computed { adapters, sel, base_id, scan, names, map, untracked } = compute(root, base, full, tier, &scope)?;
     // A dry run or a narrowed run must not rewrite what `explain` and the retry list describe.
     if !dry_run {
         write_last(root, &sel, &LastCtx { base_ref: base_ref.as_deref().filter(|_| !full), base_id: &base_id, tier });
     }
-    print_selection(&sel, level);
+    print_selection(&sel, &untracked, level);
     // `--full` runs everything by definition, and a static run has no recording to key units by.
     let reuse = if (reuse_results || cfg.cache.reuse_results) && !dry_run && !full && tier == Tier::Auto { plan_reuse(root, &adapters, &sel, &base_id, &scan, &names, map.as_ref()) } else { None };
     // What is run is the selection minus the units already known to pass; the selection printed above is unchanged.
