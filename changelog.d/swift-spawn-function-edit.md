@@ -1,0 +1,2 @@
+- Fixed a missed test with `record --coverage`: a test that starts processes is recorded as depending on every file, but an edit to a single function in one of those files did not select it. Such a recording has no executed-function data, which was read as "no function of this file ran". It now selects the test on any change to a file it depends on (#106).
+- `.profraw` and `.profdata` files that `record --coverage` can leave in the repository no longer enter the snapshot, so deleting one no longer forces a full run (#106).
