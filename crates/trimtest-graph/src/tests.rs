@@ -129,7 +129,22 @@ fn swift_locals_stay_local_in_files_with_multiline_and_raw_strings() {
     for local in ["name", "script", "raw", "pid", "joined", "globbed"] {
         assert!(!out.declares.contains(&format!("n:{local}")), "{local} is a local: {:?}", out.declares);
     }
-    assert!(out.declares.contains("n:helper") && out.declares.contains("n:HostileTests"), "{:?}", out.declares);
+    assert!(out.declares.contains("n:HostileTests") && !out.declares.contains("n:helper"), "{:?}", out.declares);
+}
+
+/// Issue #106: what a type holds is reached through the type's name, as in a file that parses. In one that does not,
+/// the members of a class were declared as module-wide names (`bin`, `run`, every `test...`), so tests that used such
+/// a word were linked to it. An extension's members and top-level declarations stay named.
+#[test]
+fn swift_members_of_an_own_type_are_not_module_names_in_an_unparsable_file() {
+    let src = "#if os(macOS)\nfinal class T: XCTestCase {\n    var bin = 1\n    func run() {}\n    func testX() {}\n    class func make() {}\n    static let shared = 1\n    class var kind: Int { let inner = 1; return inner }\n    let = 5\n}\nextension T { func extra() {} }\nfunc freeFunction() {}\nlet topLevel = 1\nenum E { case a, b }\n";
+    let out = swift_symbols(src);
+    for hidden in ["bin", "run", "testX", "make", "shared", "kind", "inner", "a", "b"] {
+        assert!(!out.declares.contains(&format!("n:{hidden}")), "{hidden} belongs to a type: {:?}", out.declares);
+    }
+    for named in ["T", "E", "extra", "freeFunction", "topLevel"] {
+        assert!(out.declares.contains(&format!("n:{named}")), "{named} stays named: {:?}", out.declares);
+    }
 }
 
 #[test]

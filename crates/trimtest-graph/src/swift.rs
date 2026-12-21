@@ -857,8 +857,9 @@ fn swift_refs(node: Node, src: &[u8], out: &mut std::collections::BTreeSet<Strin
     }
 }
 
-/// For each word of `code`, whether it sits inside a function or initializer body. `None` when the braces cannot be
-/// followed, which keeps every declaration. Words are split as `swift_scan_text` splits them.
+/// For each word of `code`, whether it sits inside a function or initializer body, or directly in the body of a type
+/// it declares (an `extension` is not one: its members are named on their own). What a type holds is reached through
+/// the type's name, as in a parsed file. `None` when the braces cannot be followed, which keeps every declaration. Words are split as `swift_scan_text` splits them.
 ///
 /// Strings are followed: single-line, multi-line (`"""`) and raw (`#"`), with interpolations that hold strings of
 /// their own, and block comments, which nest.
@@ -870,8 +871,17 @@ fn swift_local_words(code: &str) -> Option<Vec<bool>> {
         Code(usize),
     }
     let mut block = 0usize;
-    let mut bodies: Vec<bool> = Vec::new();
+    // What each open brace holds: a function body, a type's body, or anything else.
+    #[derive(PartialEq)]
+    enum Body {
+        Func,
+        Type,
+        Other,
+    }
+    let mut bodies: Vec<Body> = Vec::new();
     let (mut out, mut word, mut header) = (Vec::new(), String::new(), false);
+    // The keyword of a type whose brace has not come yet, and the word before the current one.
+    let (mut pending, mut prev) = (false, String::new());
     let (mut ctx, mut comment, mut chars, mut pound) = (Vec::<Ctx>::new(), false, code.chars().peekable(), 0usize);
     while let Some(c) = chars.next() {
         let in_string = matches!(ctx.last(), Some(Ctx::Str { .. }));
@@ -881,9 +891,45 @@ fn swift_local_words(code: &str) -> Option<Vec<bool>> {
             continue;
         }
         if !word.is_empty() {
-            out.push(bodies.last() == Some(&true));
-            header |= !in_string && matches!(word.as_str(), "func" | "init" | "deinit");
-            word.clear();
+            out.push(matches!(bodies.last(), Some(Body::Func | Body::Type)));
+            if !in_string {
+                // `class func`, `class var` and the like name a member, not a type.
+                const MODIFIERS: &[&str] = &[
+                    "func",
+                    "var",
+                    "let",
+                    "final",
+                    "override",
+                    "static",
+                    "private",
+                    "fileprivate",
+                    "internal",
+                    "public",
+                    "open",
+                    "subscript",
+                    "convenience",
+                    "required",
+                    "dynamic",
+                    "lazy",
+                    "weak",
+                    "unowned",
+                    "mutating",
+                    "nonisolated",
+                    "indirect",
+                    "init",
+                    "deinit",
+                ];
+                if prev == "class" && MODIFIERS.contains(&word.as_str()) {
+                    pending = false;
+                }
+                match word.as_str() {
+                    "func" | "init" | "deinit" => header = true,
+                    "class" | "struct" | "enum" | "actor" | "protocol" => pending = true,
+                    "extension" => pending = false,
+                    _ => {}
+                }
+            }
+            prev = std::mem::take(&mut word);
         }
         // Words in a block comment still count as words; its quotes and braces do not.
         if block > 0 {
@@ -950,8 +996,17 @@ fn swift_local_words(code: &str) -> Option<Vec<bool>> {
                 }
             }
             (_, '{') => {
-                bodies.push(header || bodies.last() == Some(&true));
+                // A brace in a type's body that opens neither a function nor a type is an accessor or a closure.
+                let kind = if header || bodies.last() == Some(&Body::Func) || (bodies.last() == Some(&Body::Type) && !pending) {
+                    Body::Func
+                } else if pending {
+                    Body::Type
+                } else {
+                    Body::Other
+                };
+                bodies.push(kind);
                 header = false;
+                pending = false;
             }
             (_, '}') => {
                 bodies.pop()?;
@@ -962,7 +1017,7 @@ fn swift_local_words(code: &str) -> Option<Vec<bool>> {
         pound = if c == '#' { pound + 1 } else { 0 };
     }
     if !word.is_empty() {
-        out.push(bodies.last() == Some(&true));
+        out.push(matches!(bodies.last(), Some(Body::Func | Body::Type)));
     }
     (bodies.is_empty() && ctx.is_empty() && block == 0).then_some(out)
 }
@@ -986,7 +1041,8 @@ fn swift_scan_text(src: &str, out: &mut SwiftSymbols) {
             continue;
         }
         match pair[0] {
-            "class" | "struct" | "enum" | "actor" | "protocol" => {
+            // `class func` and `class var` name a member: the word after `class` is a keyword.
+            "class" | "struct" | "enum" | "actor" | "protocol" if !KEYWORDS.contains(&name) => {
                 out.declares.insert(format!("n:{name}"));
                 out.declares.insert(format!("type:{name}"));
             }
