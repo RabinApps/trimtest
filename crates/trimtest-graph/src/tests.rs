@@ -119,6 +119,19 @@ fn swift_adding_a_method_changes_the_type_header() {
     assert_ne!(header("struct S { func f() {} }"), header("struct S { func f() {}\n func g() {} }"));
 }
 
+/// Issue #106: a local in a test method is no module-wide name, even in a file with multi-line or raw strings (which
+/// the local tracking used to give up on, so `name`, `file`, `pid` linked every test that used those words). The
+/// file does not parse (a broken declaration in the class), which sends it through the text scan.
+#[test]
+fn swift_locals_stay_local_in_files_with_multiline_and_raw_strings() {
+    let src = "#if os(macOS)\nimport XCTest\nfinal class HostileTests: XCTestCase {\n    func testIt() {\n        let name = \"a.\\(UUID().uuidString)\"\n        let script = \"\"\"\n        echo \"{ not a block\"\n        \"\"\"\n        let raw = #\"{ \"quoted\" \"#\n        var pid = 1\n        /* { nested /* } */ { */\n        let globbed = \"rm -rf /tmp/*\"\n        let joined = \"count=\\(items.map(f).joined(separator: \" \")) x\"\n    }\n    func helper() {}\n    let = 5\n}\n";
+    let out = swift_symbols(src);
+    for local in ["name", "script", "raw", "pid", "joined", "globbed"] {
+        assert!(!out.declares.contains(&format!("n:{local}")), "{local} is a local: {:?}", out.declares);
+    }
+    assert!(out.declares.contains("n:helper") && out.declares.contains("n:HostileTests"), "{:?}", out.declares);
+}
+
 #[test]
 fn swift_parse_errors_mean_file_level() {
     assert!(swift_units("func f( {").is_none());
