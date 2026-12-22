@@ -18,7 +18,7 @@ const ALWAYS_SKIP: &[&str] = &["node_modules", ".git", ".trimtest", "__pycache__
 
 /// Changed files with these extensions cannot affect test results, unless they sit in a
 /// test-data directory (see `is_inert`).
-const INERT_EXT: &[&str] = &["md", "markdown", "txt", "png", "jpg", "jpeg", "gif", "svg", "ico", "rst", "license"];
+const INERT_EXT: &[&str] = &["md", "markdown", "txt", "png", "jpg", "jpeg", "gif", "svg", "ico", "rst", "license", "profraw", "profdata"];
 
 /// Is `path` a directory trimtest should not descend into? `build`, `dist`, `target`, `venv` and
 /// `Pods` are build output only next to the file that produces them: a real source package can be
@@ -1501,6 +1501,10 @@ impl<'a> Pass<'a> {
                     // Exec data exists for other files but not this one. A changed function that never ran is not selected.
                     // A changed statement or class header keeps the conservative file-level fallback (e.g. folded
                     // constants), so tests are not dropped.
+                    // A recording with no executed-function data at all measured nothing at function level: a test
+                    // that starts processes (a child's execution is never measured) or a tool that reports files only.
+                    // "No function of this file ran" is then unknown, so the whole file counts.
+                    (Some(_), Some(_), None) if e.exec.is_empty() => Some(format!("executes {f} (recorded)")),
                     (Some(n), Some(o), None) => {
                         let changed_stmt = n.iter().any(|nu| {
                             let old_same = o.iter().find(|ou| ou.key == nu.key);
@@ -2572,6 +2576,8 @@ mod tests {
     fn inert_and_skipped_paths() {
         assert!(!is_inert("tests/data/golden.md"), "docs under test dirs are test data");
         assert!(is_inert("docs/guide.md"));
+        // Issue #106: `record --coverage` can leave `default.profraw` behind; deleting it must not force a full run.
+        assert!(is_inert("default.profraw") && is_inert("merged.profdata"));
         assert!(!is_inert("src/lib.rs"));
     }
 
