@@ -10,11 +10,15 @@
     "build": "astro build",
     "preview": "astro preview",
     "check:links": "node scripts/check-links.mjs",
-    "test": "node --test src/lib/*.test.mjs"
+    "test": "node --test src/lib/*.test.mjs",
+    "test:e2e": "playwright test"
   },
   "dependencies": {
     "@astrojs/starlight": "0.43.3",
     "astro": "7.5.1",
     "sharp": "0.35.6"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.66.1"
   }
 }
