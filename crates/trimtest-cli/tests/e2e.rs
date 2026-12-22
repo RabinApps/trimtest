@@ -350,14 +350,15 @@ fn rust_recording_with_real_llvm_cov() {
     let out = bin().arg("--root").arg(d.path()).args(["record", "--coverage"]).output().unwrap();
     assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     let rd = TempDirRef(d.path());
-    // `heavy.rs::h` never ran for uses_a (only the spawning test depends on it).
+    // `heavy.rs::h` never ran for uses_a. Only the spawning test depends on it: its child may run anything, and its
+    // recording holds no per-function data, so any change to a file it lists selects it (#106).
     write(d.path(), "src/heavy.rs", "pub fn h() -> i32 { 8 }\n");
-    assert_eq!(rd.sel(), set(&[]));
+    assert_eq!(rd.sel(), set(&["tests/spawns.rs"]));
     write(d.path(), "src/heavy.rs", "pub fn h() -> i32 { 7 }\n");
     // `uses_heavy` shares a file with `f`, but uses_a never calls it: function-level, not just file-level.
     let a = "use crate::heavy::h;\npub fn f() -> i32 { 1 }\npub fn uses_heavy() -> i32 { h() }\n";
     write(d.path(), "src/a.rs", &a.replace("{ h() }", "{ h() + 1 }"));
-    assert_eq!(rd.sel(), set(&[]));
+    assert_eq!(rd.sel(), set(&["tests/spawns.rs"]));
     write(d.path(), "src/a.rs", a);
     // A constant is folded into callers: still selected for the test that uses it.
     write(d.path(), "src/konst.rs", "pub const K: i32 = 6;\n");
