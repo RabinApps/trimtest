@@ -1,0 +1,1 @@
+- A Swift test whose skip or failure message only advises running `(swift build)` or `(swift run)` no longer counts as looking for build output, so it stops depending on every executable target (#106).

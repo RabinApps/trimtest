@@ -1,0 +1,1 @@
+- The install tabs on the docs site now open on the visitor's own platform (Windows, or macOS and Linux). A tab you picked earlier still wins.

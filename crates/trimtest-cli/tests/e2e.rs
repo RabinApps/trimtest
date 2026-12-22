@@ -302,6 +302,19 @@ fn function_level_selection() {
     assert_eq!(selected(&d), set(&["tests/test_a.py"]), "g ran and reads LIMIT");
 }
 
+/// Issue #106: a test that starts processes is recorded as depending on every file, with no executed-function data
+/// (a child's execution is never measured). A changed function in any of those files must select it: "no function of
+/// this file ran" is only true of a recording that measured the file.
+#[test]
+fn a_recording_widened_by_a_spawn_selects_on_any_function_edit() {
+    let files: &[(&str, &str)] =
+        &[("pyproject.toml", "[project]\nname='x'\n"), ("pkg/__init__.py", ""), ("pkg/util.py", UTIL), ("tests/test_a.py", "from pkg.util import f\n\ndef test_f():\n    assert f() == 1\n")];
+    let d = repo(files);
+    inject_rec_exec(&d, "tests/test_a.py", &["pkg/util.py", "tests/test_a.py"], serde_json::json!({}));
+    write(d.path(), "pkg/util.py", &UTIL.replacen("return LIMIT", "return LIMIT + 1", 1));
+    assert_eq!(selected(&d), set(&["tests/test_a.py"]), "a child process may have run the changed function");
+}
+
 /// Full path with the real toolchain; skipped when pytest/coverage are not installed.
 #[test]
 fn function_level_with_real_coverage() {

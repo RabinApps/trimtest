@@ -18,7 +18,7 @@ const ALWAYS_SKIP: &[&str] = &["node_modules", ".git", ".trimtest", "__pycache__
 
 /// Changed files with these extensions cannot affect test results, unless they sit in a
 /// test-data directory (see `is_inert`).
-const INERT_EXT: &[&str] = &["md", "markdown", "txt", "png", "jpg", "jpeg", "gif", "svg", "ico", "rst", "license"];
+const INERT_EXT: &[&str] = &["md", "markdown", "txt", "png", "jpg", "jpeg", "gif", "svg", "ico", "rst", "license", "profraw", "profdata"];
 
 /// Is `path` a directory trimtest should not descend into? `build`, `dist`, `target`, `venv` and
 /// `Pods` are build output only next to the file that produces them: a real source package can be
@@ -2574,6 +2574,8 @@ mod tests {
     fn inert_and_skipped_paths() {
         assert!(!is_inert("tests/data/golden.md"), "docs under test dirs are test data");
         assert!(is_inert("docs/guide.md"));
+        // Issue #106: `record --coverage` can leave `default.profraw` behind; deleting it must not force a full run.
+        assert!(is_inert("default.profraw") && is_inert("merged.profdata"));
         assert!(!is_inert("src/lib.rs"));
     }
 
