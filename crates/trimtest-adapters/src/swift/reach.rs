@@ -80,6 +80,9 @@ struct World<'a> {
     coarse: HashMap<usize, Vec<usize>>,
     /// Name -> how many declarations introduce it (members of different types, free functions).
     declarations: HashMap<&'a str, usize>,
+    /// Whether the files of one index can name the declarations of another (`Swift::visible`), computed once per pair:
+    /// it reads the manifest's targets, and a wide change asks it for the same pairs over and over.
+    visibility: std::cell::RefCell<HashMap<(usize, usize), bool>>,
 }
 
 use std::collections::HashMap;
@@ -181,6 +184,7 @@ impl Swift {
             .collect();
         let mut out: Vec<(usize, usize)> = Vec::new();
         let mut in_out: std::collections::HashSet<usize> = [seed_at].into_iter().collect();
+        let mut held: HashMap<&str, std::collections::HashSet<usize, IdBuild>> = HashMap::new();
         for (u, node) in seeds {
             let mut walk = Walk::new(seed_at);
             match node {
@@ -197,15 +201,15 @@ impl Swift {
                 UnitKind::Class => meta(u, SWIFT_META_TYPE),
                 _ => None,
             };
-            let holders = match holder_type {
-                Some(owner) => {
+            // Every member of a type asks the same question of the same file: the files that can hold one.
+            let holders = holder_type.map(|owner| {
+                held.entry(owner).or_insert_with(|| {
                     let mut holders = Walk::new(usize::MAX);
                     self.users_of(w, &mut holders, owner, seed_at);
                     self.close(w, &mut holders);
-                    Some(holders.seen_files)
-                }
-                None => None,
-            };
+                    holders.seen_files
+                })
+            });
             for (f, p) in walk.order {
                 let test = w.entries[f].ex.is_test;
                 if f != seed_at && (!test || holders.as_ref().is_none_or(|h| h.contains(&f)) || walk.tainted_files.contains(&f)) && in_out.insert(f) {
@@ -218,7 +222,8 @@ impl Swift {
 
     /// Every file with its declarations, who mentions what, and which files reach which by module or runtime lookup.
     fn build<'a>(&self, graph: &'a BTreeMap<String, CacheEntry>) -> (World<'a>, HashMap<&'a str, usize>) {
-        let mut w = World { files: Vec::new(), entries: Vec::new(), users: HashMap::new(), members: HashMap::new(), coarse: HashMap::new(), declarations: HashMap::new() };
+        let mut w =
+            World { files: Vec::new(), entries: Vec::new(), users: HashMap::new(), members: HashMap::new(), coarse: HashMap::new(), declarations: HashMap::new(), visibility: Default::default() };
         let mut at: HashMap<&str, usize> = HashMap::new();
         for (f, e) in graph {
             at.insert(f.as_str(), w.files.len());
@@ -387,11 +392,34 @@ impl Swift {
 
     /// The nodes that mention `name` become reached (those that can see a declaration of `from`).
     fn users_of(&self, w: &World, state: &mut Walk, name: &str, from: usize) {
-        for &n in w.users.get(name).map(Vec::as_slice).unwrap_or_default() {
-            if n.file == from || self.visible(w.files[n.file], w.files[from]) {
-                state.reach(n, from);
-            }
+        // Whoever mentions `name` and can see `from` is reached once; asking again from the same file (as every
+        // declaration of that name does) reaches nobody new, and the users of a common name are many.
+        let users = w.users.get(name).map(Vec::as_slice).unwrap_or_default();
+        if users.is_empty() || !state.asked.insert((users.as_ptr() as usize, from, state.taint)) {
+            return;
         }
+        // Each ask reaches the users that can see `from` and drops them from what is left to reach: a user that is
+        // reached stays reached (at this taint), so a later ask from another file only has the rest to look at.
+        let key = (users.as_ptr() as usize, state.taint);
+        let mut pending = state.pending.remove(&key).unwrap_or_else(|| users.to_vec());
+        pending.retain(|&n| {
+            if n.file == from || self.visible_cached(w, n.file, from) {
+                state.reach(n, from);
+                false
+            } else {
+                true
+            }
+        });
+        state.pending.insert(key, pending);
+    }
+
+    fn visible_cached(&self, w: &World, to: usize, from: usize) -> bool {
+        if let Some(v) = w.visibility.borrow().get(&(to, from)) {
+            return *v;
+        }
+        let v = self.visible(w.files[to], w.files[from]);
+        w.visibility.borrow_mut().insert((to, from), v);
+        v
     }
 
     /// A declaration is used by whoever mentions a name it declares; an initializer or deinitializer is also used by
@@ -464,21 +492,61 @@ impl Swift {
     }
 }
 
+/// A multiplicative hasher for the small integer keys of a walk, which hashes every node it reaches: the default
+/// SipHash is the larger part of the time once the walk itself does no repeated work.
+#[derive(Default, Clone, Copy)]
+struct IdHasher(u64);
+
+impl std::hash::Hasher for IdHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for b in bytes {
+            self.write_u64(*b as u64);
+        }
+    }
+    fn write_u64(&mut self, n: u64) {
+        self.0 = (self.0.rotate_left(5) ^ n).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+    fn write_usize(&mut self, n: usize) {
+        self.write_u64(n as u64);
+    }
+    fn write_u8(&mut self, n: u8) {
+        self.write_u64(n as u64);
+    }
+}
+
+type IdBuild = std::hash::BuildHasherDefault<IdHasher>;
+
 struct Walk {
     /// Reached nodes, and whether each was reached through a module or a runtime lookup rather than by a name.
-    seen_nodes: HashMap<Node, bool>,
-    seen_files: std::collections::HashSet<usize>,
+    seen_nodes: HashMap<Node, bool, IdBuild>,
+    seen_files: std::collections::HashSet<usize, IdBuild>,
     /// Files with a node that was.
-    tainted_files: std::collections::HashSet<usize>,
+    tainted_files: std::collections::HashSet<usize, IdBuild>,
     order: Vec<(usize, usize)>,
     queue: Vec<(Node, bool)>,
     /// Whether what is reached now comes through such a hop.
     taint: bool,
+    /// The `(users of a name, from file, taint)` asks already answered.
+    asked: std::collections::HashSet<(usize, usize, bool), IdBuild>,
+    /// The users of a name (by its list, and the taint) not reached yet.
+    pending: HashMap<(usize, bool), Vec<Node>, IdBuild>,
 }
 
 impl Walk {
     fn new(seed_file: usize) -> Walk {
-        Walk { seen_nodes: Default::default(), seen_files: [seed_file].into_iter().collect(), tainted_files: Default::default(), order: Vec::new(), queue: Vec::new(), taint: false }
+        Walk {
+            seen_nodes: Default::default(),
+            seen_files: std::iter::once(seed_file).collect(),
+            tainted_files: Default::default(),
+            order: Vec::new(),
+            queue: Vec::new(),
+            taint: false,
+            asked: Default::default(),
+            pending: Default::default(),
+        }
     }
 
     fn reach(&mut self, n: Node, from: usize) {
