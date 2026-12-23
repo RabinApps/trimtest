@@ -982,19 +982,15 @@ fn swift_local_words(code: &str) -> Option<Vec<bool>> {
                 }
                 ctx.push(Ctx::Str { triple, hashes: pound });
             }
-            (top, '(') => {
-                if let Some(Ctx::Code(open)) = top {
-                    *open += 1;
+            (Some(Ctx::Code(open)), '(') => *open += 1,
+            (_, '(') => {}
+            (Some(Ctx::Code(open)), ')') => {
+                *open -= 1;
+                if *open == 0 {
+                    ctx.pop();
                 }
             }
-            (top, ')') => {
-                if let Some(Ctx::Code(open)) = top {
-                    *open -= 1;
-                    if *open == 0 {
-                        ctx.pop();
-                    }
-                }
-            }
+            (_, ')') => {}
             (_, '{') => {
                 // A brace in a type's body that opens neither a function nor a type is an accessor or a closure.
                 let kind = if header || bodies.last() == Some(&Body::Func) || (bodies.last() == Some(&Body::Type) && !pending) {
