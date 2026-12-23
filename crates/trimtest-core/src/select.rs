@@ -1500,12 +1500,10 @@ impl<'a> Pass<'a> {
                     // the conservative file-level fallback.
                     // Exec data exists for other files but not this one. A changed function that never ran is not selected.
                     // A changed statement or class header keeps the conservative file-level fallback (e.g. folded
-                    // constants), so tests are not dropped.
-                    // A recording with no executed-function data at all measured nothing at function level: a test
-                    // that starts processes (a child's execution is never measured) or a tool that reports files only.
-                    // "No function of this file ran" is then unknown, so the whole file counts.
-                    (Some(_), Some(_), None) if e.exec.is_empty() => Some(format!("executes {f} (recorded)")),
-                    (Some(n), Some(o), None) => {
+                    // constants), so tests are not dropped. A recording with no exec data at all (widened for a test
+                    // that starts processes, whose children coverage cannot see) says nothing about which functions
+                    // ran: it falls through to the file-level arm below.
+                    (Some(n), Some(o), None) if !e.exec.is_empty() => {
                         let changed_stmt = n.iter().any(|nu| {
                             let old_same = o.iter().find(|ou| ou.key == nu.key);
                             let changed = match old_same {
