@@ -1652,10 +1652,12 @@ impl<'a> Pass<'a> {
 
     /// Stage 6b. Directory ownership: tests that live in a directory containing the file. A
     /// fallback, so it runs after every adapter and only for files nothing handled or mentioned.
+    /// It is a guess, so not for files the config says are not test input (`unobserved_exclude`).
     /// Returns the files it linked.
     fn directory_fallback(&self, chosen: &mut Chosen, linked: &BTreeSet<String>) -> Vec<String> {
         let mut found = Vec::new();
-        for c in self.data_changes().filter(|c| !linked.contains(*c)) {
+        let excluded = |c: &str| self.ch.cfg.unobserved_exclude.iter().any(|g| glob::matches(g, c));
+        for c in self.data_changes().filter(|c| !linked.contains(*c) && !excluded(c)) {
             for t in self.tests {
                 if let Some(dir) = shared_dir(t, c) {
                     chosen.add(t, format!("in {dir}/"), 2, "rule");
@@ -1822,7 +1824,7 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
         // Another adapter's unit test reaching a file says nothing about an end-to-end suite: a changed file this
         // adapter owns and none of its own tests reached stays unobserved, so strict mode runs the suite.
         if a.is_e2e() {
-            e2e_missed.extend(all_changed.iter().filter(|c| a.owns(c) && !local_observed.contains(*c) && !is_doc_noise(c)).cloned());
+            e2e_missed.extend(all_changed.iter().filter(|c| a.owns(c) && !a.borrows(c) && !local_observed.contains(*c) && !is_doc_noise(c)).cloned());
         }
 
         // 7. Failed last time.

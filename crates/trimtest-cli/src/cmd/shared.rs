@@ -7,6 +7,7 @@ use std::process::Command as Proc;
 use trimtest_core::config::Config;
 use trimtest_core::history::{order_selected, History};
 use trimtest_core::map::load_failed_checked;
+use trimtest_core::select::AdapterSelection;
 use trimtest_core::select::{full_selection, git_changes, scan, select, Baseline, Scan, Tier};
 use trimtest_core::{Adapter, Map, Selection};
 
@@ -32,8 +33,10 @@ pub(crate) fn narrow(adapters: Vec<Box<dyn Adapter>>, mut sel: Selection, scope:
         // unobserved. A file no project owns (a shared data file) still is, and keeps the run from passing silently.
         // A project that is not selected also covers a file its own tests reach (a `[map]` rule, a file a test names)
         // even when it does not own it: that file is no concern of this run either.
-        let outside = |c: &str| adapters.iter().zip(&keep).zip(&sel.adapters).any(|((a, k), s)| !*k && (a.owns(c) || s.reached.iter().any(|r| r == c)));
-        let covered = |c: &str| adapters.iter().zip(&keep).zip(&sel.adapters).any(|((a, k), s)| *k && s.full.is_some() && (a.owns(c) || trimtest_core::select::full_run_covers(a.as_ref(), c)));
+        // So does one that this file makes run in full (a lockfile, which nothing owns).
+        let runs_for = |a: &dyn Adapter, s: &AdapterSelection, c: &str| s.full.is_some() && trimtest_core::select::full_run_covers(a, c);
+        let outside = |c: &str| adapters.iter().zip(&keep).zip(&sel.adapters).any(|((a, k), s)| !*k && (a.owns(c) || s.reached.iter().any(|r| r == c) || runs_for(a.as_ref(), s, c)));
+        let covered = |c: &str| adapters.iter().zip(&keep).zip(&sel.adapters).any(|((a, k), s)| *k && ((s.full.is_some() && a.owns(c)) || runs_for(a.as_ref(), s, c)));
         sel.unobserved.retain(|c| !(outside(c) || covered(c)));
         let mut it = keep.iter();
         adapters.retain(|_| *it.next().unwrap());

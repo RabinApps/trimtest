@@ -41,6 +41,17 @@ Beyond plain imports, trimtest follows tsconfig `paths`, barrel re-exports, npm/
 (by package name, including the `exports` map with its `./sub` keys and `*` patterns), and `package.json`
 `imports` aliases such as `#internal/*`.
 
+It also follows what leaves the project:
+
+- **Relative imports into another project** (`../../web/src/result.tsx`), without a workspace. The imported file, and all
+  that it imports by relative path, count for the tests of the importing project. Aliases inside the other project are
+  not followed.
+- **Source files that a test reads as text**, such as a check that every message in `src/**/*.tsx` is translated. A path
+  counts in a file that calls `readFile` or a function like it. A glob counts anywhere, so it can be an argument for a
+  helper. A path made of variables only is not seen: link it with `[map]`.
+- **The Worker** that a test loads with `cloudflare:test`: `main` in `wrangler.jsonc`, `wrangler.json` or
+  `wrangler.toml`.
+
 ## Recording
 
 `record --coverage` sets `NODE_V8_COVERAGE` and runs each test file alone. Node children inherit it, so tests that
