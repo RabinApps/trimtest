@@ -108,7 +108,12 @@ pub(crate) fn record(root: &Path, o: RecordOpts, level: Level) -> Result<()> {
                 let _ = trimtest_core::map::write_atomic(&Map::dir(root).join("rec-progress.json"), json.as_bytes());
             }
         };
-        record_coverage(root, &adapters, &sc, lenient, timeout, reused, &mut checkpoint)?
+        let rec = record_coverage(root, &adapters, &sc, lenient, timeout, reused, &mut checkpoint);
+        // Before the baseline is scanned, and whether or not every measurement worked.
+        if let Ok(after) = scan(root, &adapters, &cfg, old.as_ref()) {
+            remove_new_profiles(root, &sc.snap, &after.snap);
+        }
+        rec?
     } else {
         reused
     };
@@ -123,6 +128,25 @@ pub(crate) fn record(root: &Path, o: RecordOpts, level: Level) -> Result<()> {
     let measured: usize = map.rec.values().map(|m| m.len()).sum();
     println!("recorded baseline: {} files, {} test units across {} project(s); {} measured ({} kept from the previous recording)", map.snap.len(), tests, adapters.len(), measured, kept);
     Ok(())
+}
+
+/// A program that a test starts without `LLVM_PROFILE_FILE` (a cleared environment) writes `default.profraw` into its
+/// working directory, which the next selection would see as a change no test reaches (#139). Remove the profiles that
+/// appeared while recording: those in the tree now that were not in it before and that git does not track.
+fn remove_new_profiles(root: &Path, before: &std::collections::BTreeMap<String, String>, after: &std::collections::BTreeMap<String, String>) {
+    let new: Vec<&String> = after.keys().filter(|f| f.ends_with(".profraw") && !before.contains_key(*f)).collect();
+    if new.is_empty() {
+        return;
+    }
+    // A tracked profile can be absent beforehand (deleted in the working tree) and is still the user's.
+    let tracked = std::process::Command::new("git").args(["ls-files", "-z"]).current_dir(root).output();
+    let tracked = tracked.ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+    let tracked: std::collections::BTreeSet<&str> = tracked.split('\0').collect();
+    for f in new.into_iter().filter(|f| !tracked.contains(f.as_str())) {
+        if let Err(e) = std::fs::remove_file(root.join(f)) {
+            eprintln!("trimtest: warning: could not remove the coverage profile {f}: {e}");
+        }
+    }
 }
 
 pub(crate) type Recorded = std::collections::BTreeMap<String, std::collections::BTreeMap<String, RecEntry>>;

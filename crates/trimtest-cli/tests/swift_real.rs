@@ -283,3 +283,45 @@ fn a_recorded_spawning_test_does_not_depend_on_other_test_files() {
     write(root, "Sources/Lib/B.swift", "public func other() -> Int { 8 }\n");
     assert_eq!(selected(root), set(&["Tests/LibTests/BTests.swift"]));
 }
+
+/// #139: a program a test starts with an empty environment has no `LLVM_PROFILE_FILE`, so it writes
+/// `default.profraw` into the package. The recording removes it.
+#[test]
+fn swift_recording_leaves_no_profile_behind() {
+    let have = Command::new("swift").arg("--version").env("PATH", path_env()).output().map(|o| o.status.success()).unwrap_or(false);
+    if !have {
+        common::skip_or_fail("swift", "swift not available");
+        return;
+    }
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    write(root, "Package.swift", "// swift-tools-version:5.9\nimport PackageDescription\nlet package = Package(\n    name: \"sp\",\n    targets: [\n        .executableTarget(name: \"tool\"),\n        .testTarget(name: \"LibTests\", dependencies: [\"tool\"]),\n    ]\n)\n");
+    write(root, "Sources/tool/main.swift", "print(42)\n");
+    write(
+        root,
+        "Tests/LibTests/SpawnTests.swift",
+        r#"import Foundation
+import XCTest
+
+final class SpawnTests: XCTestCase {
+    func testTool() throws {
+        #if os(macOS)
+        let dir = Bundle(for: SpawnTests.self).bundleURL.deletingLastPathComponent()
+        #else
+        let dir = URL(fileURLWithPath: ProcessInfo.processInfo.arguments[0]).deletingLastPathComponent()
+        #endif
+        let p = Process()
+        p.executableURL = dir.appendingPathComponent("tool")
+        p.environment = [:]
+        try p.run()
+        p.waitUntilExit()
+        XCTAssertEqual(p.terminationStatus, 0)
+    }
+}
+"#,
+    );
+    let o = tm(root, &["record", "--coverage"]);
+    let text = String::from_utf8_lossy(&o.stdout).to_string() + &String::from_utf8_lossy(&o.stderr);
+    assert!(o.status.success() && text.contains("1 measured"), "{text}");
+    assert!(!root.join("default.profraw").exists(), "left in the package root:\n{text}");
+}
