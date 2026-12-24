@@ -1,0 +1,5 @@
+- Fixed missed tests in JavaScript and TypeScript repositories without a workspace: a relative import that leads into another project (`import { Result } from "../../web/src/result.tsx"`) is now followed, so a change there also selects the tests of the importing project.
+- Fixed missed tests that read source files as text (`readFileSync("../src/a.ts")`, `globSync("src/**/*.tsx")`, also through a helper): they now run when such a file changes.
+- Fixed missed tests of Cloudflare Workers: a test that imports `cloudflare:test` now depends on `main` of the Wrangler config, which that import loads.
+- A change to a file listed in `unobserved_exclude` no longer selects every test in the directories around it. A test that names or reads the file still runs.
+- `--project` no longer reports a lockfile of a project that was not selected as untraced, which made a passing `run` exit 3.
