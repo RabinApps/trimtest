@@ -86,8 +86,8 @@ in [`trimtest.toml`](/reference/config/):
 
 `record --coverage` runs each spec file alone (`--workers=1`) with a small trimtest hook loaded into the
 Playwright worker (through `NODE_OPTIONS`, so your config is never replaced). The hook starts Chromium's
-`page.coverage.startJSCoverage({ resetOnNavigation: false })` on every page of every context, and when the page
-or context closes it writes the scripts that ran. trimtest maps those scripts to repository files: inline and
+precise JavaScript coverage on every page of every context, and when the page or context closes it writes the scripts
+that ran, those of documents the page has left since included. trimtest maps those scripts to repository files: inline and
 `.map` source maps are read, and `webpack://`, `webpack-internal://`, `turbopack://`, `/@fs/` and
 `/src/x.ts?t=...` style URLs are rewritten to repo-relative paths. The hook also measures the worker itself, so a spec
 that never opens a page (an API or database test) is recorded too. Selection is file-level unless you set
@@ -124,7 +124,8 @@ by_function = ["packages/shared/src/**"]
 
 Record again after setting it. An edit to `minorUnits` in `packages/shared/src/currency.ts` then selects the specs that
 ran `minorUnits`. Everything uncertain still counts as run: code outside functions, a function that code which ran
-mentions by name (`page.evaluate(readTitle)`), and files whose function names are not known, such as those in a minified
+mentions by name (`page.evaluate(readTitle)`), files a page had loaded before it reloaded or went to another page
+(Chromium no longer says what ran there), and files whose function names are not known, such as those in a minified
 bundle. Record against a dev server or an unminified build to get names from the browser.
 
 **If a server runs a matching file too, link it to its specs with `[map]`.** Otherwise an edit to a function that only

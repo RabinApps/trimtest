@@ -181,3 +181,36 @@ fn a_tracked_file_the_recorded_run_rewrites_keeps_its_old_fingerprint() {
     assert_eq!(v["changed"].as_array().map(|c| c.len()), Some(0), "{v}");
     assert_eq!(selected(p), Vec::<String>::new());
 }
+
+/// What a page ran is out of reach once it reloads or goes elsewhere, a frame of it included, so the files it had loaded
+/// count as run in full. The page left for good is not forgotten either.
+#[test]
+fn what_ran_before_a_page_navigates_is_not_lost() {
+    let Some(d) = repo("[playwright]\nby_function = [\"public/**\"]\n") else { return };
+    let p = d.path();
+    let script = |name: &str| {
+        format!("function {name}Once() {{\n  return 1;\n}}\nfunction {name}Never() {{\n  return 2;\n}}\nif (!sessionStorage.{name}) {{\n  sessionStorage.{name} = 1;\n  {name}Once();\n}}\n")
+    };
+    for name in ["first", "second", "framed", "stays"] {
+        write(p, &format!("public/{name}.js"), &script(name));
+        write(p, &format!("public/{name}.html"), &format!("<!doctype html><title>{name}</title><script src=\"{name}.js\"></script><a href=\"second.html\">next</a>\n"));
+    }
+    write(p, "public/outer.html", "<!doctype html><title>outer</title><iframe src=\"framed.html\"></iframe>\n");
+    let import = "import path from 'node:path';\nconst at = (f: string) => 'file://' + path.resolve('public', f);";
+    write(p, "e2e/reload.spec.ts", &spec(import, "page", "  await page.goto(at('first.html'));\n  await page.reload();\n  await expect(page).toHaveTitle('first');"));
+    write(p, "e2e/link.spec.ts", &spec(import, "page", "  await page.goto(at('first.html'));\n  await page.click('a');\n  await expect(page).toHaveTitle('second');"));
+    let frame =
+        "  await page.goto(at('outer.html'));\n  await expect(page.frameLocator('iframe').locator('a')).toBeVisible();\n  await page.evaluate(() => document.querySelector('iframe')!.remove());";
+    write(p, "e2e/frame.spec.ts", &spec(import, "page", frame));
+    write(p, "e2e/stay.spec.ts", &spec(import, "page", "  await page.goto(at('stays.html'));\n  await expect(page).toHaveTitle('stays');"));
+    git(p, &["add", "-A"]);
+    git(p, &["commit", "-qm", "pages"]);
+    record(p);
+    assert_eq!(after_edit(p, "public/first.js", "return 1", "return 3"), ["link", "reload"]);
+    assert_eq!(after_edit(p, "public/framed.js", "return 1", "return 3"), ["frame"]);
+    // A page that is never left is still told apart by function.
+    assert_eq!(after_edit(p, "public/second.js", "return 1", "return 3"), ["link"]);
+    assert_eq!(after_edit(p, "public/second.js", "return 2", "return 3"), Vec::<String>::new());
+    assert_eq!(after_edit(p, "public/stays.js", "return 1", "return 3"), ["stay"]);
+    assert_eq!(after_edit(p, "public/stays.js", "return 2", "return 3"), Vec::<String>::new());
+}
