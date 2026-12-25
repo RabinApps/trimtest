@@ -13,13 +13,16 @@
 //! operator, a property wrapper, a deinitializer, an attribute-marked entry point (`@objc`, `@main`), top-level
 //! statements, imports. A change to one of those is not traced here (`None`): the file-level walk decides.
 
+use super::holders::{outer_path, type_path, Callers};
 use super::*;
 use trimtest_core::map::CacheEntry;
 use trimtest_core::UnitKind;
-use trimtest_graph::{SWIFT_META_ATTR, SWIFT_META_IN, SWIFT_META_PRIVATE, SWIFT_META_PROTOCOL, SWIFT_META_RISKY, SWIFT_META_TYPE};
+use trimtest_graph::{
+    SWIFT_META_ATTR, SWIFT_META_EXT, SWIFT_META_HAS, SWIFT_META_IN, SWIFT_META_INIT_OF, SWIFT_META_PRIVATE, SWIFT_META_PROTOCOL, SWIFT_META_RISKY, SWIFT_META_STATED, SWIFT_META_TYPE, SWIFT_META_WEAK,
+};
 
 /// Extension members that run without being named (see `swift_declare_extension`).
-const IMPLICIT: &[&str] = &[
+pub(super) const IMPLICIT: &[&str] = &[
     "subscript",
     "callAsFunction",
     "dynamicallyCall",
@@ -40,31 +43,45 @@ const IMPLICIT: &[&str] = &[
 ];
 
 /// The names a unit declares (the metadata the graph adds to `names` is not one).
-fn declared(u: &Unit) -> Vec<&str> {
+pub(super) fn declared(u: &Unit) -> Vec<&str> {
     u.names.iter().map(String::as_str).filter(|n| !n.starts_with('\u{1}')).collect()
 }
 
-fn meta<'a>(u: &'a Unit, tag: &str) -> Option<&'a str> {
+pub(super) fn meta<'a>(u: &'a Unit, tag: &str) -> Option<&'a str> {
     u.names.iter().find_map(|n| n.strip_prefix(tag))
 }
 
-fn has(u: &Unit, tag: &str) -> bool {
+pub(super) fn has(u: &Unit, tag: &str) -> bool {
     u.names.iter().any(|n| n == tag)
 }
 
 /// `Type.member`'s owner and name, or `None` for a free function or a header.
-fn member_of(u: &Unit) -> Option<&str> {
+pub(super) fn member_of(u: &Unit) -> Option<&str> {
     meta(u, SWIFT_META_IN)
 }
 
-fn operator_like(name: &str) -> bool {
+/// The path of the type `name` is a member of, when code can only use it through a value (or the name) of that type.
+/// `None` for what is used some other way: a free declaration, a top-level type, a subscript.
+fn member_owner(u: &Unit, name: &str) -> Option<String> {
+    if IMPLICIT.contains(&name) || operator_like(name) {
+        return None;
+    }
+    match u.kind {
+        UnitKind::Func => type_path(u),
+        UnitKind::Class if meta(u, SWIFT_META_TYPE) == Some(name) => outer_path(&type_path(u)?),
+        UnitKind::Class => type_path(u).filter(|_| u.refs.iter().any(|r| r.strip_prefix(SWIFT_META_HAS) == Some(name))),
+        UnitKind::Stmt => None,
+    }
+}
+
+pub(super) fn operator_like(name: &str) -> bool {
     !name.starts_with(|c: char| c.is_alphanumeric() || c == '_' || c == '`')
 }
 
 /// One declaration of one file, or the whole of a file that does not split into declarations.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-struct Node {
-    file: usize,
+pub(super) struct Node {
+    pub(super) file: usize,
     /// `usize::MAX` for a file that is a single node.
     unit: usize,
 }
@@ -83,6 +100,10 @@ struct World<'a> {
     /// Whether the files of one index can name the declarations of another (`Swift::visible`), computed once per pair:
     /// it reads the manifest's targets, and a wide change asks it for the same pairs over and over.
     visibility: std::cell::RefCell<HashMap<(usize, usize), bool>>,
+    /// Which code can hold a value of a type, so that a member is only followed to code that can call it.
+    holders: super::holders::Holders,
+    /// Path of a type -> the nodes that may make a value of it, once asked.
+    makers: std::cell::RefCell<HashMap<String, Option<std::rc::Rc<Vec<Node>>>>>,
 }
 
 use std::collections::HashMap;
@@ -188,8 +209,11 @@ impl Swift {
         for (u, node) in seeds {
             let mut walk = Walk::new(seed_at);
             match node {
-                Some(n) => walk.reach(n, seed_at),
-                None => self.spread(w, &mut walk, u, seed_at),
+                Some(n) => {
+                    walk.changed = Some(n);
+                    walk.reach(n, seed_at)
+                }
+                None => self.spread(w, &mut walk, u, seed_at, true),
             }
             self.structural(w, &mut walk, u, seed_at, node);
             self.close(w, &mut walk);
@@ -201,6 +225,8 @@ impl Swift {
                 UnitKind::Class => meta(u, SWIFT_META_TYPE),
                 _ => None,
             };
+            // A value of a library type (`5`, `"a"`) is held without spelling the type.
+            let holder_type = holder_type.filter(|_| type_path(u).is_some_and(|p| w.holders.is_declared(&p)));
             // Every member of a type asks the same question of the same file: the files that can hold one.
             let holders = holder_type.map(|owner| {
                 held.entry(owner).or_insert_with(|| {
@@ -222,14 +248,31 @@ impl Swift {
 
     /// Every file with its declarations, who mentions what, and which files reach which by module or runtime lookup.
     fn build<'a>(&self, graph: &'a BTreeMap<String, CacheEntry>) -> (World<'a>, HashMap<&'a str, usize>) {
-        let mut w =
-            World { files: Vec::new(), entries: Vec::new(), users: HashMap::new(), members: HashMap::new(), coarse: HashMap::new(), declarations: HashMap::new(), visibility: Default::default() };
+        let mut w = World {
+            files: Vec::new(),
+            entries: Vec::new(),
+            users: HashMap::new(),
+            members: HashMap::new(),
+            coarse: HashMap::new(),
+            declarations: HashMap::new(),
+            visibility: Default::default(),
+            holders: Default::default(),
+            makers: Default::default(),
+        };
         let mut at: HashMap<&str, usize> = HashMap::new();
         for (f, e) in graph {
             at.insert(f.as_str(), w.files.len());
             w.files.push(f.as_str());
             w.entries.push(e);
         }
+        let own_types: std::collections::HashSet<&str> = w
+            .entries
+            .iter()
+            .filter_map(|e| e.units.as_ref())
+            .flatten()
+            .filter(|u| u.kind == UnitKind::Class && !u.refs.iter().any(|r| r == SWIFT_META_EXT))
+            .filter_map(|u| meta(u, SWIFT_META_TYPE))
+            .collect();
         for (fi, e) in w.entries.iter().enumerate() {
             if ext(w.files[fi]) != "swift" {
                 continue;
@@ -241,8 +284,14 @@ impl Swift {
                         for d in declared(u) {
                             *w.declarations.entry(d).or_default() += 1;
                         }
-                        for r in u.refs.iter().filter(|r| !r.starts_with('\u{1}')) {
+                        let weak: std::collections::HashSet<&str> = u.refs.iter().filter_map(|r| r.strip_prefix(SWIFT_META_WEAK)).collect();
+                        for r in u.refs.iter().filter(|r| !r.starts_with('\u{1}') && !weak.contains(r.as_str())) {
                             w.users.entry(r.as_str()).or_default().push(n);
+                        }
+                        // `X.init` uses the initializers of `X` by its name, unless `X` stands for another type.
+                        let stands_in = |x: &str| x != "self" && x != "super" && !own_types.contains(x);
+                        if weak.contains("init") && u.refs.iter().filter_map(|r| r.strip_prefix(SWIFT_META_INIT_OF)).any(stands_in) {
+                            w.users.entry("init").or_default().push(n);
                         }
                         if u.kind == UnitKind::Func {
                             if let Some(owner) = member_of(u) {
@@ -259,6 +308,8 @@ impl Swift {
                 }
             }
         }
+
+        w.holders = super::holders::Holders::new(&w.entries);
 
         // Files reached by a module or a runtime lookup rather than a name.
         let mut idx = Index::default();
@@ -357,9 +408,12 @@ impl Swift {
             state.taint = taint;
             let from = n.file;
             match w.unit(n) {
-                Some(u) => self.spread(w, state, u, from),
+                Some(u) => self.spread(w, state, u, from, state.changed == Some(n)),
                 None => {
-                    for name in provided_names(&w.entries[n.file].ex) {
+                    // A nested type is used through the one around it, which is a name of its own.
+                    let ex = &w.entries[n.file].ex;
+                    let nested = |name: &str| ex.provides.iter().any(|k| k.strip_prefix("type:") == Some(name)) && !ex.provides.iter().any(|k| k.strip_prefix("n:") == Some(name));
+                    for name in provided_names(ex).into_iter().filter(|n| !nested(n)) {
                         self.users_of(w, state, &name, from);
                     }
                 }
@@ -394,7 +448,54 @@ impl Swift {
     fn users_of(&self, w: &World, state: &mut Walk, name: &str, from: usize) {
         // Whoever mentions `name` and can see `from` is reached once; asking again from the same file (as every
         // declaration of that name does) reaches nobody new, and the users of a common name are many.
-        let users = w.users.get(name).map(Vec::as_slice).unwrap_or_default();
+        self.reach_users(w, state, w.users.get(name).map(Vec::as_slice).unwrap_or_default(), from);
+    }
+
+    /// The nodes that mention the member `name` of the type at `owner` and can hold a value of that type become reached.
+    fn callers_of(&self, w: &World, state: &mut Walk, name: &str, owner: &str, from: usize) {
+        let all = w.users.get(name).map(Vec::as_slice).unwrap_or_default();
+        match w.holders.callers(name, owner, all, |n| w.unit(n)) {
+            Callers::All => self.reach_users(w, state, all, from),
+            Callers::Only(some, library) => {
+                self.reach_users(w, state, &some, from);
+                // Whatever runs it had to make the value first, and that spells the type.
+                if library {
+                    self.type_users(w, state, owner, from);
+                }
+            }
+        }
+    }
+
+    /// Who may make a value of the type at `path`: that runs its initializers and what its stored properties start as.
+    /// Code that only states the type, or names a static member, does not.
+    fn makers(&self, w: &World, state: &mut Walk, path: &str, from: usize) {
+        if !w.holders.made_by_name(path) {
+            return self.type_users(w, state, path, from);
+        }
+        let name = path.rsplit('.').next().unwrap_or(path);
+        let some = w.makers.borrow_mut().entry(path.to_string()).or_default().clone();
+        let some = some.unwrap_or_else(|| {
+            let all = w.users.get(name).map(Vec::as_slice).unwrap_or_default();
+            let spelled = match path.rsplit_once('.').map(|(outer, _)| w.holders.callers(name, outer, all, |n| w.unit(n))) {
+                Some(Callers::Only(some, false)) => some.to_vec(),
+                _ => all.to_vec(),
+            };
+            let states = |n: &Node| w.unit(*n).is_some_and(|u| u.refs.iter().any(|r| r.strip_prefix(SWIFT_META_STATED) == Some(name)));
+            std::rc::Rc::new(spelled.into_iter().filter(|n| !states(n)).collect::<Vec<Node>>())
+        });
+        w.makers.borrow_mut().insert(path.to_string(), Some(some.clone()));
+        self.reach_users(w, state, &some, from);
+    }
+
+    /// Who uses the type at `path` by its name. A nested type is spelled through the one around it, or inside it.
+    fn type_users(&self, w: &World, state: &mut Walk, path: &str, from: usize) {
+        match path.rsplit_once('.') {
+            Some((outer, name)) => self.callers_of(w, state, name, outer, from),
+            None => self.users_of(w, state, path, from),
+        }
+    }
+
+    fn reach_users(&self, w: &World, state: &mut Walk, users: &[Node], from: usize) {
         if users.is_empty() || !state.asked.insert((users.as_ptr() as usize, from, state.taint)) {
             return;
         }
@@ -424,10 +525,20 @@ impl Swift {
 
     /// A declaration is used by whoever mentions a name it declares; an initializer or deinitializer is also used by
     /// whoever names its type.
-    fn spread(&self, w: &World, state: &mut Walk, u: &Unit, from: usize) {
+    fn spread(&self, w: &World, state: &mut Walk, u: &Unit, from: usize, changed: bool) {
         // What is `private` or `fileprivate` can only be named in its own file.
         let own_file_only = has(u, SWIFT_META_PRIVATE);
+        let header = if u.kind == UnitKind::Class { meta(u, SWIFT_META_TYPE) } else { None };
         for name in declared(u) {
+            // The protocols an extension adds are declared by it only when the extension itself changed.
+            if !changed && header.is_some_and(|t| t != name) && member_owner(u, name).is_none() && !IMPLICIT.contains(&name) {
+                continue;
+            }
+            // A type that is only reached is as it was: what differs is what making a value of it runs.
+            if let Some(path) = type_path(u).filter(|_| !changed && header == Some(name) && !own_file_only) {
+                self.makers(w, state, &path, from);
+                continue;
+            }
             if own_file_only {
                 for &n in w.users.get(name).map(Vec::as_slice).unwrap_or_default() {
                     if n.file == from {
@@ -435,12 +546,19 @@ impl Swift {
                     }
                 }
             } else {
-                self.users_of(w, state, name, from);
+                match member_owner(u, name) {
+                    Some(owner) => self.callers_of(w, state, name, &owner, from),
+                    None => self.users_of(w, state, name, from),
+                }
             }
         }
+        // `.init(...)` constructs the type without its name.
+        if let Some(t) = type_path(u).filter(|_| header.is_some() && !own_file_only) {
+            self.callers_of(w, state, "init", &t, from);
+        }
         if u.kind == UnitKind::Func && declared(u).iter().any(|n| matches!(*n, "init" | "deinit")) {
-            if let Some(owner) = member_of(u) {
-                self.users_of(w, state, owner, from);
+            if let Some(owner) = type_path(u) {
+                self.makers(w, state, &owner, from);
             }
         }
     }
@@ -520,6 +638,8 @@ impl std::hash::Hasher for IdHasher {
 type IdBuild = std::hash::BuildHasherDefault<IdHasher>;
 
 struct Walk {
+    /// The declaration that changed.
+    changed: Option<Node>,
     /// Reached nodes, and whether each was reached through a module or a runtime lookup rather than by a name.
     seen_nodes: HashMap<Node, bool, IdBuild>,
     seen_files: std::collections::HashSet<usize, IdBuild>,
@@ -538,6 +658,7 @@ struct Walk {
 impl Walk {
     fn new(seed_file: usize) -> Walk {
         Walk {
+            changed: None,
             seen_nodes: Default::default(),
             seen_files: std::iter::once(seed_file).collect(),
             tainted_files: Default::default(),

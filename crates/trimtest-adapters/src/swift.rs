@@ -9,6 +9,7 @@ use trimtest_core::map::CacheEntry;
 use trimtest_core::{Adapter, Command, CoverageRun, Covered, Extracted, Index, Unit};
 use trimtest_graph::{swift_suites, swift_symbols, swift_units, swift_xctest_names};
 
+mod holders;
 mod reach;
 
 pub(crate) const SWIFT_STYLE: Style = Style {
@@ -1334,7 +1335,7 @@ impl Adapter for Swift {
         Some(self.module_level(from, spec, idx))
     }
     fn discovery_key(&self) -> String {
-        "swift-symbols-11".into()
+        "swift-symbols-12".into()
     }
     fn full_selection_is_unfiltered(&self) -> bool {
         true

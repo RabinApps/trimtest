@@ -13,6 +13,7 @@ mod kotlin;
 mod python;
 mod rust;
 mod swift;
+mod swift_scope;
 #[cfg(test)]
 mod tests;
 
@@ -25,7 +26,8 @@ pub use kotlin::kotlin_units;
 pub use python::{python_imports, python_units};
 pub use rust::rust_units;
 pub use swift::{
-    swift_suites, swift_symbols, swift_units, swift_xctest_names, SwiftSymbols, SWIFT_META_ATTR, SWIFT_META_IN, SWIFT_META_PRIVATE, SWIFT_META_PROTOCOL, SWIFT_META_RISKY, SWIFT_META_TYPE,
+    swift_suites, swift_symbols, swift_units, swift_xctest_names, SwiftSymbols, SWIFT_META_ASSOC, SWIFT_META_ATTR, SWIFT_META_EXT, SWIFT_META_HAS, SWIFT_META_IN, SWIFT_META_INH, SWIFT_META_INIT_OF,
+    SWIFT_META_MACRO, SWIFT_META_MEM, SWIFT_META_PRIVATE, SWIFT_META_PROTOCOL, SWIFT_META_RISKY, SWIFT_META_SEALED, SWIFT_META_SIG, SWIFT_META_STATED, SWIFT_META_TYPE, SWIFT_META_WEAK,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
