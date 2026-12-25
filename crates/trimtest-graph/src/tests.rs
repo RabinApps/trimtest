@@ -878,3 +878,27 @@ fn python_string_cap_reaches_everything() {
     let many: String = (0..401).map(|i| format!("x = 'a.m{i}'\n")).collect();
     assert!(python_imports(&many).contains(&ANY.to_string()));
 }
+
+/// The modules a file declares tests with: decides between two runners that both match its name.
+#[test]
+fn js_test_modules_names_what_declares_the_tests() {
+    let of = |src: &str| js_test_modules(Lang::JavaScript, src).map(|m| m.into_iter().collect::<Vec<_>>().join(" "));
+    let is = |src: &str, want: &str| assert_eq!(of(src).as_deref(), Some(want), "{src}");
+    is("import test from 'node:test';\ntest('a', () => {});", "node:test");
+    is("import { describe, it as spec } from 'node:test';\ndescribe('a', () => { spec('b', () => {}); });", "node:test");
+    is("import * as t from 'node:test';\nt.test.only('a', () => {});", "node:test");
+    is("const { test } = require('node:test');\ntest.skip('a', () => {});", "node:test");
+    is("const { test: t } = await import('bun:test');\nt('a', () => {});", "bun:test");
+    is("Deno.test('a', () => {});", "Deno");
+    // Imported for something else, or not at all.
+    is("import { mock } from 'node:test';\nmock.fn();", "");
+    is("import t from 'node:test';\nt.mock.fn();", "");
+    is("import { test } from 'node:test';\nexport { test };", "");
+    is("// import test from 'node:test'\ntest('a', () => {});", "");
+    // Another module's test functions are listed too, whatever it is called.
+    is("import t from 'node:test';\nimport { test } from './fixtures';\nt.mock.fn(); test('a', () => {});", "./fixtures");
+    is("import { it } from 'node:test';\nimport { test as base } from '@playwright/test';\nit('a', () => {}); base.extend({});", "@playwright/test node:test");
+    is("import t from 'node:test';\nimport * as pw from '@playwright/test';\nt('a', () => {}); pw.test('b', () => {});", "@playwright/test node:test");
+    is("import t from 'node:test';\nimport * as pw from '@playwright/test';\nt('a', () => pw.chromium.launch());", "node:test");
+    assert_eq!(of("import t from 'node:test'; t('a', () => {"), None);
+}

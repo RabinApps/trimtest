@@ -442,7 +442,7 @@ impl Adapter for Js {
         // An explicit Vitest `include` says what runs, wherever it lies.
         let skip_e2e = !(self.flavor == Flavor::Vitest && self.peers.vitest.is_some()) && self.in_e2e(rel);
         let is_test = if let (Flavor::Playwright, Some(pw)) = (self.flavor, &self.peers.playwright) {
-            under_root(&self.root, rel) && pw.matches(rel)
+            under_root(&self.root, rel) && pw.matches(rel) && !crate::jsrunners::runs_outside_playwright(&self.peers, rel, src)
         } else if self.peers.any_new() {
             // Another runner than Jest/Vitest/Playwright is configured here: one owner per source. The owner
             // matches globs only, so a Jest `testRegex` match counts for Jest even when another runner's config

@@ -112,5 +112,9 @@ untraceable. `sourceMappingURL`s that point at an http server are fetched while 
 ## Things to know
 
 - A `node:test` full run names every test file, so it does not pick up other runners' files.
+- A file under a Playwright `testDir` that declares its tests with `node:test`, `bun:test` or `Deno.test` belongs to
+  that runner, not to Playwright, which finds no tests in it. If a Playwright config matches only such files, there is
+  no Playwright project to report. A full run still starts a plain `playwright test`, which loads every file its
+  `testMatch` names; add those files to `testIgnore` to keep Playwright from loading them.
 - A lockfile or build config change forces a full run of that project.
 - `.vue`, `.svelte` and `.astro` files are tracked; their script blocks are parsed for imports.
