@@ -1,5 +1,5 @@
 'use strict';
-// trimtest: records which scripts Chromium executed while one Playwright spec file runs.
+// trimtest: records which scripts Chromium and the Playwright worker itself executed while one spec file runs.
 // Loaded into the Playwright worker with `NODE_OPTIONS=--require`; writes JSON files to
 // $TRIMTEST_PW_COV_DIR. It only observes: every patched method calls straight through, and
 // anything that goes wrong in here is recorded as a marker (the spec then keeps its static graph)
@@ -28,6 +28,43 @@ function sourceMappingUrl(src) {
   const rest = src.slice(i + 'sourceMappingURL='.length);
   const end = rest.search(/[\s*]/);
   return end < 0 ? rest : rest.slice(0, end);
+}
+
+// [name, called] of every function, or undefined when the names are not the source's: a minified script has
+// very long lines. The source map comment is one long line of its own and does not count.
+function functionsOf(entry) {
+  const src = entry.source;
+  if (typeof src !== 'string') return undefined;
+  const map = src.lastIndexOf('sourceMappingURL=');
+  const code = map < 0 ? src : src.slice(0, map);
+  if (code.length / code.split('\n').length > 200) return undefined;
+  return names(entry.functions);
+}
+
+function names(functions) {
+  return (functions || []).filter((f) => f.functionName).map((f) => [f.functionName, f.ranges[0].count > 0]);
+}
+
+// What the worker process runs: the spec, its helpers and whatever they import. A spec that opens no page is measured
+// by this alone. The `node` mark is written first, so a worker that dies before `exit` is known to be unread.
+function measureWorker() {
+  // Someone else reads V8 coverage in this process; taking it would reset their counters.
+  if (process.env.NODE_V8_COVERAGE) return;
+  const { Session } = require('inspector');
+  const session = new Session();
+  session.connect();
+  let failed = false;
+  const post = (method, params, then) => session.post(method, params, (e, r) => (e ? (failed = true) : then && then(r)));
+  write('mark', { mark: 'node' });
+  post('Profiler.enable', {});
+  post('Profiler.startPreciseCoverage', { callCount: true, detailed: false });
+  process.on('exit', () => {
+    post('Profiler.takePreciseCoverage', {}, ({ result }) => {
+      const own = result.filter((s) => /^(file:|\/|[a-z]:[\\/])/i.test(s.url) && !/[\\/]node_modules[\\/]/.test(s.url));
+      const scripts = own.map((s) => ({ url: s.url, functions: names(s.functions) }));
+      if (!failed) write('node', { scripts });
+    });
+  });
 }
 
 async function fetchMap(smu, scriptUrl) {
@@ -82,7 +119,7 @@ async function finish(page) {
       const ran = (e.functions || []).some((f) => (f.ranges || []).some((r) => r.count > 0));
       if (!ran || !e.url) continue;
       const smu = sourceMappingUrl(e.source);
-      scripts.push({ url: e.url, sourceMappingURL: smu, sourceMapText: await fetchMap(smu, e.url) });
+      scripts.push({ url: e.url, sourceMappingURL: smu, sourceMapText: await fetchMap(smu, e.url), functions: functionsOf(e) });
     }
     write('page', { pageUrls: [...st.urls], scripts });
   } catch (e) {
@@ -180,6 +217,11 @@ function install() {
 }
 
 if (dir && /workerProcessEntry/.test(process.argv[1] || '')) {
+  try {
+    measureWorker();
+  } catch (_) {
+    /* not measured: a spec without pages keeps its static graph */
+  }
   try {
     install();
   } catch (e) {

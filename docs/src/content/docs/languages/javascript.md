@@ -10,7 +10,7 @@ head:
 |---|---|
 | Runners | Jest, Vitest, Playwright |
 | Static graph | `import`, `require`, `import()`, `jest.mock`, tsconfig `paths`, barrel files |
-| Recorded tier | Jest and Vitest, function-level by name; Playwright (Chromium), file-level, adds to the static graph |
+| Recorded tier | Jest and Vitest, function-level by name; Playwright (Chromium pages and the test worker), file-level, or by function where `by_function` says so; adds to the static graph |
 | Runner prefix | `[runner] js`, `jest`, `vitest` or `playwright` (detected from lockfiles otherwise) |
 
 ## Install
@@ -89,25 +89,50 @@ Playwright worker (through `NODE_OPTIONS`, so your config is never replaced). Th
 `page.coverage.startJSCoverage({ resetOnNavigation: false })` on every page of every context, and when the page
 or context closes it writes the scripts that ran. trimtest maps those scripts to repository files: inline and
 `.map` source maps are read, and `webpack://`, `webpack-internal://`, `turbopack://`, `/@fs/` and
-`/src/x.ts?t=...` style URLs are rewritten to repo-relative paths. Selection is file-level.
+`/src/x.ts?t=...` style URLs are rewritten to repo-relative paths. The hook also measures the worker itself, so a spec
+that never opens a page (an API or database test) is recorded too. Selection is file-level unless you set
+[`by_function`](#one-import-loads-the-whole-package).
 
-Browser coverage only ever **adds** to what the static graph and `[map]` already say. The recording of a spec
-is the files its pages executed plus everything the spec statically depends on, so:
+A recording only ever **adds** to what the static graph and `[map]` already say. The recording of a spec
+is the files its pages and its worker executed plus everything the spec statically depends on, so:
 
 - A script the page never loaded does not select the spec (editing `public/unused.js`), while one it ran does.
-- Node-side code the spec imports (page objects, fixtures, helpers), backend and SSR code, CSS, HTML and
-  environment or `webServer` config are invisible to browser coverage. Their static edges and your `[map]`
-  rules keep selecting the spec exactly as before. A loaded HTML document is recorded as a file the spec used.
+- Backend and SSR code, CSS, HTML and environment or `webServer` config are invisible to both. Static edges and your
+  `[map]` rules keep selecting the spec exactly as before. A loaded HTML document is recorded as a file the spec used.
 - A first-party script that cannot be traced to a repository file (a bundle with no source map, a `blob:` or
   `data:` script) makes the spec depend on every file of the project, and so do web or service workers the
   page started (their scripts are not part of the page's measurement).
-- A spec is left on the static graph when it never opens a page, when any of its projects is not Chromium (the
+- A spec is left on the static graph when any of its projects is not Chromium (the
   coverage API is Chromium-only), when it calls `page.coverage.startJSCoverage` itself, or when collecting
   fails, including a popup the app closes by itself (`window.close()`) before the spec ends.
 
 Source maps are only as good as your dev server or build: use the dev server (Vite, webpack, Next) or build with
 `sourcemap: true`. If a source map's `sources` name a file that is not in the repository, the script counts as
 untraceable. `sourceMappingURL`s that point at an http server are fetched while the web server is still up.
+
+#### One import loads the whole package
+
+Specs often import a shared package through its index (`export * from './currency'`). Loading the index loads every
+file behind it, so any edit in the package selects every spec. A recording knows which functions a spec really ran, in
+its worker and in the browser. trimtest uses that only for files you name, because it cannot see what your *server* runs
+while the spec talks to it:
+
+```toml
+[playwright]
+by_function = ["packages/shared/src/**"]
+```
+
+Record again after setting it. An edit to `minorUnits` in `packages/shared/src/currency.ts` then selects the specs that
+ran `minorUnits`. Everything uncertain still counts as run: code outside functions, a function that code which ran
+mentions by name (`page.evaluate(readTitle)`), and files whose function names are not known, such as those in a minified
+bundle. Record against a dev server or an unminified build to get names from the browser.
+
+**If a server runs a matching file too, link it to its specs with `[map]`.** Otherwise an edit to a function that only
+the server runs selects no recorded spec. The same goes for files that only a server or another program reads as text:
+globs in configs that never ran in the worker or the browser (`tsconfig.json`, `vitest.config.ts`) do not count for
+them. A spec that reads a matching file as text is selected when the path in the code ends in an extension
+(`` readFileSync(`shared/${name}.ts`) ``); link one that builds the whole name at run time. Together with `stop_at` on the same files, the static imports are cut and what
+the specs ran is kept.
 
 ## Things to know
 

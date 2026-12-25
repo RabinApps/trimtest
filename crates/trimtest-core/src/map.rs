@@ -6,10 +6,12 @@ use std::path::{Path, PathBuf};
 
 /// Most `ignore`-matched files whose content is fingerprinted; beyond this nothing is stored.
 pub const MAX_IGNORED_TRACKED: usize = 20_000;
+/// 6: a recording can name files (`RecEntry::whole`) of which it knows only that they were used, beside others it
+/// knows function by function. An older trimtest would take the missing functions for ones that never ran.
 /// 5: a computed load is stored as one `ANY_SOURCE_SPEC` edge instead of an edge to every non-test file. An older
 /// trimtest would read that marker as an edge to a file that does not exist and select too few tests, so it must
 /// not load these maps.
-pub const MAP_VERSION: u32 = 5;
+pub const MAP_VERSION: u32 = 6;
 /// The oldest format this trimtest still reads. A version-4 map names every file a computed load reaches, which
 /// selection still follows, so its recordings survive the upgrade.
 pub const OLDEST_READABLE_MAP_VERSION: u32 = 4;
@@ -57,6 +59,16 @@ pub struct RecEntry {
     /// depends on, so the recording is not used.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stop_at: Vec<String>,
+    /// The `[playwright] by_function` globs `exec` was built with, with the same rule.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub by_function: Vec<String>,
+    /// Files of `files` that `exec` says nothing about although it has other files: any change to one counts.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub whole: Vec<String>,
+    /// Files of `whole` that ran nowhere the test was measured and can only read others by running, so a glob in one
+    /// does not make the test depend on what it matches.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unrun: Vec<String>,
     /// Wall time, in milliseconds, of the isolated run that measured this test. Only `--shard`
     /// balancing reads it; selection never does. Absent in recordings made before it existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -73,6 +85,10 @@ pub struct Map {
     pub commit: String,
     /// repo-relative path -> fingerprint (semantic where an adapter owns the file, raw otherwise).
     pub snap: BTreeMap<String, String>,
+    /// Files git tracks that the recorded run rewrote: `snap` has them as they were before it, this as they were after
+    /// it (`None`: gone). Neither state counts as a change.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub rewritten: BTreeMap<String, Option<String>>,
     /// adapter name -> path -> cached extraction.
     pub cache: BTreeMap<String, BTreeMap<String, CacheEntry>>,
     /// Recorded tier: adapter name -> test -> measured files (absent until `record --coverage`).
@@ -91,6 +107,10 @@ pub struct Map {
 }
 
 impl Map {
+    /// Is this the state of `path` the baseline was made with (`None`: the file does not exist)?
+    pub fn has_state(&self, path: &str, fp: Option<&String>) -> bool {
+        self.snap.get(path) == fp || self.rewritten.get(path).is_some_and(|after| after.as_ref() == fp)
+    }
     pub fn dir(root: &Path) -> PathBuf {
         root.join(".trimtest")
     }

@@ -402,6 +402,8 @@ pub struct PwScript {
     pub source_mapping_url: Option<String>,
     /// The source map's text, when the hook could fetch it from a dev server.
     pub source_map_text: Option<String>,
+    /// The script's functions by name, unless they are not the source's names (minified).
+    pub funcs: Option<trimtest_core::FuncNames>,
 }
 
 /// What one page executed.
@@ -421,6 +423,24 @@ pub struct PwOutput {
     pub incomplete: bool,
     /// The app started a web or service worker, whose scripts the page measurement does not see.
     pub worker: bool,
+    /// What the test worker itself executed: script URL to its functions. `None` when a worker went away unread.
+    pub node: Option<BTreeMap<String, trimtest_core::FuncNames>>,
+}
+
+/// `[[name, called], ...]` as the hook writes a script's functions.
+fn hook_functions(v: &serde_json::Value) -> Option<trimtest_core::FuncNames> {
+    let mut out = trimtest_core::FuncNames::default();
+    for f in v.as_array()? {
+        let name = f[0].as_str().unwrap_or("");
+        if name.is_empty() {
+            continue;
+        }
+        out.all.insert(name.to_string());
+        if f[1].as_bool() != Some(false) {
+            out.ran.insert(name.to_string());
+        }
+    }
+    Some(out)
 }
 
 pub fn playwright_output(dir: &Path) -> Result<PwOutput> {
@@ -428,6 +448,8 @@ pub fn playwright_output(dir: &Path) -> Result<PwOutput> {
     let Ok(rd) = std::fs::read_dir(dir) else { return Ok(out) };
     let mut paths: Vec<_> = rd.flatten().map(|e| e.path()).filter(|p| p.extension().and_then(|x| x.to_str()) == Some("json")).collect();
     paths.sort();
+    let (mut started, mut read) = (0usize, 0usize);
+    let mut node: BTreeMap<String, trimtest_core::FuncNames> = BTreeMap::new();
     for path in paths {
         let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
         let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path)?).with_context(|| format!("parsing {}", path.display()))?;
@@ -437,7 +459,17 @@ pub fn playwright_output(dir: &Path) -> Result<PwOutput> {
                 Some("unsupported") => out.unsupported = true,
                 Some("incomplete") => out.incomplete = true,
                 Some("worker") => out.worker = true,
+                Some("node") => started += 1,
                 _ => {}
+            }
+        } else if name.starts_with("node-") {
+            read += 1;
+            for s in v["scripts"].as_array().into_iter().flatten() {
+                if let (Some(url), Some(names)) = (s["url"].as_str(), hook_functions(&s["functions"])) {
+                    let e = node.entry(url.to_string()).or_default();
+                    e.ran.extend(names.ran);
+                    e.all.extend(names.all);
+                }
             }
         } else if name.starts_with("page-") {
             out.pages.push(PwPage {
@@ -446,11 +478,14 @@ pub fn playwright_output(dir: &Path) -> Result<PwOutput> {
                     .as_array()
                     .into_iter()
                     .flatten()
-                    .filter_map(|s| Some(PwScript { url: text(&s["url"])?, source_mapping_url: text(&s["sourceMappingURL"]), source_map_text: text(&s["sourceMapText"]) }))
+                    .filter_map(|s| {
+                        Some(PwScript { url: text(&s["url"])?, source_mapping_url: text(&s["sourceMappingURL"]), source_map_text: text(&s["sourceMapText"]), funcs: hook_functions(&s["functions"]) })
+                    })
                     .collect(),
             });
         }
     }
+    out.node = (started > 0 && started == read).then_some(node);
     Ok(out)
 }
 
@@ -461,6 +496,10 @@ pub struct BrowserFiles {
     pub unmapped: bool,
     /// The URLs that made it so (for the log).
     pub untraced: Vec<String>,
+    /// The functions of the scripts each file is part of.
+    pub funcs: BTreeMap<String, trimtest_core::FuncNames>,
+    /// Files that are part of a script whose function names are not known.
+    pub unnamed: BTreeSet<String>,
 }
 
 /// Where a script URL or source-map `sources` entry points.
@@ -746,7 +785,21 @@ pub fn browser_files(abs_root: &Path, project: &Path, pages: &[PwPage]) -> Brows
                 _ => {}
             }
             match trace_script(abs_root, project, &finder, sc) {
-                Some(files) => out.files.extend(files),
+                Some(files) => {
+                    for f in files {
+                        match &sc.funcs {
+                            Some(names) => {
+                                let e = out.funcs.entry(f.clone()).or_default();
+                                e.ran.extend(names.ran.iter().cloned());
+                                e.all.extend(names.all.iter().cloned());
+                            }
+                            None => {
+                                out.unnamed.insert(f.clone());
+                            }
+                        }
+                        out.files.insert(f);
+                    }
+                }
                 // An inline script of a document: the document's markup is not code we could trace anyway
                 // (a server rendered it), and its own files were added above.
                 None if page.page_urls.iter().any(|u| u.split(['?', '#']).next() == sc.url.split(['?', '#']).next()) => {}
@@ -1195,7 +1248,7 @@ mod tests {
     fn with_map(url: &str, map: &str) -> PwScript {
         // The hook reports an inline map as a data URI.
         let uri = format!("data:application/json;charset=utf-8,{}", map.replace('%', "%25").replace('#', "%23"));
-        PwScript { url: url.to_string(), source_mapping_url: Some(uri), source_map_text: None }
+        PwScript { url: url.to_string(), source_mapping_url: Some(uri), source_map_text: None, funcs: None }
     }
 
     fn set(items: &[&str]) -> BTreeSet<String> {
@@ -1228,7 +1281,7 @@ mod tests {
         let url = format!("file://{}/public/used.js", url_path(root));
         let doc = format!("file://{}/public/index.html", url_path(root));
         let got = browser_files(root, root, &[page(&[&doc], vec![script(&url)])]);
-        assert_eq!(got, BrowserFiles { files: set(&["public/used.js", "public/index.html"]), unmapped: false, ..Default::default() });
+        assert_eq!(got, BrowserFiles { files: set(&["public/used.js", "public/index.html"]), unnamed: set(&["public/used.js"]), ..Default::default() });
     }
 
     #[test]
@@ -1309,9 +1362,9 @@ mod tests {
         let d = repo_with(&["src/x.ts", "dist/app.js"]);
         std::fs::write(d.path().join("dist/app.js.map"), r#"{"version":3,"sources":["../src/x.ts"],"mappings":""}"#).unwrap();
         let root = d.path();
-        let s = PwScript { url: format!("file://{}/dist/app.js", url_path(root)), source_mapping_url: Some("app.js.map".into()), source_map_text: None };
+        let s = PwScript { url: format!("file://{}/dist/app.js", url_path(root)), source_mapping_url: Some("app.js.map".into()), source_map_text: None, funcs: None };
         let got = browser_files(root, root, &[page(&[], vec![s])]);
-        assert_eq!(got, BrowserFiles { files: set(&["src/x.ts"]), unmapped: false, ..Default::default() });
+        assert_eq!(got, BrowserFiles { files: set(&["src/x.ts"]), unnamed: set(&["src/x.ts"]), ..Default::default() });
     }
 
     #[test]
@@ -1321,9 +1374,10 @@ mod tests {
             url: "http://localhost:4000/assets/index-abc123.js".into(),
             source_mapping_url: Some("index-abc123.js.map".into()),
             source_map_text: Some(r#"{"version":3,"sources":["../../src/x.ts"],"mappings":""}"#.into()),
+            funcs: None,
         };
         let got = browser_files(d.path(), d.path(), &[page(&["http://localhost:4000/"], vec![s])]);
-        assert_eq!(got, BrowserFiles { files: set(&["src/x.ts"]), unmapped: false, ..Default::default() });
+        assert_eq!(got, BrowserFiles { files: set(&["src/x.ts"]), unnamed: set(&["src/x.ts"]), ..Default::default() });
     }
 
     #[test]

@@ -21,7 +21,7 @@ export const tracing: Tracing[] = [
   { id: 'python', name: 'Python', runners: 'pytest, unittest, nose2, behave', traced: 'import graph', measured: 'coverage.py', level: 'function' },
   { id: 'js', name: 'JavaScript and TypeScript', runners: 'Jest, Vitest, Mocha, node:test', traced: 'import graph', measured: 'V8 coverage', level: 'function', levelText: 'function (by name)' },
   { id: 'bun-deno', name: 'Bun and Deno', runners: 'bun test, deno test', traced: 'import graph', measured: 'lcov from bun test --coverage / deno coverage', level: 'file' },
-  { id: 'playwright', name: 'Playwright', runners: 'Playwright (Chromium)', traced: 'import graph plus the [map] section for E2E', measured: 'Chromium JS coverage', note: 'A recording only adds to the static graph, never removes from it.', level: 'file' },
+  { id: 'playwright', name: 'Playwright', runners: 'Playwright (Chromium)', traced: 'import graph plus the [map] section for E2E', measured: 'Chromium and test worker JS coverage', note: 'A recording only adds to the static graph, never removes from it.', level: 'file' },
   { id: 'cypress', name: 'Cypress and WebdriverIO', runners: 'Cypress, WebdriverIO', traced: 'import graph plus the [map] section for E2E', measured: null, note: 'No recorded tier: the static graph decides.', level: 'none' },
   { id: 'rust', name: 'Rust', runners: 'cargo test', traced: 'import graph', measured: 'cargo llvm-cov', level: 'function' },
   { id: 'java', name: 'Java', runners: 'Gradle, Maven', traced: 'import graph', measured: 'JaCoCo', level: 'function', levelText: 'function (by method signature)' },

@@ -88,7 +88,7 @@ that test then falls back to the static graph. The [safety rules](/concepts/safe
 | Python | import graph | coverage.py | function |
 | JavaScript and TypeScript | import graph | V8 coverage | function (by name) |
 | Bun and Deno | import graph | lcov from bun test --coverage / deno coverage | file |
-| Playwright | import graph plus the [map] section for E2E | Chromium JS coverage | file |
+| Playwright | import graph plus the [map] section for E2E | Chromium and test worker JS coverage | file, or function with `by_function` |
 | Cypress and WebdriverIO | import graph plus the [map] section for E2E | not recorded | static graph only |
 | Rust | import graph | cargo llvm-cov | function |
 | Java | import graph | JaCoCo | function (by method signature) |

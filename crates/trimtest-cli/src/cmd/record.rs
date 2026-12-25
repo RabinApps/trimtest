@@ -5,7 +5,7 @@ use std::path::Path;
 use trimtest_core::config::Config;
 use trimtest_core::map::RecEntry;
 use trimtest_core::select::{full_selection, scan, Tier};
-use trimtest_core::select::{is_stopped, stop_globs};
+use trimtest_core::select::{function_globs, is_stopped, stop_globs};
 use trimtest_core::CoverageRun;
 use trimtest_core::{Adapter, Map};
 
@@ -91,10 +91,10 @@ pub(crate) fn record(root: &Path, o: RecordOpts, level: Level) -> Result<()> {
             // Provably renamed or moved files keep their recordings under the new path.
             let moved = trimtest_core::rename::Renames::detect(o, &sc, &adapters).apply(o);
             let o = moved.as_ref().unwrap_or(o);
-            merge_recorded(&mut reused, reuse_recordings(&o.snap, &o.rec, &adapters, &sc, &cfg));
+            merge_recorded(&mut reused, reuse_recordings(&|f, fp| o.has_state(f, Some(fp)), &o.rec, &adapters, &sc, &cfg));
         }
         if let Some(p) = &progress {
-            merge_recorded(&mut reused, reuse_recordings(&p.snap, &p.rec, &adapters, &sc, &cfg));
+            merge_recorded(&mut reused, reuse_recordings(&|f, fp| p.snap.get(f) == Some(fp), &p.rec, &adapters, &sc, &cfg));
         }
     }
     let kept: usize = reused.values().map(|m| m.len()).sum();
@@ -120,14 +120,56 @@ pub(crate) fn record(root: &Path, o: RecordOpts, level: Level) -> Result<()> {
     let _ = std::fs::remove_file(Map::dir(root).join("rec-progress.json"));
     // Running tests can create files (Cargo.lock, caches); baseline the tree as it is now so those
     // do not look like changes on the next `select`.
-    let sc = if run_first || coverage { scan(root, &adapters, &cfg, old.as_ref())? } else { sc };
+    let ran = run_first || coverage;
+    let before = ran.then(|| sc.to_map(&adapters));
+    let sc = if ran { scan(root, &adapters, &cfg, old.as_ref())? } else { sc };
     let mut map = sc.to_map(&adapters);
+    if let Some(before) = before {
+        keep_rewritten_files(root, &before, &mut map);
+    }
     map.rec = rec;
     map.save(root)?;
     let tests: usize = sc.graphs.iter().map(|g| g.values().filter(|e| e.ex.is_test).count()).sum();
     let measured: usize = map.rec.values().map(|m| m.len()).sum();
     println!("recorded baseline: {} files, {} test units across {} project(s); {} measured ({} kept from the previous recording)", map.snap.len(), tests, adapters.len(), measured, kept);
     Ok(())
+}
+
+/// Tests can rewrite files git tracks (screenshots, golden files). The tree the author had is the baseline for those,
+/// and what was measured: with only the rewritten content in it, putting the files back would look like a change (#133).
+/// A run that rewrites them every time must not look like one either, so the state after it counts as well.
+fn keep_rewritten_files(root: &Path, before: &Map, map: &mut Map) {
+    let differs: Vec<&String> = before.snap.iter().filter(|(f, fp)| map.snap.get(*f) != Some(*fp)).map(|(f, _)| f).collect();
+    if differs.is_empty() {
+        return;
+    }
+    let tracked = git_tracked(root);
+    let rewritten: Vec<&String> = differs.into_iter().filter(|f| tracked.contains(f.as_str())).collect();
+    for f in &rewritten {
+        let after = map.snap.insert((*f).clone(), before.snap[*f].clone());
+        map.rewritten.insert((*f).clone(), after);
+        for (adapter, files) in &before.cache {
+            if let (Some(e), Some(now)) = (files.get(*f), map.cache.get_mut(adapter)) {
+                now.insert((*f).clone(), e.clone());
+            }
+        }
+    }
+    if !rewritten.is_empty() {
+        let shown: Vec<&str> = rewritten.iter().take(5).map(|f| f.as_str()).collect();
+        let more = if rewritten.len() > shown.len() { format!(" and {} more", rewritten.len() - shown.len()) } else { String::new() };
+        eprintln!(
+            "trimtest: warning: {} file(s) that git tracks changed while the tests ran: {}{more}. They count as unchanged as they are now and as they were before",
+            rewritten.len(),
+            shown.join(", ")
+        );
+    }
+}
+
+/// The files git tracks under `root`, relative to it; empty without git.
+fn git_tracked(root: &Path) -> std::collections::BTreeSet<String> {
+    let out = std::process::Command::new("git").args(["ls-files", "-z"]).current_dir(root).output();
+    let out = out.ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+    out.split('\0').filter(|f| !f.is_empty()).map(String::from).collect()
 }
 
 /// A program that a test starts without `LLVM_PROFILE_FILE` (a cleared environment) writes `default.profraw` into its
@@ -139,9 +181,7 @@ fn remove_new_profiles(root: &Path, before: &std::collections::BTreeMap<String, 
         return;
     }
     // A tracked profile can be absent beforehand (deleted in the working tree) and is still the user's.
-    let tracked = std::process::Command::new("git").args(["ls-files", "-z"]).current_dir(root).output();
-    let tracked = tracked.ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
-    let tracked: std::collections::BTreeSet<&str> = tracked.split('\0').collect();
+    let tracked = git_tracked(root);
     for f in new.into_iter().filter(|f| !tracked.contains(f.as_str())) {
         if let Err(e) = std::fs::remove_file(root.join(f)) {
             eprintln!("trimtest: warning: could not remove the coverage profile {f}: {e}");
@@ -164,20 +204,21 @@ pub(crate) fn merge_recorded(into: &mut Recorded, from: Recorded) {
     }
 }
 
-/// Recordings from an earlier snapshot (`snap`, `rec`) that are still valid for the current tree:
+/// Recordings from an earlier snapshot (`rec`; `measured_with` knows its
+/// files) that are still valid for the current tree:
 /// the test file and every file it executed are unchanged.
-pub(crate) fn reuse_recordings(snap: &std::collections::BTreeMap<String, String>, rec: &Recorded, adapters: &[Box<dyn Adapter>], sc: &trimtest_core::select::Scan, cfg: &Config) -> Recorded {
+pub(crate) fn reuse_recordings(measured_with: &dyn Fn(&str, &String) -> bool, rec: &Recorded, adapters: &[Box<dyn Adapter>], sc: &trimtest_core::select::Scan, cfg: &Config) -> Recorded {
     let mut out: Recorded = Default::default();
     for (a, graph) in adapters.iter().zip(&sc.graphs) {
         let Some(recs) = rec.get(&a.name()) else { continue };
         let tool = a.tool_version(&sc.root);
         for (test, e) in recs {
             let unchanged_test = graph.get(test).map(|g| g.ex.is_test && g.fp == e.fp).unwrap_or(false) && (e.tool.is_empty() || e.tool == tool);
-            let unchanged_deps = e.files.iter().all(|f| snap.contains_key(f) && snap.get(f) == sc.snap.get(f));
+            let unchanged_deps = e.files.iter().all(|f| sc.snap.get(f).is_some_and(|fp| measured_with(f, fp)));
             // A narrow recording made before this check cannot be trusted for a test that reaches spawning code.
             let finds_now = graph.get(test).is_some_and(|g| g.edges.iter().any(|d| d == trimtest_core::adapter::ANY_SPEC));
             let checked = e.spawn_checked || !graph.get(test).is_some_and(|g| g.edges.iter().any(|d| d == trimtest_core::adapter::ANY_SPEC || d == trimtest_core::adapter::ANY_UNBUILT_SPEC));
-            let same_stop = e.stop_at == stop_globs(cfg, &a.name());
+            let same_stop = e.stop_at == stop_globs(cfg, &a.name()) && e.by_function == function_globs(cfg, &a.name());
             if unchanged_test && unchanged_deps && checked && same_stop && !(e.unbuilt && finds_now) {
                 out.entry(a.name()).or_default().insert(test.clone(), e.clone());
             }
@@ -204,10 +245,12 @@ pub(crate) fn record_coverage(
         let mut supported = false;
         let tool = a.tool_version(root);
         let stop = stop_globs(&cfg, &a.name());
+        let by_function = function_globs(&cfg, &a.name());
         let stopped = |f: &str| is_stopped(stop, f) && !graph.get(f).is_some_and(|e| e.ex.is_test);
         for (i, (test, entry)) in tests.iter().enumerate() {
             if out.get(&a.name()).map(|m| m.contains_key(*test)).unwrap_or(false) {
                 println!("[{}/{}] {} {} (recording still valid)", i + 1, tests.len(), a.name(), test);
+                supported = true;
                 continue;
             }
             let scratch = scratch_root.join(format!("{}-{}", a.name().replace(['/', '\\', '@', ':', '*', '?', '"', '<', '>', '|'], "_"), i));
@@ -265,6 +308,7 @@ pub(crate) fn record_coverage(
                 continue;
             }
             let mut covered = parsed.with_context(|| format!("reading coverage for {test}"))?;
+            let measured = covered.files.clone();
             let mut files = covered.files;
             // Opaque files (constants, inline code, test helpers) can't be proven by coverage, so
             // keep the ones the test statically depends on. A measurement that can only add to the
@@ -311,6 +355,11 @@ pub(crate) fn record_coverage(
                 let keep_all = covered.extends_static;
                 files.extend(seen.into_iter().filter(|f| keep_all || covered.opaque.contains(*f)).map(String::from));
             }
+            // What the test's own process loaded, file by file. Beyond a `stop_at` file only `by_function` ones count:
+            // the owner cut the others off.
+            if let Some(loaded) = &covered.loaded {
+                files.extend(loaded.iter().filter(|f| graph.contains_key(*f) && (!stopped(f) || is_stopped(by_function, f))).cloned());
+            }
             // Function-level: which function bodies ran, using this snapshot's unit line ranges.
             let mut exec: std::collections::BTreeMap<String, Vec<String>> = Default::default();
             for (f, lines) in &covered.lines {
@@ -326,6 +375,24 @@ pub(crate) fn record_coverage(
                     }
                 }
             }
+            // A measurement that adds to the static graph does not see every process that runs the project's code (a
+            // server the test talks to): function by function only where the owner said so. `ran` keeps the rest,
+            // because it is complete for the test's own process.
+            let mut ran = exec.clone();
+            let (mut whole, mut unrun): (Vec<String>, Vec<String>) = Default::default();
+            if covered.extends_static && !covered.funcs.is_empty() {
+                exec.retain(|f, _| f != *test && is_stopped(by_function, f) && !covered.unnamed.contains(f));
+                if !exec.is_empty() {
+                    whole = files.iter().filter(|f| !exec.contains_key(*f)).cloned().collect();
+                    if let Some(loaded) = &covered.loaded {
+                        let ran = |f: &String| loaded.contains(f) || measured.contains(f) || covered.unnamed.contains(f);
+                        unrun = whole.iter().filter(|f| *f != *test && !ran(f) && a.reads_only_when_run(f)).cloned().collect();
+                    }
+                }
+                if covered.loaded.is_none() {
+                    ran.clear();
+                }
+            }
             let edge = |spec: &str| graph.get(*test).is_some_and(|g| g.edges.iter().any(|d| d == spec));
             let unbuilt = edge(trimtest_core::adapter::ANY_UNBUILT_SPEC) && !edge(trimtest_core::adapter::ANY_SPEC);
             // Children are invisible to the measurement: a test that ran code which starts processes depends on
@@ -333,16 +400,20 @@ pub(crate) fn record_coverage(
             let spawns = |f: &str| {
                 let Some(src) = sc.sources.get(f) else { return false };
                 let mut code = a.runnable_source(src);
-                if let (Some(units), Some(ran)) = (graph.get(f).and_then(|g| g.units.as_ref()), exec.get(f)) {
+                if let (Some(units), Some(ran)) = (graph.get(f).and_then(|g| g.units.as_ref()), ran.get(f)) {
                     code = trimtest_core::without_unexecuted(&code, units, ran);
                 }
                 a.spawns_processes(&code)
             };
-            if sc.sources.get(*test).is_some_and(|src| a.spawns_processes(&a.runnable_source(src))) || files.iter().any(|f| !stopped(f) && spawns(f)) {
+            if sc.sources.get(*test).is_some_and(|src| a.spawns_processes(&a.runnable_source(src)))
+                || files.iter().any(|f| !stopped(f) && covered.loaded.as_ref().is_none_or(|l| l.contains(f)) && spawns(f))
+            {
                 println!("  {test} starts other processes; recording it as depending on every project file");
                 // As in the static tier: what is only run from build output needs a test that looks for it.
                 files.extend(graph.keys().filter(|f| !unbuilt || !a.runs_only_when_built(f)).cloned());
                 exec.clear();
+                whole.clear();
+                unrun.clear();
             }
             if files.is_empty() {
                 eprintln!("  warning: no executed files recorded for {test}; it keeps using the static graph");
@@ -354,7 +425,19 @@ pub(crate) fn record_coverage(
             }
             out.entry(a.name()).or_default().insert(
                 (*test).clone(),
-                RecEntry { spawn_checked: true, unbuilt, fp: entry.fp.clone(), files: files.into_iter().collect(), exec, tool: tool.clone(), stop_at: stop.to_vec(), dur: Some(dur_ms) },
+                RecEntry {
+                    spawn_checked: true,
+                    unbuilt,
+                    fp: entry.fp.clone(),
+                    files: files.into_iter().collect(),
+                    exec,
+                    tool: tool.clone(),
+                    stop_at: stop.to_vec(),
+                    by_function: by_function.to_vec(),
+                    whole,
+                    unrun,
+                    dur: Some(dur_ms),
+                },
             );
             checkpoint(&out);
         }

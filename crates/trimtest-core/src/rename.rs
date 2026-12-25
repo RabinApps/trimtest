@@ -206,12 +206,15 @@ impl Renames {
                     .map(|(t, mut e)| {
                         let files: BTreeSet<String> = e.files.iter().map(|f| map(f)).collect();
                         e.files = files.into_iter().collect();
+                        e.whole = e.whole.iter().map(|f| map(f)).collect();
+                        e.unrun = e.unrun.iter().map(|f| map(f)).collect();
                         e.exec = std::mem::take(&mut e.exec).into_iter().map(|(f, k)| (map(&f), k)).collect();
                         (map(&t), e)
                     })
                     .collect();
             }
         }
+        m.rewritten = std::mem::take(&mut m.rewritten).into_iter().map(|(p, fp)| (all.get(p.as_str()).map(|s| s.to_string()).unwrap_or(p), fp)).collect();
         m.snap = std::mem::take(&mut m.snap).into_iter().map(|(p, fp)| (all.get(p.as_str()).map(|s| s.to_string()).unwrap_or(p), fp)).collect();
         Some(m)
     }
@@ -381,6 +384,9 @@ mod tests {
         let old_g = graph(&[("lib.py", entry("L", &[], false)), ("t.py", entry("T", &["lib.py"], true))]);
         let rec = RecEntry {
             stop_at: Vec::new(),
+            by_function: Vec::new(),
+            whole: Vec::new(),
+            unrun: Vec::new(),
             spawn_checked: false,
             unbuilt: false,
             fp: "T".into(),
@@ -390,6 +396,7 @@ mod tests {
             dur: None,
         };
         let map = Map {
+            rewritten: Default::default(),
             discovery: Default::default(),
             version: crate::map::MAP_VERSION,
             tool: crate::map::TOOL_VERSION.into(),

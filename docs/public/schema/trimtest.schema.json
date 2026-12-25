@@ -83,6 +83,14 @@
       "additionalProperties": false,
       "description": "`[playwright]`: state what an unreadable Playwright config resolves to, so the runner stops being\nuncertain. Only a config trimtest cannot read is replaced; a readable one is still read.",
       "properties": {
+        "by_function": {
+          "default": [],
+          "description": "Globs of files whose functions matter one by one. A spec measured by `record --coverage` is selected for a\nchange to a matching file only when it ran a changed function, in its own process or in the browser, instead of\nwhenever it loaded the file: one import of a package's index loads every file behind it. Code that only a\nserver runs is not seen, so link a matching file that a server runs to its specs with `[map]`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "stop_at": {
           "default": [],
           "description": "Globs of files where Playwright's static import graph stops. A change to a matching file selects no spec\nthrough imports, and a spec does not depend on every file because of what such a file imports: `[map]` is\nthe link to them. A spec that itself starts processes or imports a computed path, or does so through a file\nthat does not match, still depends on matching files. Tests of other runners keep the full graph.",

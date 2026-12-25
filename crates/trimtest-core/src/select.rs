@@ -607,6 +607,7 @@ impl Scan {
             cache.insert(a.name(), g.clone());
         }
         Map {
+            rewritten: BTreeMap::new(),
             discovery: adapters.iter().map(|a| (a.name(), discovery_hash(a.as_ref()))).collect(),
             version: crate::map::MAP_VERSION,
             tool: crate::map::TOOL_VERSION.to_string(),
@@ -1026,11 +1027,23 @@ fn broad_tests<'a>(graph: &'a BTreeMap<String, CacheEntry>, old_cache: Option<&'
     out
 }
 
+fn is_playwright(adapter: &str) -> bool {
+    adapter.strip_prefix("playwright").is_some_and(|rest| rest.is_empty() || rest.starts_with(['@', '#']))
+}
+
 /// The `[playwright] stop_at` globs, for the adapters they apply to.
 pub fn stop_globs<'a>(cfg: &'a Config, adapter: &str) -> &'a [String] {
-    let playwright = adapter.strip_prefix("playwright").is_some_and(|rest| rest.is_empty() || rest.starts_with(['@', '#']));
-    if playwright {
+    if is_playwright(adapter) {
         &cfg.playwright.stop_at
+    } else {
+        &[]
+    }
+}
+
+/// The `[playwright] by_function` globs, for the adapters they apply to.
+pub fn function_globs<'a>(cfg: &'a Config, adapter: &str) -> &'a [String] {
+    if is_playwright(adapter) {
+        &cfg.playwright.by_function
     } else {
         &[]
     }
@@ -1231,7 +1244,7 @@ impl<'a> Pass<'a> {
             .and_then(|r| r.get(t))
             .filter(|e| self.graph.get(t).map(|g| g.fp == e.fp).unwrap_or(false) && (e.tool.is_empty() || e.tool == self.cur_tool))
             .filter(|e| !(e.unbuilt && self.broad.get(t) == Some(&true)))
-            .filter(|e| e.stop_at == stop_globs(self.ch.cfg, &self.a.name()))
+            .filter(|e| e.stop_at == stop_globs(self.ch.cfg, &self.a.name()) && e.by_function == function_globs(self.ch.cfg, &self.a.name()))
     }
 
     /// Without a map, a declaration removed or renamed since `base` has no edge left from its users. Read the old
@@ -1354,7 +1367,9 @@ impl<'a> Pass<'a> {
                         // Measured execution replaces the static guess for this test (see below). A changed data
                         // file is not code, so it never shows up in the recording: if the test ran the file that
                         // reads it, that is the only evidence there is and the test is selected.
-                        if via.is_none() || !e.files.iter().any(|f| f == seed) {
+                        // A file that never ran there read no file that was measured function by function.
+                        let never_read = |v: &String| e.exec.contains_key(v) && e.unrun.contains(seed);
+                        if via.as_ref().is_none_or(never_read) || !e.files.iter().any(|f| f == seed) {
                             continue;
                         }
                     }
@@ -1485,6 +1500,8 @@ impl<'a> Pass<'a> {
                 let old_units = old_cache.and_then(|c| c.get(f.as_str())).and_then(|c| c.units.as_ref());
                 let mut unit_key = String::new();
                 let reason = match (new_units, old_units, e.exec.get(f)) {
+                    // The recording knows that this file was used, not which of its functions ran.
+                    _ if e.whole.contains(f) => Some(format!("executes {f} (recorded)")),
                     (Some(n), Some(o), Some(exec)) => {
                         let mut importers: Vec<&str> = rev.all(f).into_iter().filter(|g| e.files.iter().any(|x| x == g)).collect();
                         let built_only = a.runs_only_when_built(f);
@@ -1681,12 +1698,12 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
             let mut changed = Vec::new();
             let mut deleted = Vec::new();
             for (p, fp) in &scan.snap {
-                if m.snap.get(p) != Some(fp) {
+                if !m.has_state(p, Some(fp)) {
                     changed.push(p.clone());
                 }
             }
             for p in m.snap.keys() {
-                if !scan.snap.contains_key(p) {
+                if !scan.snap.contains_key(p) && !m.has_state(p, None) {
                     deleted.push(p.clone());
                 }
             }
@@ -2136,6 +2153,9 @@ mod tests {
     fn rec(exec: &[&str]) -> RecEntry {
         RecEntry {
             stop_at: Vec::new(),
+            by_function: Vec::new(),
+            whole: Vec::new(),
+            unrun: Vec::new(),
             spawn_checked: false,
             unbuilt: false,
             fp: "x".into(),
@@ -2915,7 +2935,19 @@ mod tests {
         let fp = sc.graphs[0]["test_a.py"].fp.clone();
         map.rec.entry("scoped".into()).or_default().insert(
             "test_a.py".into(),
-            RecEntry { fp, files: vec!["test_a.py".into(), "m.py".into()], exec: BTreeMap::new(), spawn_checked: true, unbuilt: false, tool: String::new(), stop_at: Vec::new(), dur: None },
+            RecEntry {
+                fp,
+                files: vec!["test_a.py".into(), "m.py".into()],
+                exec: BTreeMap::new(),
+                spawn_checked: true,
+                unbuilt: false,
+                tool: String::new(),
+                stop_at: Vec::new(),
+                by_function: Vec::new(),
+                whole: Vec::new(),
+                unrun: Vec::new(),
+                dur: None,
+            },
         );
         let pick = |changed: &[&str], deleted: &[&str]| {
             let sc = scan(p, &adapters, &cfg_default(), None).unwrap();
@@ -2952,7 +2984,19 @@ mod tests {
         assert!(map.snap.contains_key("conftest.py"), "the scope file existed when the map was made");
         map.rec.entry("scoped".into()).or_default().insert(
             "test_a.py".into(),
-            RecEntry { fp, files: vec!["test_a.py".into(), "m.py".into()], exec: BTreeMap::new(), spawn_checked: true, unbuilt: false, tool: String::new(), stop_at: Vec::new(), dur: None },
+            RecEntry {
+                fp,
+                files: vec!["test_a.py".into(), "m.py".into()],
+                exec: BTreeMap::new(),
+                spawn_checked: true,
+                unbuilt: false,
+                tool: String::new(),
+                stop_at: Vec::new(),
+                by_function: Vec::new(),
+                whole: Vec::new(),
+                unrun: Vec::new(),
+                dur: None,
+            },
         );
         std::fs::write(p.join("conftest.py"), "import m\nY = 2\n").unwrap();
         let sc = scan(p, &adapters, &cfg_default(), None).unwrap();
