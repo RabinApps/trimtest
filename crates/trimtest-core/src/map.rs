@@ -85,6 +85,10 @@ pub struct Map {
     pub commit: String,
     /// repo-relative path -> fingerprint (semantic where an adapter owns the file, raw otherwise).
     pub snap: BTreeMap<String, String>,
+    /// Files git tracks that the recorded run rewrote: `snap` has them as they were before it, this as they were after
+    /// it (`None`: gone). Neither state counts as a change.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub rewritten: BTreeMap<String, Option<String>>,
     /// adapter name -> path -> cached extraction.
     pub cache: BTreeMap<String, BTreeMap<String, CacheEntry>>,
     /// Recorded tier: adapter name -> test -> measured files (absent until `record --coverage`).
@@ -103,6 +107,10 @@ pub struct Map {
 }
 
 impl Map {
+    /// Is this the state of `path` the baseline was made with (`None`: the file does not exist)?
+    pub fn has_state(&self, path: &str, fp: Option<&String>) -> bool {
+        self.snap.get(path) == fp || self.rewritten.get(path).is_some_and(|after| after.as_ref() == fp)
+    }
     pub fn dir(root: &Path) -> PathBuf {
         root.join(".trimtest")
     }

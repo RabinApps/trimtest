@@ -607,6 +607,7 @@ impl Scan {
             cache.insert(a.name(), g.clone());
         }
         Map {
+            rewritten: BTreeMap::new(),
             discovery: adapters.iter().map(|a| (a.name(), discovery_hash(a.as_ref()))).collect(),
             version: crate::map::MAP_VERSION,
             tool: crate::map::TOOL_VERSION.to_string(),
@@ -1697,12 +1698,12 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
             let mut changed = Vec::new();
             let mut deleted = Vec::new();
             for (p, fp) in &scan.snap {
-                if m.snap.get(p) != Some(fp) {
+                if !m.has_state(p, Some(fp)) {
                     changed.push(p.clone());
                 }
             }
             for p in m.snap.keys() {
-                if !scan.snap.contains_key(p) {
+                if !scan.snap.contains_key(p) && !m.has_state(p, None) {
                     deleted.push(p.clone());
                 }
             }

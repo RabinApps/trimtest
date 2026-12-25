@@ -91,10 +91,10 @@ pub(crate) fn record(root: &Path, o: RecordOpts, level: Level) -> Result<()> {
             // Provably renamed or moved files keep their recordings under the new path.
             let moved = trimtest_core::rename::Renames::detect(o, &sc, &adapters).apply(o);
             let o = moved.as_ref().unwrap_or(o);
-            merge_recorded(&mut reused, reuse_recordings(&o.snap, &o.rec, &adapters, &sc, &cfg));
+            merge_recorded(&mut reused, reuse_recordings(&|f, fp| o.has_state(f, Some(fp)), &o.rec, &adapters, &sc, &cfg));
         }
         if let Some(p) = &progress {
-            merge_recorded(&mut reused, reuse_recordings(&p.snap, &p.rec, &adapters, &sc, &cfg));
+            merge_recorded(&mut reused, reuse_recordings(&|f, fp| p.snap.get(f) == Some(fp), &p.rec, &adapters, &sc, &cfg));
         }
     }
     let kept: usize = reused.values().map(|m| m.len()).sum();
@@ -136,7 +136,8 @@ pub(crate) fn record(root: &Path, o: RecordOpts, level: Level) -> Result<()> {
 }
 
 /// Tests can rewrite files git tracks (screenshots, golden files). The tree the author had is the baseline for those,
-/// and what was measured: with the rewritten content in it, putting the files back would look like a change (#133).
+/// and what was measured: with only the rewritten content in it, putting the files back would look like a change (#133).
+/// A run that rewrites them every time must not look like one either, so the state after it counts as well.
 fn keep_rewritten_files(root: &Path, before: &Map, map: &mut Map) {
     let differs: Vec<&String> = before.snap.iter().filter(|(f, fp)| map.snap.get(*f) != Some(*fp)).map(|(f, _)| f).collect();
     if differs.is_empty() {
@@ -145,7 +146,8 @@ fn keep_rewritten_files(root: &Path, before: &Map, map: &mut Map) {
     let tracked = git_tracked(root);
     let rewritten: Vec<&String> = differs.into_iter().filter(|f| tracked.contains(f.as_str())).collect();
     for f in &rewritten {
-        map.snap.insert((*f).clone(), before.snap[*f].clone());
+        let after = map.snap.insert((*f).clone(), before.snap[*f].clone());
+        map.rewritten.insert((*f).clone(), after);
         for (adapter, files) in &before.cache {
             if let (Some(e), Some(now)) = (files.get(*f), map.cache.get_mut(adapter)) {
                 now.insert((*f).clone(), e.clone());
@@ -156,7 +158,7 @@ fn keep_rewritten_files(root: &Path, before: &Map, map: &mut Map) {
         let shown: Vec<&str> = rewritten.iter().take(5).map(|f| f.as_str()).collect();
         let more = if rewritten.len() > shown.len() { format!(" and {} more", rewritten.len() - shown.len()) } else { String::new() };
         eprintln!(
-            "trimtest: warning: {} file(s) that git tracks changed while the tests ran: {}{more}. The baseline has them as they were before, so they count as changed until you restore them or record again",
+            "trimtest: warning: {} file(s) that git tracks changed while the tests ran: {}{more}. They count as unchanged as they are now and as they were before",
             rewritten.len(),
             shown.join(", ")
         );
@@ -202,16 +204,17 @@ pub(crate) fn merge_recorded(into: &mut Recorded, from: Recorded) {
     }
 }
 
-/// Recordings from an earlier snapshot (`snap`, `rec`) that are still valid for the current tree:
+/// Recordings from an earlier snapshot (`rec`; `measured_with` knows its
+/// files) that are still valid for the current tree:
 /// the test file and every file it executed are unchanged.
-pub(crate) fn reuse_recordings(snap: &std::collections::BTreeMap<String, String>, rec: &Recorded, adapters: &[Box<dyn Adapter>], sc: &trimtest_core::select::Scan, cfg: &Config) -> Recorded {
+pub(crate) fn reuse_recordings(measured_with: &dyn Fn(&str, &String) -> bool, rec: &Recorded, adapters: &[Box<dyn Adapter>], sc: &trimtest_core::select::Scan, cfg: &Config) -> Recorded {
     let mut out: Recorded = Default::default();
     for (a, graph) in adapters.iter().zip(&sc.graphs) {
         let Some(recs) = rec.get(&a.name()) else { continue };
         let tool = a.tool_version(&sc.root);
         for (test, e) in recs {
             let unchanged_test = graph.get(test).map(|g| g.ex.is_test && g.fp == e.fp).unwrap_or(false) && (e.tool.is_empty() || e.tool == tool);
-            let unchanged_deps = e.files.iter().all(|f| snap.contains_key(f) && snap.get(f) == sc.snap.get(f));
+            let unchanged_deps = e.files.iter().all(|f| sc.snap.get(f).is_some_and(|fp| measured_with(f, fp)));
             // A narrow recording made before this check cannot be trusted for a test that reaches spawning code.
             let finds_now = graph.get(test).is_some_and(|g| g.edges.iter().any(|d| d == trimtest_core::adapter::ANY_SPEC));
             let checked = e.spawn_checked || !graph.get(test).is_some_and(|g| g.edges.iter().any(|d| d == trimtest_core::adapter::ANY_SPEC || d == trimtest_core::adapter::ANY_UNBUILT_SPEC));

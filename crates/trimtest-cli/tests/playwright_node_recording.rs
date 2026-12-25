@@ -161,7 +161,7 @@ fn by_function_brings_back_what_stop_at_cuts_off() {
 }
 
 /// A suite that rewrites tracked files (screenshots) while it is recorded: the baseline is the tree the author had, so
-/// putting the files back leaves nothing changed.
+/// putting the files back leaves nothing changed, and neither does leaving them as the run made them.
 #[test]
 fn a_tracked_file_the_recorded_run_rewrites_keeps_its_old_fingerprint() {
     let Some(d) = repo("") else { return };
@@ -172,6 +172,9 @@ fn a_tracked_file_the_recorded_run_rewrites_keeps_its_old_fingerprint() {
     git(p, &["commit", "-qm", "shots"]);
     let (_, log) = record(p);
     assert!(log.contains("e2e/shots/home.txt"), "the author should hear about it: {log}");
+    assert_eq!(selected(p), Vec::<String>::new(), "as the run left it");
+    write(p, "e2e/shots/home.txt", "edited\n");
+    assert_eq!(selected(p), ["shot"], "a real edit still counts");
     git(p, &["checkout", "--", "e2e/shots/home.txt"]);
     let o = tm(p, &["select", "--json"]);
     let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
