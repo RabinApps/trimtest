@@ -18,7 +18,7 @@ const ALWAYS_SKIP: &[&str] = &["node_modules", ".git", ".trimtest", "__pycache__
 
 /// Changed files with these extensions cannot affect test results, unless they sit in a
 /// test-data directory (see `is_inert`).
-const INERT_EXT: &[&str] = &["md", "markdown", "txt", "png", "jpg", "jpeg", "gif", "svg", "ico", "rst", "license"];
+const INERT_EXT: &[&str] = &["md", "markdown", "txt", "png", "jpg", "jpeg", "gif", "svg", "ico", "rst", "license", "profraw", "profdata"];
 
 /// Is `path` a directory trimtest should not descend into? `build`, `dist`, `target`, `venv` and
 /// `Pods` are build output only next to the file that produces them: a real source package can be
@@ -1500,8 +1500,10 @@ impl<'a> Pass<'a> {
                     // the conservative file-level fallback.
                     // Exec data exists for other files but not this one. A changed function that never ran is not selected.
                     // A changed statement or class header keeps the conservative file-level fallback (e.g. folded
-                    // constants), so tests are not dropped.
-                    (Some(n), Some(o), None) => {
+                    // constants), so tests are not dropped. A recording with no exec data at all (widened for a test
+                    // that starts processes, whose children coverage cannot see) says nothing about which functions
+                    // ran: it falls through to the file-level arm below.
+                    (Some(n), Some(o), None) if !e.exec.is_empty() => {
                         let changed_stmt = n.iter().any(|nu| {
                             let old_same = o.iter().find(|ou| ou.key == nu.key);
                             let changed = match old_same {
@@ -1650,10 +1652,12 @@ impl<'a> Pass<'a> {
 
     /// Stage 6b. Directory ownership: tests that live in a directory containing the file. A
     /// fallback, so it runs after every adapter and only for files nothing handled or mentioned.
+    /// It is a guess, so not for files the config says are not test input (`unobserved_exclude`).
     /// Returns the files it linked.
     fn directory_fallback(&self, chosen: &mut Chosen, linked: &BTreeSet<String>) -> Vec<String> {
         let mut found = Vec::new();
-        for c in self.data_changes().filter(|c| !linked.contains(*c)) {
+        let excluded = |c: &str| self.ch.cfg.unobserved_exclude.iter().any(|g| glob::matches(g, c));
+        for c in self.data_changes().filter(|c| !linked.contains(*c) && !excluded(c)) {
             for t in self.tests {
                 if let Some(dir) = shared_dir(t, c) {
                     chosen.add(t, format!("in {dir}/"), 2, "rule");
@@ -1820,7 +1824,7 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
         // Another adapter's unit test reaching a file says nothing about an end-to-end suite: a changed file this
         // adapter owns and none of its own tests reached stays unobserved, so strict mode runs the suite.
         if a.is_e2e() {
-            e2e_missed.extend(all_changed.iter().filter(|c| a.owns(c) && !local_observed.contains(*c) && !is_doc_noise(c)).cloned());
+            e2e_missed.extend(all_changed.iter().filter(|c| a.owns(c) && !a.borrows(c) && !local_observed.contains(*c) && !is_doc_noise(c)).cloned());
         }
 
         // 7. Failed last time.
@@ -2572,6 +2576,8 @@ mod tests {
     fn inert_and_skipped_paths() {
         assert!(!is_inert("tests/data/golden.md"), "docs under test dirs are test data");
         assert!(is_inert("docs/guide.md"));
+        // Issue #106: `record --coverage` can leave `default.profraw` behind; deleting it must not force a full run.
+        assert!(is_inert("default.profraw") && is_inert("merged.profdata"));
         assert!(!is_inert("src/lib.rs"));
     }
 

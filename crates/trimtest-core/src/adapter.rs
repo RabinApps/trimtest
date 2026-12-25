@@ -184,6 +184,11 @@ pub trait Adapter: Send + Sync {
     }
     /// Does this adapter parse/track this repo-relative file?
     fn owns(&self, rel: &str) -> bool;
+    /// Is this owned file one of another project, tracked here only because something in this project imports it? An
+    /// end-to-end suite that does not reach it is not a reason to call a change to it untraced.
+    fn borrows(&self, _rel: &str) -> bool {
+        false
+    }
     /// True when this read glob must not count as reading `changed`, e.g. a catch-all glob (`**`, from a path built
     /// at run time) and a source file: source is code, never data, so such a reader must not pull in every test
     /// that imports it. Data files and globs with a literal directory still match.

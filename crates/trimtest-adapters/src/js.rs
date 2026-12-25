@@ -1,5 +1,6 @@
 use crate::jsconfig::{compile_js_regex, WsPkg, RE_PREFIX, UNREADABLE, UNREADABLE_TESTS};
 use crate::util::*;
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use trimtest_core::adapter::{join, normalize, parent, strip_root, under_root};
 use trimtest_core::{hash_str, Adapter, Command, CoverageRun, Covered, EnvVars, Extracted, FuncNames, Index, Unit};
@@ -43,13 +44,15 @@ pub struct Js {
     /// Workspace member directories outside this project that it can import from; their sources
     /// are part of the graph (never their tests).
     pub extra_dirs: Vec<String>,
+    /// Single files outside this project and its workspace that it imports, see [`crate::jsreach::outside_files`].
+    pub outside: BTreeSet<String>,
     /// Extra test-file globs from jest/vitest config.
     pub test_globs: Vec<String>,
     /// Setup files every test loads (a change there affects every test).
     pub setup_files: Vec<String>,
     /// Every runner configured in this directory (new-style runners decide ownership per source).
     pub peers: crate::jsrunners::Peers,
-    /// Deno `imports` entries that name one file: (specifier, repo-relative file).
+    /// Specifiers that name one file, from Deno `imports` and a Wrangler config: (specifier, repo-relative file).
     pub exact_imports: Vec<(String, String)>,
 }
 
@@ -64,17 +67,17 @@ fn uses_vitest(src: &str) -> bool {
         || src.contains("vi.spyOn(")
 }
 
-const EXTS: &[&str] = &["ts", "tsx", "js", "jsx", "mjs", "cjs", "mts", "cts"];
+pub(crate) const EXTS: &[&str] = &["ts", "tsx", "js", "jsx", "mjs", "cjs", "mts", "cts"];
 /// Single-file components and assets that scripts import: tracked so a change reaches importers.
-const OTHER_EXTS: &[&str] = &["vue", "svelte", "astro", "json", "css", "scss", "sass", "less", "graphql", "gql"];
+pub(crate) const OTHER_EXTS: &[&str] = &["vue", "svelte", "astro", "json", "css", "scss", "sass", "less", "graphql", "gql"];
 
-fn tracked(rel: &str) -> bool {
+pub(crate) fn tracked(rel: &str) -> bool {
     let e = ext(rel);
     (EXTS.contains(&e) || OTHER_EXTS.contains(&e)) && !matches!(file_name(rel), "package-lock.json" | "npm-shrinkwrap.json")
 }
 
 /// Imports of a non-script file: `<script>` blocks of components, `@import` in stylesheets.
-fn other_imports(rel: &str, src: &str) -> Vec<String> {
+pub(crate) fn other_imports(rel: &str, src: &str) -> Vec<String> {
     static SCRIPT: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     static CSS: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     let script = SCRIPT.get_or_init(|| regex::Regex::new(r#"(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\(\s*)['"]([^'"]+)['"]"#).unwrap());
@@ -405,7 +408,10 @@ impl Adapter for Js {
         &self.root
     }
     fn owns(&self, rel: &str) -> bool {
-        tracked(rel) && (under_root(&self.root, rel) || self.extra_dirs.iter().any(|d| under_root(d, rel)))
+        tracked(rel) && (under_root(&self.root, rel) || self.extra_dirs.iter().any(|d| under_root(d, rel)) || self.outside.contains(rel))
+    }
+    fn borrows(&self, rel: &str) -> bool {
+        self.outside.contains(rel)
     }
     fn fingerprint(&self, rel: &str, src: &str) -> String {
         match Lang::from_path(rel).and_then(|l| token_stream(l, src)) {
@@ -418,6 +424,7 @@ impl Adapter for Js {
             Some(l) => js_imports(l, src),
             None => other_imports(rel, src),
         };
+        let reads = crate::jsreach::source_reads(&self.root, rel, src, &imports);
         // A bare specifier that a configured alias could not be read for may resolve to any file.
         if imports.iter().any(|spec| covered_by_unreadable_alias(&self.aliases, spec)) {
             imports.push(ANY.to_string());
@@ -460,7 +467,7 @@ impl Adapter for Js {
                 imports.push(ANY.to_string());
             }
         }
-        Extracted { imports, provides: vec![], is_test, reads: vec![] }
+        Extracted { imports, provides: vec![], is_test, reads }
     }
     fn units(&self, rel: &str, src: &str) -> Option<Vec<Unit>> {
         if !matches!(self.flavor, Flavor::Jest | Flavor::Vitest | Flavor::Mocha | Flavor::NodeTest) {
@@ -859,6 +866,7 @@ mod tests {
             base_url: None,
             workspace: vec![],
             extra_dirs: vec![],
+            outside: Default::default(),
             test_globs: vec![],
             setup_files: vec![],
             peers: Default::default(),
@@ -964,6 +972,7 @@ mod tests {
             base_url: None,
             workspace: vec![],
             extra_dirs: vec![],
+            outside: Default::default(),
             test_globs: vec![],
             setup_files: vec![],
             peers,
