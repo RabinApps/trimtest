@@ -228,6 +228,44 @@ pub fn owner(p: &Peers, root: &str, rel: &str, src: &str, in_e2e: bool, test_glo
         .or_else(|| (p.has(Flavor::Jest) && candidate(p, Flavor::Jest, root, rel, in_e2e, test_globs)).then_some(Flavor::Jest))
 }
 
+/// Is `rel` written for `node:test`, Bun or Deno, and does one of those run it here? Playwright's default file
+/// names match such a file too, but it finds no tests in it ("No tests found", exit 1). Only a file that declares
+/// every test with the other runner's functions counts: one that also declares tests with something else
+/// (`@playwright/test`, a fixtures module) stays Playwright's.
+pub fn runs_outside_playwright(p: &Peers, rel: &str, src: &str) -> bool {
+    let Some(module) = source_signal(src).filter(|f| p.has(*f) && script_ext(rel)).and_then(|f| match f {
+        Flavor::NodeTest => Some("node:test"),
+        Flavor::Bun => Some("bun:test"),
+        Flavor::Deno => Some("Deno"),
+        _ => None,
+    }) else {
+        return false;
+    };
+    let declared = trimtest_graph::Lang::from_path(rel).and_then(|l| trimtest_graph::js_test_modules(l, src));
+    declared.is_some_and(|d| !d.is_empty() && d.iter().all(|m| m == module))
+}
+
+/// Does every file that this Playwright config matches belong to another runner? Then `playwright test` has nothing
+/// to run. False when no file matches: the config may have been misread.
+pub fn playwright_has_no_specs(p: &Peers, rules: &crate::jsdiscovery::PwRules, root: &Path, dir: &str) -> bool {
+    if !rules.readable || ![Flavor::NodeTest, Flavor::Bun, Flavor::Deno].iter().any(|f| p.has(*f)) {
+        return false;
+    }
+    let walker = ignore::WalkBuilder::new(root.join(dir)).hidden(false).require_git(false).filter_entry(|e| !trimtest_core::select::skip_entry(e)).build();
+    let mut matched = false;
+    for e in walker.flatten().filter(|e| e.file_type().is_some_and(|t| t.is_file())) {
+        let rel = e.path().strip_prefix(root).map(|r| r.to_string_lossy().replace('\\', "/")).unwrap_or_default();
+        if !rules.matches(&rel) {
+            continue;
+        }
+        if !std::fs::read_to_string(e.path()).is_ok_and(|src| runs_outside_playwright(p, &rel, &src)) {
+            return false;
+        }
+        matched = true;
+    }
+    matched
+}
+
 // ---- config reading -------------------------------------------------------------------------------
 
 fn read_text(root: &Path, dir: &str, name: &str) -> String {

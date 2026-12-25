@@ -635,6 +635,10 @@ pub(crate) fn detect_with(root: &Path, cfg: &trimtest_core::config::Config, ws: 
                     let launcher_lock: &[(&str, &[&str])] = if matches!(flavor, Flavor::NodeTest | Flavor::Bun | Flavor::Deno) { &[] } else { lockfiles };
                     let variants: Vec<Option<jsdiscovery::PwRules>> = if own_config { pw_configs.iter().cloned().map(Some).collect() } else { vec![None] };
                     for playwright in variants {
+                        // A Playwright config over `node:test` files only: Playwright has nothing to run.
+                        if playwright.as_ref().is_some_and(|r| jsrunners::playwright_has_no_specs(&peers, r, root, dir)) {
+                            continue;
+                        }
                         let mut peers = peers.clone();
                         peers.playwright = playwright;
                         out.push(Box::new(js::Js {
