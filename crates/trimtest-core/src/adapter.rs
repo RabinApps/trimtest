@@ -102,7 +102,7 @@ pub fn executed_units(units: &[Unit], lines: &std::collections::BTreeSet<u32>) -
 pub type EnvVars = Vec<(String, String)>;
 
 /// Function names a runtime reported for one file (for tools without line data, like V8).
-#[derive(Default, Clone, Debug)]
+#[derive(Default, Clone, Debug, PartialEq, Eq)]
 pub struct FuncNames {
     /// Names of functions that were called.
     pub ran: BTreeSet<String>,
@@ -159,6 +159,11 @@ pub struct Covered {
     /// The measurement can only add to what the static graph already says (browser coverage cannot see
     /// backend code, markup, styles or config): the test keeps every file it statically depends on.
     pub extends_static: bool,
+    /// The files the test's own process loaded, when `funcs` covers all of that process: nothing else in the static
+    /// closure ran there, so nothing else can have started a process from it.
+    pub loaded: Option<BTreeSet<String>>,
+    /// Files that ran somewhere the function names are not known (a minified script): `funcs` is not the whole story.
+    pub unnamed: BTreeSet<String>,
     /// Something ran that coverage cannot trace to files: the test depends on every project file.
     pub unmapped: bool,
 }
@@ -193,6 +198,11 @@ pub trait Adapter: Send + Sync {
     /// at run time) and a source file: source is code, never data, so such a reader must not pull in every test
     /// that imports it. Data files and globs with a literal directory still match.
     fn reads_skip(&self, _glob: &str, _changed: &str) -> bool {
+        false
+    }
+    /// Can this file read others only when a process runs it, or not at all (`tsconfig.json`, whose globs say what to
+    /// type-check)? When it did not run in a measured test, its globs are no evidence that the test read anything.
+    fn reads_only_when_run(&self, _rel: &str) -> bool {
         false
     }
     /// Semantic fingerprint: must not change for formatting/comment-only edits,

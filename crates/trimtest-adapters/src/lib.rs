@@ -654,6 +654,7 @@ pub(crate) fn detect_with(root: &Path, cfg: &trimtest_core::config::Config, ws: 
                             prefix: runner_prefix(cfg, &[kind, "js"], root, dir, launcher_lock),
                             peers,
                             exact_imports: exact_imports.clone(),
+                            by_function: !cfg.playwright.by_function.is_empty(),
                         }));
                     }
                 }
@@ -924,6 +925,7 @@ mod arg_safety {
             test_globs: vec![],
             setup_files: vec![],
             peers: Default::default(),
+            by_function: false,
             exact_imports: vec![],
         }
     }

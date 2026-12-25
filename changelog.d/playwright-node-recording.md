@@ -1,0 +1,4 @@
+- `record --coverage` now measures Playwright specs that never open a page, such as API and database tests (#133). It records what the Playwright worker itself runs, next to what the browser runs.
+- New `[playwright] by_function = [globs]` for suites whose specs all import one package's index (#133). A change to a matching file selects the specs that ran a changed function, instead of every spec that loaded the file. What only a server runs is not measured, so link such files with `[map]`.
+- Fixed `record --coverage` saying "no coverage support yet" for a project whose recordings were all still valid (#133).
+- When tests rewrite files that git tracks (screenshots, golden files) during a recording, the baseline now keeps those files as they were before the run and `record` names them. Restoring them no longer looks like a change (#133).

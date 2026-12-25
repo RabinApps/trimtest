@@ -66,9 +66,10 @@ order selected tests, but that is ordering, not detection.
 - Behaviour driven by files it does not parse (databases, remote services, environment).
 - Anything in a file type it does not track unless a test's source mentions the file name. Flutter assets declared in
   `pubspec.yaml` and `.arb` files are the exception: they run every test of the package.
-- Playwright browser coverage sees only JavaScript that ran in Chromium pages. Backend and SSR code, stylesheets,
+- Playwright coverage sees only JavaScript that ran in Chromium pages and in the test worker. Backend and SSR code, stylesheets,
   markup a server renders, environment variables and `webServer` config are invisible to it, so a Playwright
   recording never replaces the static graph or `[map]` (it only adds files); route those through `[map]`.
+  With `[playwright] by_function`, a matching file that a server runs needs a `[map]` rule for the same reason.
   Web workers and service workers started by the page are not measured either, so such a spec depends on every
   project file. Scripts from a CDN or another origin are treated as third-party code and ignored.
 - Computed loads in a test (`require(x)`, `import('./' + x)`, `` import(`./${x}`) ``, `jest.requireActual(x)`, `vi.mock(x)`,

@@ -97,6 +97,12 @@ pub struct Playwright {
     /// that does not match, still depends on matching files. Tests of other runners keep the full graph.
     #[serde(default)]
     pub stop_at: Vec<String>,
+    /// Globs of files whose functions matter one by one. A spec measured by `record --coverage` is selected for a
+    /// change to a matching file only when it ran a changed function, in its own process or in the browser, instead of
+    /// whenever it loaded the file: one import of a package's index loads every file behind it. Code that only a
+    /// server runs is not seen, so link a matching file that a server runs to its specs with `[map]`.
+    #[serde(default)]
+    pub by_function: Vec<String>,
 }
 
 impl Playwright {
@@ -376,6 +382,7 @@ impl Config {
                 .chain(self.playwright.test_match.iter_mut())
                 .chain(self.playwright.test_ignore.iter_mut())
                 .chain(self.playwright.stop_at.iter_mut())
+                .chain(self.playwright.by_function.iter_mut())
             {
                 fix(g);
             }
@@ -410,6 +417,7 @@ impl Config {
             .chain(self.tests.iter())
             .chain(self.unskippable.iter())
             .chain(self.playwright.stop_at.iter())
+            .chain(self.playwright.by_function.iter())
             .chain(self.map.keys())
             .chain(self.map.values().flatten());
         for g in globs {

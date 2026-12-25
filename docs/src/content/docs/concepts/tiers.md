@@ -85,7 +85,7 @@ Re-recording keeps every recording whose test file and executed files are unchan
 |---|---|---|---|
 | Python (pytest) | yes | yes | yes |
 | JS/TS (Jest, Vitest) | yes | yes | yes (by function name) |
-| Playwright | yes (`[map]` for E2E) | yes (Chromium JS coverage; only adds to the static graph) | no |
+| Playwright | yes (`[map]` for E2E) | yes (Chromium pages and the test worker; only adds to the static graph) | with `by_function` |
 | Rust | yes | yes (`cargo llvm-cov`) | yes |
 | Java (Gradle, Maven) | yes | yes (JaCoCo) | yes (by method signature) |
 | Kotlin (Gradle, Maven) | yes | yes (JaCoCo) | yes (by function signature) |
