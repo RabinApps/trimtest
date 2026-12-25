@@ -140,7 +140,7 @@ fn globs_in_files_that_never_ran_do_not_undo_by_function() {
     let p = d.path();
     write(p, "tsconfig.json", "{ \"compilerOptions\": {}, \"include\": [\"shared/**/*.ts\"] }\n");
     write(p, "lint.config.ts", "export default { include: ['shared/**/*.ts'] };\n");
-    write(p, "e2e/sources.ts", "import { globSync } from 'node:fs';\nexport const sources = () => globSync('shared/**/*.ts');\n");
+    write(p, "e2e/sources.ts", "import { readFileSync } from 'node:fs';\nexport const sources = () => ['currency', 'text'].map((f) => readFileSync(`shared/${f}.ts`, 'utf8'));\n");
     write(p, "e2e/reader.spec.ts", &spec("import '../shared';\nimport { sources } from './sources';", "", "  expect(sources().length).toBeGreaterThan(1);"));
     let computed = "  const name = 'text';\n  const m = await import(`../shared/${name}.ts`);\n  expect(m.slug('A')).toBe('a');\n  const other = process.env.OTHER;\n  if (other) await import(other);";
     write(p, "e2e/computed.spec.ts", &spec("import '../shared';", "", computed));

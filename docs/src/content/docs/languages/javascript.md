@@ -130,7 +130,8 @@ bundle. Record against a dev server or an unminified build to get names from the
 **If a server runs a matching file too, link it to its specs with `[map]`.** Otherwise an edit to a function that only
 the server runs selects no recorded spec. The same goes for files that only a server or another program reads as text:
 globs in configs that never ran in the worker or the browser (`tsconfig.json`, `vitest.config.ts`) do not count for
-them. Together with `stop_at` on the same files, the static imports are cut and what
+them. A spec that reads a matching file as text is selected when the path in the code ends in an extension
+(`` readFileSync(`shared/${name}.ts`) ``); link one that builds the whole name at run time. Together with `stop_at` on the same files, the static imports are cut and what
 the specs ran is kept.
 
 ## Things to know
