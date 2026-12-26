@@ -19,27 +19,7 @@ function write(kind, body) {
   }
 }
 
-const started = new Map(); // page -> { urls: Set, done: bool, p: Promise }
-
-function sourceMappingUrl(src) {
-  if (typeof src !== 'string') return undefined;
-  const i = src.lastIndexOf('sourceMappingURL=');
-  if (i < 1 || !/[#@]\s*$/.test(src.slice(Math.max(0, i - 8), i))) return undefined;
-  const rest = src.slice(i + 'sourceMappingURL='.length);
-  const end = rest.search(/[\s*]/);
-  return end < 0 ? rest : rest.slice(0, end);
-}
-
-// [name, called] of every function, or undefined when the names are not the source's: a minified script has
-// very long lines. The source map comment is one long line of its own and does not count.
-function functionsOf(entry) {
-  const src = entry.source;
-  if (typeof src !== 'string') return undefined;
-  const map = src.lastIndexOf('sourceMappingURL=');
-  const code = map < 0 ? src : src.slice(0, map);
-  if (code.length / code.split('\n').length > 200) return undefined;
-  return names(entry.functions);
-}
+const started = new Map(); // page -> { urls: Set, done: bool, p: Promise, read }
 
 function names(functions) {
   return (functions || []).filter((f) => f.functionName).map((f) => [f.functionName, f.ranges[0].count > 0]);
@@ -77,6 +57,68 @@ async function fetchMap(smu, scriptUrl) {
   }
 }
 
+// Reads what one page runs. V8 forgets what a document ran once the page leaves it, a reload included, and by the time
+// a navigation can be noticed its counts are out of reach. The scripts a document loaded are known as they load, so the
+// ones it takes with it count as run in full.
+async function measure(page) {
+  const cdp = await page.context().newCDPSession(page);
+  const loaded = new Map(); // script id -> { url, smu, readable, context }, for the documents that are open
+  const ran = new Map(); // url -> { smu, readable, functions: name -> called }
+  let shared = false;
+
+  const entry = (url, smu, readable) => {
+    const e = ran.get(url) || { readable: true, functions: new Map() };
+    ran.set(url, e);
+    e.smu = smu || e.smu;
+    e.readable = e.readable && readable;
+    return e;
+  };
+  const leave = (context) => {
+    for (const [id, s] of loaded) {
+      if (context !== undefined && s.context !== context) continue;
+      entry(s.url, s.smu, false);
+      loaded.delete(id);
+    }
+  };
+  cdp.on('Debugger.scriptParsed', (e) => {
+    if (!e.url || e.url.startsWith('__playwright')) return;
+    // A minified script has very long lines, and its names are not the source's. The source map comment is one long
+    // line of its own and does not count.
+    const code = e.length - (e.sourceMapURL || '').length;
+    const readable = code / (e.endLine - e.startLine + 1) <= 200;
+    loaded.set(e.scriptId, { url: e.url, smu: e.sourceMapURL || undefined, readable, context: e.executionContextId });
+  });
+  cdp.on('Debugger.paused', () => { cdp.send('Debugger.resume').catch(() => {}); });
+  cdp.on('Runtime.executionContextsCleared', () => leave());
+  cdp.on('Runtime.executionContextDestroyed', (e) => leave(e.executionContextId));
+  await cdp.send('Runtime.enable');
+  await cdp.send('Profiler.enable');
+  await cdp.send('Profiler.startPreciseCoverage', { callCount: true, detailed: true });
+  await cdp.send('Debugger.enable');
+  await cdp.send('Debugger.setSkipAllPauses', { skip: true });
+
+  // Reading the counts resets them, so a test that reads coverage itself and this would each see a part.
+  const own = page.coverage && page.coverage.startJSCoverage;
+  if (own) {
+    page.coverage.startJSCoverage = function (...a) {
+      shared = true;
+      return own.apply(this, a);
+    };
+  }
+  return async () => {
+    if (shared) throw new Error('the test reads coverage itself');
+    const { result } = await cdp.send('Profiler.takePreciseCoverage');
+    for (const r of result) {
+      const s = loaded.get(r.scriptId);
+      if (!s || !r.functions.some((f) => f.ranges.some((x) => x.count > 0))) continue;
+      const e = entry(s.url, s.smu, s.readable);
+      for (const [name, called] of names(r.functions)) e.functions.set(name, called || e.functions.get(name) || false);
+    }
+    await cdp.detach().catch(() => {});
+    return ran;
+  };
+}
+
 async function start(page) {
   if (started.has(page)) return started.get(page).p;
   const st = { urls: new Set(), done: false, p: null };
@@ -89,7 +131,7 @@ async function start(page) {
         } catch (_) {}
       });
       page.on('worker', () => write('mark', { mark: 'worker' }));
-      await page.coverage.startJSCoverage({ resetOnNavigation: false, reportAnonymousScripts: false });
+      st.read = await measure(page);
       st.on = true;
       const close = page.close;
       page.close = async function (...a) {
@@ -97,7 +139,7 @@ async function start(page) {
         return close.apply(this, a);
       };
     } catch (e) {
-      // Not Chromium, or someone else already runs a coverage session on this page.
+      // Not Chromium.
       st.done = true;
       write('mark', { mark: 'unsupported', detail: String((e && e.message) || e) });
     }
@@ -113,13 +155,10 @@ async function finish(page) {
   st.done = true;
   try {
     try { st.urls.add(page.url()); } catch (_) {}
-    const entries = await page.coverage.stopJSCoverage();
     const scripts = [];
-    for (const e of entries) {
-      const ran = (e.functions || []).some((f) => (f.ranges || []).some((r) => r.count > 0));
-      if (!ran || !e.url) continue;
-      const smu = sourceMappingUrl(e.source);
-      scripts.push({ url: e.url, sourceMappingURL: smu, sourceMapText: await fetchMap(smu, e.url), functions: functionsOf(e) });
+    for (const [url, e] of await st.read()) {
+      const functions = e.readable ? [...e.functions] : undefined;
+      scripts.push({ url, sourceMappingURL: e.smu, sourceMapText: await fetchMap(e.smu, url), functions });
     }
     write('page', { pageUrls: [...st.urls], scripts });
   } catch (e) {
