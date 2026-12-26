@@ -24,6 +24,7 @@
 - SwiftPM: selecting a wide change no longer takes minutes. The declaration-level walk rescanned who mentions a common name once per declaration it reached, so a 60-file change to a package of 640 test files ran for more than ten minutes (0.1.8 took seconds). Each walk now answers every name once per file and keeps the users it has not reached yet, and the target visibility of a file pair is computed once. The selected tests are unchanged. (#132)
 - Fixed a missed test in the coverage tier: a test recorded as depending on every file because it starts processes (its children are invisible to coverage) was ruled out when a function in a file it never ran in-process changed. A recording with no per-function data now selects the test for any change to a file it lists (#106).
 - Fixed missed Playwright specs with `record --coverage`: what a page ran before it reloaded or went to another page was lost, so a spec could be left out after a change to that code. Files a document had loaded now count as run in full once the page leaves it. Playwright recordings made by earlier versions are not used any more: run `trimtest record --coverage` again.
+- Fixed `run --project` exiting 3 after a full run whose tests all passed: a changed file that the project's own tests read without owning it (a script behind `include_str!` or `//go:embed`) was reported as untraced when another file, such as a CI workflow, had caused the full run.
 
 ## 0.1.10 - 2026-12-20
 

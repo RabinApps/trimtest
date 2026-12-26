@@ -34,9 +34,11 @@ pub(crate) fn narrow(adapters: Vec<Box<dyn Adapter>>, mut sel: Selection, scope:
         // A project that is not selected also covers a file its own tests reach (a `[map]` rule, a file a test names)
         // even when it does not own it: that file is no concern of this run either.
         // So does one that this file makes run in full (a lockfile, which nothing owns).
+        // A full run of a selected project also covers a file its tests read without owning it (`include_str!`).
         let runs_for = |a: &dyn Adapter, s: &AdapterSelection, c: &str| s.full.is_some() && trimtest_core::select::full_run_covers(a, c);
         let outside = |c: &str| adapters.iter().zip(&keep).zip(&sel.adapters).any(|((a, k), s)| !*k && (a.owns(c) || s.reached.iter().any(|r| r == c) || runs_for(a.as_ref(), s, c)));
-        let covered = |c: &str| adapters.iter().zip(&keep).zip(&sel.adapters).any(|((a, k), s)| *k && ((s.full.is_some() && a.owns(c)) || runs_for(a.as_ref(), s, c)));
+        let covered =
+            |c: &str| adapters.iter().zip(&keep).zip(&sel.adapters).any(|((a, k), s)| *k && s.full.is_some() && (a.owns(c) || s.reached.iter().any(|r| r == c) || runs_for(a.as_ref(), s, c)));
         sel.unobserved.retain(|c| !(outside(c) || covered(c)));
         let mut it = keep.iter();
         adapters.retain(|_| *it.next().unwrap());

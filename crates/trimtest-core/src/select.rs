@@ -1074,6 +1074,26 @@ fn walk_importers<'a>(rev: &Rev<'a>, open: &dyn Fn(&str) -> bool, queue: &mut Ve
     }
 }
 
+/// The changed files that a test of `a` reads without importing them (`include_str!`, `//go:embed`), itself or
+/// through the files it imports.
+fn read_by_tests(a: &dyn Adapter, graph: &BTreeMap<String, CacheEntry>, all_changed: &[String]) -> Vec<String> {
+    let readers = |c: &String| graph.iter().filter(|(_, e)| e.ex.reads.iter().any(|g| !a.reads_skip(g, c) && glob::matches(g, c))).map(|(f, _)| f.as_str()).collect::<VecDeque<&str>>();
+    let mut rev = None;
+    let mut reached = Vec::new();
+    for c in all_changed {
+        let mut queue = readers(c);
+        if queue.is_empty() {
+            continue;
+        }
+        let mut seen: BTreeSet<&str> = queue.iter().copied().collect();
+        walk_importers(rev.get_or_insert_with(|| Rev::new(graph, None)), &|_| true, &mut queue, &mut seen, &mut HashMap::new());
+        if seen.iter().any(|f| graph.get(*f).is_some_and(|e| e.ex.is_test)) {
+            reached.push(c.clone());
+        }
+    }
+    reached
+}
+
 impl<'a> Pass<'a> {
     fn new(ch: &'a Change<'a>, a: &'a dyn Adapter, graph: &'a BTreeMap<String, CacheEntry>, tests: &'a [&'a String]) -> Pass<'a> {
         let rev = Rev::new(graph, ch.old_map.and_then(|m| m.cache.get(&a.name())));
@@ -1862,6 +1882,13 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
         let mut v: Vec<SelectedTest> = chosen.picked.into_values().collect();
         v.sort_by(|x, y| x.rank.cmp(&y.rank).then(x.test.cmp(&y.test)));
         out[at].selected = v;
+    }
+
+    // A project that runs in full skipped the walk above, yet its run covers the files its tests read.
+    for ((a, graph), sel) in adapters.iter().zip(&scan.graphs).zip(&mut out) {
+        if sel.full.is_some() {
+            sel.reached = read_by_tests(a.as_ref(), graph, &all_changed);
+        }
     }
 
     unobserved.retain(|c| !observed.contains(c));
