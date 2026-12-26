@@ -1,0 +1,1 @@
+- Fixed missed Playwright specs with `record --coverage`: what a page ran before it reloaded or went to another page was lost, so a spec could be left out after a change to that code. Files a document had loaded now count as run in full once the page leaves it. Playwright recordings made by earlier versions are not used any more: run `trimtest record --coverage` again.

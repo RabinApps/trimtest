@@ -3,10 +3,17 @@ use std::path::Path;
 use std::process::Command;
 
 const FAKE: &str = r#"
+// The CDP session of a page: `globalThis.CDP(session)` runs before the counts are read.
+function cdp() {
+  const on = {};
+  return { on(ev, f) { on[ev] = f; }, emit: (ev, e) => on[ev](e), counts: [], detach: async () => {},
+    async send(m) { if (m !== 'Profiler.takePreciseCoverage') return {}; if (globalThis.CDP) globalThis.CDP(this); return { result: this.counts }; } };
+}
 function page(url, opener) {
   return { on() {}, url: () => url, mainFrame: () => ({}), opener: async () => opener || null,
-    coverage: { startJSCoverage: async () => {}, stopJSCoverage: async () => [] }, close: async () => {} };
+    context: () => ({ newCDPSession: async () => cdp() }), close: async () => {} };
 }
+globalThis.page = page;
 function context(pages) {
   const h = {};
   return { on(ev, f) { h[ev] = f; }, pages: () => pages, newPage: async () => { const p = page('about:blank'); pages.push(p); return p; }, close: async () => {}, h };
@@ -59,7 +66,7 @@ fn popups_and_pre_existing_pages_are_marked_incomplete() {
     assert!(run(d.path(), &popup).contains(&"incomplete".to_string()));
     // A page open before the hook saw the context, already on a URL.
     let d = tempfile::tempdir().unwrap();
-    let pre = format!("globalThis.PRE = [{{ on() {{}}, url: () => 'http://x/', mainFrame: () => ({{}}), opener: async () => null, coverage: {{ startJSCoverage: async () => {{}}, stopJSCoverage: async () => [] }}, close: async () => {{}} }}]; {pw} await pw.chromium.launch();");
+    let pre = format!("globalThis.PRE = [page('http://x/')]; {pw} await pw.chromium.launch();");
     assert!(run(d.path(), &pre).contains(&"incomplete".to_string()));
 }
 
@@ -104,15 +111,28 @@ fn the_worker_reports_its_own_functions_or_nothing() {
 }
 
 /// A bundler's short names are not the source's: such a script says which files it is made of, not which functions ran.
+/// The same goes for a script whose document was left, because its counts are gone.
 #[test]
-fn a_minified_script_reports_no_function_names() {
+fn a_minified_script_and_one_the_page_left_report_no_function_names() {
     if !have_node() {
         return;
     }
+    let pw = "const pw = require(require.resolve('playwright-core', {paths:[require('path').dirname(require.resolve('playwright/package.json',{paths:[process.cwd()]}))]}));";
+    let cdp = r#"globalThis.CDP = (s) => {
+        const parsed = (scriptId, url, length, map, ctx) => s.emit('Debugger.scriptParsed', { scriptId, url, length, startLine: 0, endLine: 1, sourceMapURL: map, executionContextId: ctx });
+        const count = (scriptId, n) => s.counts.push({ scriptId, functions: [{ functionName: '', ranges: [{ count: 1 }] }, { functionName: 'a', ranges: [{ count: n }] }] });
+        parsed('1', 'http://x/left.js', 20, '', 1);
+        s.emit('Runtime.executionContextsCleared');
+        parsed('2', 'http://x/frame.js', 20, '', 2);
+        s.emit('Runtime.executionContextDestroyed', { executionContextId: 2 });
+        parsed('3', 'http://x/mapped.js', 9999, 'data:' + 'x'.repeat(9970), 3); count('3', 0);
+        parsed('4', 'http://x/min.js', 9999, '', 3); count('4', 1);
+        parsed('5', 'http://x/left.js', 20, '', 3); count('5', 1);
+    };"#;
     let d = tempfile::tempdir().unwrap();
-    let src = include_str!("pw_cov.cjs");
-    let body = format!("{src}\nconst f = (source) => functionsOf({{ source, functions: [{{ functionName: 'a', ranges: [{{ count: 0 }}] }}] }});\nconsole.log(JSON.stringify([f('function a() {{}}\\n//# sourceMappingURL=data:' + 'x'.repeat(9999)), f('function a(){{}};'.repeat(99)) ?? null, f(undefined) ?? null]));");
-    std::fs::write(d.path().join("t.cjs"), body).unwrap();
-    let o = Command::new("node").arg(d.path().join("t.cjs")).env_remove("TRIMTEST_PW_COV_DIR").output().unwrap();
-    assert_eq!(String::from_utf8_lossy(&o.stdout).trim(), r#"[[["a",false]],null,null]"#, "{}", String::from_utf8_lossy(&o.stderr));
+    let marks = run(d.path(), &format!("{pw} {cdp} const b = await pw.chromium.launch(); const p = await b._c.newPage(); await p.close(); await b.close();"));
+    assert!(marks.is_empty(), "{marks:?}");
+    let out = crate::cov::playwright_output(&d.path().join("cov")).unwrap();
+    let got: Vec<_> = out.pages[0].scripts.iter().map(|s| (s.url.trim_start_matches("http://x/"), s.funcs.as_ref().map(|f| f.ran.len()))).collect();
+    assert_eq!(got, [("left.js", None), ("frame.js", None), ("mapped.js", Some(0)), ("min.js", None)]);
 }

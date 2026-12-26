@@ -570,7 +570,12 @@ impl Adapter for Js {
             Flavor::Deno => &["deno", "--version"],
             _ => &["node", "--version"],
         };
-        crate::util::tool_output(tool, &abs_root.join(&self.root))
+        let version = crate::util::tool_output(tool, &abs_root.join(&self.root));
+        // Recordings from before this text miss what a page ran before it reloaded or went elsewhere.
+        if self.flavor == Flavor::Playwright {
+            return format!("{version} (every document)");
+        }
+        version
     }
     fn spawns_processes(&self, src: &str) -> bool {
         self.spawn_at(src).is_some()
