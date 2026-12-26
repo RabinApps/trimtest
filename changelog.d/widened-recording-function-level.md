@@ -1,1 +1,0 @@
-- Fixed a missed test in the coverage tier: a test recorded as depending on every file because it starts processes (its children are invisible to coverage) was ruled out when a function in a file it never ran in-process changed. A recording with no per-function data now selects the test for any change to a file it lists (#106).
