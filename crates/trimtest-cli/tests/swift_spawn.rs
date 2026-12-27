@@ -118,6 +118,13 @@ fn a_test_that_only_reads_a_flag_does_not_find_the_binary() {
     assert_eq!(after(&[(SHELL, &test)], COMMAND_SRC.0, COMMAND_SRC.1), set(&[COMMAND]));
 }
 
+/// Issue #106: a skip message that tells the reader to run `swift build` runs nothing and finds no build output.
+#[test]
+fn advice_to_run_swift_build_in_a_message_does_not_find_the_binary() {
+    let test = case("Lib", "Shell", "let s = Shell(); _ = \"the tool is not built (swift build)\"; _ = \"run (swift run) first\"; s.run()");
+    assert_eq!(after(&[(SHELL, &test)], COMMAND_SRC.0, COMMAND_SRC.1), set(&[COMMAND]));
+}
+
 /// A resource bundle's own location and a made-up path in test data do not lead to what was built here.
 #[test]
 fn a_path_that_is_only_test_data_does_not_find_the_binary() {

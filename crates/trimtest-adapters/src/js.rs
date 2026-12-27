@@ -1,5 +1,6 @@
 use crate::jsconfig::{compile_js_regex, WsPkg, RE_PREFIX, UNREADABLE, UNREADABLE_TESTS};
 use crate::util::*;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use trimtest_core::adapter::{join, normalize, parent, strip_root, under_root};
 use trimtest_core::{hash_str, Adapter, Command, CoverageRun, Covered, EnvVars, Extracted, FuncNames, Index, Unit};
@@ -43,14 +44,18 @@ pub struct Js {
     /// Workspace member directories outside this project that it can import from; their sources
     /// are part of the graph (never their tests).
     pub extra_dirs: Vec<String>,
+    /// Single files outside this project and its workspace that it imports, see [`crate::jsreach::outside_files`].
+    pub outside: BTreeSet<String>,
     /// Extra test-file globs from jest/vitest config.
     pub test_globs: Vec<String>,
     /// Setup files every test loads (a change there affects every test).
     pub setup_files: Vec<String>,
     /// Every runner configured in this directory (new-style runners decide ownership per source).
     pub peers: crate::jsrunners::Peers,
-    /// Deno `imports` entries that name one file: (specifier, repo-relative file).
+    /// Specifiers that name one file, from Deno `imports` and a Wrangler config: (specifier, repo-relative file).
     pub exact_imports: Vec<(String, String)>,
+    /// Is `[playwright] by_function` set? Then Playwright files are split into functions too.
+    pub by_function: bool,
 }
 
 /// Does this test source use Vitest (imports it, or uses the `vi` global)?
@@ -64,17 +69,17 @@ fn uses_vitest(src: &str) -> bool {
         || src.contains("vi.spyOn(")
 }
 
-const EXTS: &[&str] = &["ts", "tsx", "js", "jsx", "mjs", "cjs", "mts", "cts"];
+pub(crate) const EXTS: &[&str] = &["ts", "tsx", "js", "jsx", "mjs", "cjs", "mts", "cts"];
 /// Single-file components and assets that scripts import: tracked so a change reaches importers.
-const OTHER_EXTS: &[&str] = &["vue", "svelte", "astro", "json", "css", "scss", "sass", "less", "graphql", "gql"];
+pub(crate) const OTHER_EXTS: &[&str] = &["vue", "svelte", "astro", "json", "css", "scss", "sass", "less", "graphql", "gql"];
 
-fn tracked(rel: &str) -> bool {
+pub(crate) fn tracked(rel: &str) -> bool {
     let e = ext(rel);
     (EXTS.contains(&e) || OTHER_EXTS.contains(&e)) && !matches!(file_name(rel), "package-lock.json" | "npm-shrinkwrap.json")
 }
 
 /// Imports of a non-script file: `<script>` blocks of components, `@import` in stylesheets.
-fn other_imports(rel: &str, src: &str) -> Vec<String> {
+pub(crate) fn other_imports(rel: &str, src: &str) -> Vec<String> {
     static SCRIPT: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     static CSS: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     let script = SCRIPT.get_or_init(|| regex::Regex::new(r#"(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\(\s*)['"]([^'"]+)['"]"#).unwrap());
@@ -256,19 +261,65 @@ impl Js {
             parse: Box::new(move || {
                 let out = crate::cov::playwright_output(&d2)?;
                 // Not measured (no page, not Chromium, page lost): the spec keeps its static graph.
-                if out.pages.is_empty() || out.unsupported || out.incomplete {
+                if (out.pages.is_empty() && out.node.is_none()) || out.unsupported || out.incomplete {
                     return Ok(Covered::default());
                 }
                 let seen = crate::cov::browser_files(&root, &project, &out.pages);
                 if seen.unmapped {
                     eprintln!("  {spec}: could not trace {} to a repository file (use a dev server or build with source maps)", seen.untraced.join(", "));
                 }
-                let mut cov = Covered { extends_static: true, unmapped: seen.unmapped || out.worker, files: seen.files, ..Default::default() };
+                let mut cov = Covered { extends_static: true, unmapped: seen.unmapped || out.worker, files: seen.files, funcs: seen.funcs, unnamed: seen.unnamed, ..Default::default() };
                 cov.files.insert(spec.clone());
+                if let Some(node) = out.node {
+                    let mut own: BTreeMap<String, FuncNames> = BTreeMap::new();
+                    for (url, names) in node {
+                        if let Some(rel) = crate::cov::to_repo_rel(&root, &root, &url) {
+                            own.insert(rel, names);
+                        }
+                    }
+                    // A worker that did not load the spec measured something else.
+                    if !own.contains_key(&spec) {
+                        return Ok(if out.pages.is_empty() { Covered::default() } else { cov });
+                    }
+                    let passed = passed_on(&root, &own);
+                    cov.loaded = Some(own.keys().cloned().collect());
+                    for (rel, names) in own {
+                        let e = cov.funcs.entry(rel).or_default();
+                        e.ran.extend(names.ran);
+                        e.all.extend(names.all);
+                    }
+                    for names in cov.funcs.values_mut() {
+                        names.ran.extend(names.all.intersection(&passed).cloned().collect::<Vec<_>>());
+                    }
+                }
                 Ok(cov)
             }),
         })
     }
+}
+
+/// Every name that the code which ran mentions, imports and re-exports aside. A function can run where the worker's
+/// coverage does not see it (`page.evaluate(readState)` sends its text to the browser), but only if code that ran
+/// names it, so such a function counts as run.
+fn passed_on(root: &Path, ran: &BTreeMap<String, FuncNames>) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for (rel, names) in ran {
+        let Some(units) = Lang::from_path(rel).zip(std::fs::read_to_string(root.join(rel)).ok()).and_then(|(l, src)| js_units(l, &src)) else { continue };
+        let executed = trimtest_core::executed_by_name(&units.iter().cloned().map(crate::util::raw_unit).collect::<Vec<_>>(), names);
+        for u in units {
+            let ran = u.kind != trimtest_graph::RawKind::Func || executed.as_ref().is_none_or(|e| e.contains(&u.key));
+            let mut words = u.tokens.split('\u{1}');
+            let link = match words.next() {
+                Some("import") => true,
+                Some("export") => matches!(words.next(), Some("*" | "{")) || matches!(u.tokens.strip_prefix("export\u{1}type\u{1}"), Some(t) if t.starts_with('{')),
+                _ => false,
+            };
+            if ran && !link {
+                out.extend(u.refs);
+            }
+        }
+    }
+    out
 }
 
 impl Js {
@@ -405,7 +456,10 @@ impl Adapter for Js {
         &self.root
     }
     fn owns(&self, rel: &str) -> bool {
-        tracked(rel) && (under_root(&self.root, rel) || self.extra_dirs.iter().any(|d| under_root(d, rel)))
+        tracked(rel) && (under_root(&self.root, rel) || self.extra_dirs.iter().any(|d| under_root(d, rel)) || self.outside.contains(rel))
+    }
+    fn borrows(&self, rel: &str) -> bool {
+        self.outside.contains(rel)
     }
     fn fingerprint(&self, rel: &str, src: &str) -> String {
         match Lang::from_path(rel).and_then(|l| token_stream(l, src)) {
@@ -418,6 +472,7 @@ impl Adapter for Js {
             Some(l) => js_imports(l, src),
             None => other_imports(rel, src),
         };
+        let reads = crate::jsreach::source_reads(&self.root, rel, src, &imports);
         // A bare specifier that a configured alias could not be read for may resolve to any file.
         if imports.iter().any(|spec| covered_by_unreadable_alias(&self.aliases, spec)) {
             imports.push(ANY.to_string());
@@ -435,7 +490,7 @@ impl Adapter for Js {
         // An explicit Vitest `include` says what runs, wherever it lies.
         let skip_e2e = !(self.flavor == Flavor::Vitest && self.peers.vitest.is_some()) && self.in_e2e(rel);
         let is_test = if let (Flavor::Playwright, Some(pw)) = (self.flavor, &self.peers.playwright) {
-            under_root(&self.root, rel) && pw.matches(rel)
+            under_root(&self.root, rel) && pw.matches(rel) && !crate::jsrunners::runs_outside_playwright(&self.peers, rel, src)
         } else if self.peers.any_new() {
             // Another runner than Jest/Vitest/Playwright is configured here: one owner per source. The owner
             // matches globs only, so a Jest `testRegex` match counts for Jest even when another runner's config
@@ -460,10 +515,16 @@ impl Adapter for Js {
                 imports.push(ANY.to_string());
             }
         }
-        Extracted { imports, provides: vec![], is_test, reads: vec![] }
+        Extracted { imports, provides: vec![], is_test, reads }
+    }
+    fn reads_only_when_run(&self, rel: &str) -> bool {
+        let name = rel.rsplit('/').next().unwrap_or(rel);
+        let list = (name.starts_with("tsconfig") || name.starts_with("jsconfig")) && name.ends_with(".json");
+        list || matches!(name.rsplit_once('.').map(|(_, x)| x), Some("js" | "jsx" | "mjs" | "cjs" | "ts" | "tsx" | "mts" | "cts"))
     }
     fn units(&self, rel: &str, src: &str) -> Option<Vec<Unit>> {
-        if !matches!(self.flavor, Flavor::Jest | Flavor::Vitest | Flavor::Mocha | Flavor::NodeTest) {
+        let by_function = self.flavor == Flavor::Playwright && self.by_function;
+        if !by_function && !matches!(self.flavor, Flavor::Jest | Flavor::Vitest | Flavor::Mocha | Flavor::NodeTest) {
             return None;
         }
         Some(js_units(Lang::from_path(rel)?, src)?.into_iter().map(crate::util::raw_unit).collect())
@@ -509,7 +570,12 @@ impl Adapter for Js {
             Flavor::Deno => &["deno", "--version"],
             _ => &["node", "--version"],
         };
-        crate::util::tool_output(tool, &abs_root.join(&self.root))
+        let version = crate::util::tool_output(tool, &abs_root.join(&self.root));
+        // Recordings from before this text miss what a page ran before it reloaded or went elsewhere.
+        if self.flavor == Flavor::Playwright {
+            return format!("{version} (every document)");
+        }
+        version
     }
     fn spawns_processes(&self, src: &str) -> bool {
         self.spawn_at(src).is_some()
@@ -859,10 +925,12 @@ mod tests {
             base_url: None,
             workspace: vec![],
             extra_dirs: vec![],
+            outside: Default::default(),
             test_globs: vec![],
             setup_files: vec![],
             peers: Default::default(),
             exact_imports: vec![],
+            by_function: false,
         }
     }
 
@@ -964,10 +1032,12 @@ mod tests {
             base_url: None,
             workspace: vec![],
             extra_dirs: vec![],
+            outside: Default::default(),
             test_globs: vec![],
             setup_files: vec![],
             peers,
             exact_imports: vec![],
+            by_function: false,
         }
     }
 

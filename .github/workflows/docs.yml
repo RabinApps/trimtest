@@ -50,6 +50,11 @@ jobs:
           TRIMTEST_BIN: ${{ github.workspace }}/target/release/trimtest
       - run: npm run build
         working-directory: docs
+      - name: Install tabs default to the visitor's OS (e2e)
+        working-directory: docs
+        run: |
+          npx playwright install --with-deps chromium
+          npm run test:e2e
       - name: Generated files are committed and up to date
         run: |
           git diff --exit-code -- docs/src/content/docs docs/public/schema || {

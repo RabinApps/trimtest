@@ -30,7 +30,7 @@ A project with no tests runs nothing.
 
 A data file is linked to a test that names it, that loads its directory (`transcripts/`), that builds its path from a
 directory and a name, or that matches it with a glob (`transcripts/*.json`). A changed file under a directory that
-holds test sources selects those tests unless a more specific match applies. A match that may be chance (a name inside
+holds test sources selects those tests unless a more specific match applies, or `unobserved_exclude` lists the file. A match that may be chance (a name inside
 a longer one, a glob with no directory such as `*.json`, or a path behind a prefix such as `{root}/` or `../`) runs the
 test, but does not count as tracing the file.
 

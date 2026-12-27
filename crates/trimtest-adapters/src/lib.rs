@@ -12,6 +12,7 @@ mod go;
 mod js;
 mod jsconfig;
 mod jsdiscovery;
+mod jsreach;
 mod jsrunners;
 mod jvm;
 mod maestro;
@@ -548,6 +549,8 @@ pub(crate) fn detect_with(root: &Path, cfg: &trimtest_core::config::Config, ws: 
                 }
             }
             let extra_dirs: Vec<String> = workspace.iter().filter(|p| !under_root(dir, &p.dir)).map(|p| p.dir.clone()).collect();
+            // Projects without a workspace import each other's files by relative path.
+            let outside = jsreach::outside_files(root, dir, &extra_dirs);
             let rc = jsconfig::runner_config(root, dir, names);
             let pw_configs = jsdiscovery::playwright_configs(root, dir, names, &cfg.playwright);
             // Readable configs say exactly which files are Playwright's. Otherwise whole folders are set aside.
@@ -589,7 +592,8 @@ pub(crate) fn detect_with(root: &Path, cfg: &trimtest_core::config::Config, ws: 
                 );
             }
             peers.vitest = if vitest { jsdiscovery::vitest_rules(root, dir, names) } else { None };
-            let (deno_aliases, exact_imports) = jsrunners::deno_imports(root, dir, names);
+            let (deno_aliases, mut exact_imports) = jsrunners::deno_imports(root, dir, names);
+            exact_imports.extend(jsreach::worker_main(root, dir, names).map(|main| ("cloudflare:test".to_string(), main)));
             if peers.has(Flavor::Deno) {
                 aliases.extend(deno_aliases);
             }
@@ -631,6 +635,10 @@ pub(crate) fn detect_with(root: &Path, cfg: &trimtest_core::config::Config, ws: 
                     let launcher_lock: &[(&str, &[&str])] = if matches!(flavor, Flavor::NodeTest | Flavor::Bun | Flavor::Deno) { &[] } else { lockfiles };
                     let variants: Vec<Option<jsdiscovery::PwRules>> = if own_config { pw_configs.iter().cloned().map(Some).collect() } else { vec![None] };
                     for playwright in variants {
+                        // A Playwright config over `node:test` files only: Playwright has nothing to run.
+                        if playwright.as_ref().is_some_and(|r| jsrunners::playwright_has_no_specs(&peers, r, root, dir)) {
+                            continue;
+                        }
                         let mut peers = peers.clone();
                         peers.playwright = playwright;
                         out.push(Box::new(js::Js {
@@ -642,6 +650,7 @@ pub(crate) fn detect_with(root: &Path, cfg: &trimtest_core::config::Config, ws: 
                             base_url: tsconfig.base_url.clone(),
                             workspace: workspace.clone(),
                             extra_dirs: extra_dirs.clone(),
+                            outside: outside.clone(),
                             test_globs: rc.test_globs.clone(),
                             setup_files: setup_files.clone(),
                             peer_unit_runner: jest && vitest,
@@ -649,6 +658,7 @@ pub(crate) fn detect_with(root: &Path, cfg: &trimtest_core::config::Config, ws: 
                             prefix: runner_prefix(cfg, &[kind, "js"], root, dir, launcher_lock),
                             peers,
                             exact_imports: exact_imports.clone(),
+                            by_function: !cfg.playwright.by_function.is_empty(),
                         }));
                     }
                 }
@@ -915,9 +925,11 @@ mod arg_safety {
             base_url: None,
             workspace: vec![],
             extra_dirs: vec![],
+            outside: Default::default(),
             test_globs: vec![],
             setup_files: vec![],
             peers: Default::default(),
+            by_function: false,
             exact_imports: vec![],
         }
     }

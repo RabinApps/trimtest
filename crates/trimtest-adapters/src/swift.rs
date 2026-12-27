@@ -9,6 +9,7 @@ use trimtest_core::map::CacheEntry;
 use trimtest_core::{Adapter, Command, CoverageRun, Covered, Extracted, Index, Unit};
 use trimtest_graph::{swift_suites, swift_symbols, swift_units, swift_xctest_names};
 
+mod holders;
 mod reach;
 
 pub(crate) const SWIFT_STYLE: Style = Style {
@@ -647,6 +648,14 @@ fn build_output() -> &'static Regex {
     })
 }
 
+/// Does `text` look for build output? Advice in a message, such as a skip reason ending in `(swift build)`, names the
+/// command without running it, so it is left out (issue #106).
+fn looks_for_build_output(text: &str) -> bool {
+    static ADVICE: OnceLock<Regex> = OnceLock::new();
+    let advice = ADVICE.get_or_init(|| Regex::new(r"\(\s*swift\s+(?:build|run)\s*\)").unwrap());
+    build_output().is_match(&advice.replace_all(text, ""))
+}
+
 /// Objective-C test methods: `- (void)testSomething`, in any spacing.
 pub(crate) fn objc_test_method() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
@@ -857,7 +866,7 @@ impl Swift {
         let name = NAME.get_or_init(|| Regex::new(r#""([^"\\\n]*\.(?:sh|bash|zsh|py|rb))""#).unwrap());
         name.captures_iter(src).any(|c| {
             let script = c[1].trim_start_matches('/');
-            [script.to_string(), format!("scripts/{script}")].iter().any(|p| std::fs::read_to_string(self.abs.join(p)).is_ok_and(|text| build_output().is_match(&text)))
+            [script.to_string(), format!("scripts/{script}")].iter().any(|p| std::fs::read_to_string(self.abs.join(p)).is_ok_and(|text| looks_for_build_output(&text)))
         })
     }
 
@@ -1326,7 +1335,7 @@ impl Adapter for Swift {
         Some(self.module_level(from, spec, idx))
     }
     fn discovery_key(&self) -> String {
-        "swift-symbols-11".into()
+        "swift-symbols-12".into()
     }
     fn full_selection_is_unfiltered(&self) -> bool {
         true
@@ -1399,7 +1408,7 @@ impl Adapter for Swift {
     }
     fn finds_build_output(&self, _rel: &str, src: &str) -> bool {
         let code = blank_c_comments(src);
-        build_output().is_match(&code) || self.names_launch_script(&code)
+        looks_for_build_output(&code) || self.names_launch_script(&code)
     }
     fn tool_version(&self, abs_root: &Path) -> String {
         // Recordings made before every test bundle (and, on Linux, every test target's library) was exported can miss

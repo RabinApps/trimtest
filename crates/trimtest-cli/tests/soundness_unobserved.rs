@@ -239,3 +239,26 @@ fn a_spawning_test_records_one_broad_marker_not_an_edge_per_file() {
     assert!(edges.contains(&trimtest_core::adapter::ANY_SPEC.to_string()), "the broad marker is recorded: {edges:?}");
     assert!(edges.len() <= 2, "one marker, not an edge per project file: {} edges", edges.len());
 }
+
+/// A recording widened for a test that starts processes keeps no per-function data (`exec` is empty): what a child
+/// ran is invisible, so every file counts as run. A changed function in such a file must still select the test; an
+/// empty `exec` once read as "this function never ran" (the Libc.swift miss in #106).
+#[test]
+fn a_widened_recording_selects_the_spawning_test_for_a_changed_function_body() {
+    let d = repo(&[
+        ("pyproject.toml", "[project]\nname='x'\n"),
+        ("scripts/tool.py", "print('v1')\n"),
+        ("lib.py", "def peer(uid):\n    return uid == 1\n\n\ndef other():\n    return 2\n"),
+        ("tests/helpers.py", "import subprocess, sys\n\ndef run_tool():\n    subprocess.run([sys.executable, 'scripts/tool.py'], check=True)\n"),
+        ("tests/test_spawns.py", "from helpers import run_tool\n\ndef test_spawns():\n    run_tool()\n"),
+    ]);
+    let p = d.path().join(".trimtest/map.json");
+    let mut map: serde_json::Value = serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
+    let fp = map["cache"]["pytest"]["tests/test_spawns.py"]["fp"].as_str().unwrap().to_string();
+    let files: Vec<String> = map["snap"].as_object().unwrap().keys().cloned().collect();
+    map["rec"] = serde_json::json!({ "pytest": { "tests/test_spawns.py": { "fp": fp, "files": files, "exec": {}, "spawn_checked": true } } });
+    std::fs::write(&p, map.to_string()).unwrap();
+    write(d.path(), "lib.py", "def peer(uid):\n    return uid != 1\n\n\ndef other():\n    return 2\n");
+    let v = select_json(&d);
+    assert!(selected(&v).contains("tests/test_spawns.py"), "a child process may run the changed function: {v}");
+}

@@ -129,7 +129,7 @@ fn playwright_recording_follows_what_the_browser_executed_and_keeps_the_static_f
     let files: Vec<&str> = map["rec"]["playwright"]["e2e/page.spec.ts"]["files"].as_array().expect("page.spec.ts was measured").iter().filter_map(|f| f.as_str()).collect();
     assert!(files.contains(&"public/used.js"), "{files:?}");
     assert!(!files.contains(&"public/unused.js"), "{files:?}");
-    assert!(map["rec"]["playwright"].get("e2e/plain.spec.ts").is_none(), "a spec that never opens a page keeps the static graph");
+    assert!(map["rec"]["playwright"].get("e2e/plain.spec.ts").is_some(), "a spec that never opens a page is measured in the worker");
 
     let page_spec = || ["e2e/page.spec.ts".to_string()].into_iter().collect::<BTreeSet<_>>();
     let edit = |rel: &str, from: &str, to: &str| {

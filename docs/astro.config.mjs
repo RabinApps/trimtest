@@ -2,6 +2,11 @@ import { defineConfig } from 'astro/config';
 import starlight from '@astrojs/starlight';
 
 import { site } from './llms-meta.mjs';
+import { defaultInstallTab } from './src/lib/install-default.mjs';
+
+// Seeds the install tabs' remembered choice from the visitor's OS, unless they already picked a tab. Starlight's
+// restore script (in the page body) then opens that tab. Runs in <head>, before the tabs render.
+const seedInstallTab = `try { const k = 'starlight-synced-tabs__install'; if (!localStorage.getItem(k)) { const t = (${defaultInstallTab.toString()})((navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform, navigator.userAgent, navigator.maxTouchPoints); if (t) localStorage.setItem(k, t); } } catch (e) {}`;
 
 export default defineConfig({
   site,
@@ -28,6 +33,7 @@ export default defineConfig({
         { tag: 'meta', attrs: { property: 'og:image:alt', content: 'trimtest: run only the tests a code change can reach' } },
         { tag: 'meta', attrs: { name: 'twitter:image', content: `${site}/og.png` } },
         { tag: 'link', attrs: { rel: 'apple-touch-icon', href: '/apple-touch-icon.png' } },
+        { tag: 'script', content: seedInstallTab },
         // The install tabs remember the channel a visitor picked; scroll that tab into view in the row.
         {
           tag: 'script',

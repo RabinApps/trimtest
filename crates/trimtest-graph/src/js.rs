@@ -1,4 +1,5 @@
 use super::*;
+use std::collections::BTreeSet;
 
 const JS_CALLS: &[&str] = &[
     "require",
@@ -68,6 +69,92 @@ pub fn js_imports(lang: Lang, src: &str) -> Vec<String> {
         _ => {}
     });
     out
+}
+
+/// What a file calls to declare its tests: the modules it imports the called functions from (`node:test`,
+/// `@playwright/test`, `./fixtures`), and `Deno` for `Deno.test`. An imported test function that is never called
+/// (`import { mock } from 'node:test'`) does not count, and a comment never does. A module other than `node:test`
+/// and `bun:test` is listed generously: anything of it that is called like a test function counts.
+/// `None` when the file does not parse cleanly.
+pub fn js_test_modules(lang: Lang, src: &str) -> Option<BTreeSet<String>> {
+    const NAMES: &[&str] = &["test", "it", "describe", "suite"];
+    let tree = parse(lang, src)?;
+    if tree.root_node().has_error() {
+        return None;
+    }
+    let bytes = src.as_bytes();
+    // (module, name in that module or `*`, name here)
+    let mut bound: Vec<(String, String, String)> = Vec::new();
+    // Called functions: the first identifier and the last property (`t.describe.only` is `t`, `only`).
+    let mut called: Vec<(String, Option<String>)> = Vec::new();
+    let mut out: BTreeSet<String> = Default::default();
+    walk(tree.root_node(), &mut |node| match node.kind() {
+        "import_statement" => {
+            let Some(module) = node.child_by_field_name("source").and_then(|s| string_value(s, bytes)) else { return };
+            walk(node, &mut |n| match n.kind() {
+                "import_specifier" => {
+                    let field = |f: &str| n.child_by_field_name(f).map(|x| text(x, bytes).to_string());
+                    let Some(name) = field("name") else { return };
+                    let local = field("alias").unwrap_or_else(|| name.clone());
+                    bound.push((module.clone(), name, local));
+                }
+                "namespace_import" | "import_clause" => {
+                    let mut c = n.walk();
+                    for id in n.named_children(&mut c).filter(|x| x.kind() == "identifier") {
+                        bound.push((module.clone(), "*".to_string(), text(id, bytes).to_string()));
+                    }
+                }
+                _ => {}
+            });
+        }
+        "variable_declarator" => {
+            let (Some(name), Some(mut value)) = (node.child_by_field_name("name"), node.child_by_field_name("value")) else { return };
+            if value.kind() == "await_expression" {
+                let Some(inner) = value.named_child(0) else { return };
+                value = inner;
+            }
+            let loads = value.kind() == "call_expression" && value.child_by_field_name("function").is_some_and(|f| matches!(text(f, bytes), "require" | "import"));
+            let first = value.child_by_field_name("arguments").filter(|_| loads).and_then(|a| a.named_child(0));
+            let Some(module) = first.and_then(|s| string_value(s, bytes)) else { return };
+            if name.kind() == "identifier" {
+                bound.push((module, "*".to_string(), text(name, bytes).to_string()));
+                return;
+            }
+            let mut c = name.walk();
+            for p in name.named_children(&mut c) {
+                let key = p.child_by_field_name("key").unwrap_or(p);
+                let local = p.child_by_field_name("value").unwrap_or(p);
+                bound.push((module.clone(), text(key, bytes).to_string(), text(local, bytes).to_string()));
+            }
+        }
+        "call_expression" => {
+            let Some(callee) = node.child_by_field_name("function") else { return };
+            if text(callee, bytes) == "Deno.test" {
+                out.insert("Deno".to_string());
+            }
+            let last = callee.child_by_field_name("property").map(|p| text(p, bytes).to_string());
+            let mut root = callee;
+            while let Some(object) = root.child_by_field_name("object") {
+                root = object;
+            }
+            if root.kind() == "identifier" {
+                called.push((text(root, bytes).to_string(), last));
+            }
+        }
+        _ => {}
+    });
+    for (module, name, local) in bound {
+        let named = NAMES.contains(&name.as_str());
+        let strict = matches!(module.as_str(), "node:test" | "bun:test");
+        let declares = |last: &Option<String>| match last.as_deref() {
+            Some(l) => NAMES.contains(&l) || (strict && (named || name == "*") && matches!(l, "only" | "skip" | "todo")) || (!strict && named),
+            None => named || (strict && name == "*") || (!strict && NAMES.contains(&local.as_str())),
+        };
+        if called.iter().any(|(root, last)| *root == local && declares(last)) {
+            out.insert(module);
+        }
+    }
+    Some(out)
 }
 
 /// Split a JS/TS module into units, like `python_units`: top-level functions (declarations and

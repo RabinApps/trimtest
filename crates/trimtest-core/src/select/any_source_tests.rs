@@ -205,6 +205,9 @@ fn the_marker_keys_results_as_explicit_edges_did() {
             unbuilt: false,
             tool: String::new(),
             stop_at: vec![],
+            by_function: vec![],
+            whole: vec![],
+            unrun: vec![],
             dur: None,
         };
         let key = crate::result_cache::unit_key(&sc.snap, &sc.graphs[0], test, &rec, "", "env");

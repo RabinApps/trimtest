@@ -18,7 +18,7 @@ const ALWAYS_SKIP: &[&str] = &["node_modules", ".git", ".trimtest", "__pycache__
 
 /// Changed files with these extensions cannot affect test results, unless they sit in a
 /// test-data directory (see `is_inert`).
-const INERT_EXT: &[&str] = &["md", "markdown", "txt", "png", "jpg", "jpeg", "gif", "svg", "ico", "rst", "license"];
+const INERT_EXT: &[&str] = &["md", "markdown", "txt", "png", "jpg", "jpeg", "gif", "svg", "ico", "rst", "license", "profraw", "profdata"];
 
 /// Is `path` a directory trimtest should not descend into? `build`, `dist`, `target`, `venv` and
 /// `Pods` are build output only next to the file that produces them: a real source package can be
@@ -607,6 +607,7 @@ impl Scan {
             cache.insert(a.name(), g.clone());
         }
         Map {
+            rewritten: BTreeMap::new(),
             discovery: adapters.iter().map(|a| (a.name(), discovery_hash(a.as_ref()))).collect(),
             version: crate::map::MAP_VERSION,
             tool: crate::map::TOOL_VERSION.to_string(),
@@ -1026,11 +1027,23 @@ fn broad_tests<'a>(graph: &'a BTreeMap<String, CacheEntry>, old_cache: Option<&'
     out
 }
 
+fn is_playwright(adapter: &str) -> bool {
+    adapter.strip_prefix("playwright").is_some_and(|rest| rest.is_empty() || rest.starts_with(['@', '#']))
+}
+
 /// The `[playwright] stop_at` globs, for the adapters they apply to.
 pub fn stop_globs<'a>(cfg: &'a Config, adapter: &str) -> &'a [String] {
-    let playwright = adapter.strip_prefix("playwright").is_some_and(|rest| rest.is_empty() || rest.starts_with(['@', '#']));
-    if playwright {
+    if is_playwright(adapter) {
         &cfg.playwright.stop_at
+    } else {
+        &[]
+    }
+}
+
+/// The `[playwright] by_function` globs, for the adapters they apply to.
+pub fn function_globs<'a>(cfg: &'a Config, adapter: &str) -> &'a [String] {
+    if is_playwright(adapter) {
+        &cfg.playwright.by_function
     } else {
         &[]
     }
@@ -1059,6 +1072,26 @@ fn walk_importers<'a>(rev: &Rev<'a>, open: &dyn Fn(&str) -> bool, queue: &mut Ve
         });
         fresh = (fresh.0 && !covers.0, fresh.1 && !covers.1);
     }
+}
+
+/// The changed files that a test of `a` reads without importing them (`include_str!`, `//go:embed`), itself or
+/// through the files it imports.
+fn read_by_tests(a: &dyn Adapter, graph: &BTreeMap<String, CacheEntry>, all_changed: &[String]) -> Vec<String> {
+    let readers = |c: &String| graph.iter().filter(|(_, e)| e.ex.reads.iter().any(|g| !a.reads_skip(g, c) && glob::matches(g, c))).map(|(f, _)| f.as_str()).collect::<VecDeque<&str>>();
+    let mut rev = None;
+    let mut reached = Vec::new();
+    for c in all_changed {
+        let mut queue = readers(c);
+        if queue.is_empty() {
+            continue;
+        }
+        let mut seen: BTreeSet<&str> = queue.iter().copied().collect();
+        walk_importers(rev.get_or_insert_with(|| Rev::new(graph, None)), &|_| true, &mut queue, &mut seen, &mut HashMap::new());
+        if seen.iter().any(|f| graph.get(*f).is_some_and(|e| e.ex.is_test)) {
+            reached.push(c.clone());
+        }
+    }
+    reached
 }
 
 impl<'a> Pass<'a> {
@@ -1231,7 +1264,7 @@ impl<'a> Pass<'a> {
             .and_then(|r| r.get(t))
             .filter(|e| self.graph.get(t).map(|g| g.fp == e.fp).unwrap_or(false) && (e.tool.is_empty() || e.tool == self.cur_tool))
             .filter(|e| !(e.unbuilt && self.broad.get(t) == Some(&true)))
-            .filter(|e| e.stop_at == stop_globs(self.ch.cfg, &self.a.name()))
+            .filter(|e| e.stop_at == stop_globs(self.ch.cfg, &self.a.name()) && e.by_function == function_globs(self.ch.cfg, &self.a.name()))
     }
 
     /// Without a map, a declaration removed or renamed since `base` has no edge left from its users. Read the old
@@ -1354,7 +1387,9 @@ impl<'a> Pass<'a> {
                         // Measured execution replaces the static guess for this test (see below). A changed data
                         // file is not code, so it never shows up in the recording: if the test ran the file that
                         // reads it, that is the only evidence there is and the test is selected.
-                        if via.is_none() || !e.files.iter().any(|f| f == seed) {
+                        // A file that never ran there read no file that was measured function by function.
+                        let never_read = |v: &String| e.exec.contains_key(v) && e.unrun.contains(seed);
+                        if via.as_ref().is_none_or(never_read) || !e.files.iter().any(|f| f == seed) {
                             continue;
                         }
                     }
@@ -1485,6 +1520,8 @@ impl<'a> Pass<'a> {
                 let old_units = old_cache.and_then(|c| c.get(f.as_str())).and_then(|c| c.units.as_ref());
                 let mut unit_key = String::new();
                 let reason = match (new_units, old_units, e.exec.get(f)) {
+                    // The recording knows that this file was used, not which of its functions ran.
+                    _ if e.whole.contains(f) => Some(format!("executes {f} (recorded)")),
                     (Some(n), Some(o), Some(exec)) => {
                         let mut importers: Vec<&str> = rev.all(f).into_iter().filter(|g| e.files.iter().any(|x| x == g)).collect();
                         let built_only = a.runs_only_when_built(f);
@@ -1500,8 +1537,10 @@ impl<'a> Pass<'a> {
                     // the conservative file-level fallback.
                     // Exec data exists for other files but not this one. A changed function that never ran is not selected.
                     // A changed statement or class header keeps the conservative file-level fallback (e.g. folded
-                    // constants), so tests are not dropped.
-                    (Some(n), Some(o), None) => {
+                    // constants), so tests are not dropped. A recording with no exec data at all (widened for a test
+                    // that starts processes, whose children coverage cannot see) says nothing about which functions
+                    // ran: it falls through to the file-level arm below.
+                    (Some(n), Some(o), None) if !e.exec.is_empty() => {
                         let changed_stmt = n.iter().any(|nu| {
                             let old_same = o.iter().find(|ou| ou.key == nu.key);
                             let changed = match old_same {
@@ -1650,10 +1689,12 @@ impl<'a> Pass<'a> {
 
     /// Stage 6b. Directory ownership: tests that live in a directory containing the file. A
     /// fallback, so it runs after every adapter and only for files nothing handled or mentioned.
+    /// It is a guess, so not for files the config says are not test input (`unobserved_exclude`).
     /// Returns the files it linked.
     fn directory_fallback(&self, chosen: &mut Chosen, linked: &BTreeSet<String>) -> Vec<String> {
         let mut found = Vec::new();
-        for c in self.data_changes().filter(|c| !linked.contains(*c)) {
+        let excluded = |c: &str| self.ch.cfg.unobserved_exclude.iter().any(|g| glob::matches(g, c));
+        for c in self.data_changes().filter(|c| !linked.contains(*c) && !excluded(c)) {
             for t in self.tests {
                 if let Some(dir) = shared_dir(t, c) {
                     chosen.add(t, format!("in {dir}/"), 2, "rule");
@@ -1677,12 +1718,12 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
             let mut changed = Vec::new();
             let mut deleted = Vec::new();
             for (p, fp) in &scan.snap {
-                if m.snap.get(p) != Some(fp) {
+                if !m.has_state(p, Some(fp)) {
                     changed.push(p.clone());
                 }
             }
             for p in m.snap.keys() {
-                if !scan.snap.contains_key(p) {
+                if !scan.snap.contains_key(p) && !m.has_state(p, None) {
                     deleted.push(p.clone());
                 }
             }
@@ -1820,7 +1861,7 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
         // Another adapter's unit test reaching a file says nothing about an end-to-end suite: a changed file this
         // adapter owns and none of its own tests reached stays unobserved, so strict mode runs the suite.
         if a.is_e2e() {
-            e2e_missed.extend(all_changed.iter().filter(|c| a.owns(c) && !local_observed.contains(*c) && !is_doc_noise(c)).cloned());
+            e2e_missed.extend(all_changed.iter().filter(|c| a.owns(c) && !a.borrows(c) && !local_observed.contains(*c) && !is_doc_noise(c)).cloned());
         }
 
         // 7. Failed last time.
@@ -1841,6 +1882,13 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
         let mut v: Vec<SelectedTest> = chosen.picked.into_values().collect();
         v.sort_by(|x, y| x.rank.cmp(&y.rank).then(x.test.cmp(&y.test)));
         out[at].selected = v;
+    }
+
+    // A project that runs in full skipped the walk above, yet its run covers the files its tests read.
+    for ((a, graph), sel) in adapters.iter().zip(&scan.graphs).zip(&mut out) {
+        if sel.full.is_some() {
+            sel.reached = read_by_tests(a.as_ref(), graph, &all_changed);
+        }
     }
 
     unobserved.retain(|c| !observed.contains(c));
@@ -2132,6 +2180,9 @@ mod tests {
     fn rec(exec: &[&str]) -> RecEntry {
         RecEntry {
             stop_at: Vec::new(),
+            by_function: Vec::new(),
+            whole: Vec::new(),
+            unrun: Vec::new(),
             spawn_checked: false,
             unbuilt: false,
             fp: "x".into(),
@@ -2572,6 +2623,8 @@ mod tests {
     fn inert_and_skipped_paths() {
         assert!(!is_inert("tests/data/golden.md"), "docs under test dirs are test data");
         assert!(is_inert("docs/guide.md"));
+        // Issue #106: `record --coverage` can leave `default.profraw` behind; deleting it must not force a full run.
+        assert!(is_inert("default.profraw") && is_inert("merged.profdata"));
         assert!(!is_inert("src/lib.rs"));
     }
 
@@ -2909,7 +2962,19 @@ mod tests {
         let fp = sc.graphs[0]["test_a.py"].fp.clone();
         map.rec.entry("scoped".into()).or_default().insert(
             "test_a.py".into(),
-            RecEntry { fp, files: vec!["test_a.py".into(), "m.py".into()], exec: BTreeMap::new(), spawn_checked: true, unbuilt: false, tool: String::new(), stop_at: Vec::new(), dur: None },
+            RecEntry {
+                fp,
+                files: vec!["test_a.py".into(), "m.py".into()],
+                exec: BTreeMap::new(),
+                spawn_checked: true,
+                unbuilt: false,
+                tool: String::new(),
+                stop_at: Vec::new(),
+                by_function: Vec::new(),
+                whole: Vec::new(),
+                unrun: Vec::new(),
+                dur: None,
+            },
         );
         let pick = |changed: &[&str], deleted: &[&str]| {
             let sc = scan(p, &adapters, &cfg_default(), None).unwrap();
@@ -2946,7 +3011,19 @@ mod tests {
         assert!(map.snap.contains_key("conftest.py"), "the scope file existed when the map was made");
         map.rec.entry("scoped".into()).or_default().insert(
             "test_a.py".into(),
-            RecEntry { fp, files: vec!["test_a.py".into(), "m.py".into()], exec: BTreeMap::new(), spawn_checked: true, unbuilt: false, tool: String::new(), stop_at: Vec::new(), dur: None },
+            RecEntry {
+                fp,
+                files: vec!["test_a.py".into(), "m.py".into()],
+                exec: BTreeMap::new(),
+                spawn_checked: true,
+                unbuilt: false,
+                tool: String::new(),
+                stop_at: Vec::new(),
+                by_function: Vec::new(),
+                whole: Vec::new(),
+                unrun: Vec::new(),
+                dur: None,
+            },
         );
         std::fs::write(p.join("conftest.py"), "import m\nY = 2\n").unwrap();
         let sc = scan(p, &adapters, &cfg_default(), None).unwrap();

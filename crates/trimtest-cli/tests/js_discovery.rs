@@ -246,3 +246,48 @@ fn sharding_keeps_a_blind_playwright_config_on_one_shard() {
     let shards: Vec<bool> = ["1/2", "2/2"].iter().map(|s| String::from_utf8_lossy(&tm(p, &["run", "--full", "--dry-run", "--shard", s]).stdout).contains("playwright test")).collect();
     assert_eq!(shards, [true, false]);
 }
+
+/// #135: Playwright's default names match `*.test.js`, so a `node:test` file under its `testDir` was listed by both
+/// adapters. Playwright finds no tests in such a file and exits 1 when it is the only one it is given.
+#[test]
+fn a_node_test_file_under_a_playwright_config_has_one_owner() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path();
+    write(p, "tool/dv/package.json", r#"{"name":"dv","devDependencies":{"@playwright/test":"1"}}"#);
+    write(p, "tool/dv/playwright.config.js", "module.exports = { testDir: './tests' };\n");
+    write(p, "tool/dv/tests/a.spec.js", "const { test } = require('@playwright/test');\ntest('a', () => {});\n");
+    write(p, "tool/dv/tests/b.test.js", "const { chromium } = require('@playwright/test');\nconst test = require('node:test');\ntest('b', () => chromium);\n");
+    // Playwright's own tests, that only use node:test's mocks or name it in a comment.
+    write(p, "tool/dv/tests/mocks.spec.js", "import { mock } from 'node:test';\nimport { test } from './fixtures.js';\ntest('m', () => mock.fn());\n");
+    write(p, "tool/dv/tests/default.spec.js", "import nodeTest from 'node:test';\nimport { test } from './fixtures.js';\ntest('m', () => nodeTest.mock.fn());\n");
+    write(p, "tool/dv/tests/note.spec.js", "// was: import test from 'node:test'\nimport { test } from './fixtures.js';\ntest('n', () => {});\n");
+    write(p, "tool/dv/tests/fixtures.js", "export { test } from '@playwright/test';\n");
+    let got = all_tests(p);
+    let of = |names: &[&str]| -> Vec<String> { names.iter().map(|n| format!("tool/dv/tests/{n}")).collect() };
+    assert_eq!(got["playwright@tool/dv"], of(&["a.spec.js", "default.spec.js", "mocks.spec.js", "note.spec.js"]));
+    assert!(got["node-test@tool/dv"].contains(&"tool/dv/tests/b.test.js".to_string()), "{got:?}");
+}
+
+/// #135: when every file is a `node:test` file, both adapters reported the same counts.
+#[test]
+fn a_playwright_config_over_node_tests_only_is_not_a_playwright_project() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path();
+    write(p, "package.json", r#"{"name":"dv","devDependencies":{"@playwright/test":"1"}}"#);
+    write(p, "playwright.config.js", "module.exports = { use: { headless: true } };\n");
+    write(p, "src/a.js", "export const a = 1;\n");
+    write(p, "test/a.test.mjs", "import { describe, it } from 'node:test';\nimport { a } from '../src/a.js';\ndescribe('a', () => { it('is', () => a); });\n");
+    write(p, "test/b.test.mjs", "import test from 'node:test';\ntest('b', () => {});\n");
+    commit(p);
+    let o = tm(p, &["detect"]);
+    let s = String::from_utf8_lossy(&o.stdout);
+    assert!(s.contains("node-test") && !s.contains("playwright"), "{s}");
+    write(p, "src/a.js", "export const a = 2;\n");
+    let v = json(p, &["select", "--base", "HEAD", "--json"]);
+    assert_eq!(adapters(&v)["node-test"], ["test/a.test.mjs"], "{v}");
+    // The first Playwright spec brings the project back.
+    write(p, "test/c.spec.mjs", "import { test } from '@playwright/test';\ntest('c', () => {});\n");
+    let got = all_tests(p);
+    assert_eq!(got["playwright"], ["test/c.spec.mjs"]);
+    assert_eq!(got["node-test"], ["test/a.test.mjs", "test/b.test.mjs"]);
+}

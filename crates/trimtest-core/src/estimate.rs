@@ -29,7 +29,7 @@ impl Estimate {
     /// Share of recorded test time the selection skips, in percent. `None` when nothing is timed,
     /// since a saving cannot be stated without durations.
     pub fn saved_percent(&self) -> Option<f64> {
-        (self.total_ms > 0).then(|| 100.0 * (1.0 - self.selected_ms as f64 / self.total_ms as f64))
+        (self.total_ms > 0).then_some(100.0 * (1.0 - self.selected_ms as f64 / self.total_ms as f64))
     }
 }
 
@@ -64,7 +64,19 @@ mod tests {
     use crate::select::{AdapterSelection, SelectedTest};
 
     fn entry(dur: Option<u64>) -> RecEntry {
-        RecEntry { fp: String::new(), files: vec![], exec: BTreeMap::new(), spawn_checked: false, unbuilt: false, tool: String::new(), stop_at: vec![], dur }
+        RecEntry {
+            fp: String::new(),
+            files: vec![],
+            exec: BTreeMap::new(),
+            spawn_checked: false,
+            unbuilt: false,
+            tool: String::new(),
+            stop_at: vec![],
+            by_function: vec![],
+            whole: vec![],
+            unrun: vec![],
+            dur,
+        }
     }
 
     fn picked(test: &str) -> SelectedTest {
