@@ -345,3 +345,42 @@ fn a_narrowed_run_counts_member_manifests_its_full_cargo_run_covers() {
     let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     assert_eq!(out.status.code(), Some(0), "member manifests are covered by the cargo project's full run\n{text}");
 }
+
+/// A Rust crate whose test embeds `src/hook.cjs`, beside a Python project, with a CI workflow. Then the hook, the
+/// workflow (which makes every project run in full) and `extra` are edited.
+fn embedded_script_repo(extra: &[&str]) -> TempDir {
+    let d = tempfile::tempdir().unwrap();
+    write(d.path(), "trimtest.toml", "[[project]]\nkind = \"rust\"\ndir = \".\"\n\n[[project]]\nkind = \"python\"\ndir = \"b\"\n");
+    write(d.path(), "Cargo.toml", "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n");
+    write(d.path(), "src/lib.rs", "const HOOK: &str = include_str!(\"hook.cjs\");\n\n#[test]\nfn hook_is_there() {\n    assert!(!HOOK.is_empty());\n}\n");
+    write(d.path(), "b/pyproject.toml", "[project]\nname='b'\n");
+    write(d.path(), "b/tests/test_b.py", "import unittest\n\nclass T(unittest.TestCase):\n    def test_it(self):\n        self.assertTrue(True)\n");
+    for f in ["src/hook.cjs", "src/loose.cjs", ".github/workflows/docs.yml"] {
+        write(d.path(), f, "// 1\n");
+    }
+    let out = bin().arg("--root").arg(d.path()).arg("record").output().unwrap();
+    assert!(out.status.success(), "record failed: {}", String::from_utf8_lossy(&out.stderr));
+    for f in ["src/hook.cjs", ".github/workflows/docs.yml"].iter().chain(extra) {
+        write(d.path(), f, "// 2\n");
+    }
+    d
+}
+
+/// A full run of the selected project runs the test that embeds the changed script, so the script is not untraced,
+/// even though the project does not own `.cjs` files and another file is what made it run in full.
+#[test]
+fn a_narrowed_full_run_covers_a_file_its_own_tests_embed() {
+    let out = run(&embedded_script_repo(&[]), &["--project", "cargo"]);
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(text.contains("FULL RUN"), "the workflow should force a full run\n{text}");
+    assert_eq!(out.status.code(), Some(0), "the full run ran the test that embeds the script\n{text}");
+}
+
+/// The same run with a script nothing reads: no test is known to reach that one, so the run is still uncertain.
+#[test]
+fn a_narrowed_full_run_still_exits_3_for_a_file_none_of_its_tests_read() {
+    let out = run(&embedded_script_repo(&["src/loose.cjs"]), &["--project", "cargo"]);
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert_eq!(out.status.code(), Some(3), "nothing reads src/loose.cjs\n{text}");
+    assert!(text.contains("src/loose.cjs") && !text.contains("  src/hook.cjs"), "only the unread script is untraced\n{text}");
+}
