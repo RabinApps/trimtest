@@ -63,6 +63,13 @@ pub fn matches_segments(pattern: &str, path: &str) -> bool {
     })
 }
 
+/// Does `pattern` match all of `name`, a project name such as `xcode@ios/Runner.xcodeproj`? Unlike [`matches`], a
+/// pattern without `/` is not compared with the last path segment only: `web` must not match `jest@apps/web`, and
+/// `xcode@*` must match a name with a `/` in it. A name also matches itself, whatever glob characters it holds.
+pub fn matches_name(pattern: &str, name: &str) -> bool {
+    pattern == name || GlobBuilder::new(pattern).literal_separator(false).backslash_escape(true).build().is_ok_and(|g| g.compile_matcher().is_match(name))
+}
+
 /// Like [`matches`] for patterns whose match means "run more tests" (full-run triggers): a pattern
 /// that does not compile matches everything, so a typo can only cause extra runs, never skipped ones.
 pub fn matches_trigger(pattern: &str, path: &str) -> bool {
@@ -126,6 +133,14 @@ mod tests {
         assert!(matches("vendor/", "vendor/a.go"));
         assert!(matches("vendor/", "pkg/vendor/a/b.go"));
         assert!(!matches("vendor/", "vendored/a.go"));
+    }
+
+    #[test]
+    fn a_name_is_matched_whole() {
+        assert!(matches_name("xcode@*", "xcode@ios/Runner.xcodeproj"));
+        assert!(matches_name("*@android", "ruby@android") && !matches_name("*@android", "ruby@android/app"));
+        assert!(!matches_name("web", "jest@apps/web") && !matches_name("jest", "jest@web"));
+        assert!(matches_name("jest@apps/[id]", "jest@apps/[id]"), "a name copied from `detect` matches itself");
     }
 
     #[test]

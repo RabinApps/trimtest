@@ -36,11 +36,16 @@ project owns or reaches still is.
 # trimtest.toml
 max_depth = 8                      # how deep project markers are searched (default 6)
 ignore = ["vendor/**", "examples/**"]
+exclude_projects = ["gradle@android"]   # leave out projects by the names `trimtest detect` prints
 
 [[project]]                        # force a project the markers cannot find
 kind = "python"
 dir = "svc"
 ```
+
+`ignore` alone keeps a project in the list with 0 files when its folder holds a marker; `exclude_projects` removes it
+from every command, and its tests never run. See
+[the `exclude_projects` key](/reference/config/#the-exclude_projects-key).
 
 Use `tests = [globs]` to add files that are tests but do not follow the runner's naming convention, and
 `import_roots = [dirs]` for extra Python import roots.

@@ -5,6 +5,8 @@ use std::path::Path;
 use trimtest_core::config::Config;
 use trimtest_core::select::scan;
 
+use super::shared::{excluded_names, excluded_note};
+
 /// `trimtest check`: load and validate the config, then show what detection finds.
 pub(crate) fn check(root: &Path) -> Result<()> {
     let p = root.join("trimtest.toml");
@@ -14,12 +16,17 @@ pub(crate) fn check(root: &Path) -> Result<()> {
     } else {
         println!("no trimtest.toml (defaults apply)");
     }
-    let adapters = trimtest_adapters::detect(root, &cfg);
-    if adapters.is_empty() {
-        bail!("no supported test project found under {}", root.display());
+    let (excluded, listed): (Vec<String>, Vec<String>) = trimtest_adapters::detect_all(root, &cfg).iter().map(|a| a.name()).partition(|n| cfg.excludes_project(n));
+    if listed.is_empty() {
+        bail!("no supported test project found under {}{}", root.display(), excluded_note(&excluded));
     }
-    for a in &adapters {
-        println!("  {}", a.name());
+    for name in &listed {
+        println!("  {name}");
+    }
+    for g in &cfg.exclude_projects {
+        if !excluded.iter().any(|n| trimtest_core::glob::matches_name(g, n)) {
+            eprintln!("trimtest: warning: exclude_projects entry `{g}` matches no project (use the names `trimtest detect` prints)");
+        }
     }
     for (k, v) in &cfg.runner {
         if ![
@@ -65,7 +72,7 @@ pub(crate) fn detect(root: &Path) -> Result<()> {
         println!("{:<22} {} files, {} tests, {} edges", a.name(), g.len(), tests, edges);
     }
     if adapters.is_empty() {
-        println!("no supported test project found");
+        println!("no supported test project found{}", excluded_note(&excluded_names(root, &cfg)));
     }
     Ok(())
 }
