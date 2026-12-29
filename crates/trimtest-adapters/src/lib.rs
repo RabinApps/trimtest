@@ -63,6 +63,54 @@ fn runner_prefix(cfg: &trimtest_core::config::Config, kinds: &[&str], root: &Pat
     Vec::new()
 }
 
+/// Launchers for npm-installed tools, by the lockfile that says which package manager installed them.
+const JS_LOCKFILES: &[(&str, &[&str])] = &[("pnpm-lock.yaml", &["pnpm", "exec"]), ("yarn.lock", &["yarn"]), ("bun.lock", &["bunx"]), ("bun.lockb", &["bunx"])];
+
+/// The package manager the nearest `package.json` asks for, in `packageManager` (`"pnpm@9.1.0"`) or in
+/// `devEngines.packageManager.name`. Looked up from the project directory to the repository root.
+fn declared_package_manager(root: &Path, dir: &str) -> Option<String> {
+    let mut d = dir.to_string();
+    loop {
+        let pkg: serde_json::Value = serde_json::from_str(&read(root, &d, "package.json")).unwrap_or_default();
+        let spec = pkg["packageManager"].as_str().or_else(|| pkg["devEngines"]["packageManager"]["name"].as_str());
+        // `pnpm@9.1.0+sha512...`; a scoped name keeps its leading `@`.
+        let name = spec.map(|s| s.trim()).map(|s| match s.char_indices().skip(1).find(|(_, c)| *c == '@') {
+            Some((at, _)) => &s[..at],
+            None => s,
+        });
+        if let Some(name) = name.filter(|n| !n.is_empty()) {
+            return Some(name.to_string());
+        }
+        if d.is_empty() {
+            return None;
+        }
+        d = trimtest_core::adapter::parent(&d).to_string();
+    }
+}
+
+/// Command prefix for a tool installed from npm: explicit `[runner]` config first, then the package manager the
+/// project declares, then its lockfile.
+///
+/// The declaration wins over the lockfile because a package manager refuses to run in a project that declares
+/// another one: zod keeps a `pnpm-lock.yaml` and declares `nub`, and `pnpm exec vitest` exits at once there. A
+/// declared manager trimtest has no launcher for gets `npx` (the empty prefix), which runs what is installed in
+/// `node_modules/.bin` and does not check the declaration.
+fn js_runner_prefix(cfg: &trimtest_core::config::Config, kinds: &[&str], root: &Path, dir: &str, lockfiles: &[(&str, &[&str])]) -> Vec<String> {
+    let configured = kinds.iter().any(|k| cfg.runner.contains_key(*k));
+    if !configured && !lockfiles.is_empty() {
+        if let Some(name) = declared_package_manager(root, dir) {
+            let launcher: &[&str] = match name.as_str() {
+                "pnpm" => &["pnpm", "exec"],
+                "yarn" => &["yarn"],
+                "bun" => &["bunx"],
+                _ => &[],
+            };
+            return launcher.iter().map(|s| s.to_string()).collect();
+        }
+    }
+    runner_prefix(cfg, kinds, root, dir, lockfiles)
+}
+
 /// `project(":x").projectDir = file("modules/x")` overrides in settings.gradle(.kts): dir -> `:x`.
 fn gradle_project_dirs(groovy: &str, kts: &str) -> BTreeMap<String, String> {
     let re = regex::Regex::new(r#"project\(\s*['"](:[\w:.-]+)['"]\s*\)\.projectDir\s*=\s*(?:new\s+)?(?:File|file)\(\s*['"]([^'"]+)['"]"#).unwrap();
@@ -613,7 +661,7 @@ pub(crate) fn detect_with(root: &Path, cfg: &trimtest_core::config::Config, ws: 
                 }
             }
             let new_flavors: Vec<Flavor> = peers.flavors.iter().copied().filter(|f| f.is_new()).collect();
-            let lockfiles: &[(&str, &[&str])] = &[("pnpm-lock.yaml", &["pnpm", "exec"]), ("yarn.lock", &["yarn"]), ("bun.lock", &["bunx"]), ("bun.lockb", &["bunx"])];
+            let lockfiles = JS_LOCKFILES;
             for (flag, flavor, kind) in [(jest, Flavor::Jest, "jest"), (vitest, Flavor::Vitest, "vitest"), (pw, Flavor::Playwright, "playwright")].into_iter().chain(new_flavors.iter().map(|f| {
                 (
                     true,
@@ -664,7 +712,7 @@ pub(crate) fn detect_with(root: &Path, cfg: &trimtest_core::config::Config, ws: 
                             setup_files: setup_files.clone(),
                             peer_unit_runner: jest && vitest,
                             e2e_rules: e2e_rules.clone(),
-                            prefix: runner_prefix(cfg, &[kind, "js"], root, dir, launcher_lock),
+                            prefix: js_runner_prefix(cfg, &[kind, "js"], root, dir, launcher_lock),
                             peers,
                             exact_imports: exact_imports.clone(),
                             by_function: !cfg.playwright.by_function.is_empty(),
@@ -676,7 +724,7 @@ pub(crate) fn detect_with(root: &Path, cfg: &trimtest_core::config::Config, ws: 
         if names.iter().any(|n| n == "package.json") {
             let pkg: serde_json::Value = serde_json::from_str(&read(root, dir, "package.json")).unwrap_or_default();
             if detox_present(&pkg, names, forced("detox", dir)) && claim("detox", dir) {
-                let prefix = runner_prefix(cfg, &["detox", "js"], root, dir, &[("pnpm-lock.yaml", &["pnpm", "exec"]), ("yarn.lock", &["yarn"]), ("bun.lock", &["bunx"]), ("bun.lockb", &["bunx"])]);
+                let prefix = js_runner_prefix(cfg, &["detox", "js"], root, dir, JS_LOCKFILES);
                 let e2e_dirs = detox::e2e_dirs(dir, &detox_config_text(root, dir, names, &pkg));
                 let (aliases, test_globs) = detox_js_config(root, dir, &e2e_dirs);
                 out.push(Box::new(detox::Detox { root: dir.clone(), e2e_dirs, prefix, aliases, test_globs }));

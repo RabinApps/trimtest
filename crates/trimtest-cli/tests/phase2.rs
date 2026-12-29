@@ -117,6 +117,53 @@ fn vitest_ignores_helpers_under_tests_dirs() {
     assert_eq!(selected(d.path()), ["src/a.test.ts".to_string()].into_iter().collect());
 }
 
+/// zod keeps a `pnpm-lock.yaml` and declares another package manager; `pnpm exec` exits at once there, so every
+/// test failed to start and nothing could be recorded.
+#[test]
+fn declared_package_manager_wins_over_the_lockfile() {
+    let launcher = |pkg: &str, lock: &str, toml: Option<&str>| {
+        let d = repo(&[
+            (lock, "lockfileVersion: 9\n"),
+            ("package.json", pkg),
+            ("src/a.ts", "export const a = 1;\n"),
+            ("src/a.test.ts", "import { a } from './a';\nimport { test } from 'vitest';\ntest('a', () => a);\n"),
+        ]);
+        if let Some(toml) = toml {
+            write(d.path(), "trimtest.toml", toml);
+        }
+        std::fs::write(d.path().join("src/a.ts"), "export const a = 2;\n").unwrap();
+        let cmds = commands(d.path(), &[]);
+        let cmd = cmds.iter().find(|c| c.contains("vitest run")).unwrap_or_else(|| panic!("{cmds:?}"));
+        cmd.split(" vitest run").next().unwrap().rsplit(") ").next().unwrap().trim_start_matches("$ ").to_string()
+    };
+    let dev = r#"{"devDependencies":{"vitest":"1"}"#;
+    // A manager trimtest has no launcher for: never the lockfile's, which refuses to run here.
+    assert_eq!(launcher(&format!(r#"{dev},"packageManager":"nub@0.11.6"}}"#), "pnpm-lock.yaml", None), "npx");
+    assert_eq!(launcher(&format!(r#"{dev},"packageManager":"npm@11.0.0"}}"#), "yarn.lock", None), "npx");
+    // A known one, also against another manager's lockfile, with a hash, and in `devEngines`.
+    assert_eq!(launcher(&format!(r#"{dev},"packageManager":"yarn@4.5.0+sha512.abc"}}"#), "pnpm-lock.yaml", None), "yarn");
+    assert_eq!(launcher(&format!(r#"{dev},"packageManager":"pnpm@10.1.0"}}"#), "yarn.lock", None), "pnpm exec");
+    assert_eq!(launcher(&format!(r#"{dev},"devEngines":{{"packageManager":{{"name":"bun"}}}}}}"#), "pnpm-lock.yaml", None), "bunx");
+    // No declaration: the lockfile decides, as before. `[runner]` still wins over both.
+    assert_eq!(launcher(&format!("{dev}}}"), "pnpm-lock.yaml", None), "pnpm exec");
+    assert_eq!(launcher(&format!(r#"{dev},"packageManager":"nub@0.11.6"}}"#), "pnpm-lock.yaml", Some("[runner]\njs = \"nub exec --node\"\n")), "nub exec --node");
+}
+
+/// The declaration of the workspace root counts for a member that has none of its own.
+#[test]
+fn declared_package_manager_is_read_from_the_workspace_root() {
+    let d = repo(&[
+        ("pnpm-lock.yaml", "lockfileVersion: 9\n"),
+        ("package.json", r#"{"packageManager":"nub@0.11.6","workspaces":["web"]}"#),
+        ("web/package.json", r#"{"devDependencies":{"vitest":"1"}}"#),
+        ("web/src/a.ts", "export const a = 1;\n"),
+        ("web/src/a.test.ts", "import { a } from './a';\nimport { test } from 'vitest';\ntest('a', () => a);\n"),
+    ]);
+    std::fs::write(d.path().join("web/src/a.ts"), "export const a = 2;\n").unwrap();
+    let cmds = commands(d.path(), &[]);
+    assert!(cmds.iter().any(|c| c.contains("npx vitest run")) && !cmds.iter().any(|c| c.contains("pnpm")), "{cmds:?}");
+}
+
 #[test]
 fn runner_prefix_comes_from_lockfiles_or_config() {
     let mut files = PY.to_vec();
