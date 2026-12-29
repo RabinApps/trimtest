@@ -1,1 +1,0 @@
-- JS/TS: a TypeScript file with `in` or `out` variance markers on its type parameters (`interface Box<out T>`, TypeScript 4.7) is read again. The parser rejected it, so trimtest assumed that the file imports everything, and every test that reached it ran on every change. Found on zod, whose core files all use them.
