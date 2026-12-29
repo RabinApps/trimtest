@@ -44,9 +44,9 @@ enum or namespace, or with `vi.mock`.
 
 TypeScript types are tracked by name like any other declaration. Under Vitest a changed `interface`, `type` or
 `import type` selects no recorded test, because types are removed before the code runs. That holds only when trimtest
-can read the Vitest config and it uses neither `typecheck`, plugins, nor settings from another file, and when no
-`tsconfig*.json` sets `emitDecoratorMetadata` or extends a preset from a package other than `@tsconfig/*`. The word
-`typecheck` in `package.json` is enough to track them. Verified on Vitest 2 and Jest 29. Vitest is
+can read the Vitest config and it uses neither `typecheck`, plugins, nor settings from another file. The word `typecheck`
+in `package.json` is enough to track them. So is a decorator anywhere in the project's TypeScript when a `tsconfig*.json`
+sets `emitDecoratorMetadata`, or extends a preset from a package other than `@tsconfig/*`. Verified on Vitest 2 and Jest 29. Vitest is
 measured with `--pool=threads` because forked workers are killed before they flush V8 coverage.
 
 ## Other languages

@@ -953,6 +953,16 @@ fn a_callback_of_a_top_level_call_is_a_unit_of_its_own() {
 }
 
 #[test]
+fn a_decorator_is_told_from_a_mention_of_one() {
+    let has = |src| js_has_decorator(Lang::TypeScript, src);
+    assert!(has("@Injectable()\nexport class A {}\n"));
+    assert!(has("class A { constructor(@Inject() a: B) {} }\n"));
+    assert!(has("class A { @Prop b: B; }\n"));
+    assert!(!has("/**\n * @deprecated\n */\nexport const a = 'x@y';\n"));
+    assert!(has("export const = ( @"), "a file that does not parse may hold one");
+}
+
+#[test]
 fn types_are_units_that_never_run() {
     let before = js_units(Lang::TypeScript, "export const T = 1;\nenum E { A }\n").unwrap();
     let after =

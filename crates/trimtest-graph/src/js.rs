@@ -305,6 +305,24 @@ pub fn js_module_functions(lang: Lang, src: &str) -> Option<ModuleFunctions> {
     Some(out)
 }
 
+/// Does the file apply a decorator (`@Injectable()`)? A mention in a comment or a string is none. A file that does not
+/// parse may.
+pub fn js_has_decorator(lang: Lang, src: &str) -> bool {
+    if !src.contains('@') {
+        return false;
+    }
+    let Some(tree) = parse(lang, src).filter(|t| !t.root_node().has_error()) else { return true };
+    let mut stack = vec![tree.root_node()];
+    while let Some(n) = stack.pop() {
+        if n.kind() == "decorator" {
+            return true;
+        }
+        let mut c = n.walk();
+        stack.extend(n.children(&mut c));
+    }
+    false
+}
+
 /// The name V8 reports: its own, or that of the variable it is assigned to. A function passed to a call has none.
 fn function_name(n: Node, src: &[u8]) -> Option<String> {
     if let Some(name) = n.child_by_field_name("name") {

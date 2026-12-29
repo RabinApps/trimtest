@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use trimtest_core::adapter::{join, normalize, parent, strip_root, under_root};
 use trimtest_core::{hash_str, Adapter, Command, CoverageRun, Covered, EnvVars, Extracted, FuncNames, Index, Unit};
-use trimtest_graph::{js_imports, js_module_functions, js_units, token_stream, Lang};
+use trimtest_graph::{js_has_decorator, js_imports, js_module_functions, js_units, token_stream, Lang};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Flavor {
@@ -178,16 +178,17 @@ impl Js {
     }
 
     /// Does Vitest only remove the types of this project's TypeScript? Not when it type-checks, when a plugin sees the
-    /// source (Vue compiles `defineProps<Props>()` from the type), or when decorators keep type metadata.
-    fn only_strips_types(&self) -> bool {
+    /// source (Vue compiles `defineProps<Props>()` from the type), or when decorators keep type
+    /// metadata. The option for that does nothing in a project without decorators.
+    fn only_strips_types(&self, sources: &BTreeMap<String, String>) -> bool {
         let Some(root) = self.abs.ancestors().nth(self.root.split('/').filter(|d| !d.is_empty()).count()) else { return false };
         self.flavor == Flavor::Vitest
             && self.peers.vitest.as_ref().is_none_or(|v| v.unreadable.is_none())
             && !self.typechecks(root)
             && !self.config_mentions(root, "plugins")
-            && !self.config_mentions(root, "emitDecoratorMetadata")
             && !crate::jsconfig::bundler_config_delegates(root, &self.root)
-            && !crate::jsconfig::tsconfig_may_mention(root, "emitDecoratorMetadata")
+            && !((self.config_mentions(root, "emitDecoratorMetadata") || crate::jsconfig::tsconfig_may_mention(root, "emitDecoratorMetadata"))
+                && sources.iter().any(|(rel, src)| Lang::from_path(rel).is_some_and(|l| matches!(l, Lang::TypeScript | Lang::Tsx) && js_has_decorator(l, src))))
     }
 
     fn in_e2e(&self, rel: &str) -> bool {
@@ -564,8 +565,8 @@ impl Adapter for Js {
         }
         Extracted { imports, provides: vec![], is_test, reads }
     }
-    fn types_matter(&self) -> bool {
-        !self.only_strips_types()
+    fn types_matter(&self, sources: &BTreeMap<String, String>) -> bool {
+        !self.only_strips_types(sources)
     }
     fn reads_only_when_run(&self, rel: &str) -> bool {
         let name = rel.rsplit('/').next().unwrap_or(rel);
@@ -1613,7 +1614,7 @@ mod tests {
             }
             let mut a = runner(flavor, "", all_peers(&[flavor]));
             a.abs = d.path().to_path_buf();
-            a.types_matter()
+            a.types_matter(&files.iter().map(|(rel, text)| (rel.to_string(), text.to_string())).collect())
         };
         let config = ("vitest.config.ts", "export default { test: { include: ['a.test.ts'] } };\n");
         assert!(!matter(Flavor::Vitest, &[config]));
@@ -1623,7 +1624,12 @@ mod tests {
         for text in ["export default { test: { typecheck: { enabled: true } } }", "export default { plugins: [vue()] }", "import base from './base';\nexport default base"] {
             assert!(matter(Flavor::Vitest, &[("vitest.config.ts", text)]), "{text}");
         }
-        assert!(matter(Flavor::Vitest, &[config, ("pkg/tsconfig.json", "{\"extends\": \"../base.json\"}"), ("base.json", "{\"compilerOptions\":{\"emitDecoratorMetadata\":true}}")]));
-        assert!(matter(Flavor::Vitest, &[config, ("tsconfig.json", "{\"extends\": \"some-preset\"}")]));
+        // Type metadata is kept for decorated code only.
+        let metadata = [("pkg/tsconfig.json", "{\"extends\": \"../base.json\"}"), ("base.json", "{\"compilerOptions\":{\"emitDecoratorMetadata\":true}}")];
+        let (decorated, plain) = (("a.ts", "@Injectable()\nexport class A { constructor(b: B) {} }\n"), ("a.ts", "/** @deprecated */\nexport class A {}\n"));
+        assert!(matter(Flavor::Vitest, &[config, metadata[0], metadata[1], decorated]));
+        assert!(!matter(Flavor::Vitest, &[config, metadata[0], metadata[1], plain]));
+        assert!(!matter(Flavor::Vitest, &[config, decorated]));
+        assert!(matter(Flavor::Vitest, &[config, ("tsconfig.json", "{\"extends\": \"some-preset\"}"), decorated]));
     }
 }

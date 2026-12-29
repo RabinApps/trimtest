@@ -1510,7 +1510,7 @@ impl<'a> Pass<'a> {
         let a = self.a;
         let graph = self.graph;
         let rev = &self.rev;
-        let types_matter = a.types_matter();
+        let types_matter = a.types_matter(&self.ch.scan.sources);
         let old_cache = self.ch.recorded.and_then(|m| m.cache.get(&a.name()));
         for (t, e) in r {
             if self.valid_rec(t).is_none() {

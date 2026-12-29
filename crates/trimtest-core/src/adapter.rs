@@ -211,8 +211,8 @@ pub trait Adapter: Send + Sync {
         false
     }
     /// Can a change to a type that is removed before the file runs (`UnitKind::Type`) change a test's result? Yes, unless
-    /// the adapter knows that nothing type-checks the code or compiles its types into it.
-    fn types_matter(&self) -> bool {
+    /// the adapter knows that nothing type-checks the code or compiles its types into it. `sources` is the project.
+    fn types_matter(&self, _sources: &BTreeMap<String, String>) -> bool {
         true
     }
     /// Semantic fingerprint: must not change for formatting/comment-only edits,
