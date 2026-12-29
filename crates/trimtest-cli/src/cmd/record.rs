@@ -243,6 +243,8 @@ pub(crate) fn record_coverage(
     for (a, graph) in adapters.iter().zip(&sc.graphs) {
         let tests: Vec<(&String, &trimtest_core::map::CacheEntry)> = graph.iter().filter(|(_, e)| e.ex.is_test).collect();
         let mut supported = false;
+        // Units run here, and those among them that failed when run alone.
+        let (mut ran_alone, mut failed_alone) = (0usize, 0usize);
         let tool = a.tool_version(root);
         let stop = stop_globs(&cfg, &a.name());
         let by_function = function_globs(&cfg, &a.name());
@@ -276,6 +278,7 @@ pub(crate) fn record_coverage(
                 }
                 Ok((true, false))
             };
+            ran_alone += 1;
             let (mut ok, mut timed_out) = measure(&run)?;
             if !ok {
                 if let Some(other) = a.coverage_fallback(test, root, &scratch) {
@@ -295,6 +298,7 @@ pub(crate) fn record_coverage(
             }
             if !ok {
                 failed.push((*test).clone());
+                failed_alone += 1;
                 continue;
             }
             let incomplete = |e: &anyhow::Error| e.is::<trimtest_adapters::IncompleteCoverage>();
@@ -443,6 +447,20 @@ pub(crate) fn record_coverage(
         }
         if !supported && !tests.is_empty() {
             println!("{}: no coverage support yet; using the static graph", a.name());
+        }
+        // `--lenient` is for the odd test that fails on its own. When every one does, and no earlier recording
+        // of this runner is still valid, the runner itself does not start (a launcher the project refuses, a
+        // missing tool): a baseline with nothing measured would look like a recording that does not help.
+        let nothing_measured = out.get(&a.name()).is_none_or(|m| m.is_empty());
+        if lenient && failed_alone > 0 && failed_alone == ran_alone && nothing_measured {
+            let _ = std::fs::remove_dir_all(&scratch_root);
+            bail!(
+                "{}: all {} test unit(s) failed when run alone, so nothing was measured and the baseline is not recorded.\n\
+                 The runner probably cannot start: read its output above, and check the command with `trimtest run --dry-run --full` \
+                 (`[runner]` in trimtest.toml sets the launcher). --lenient only skips single tests that fail on their own.",
+                a.name(),
+                failed_alone
+            );
         }
     }
     let _ = std::fs::remove_dir_all(&scratch_root);
