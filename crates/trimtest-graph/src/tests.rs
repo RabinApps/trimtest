@@ -902,3 +902,33 @@ fn js_test_modules_names_what_declares_the_tests() {
     is("import t from 'node:test';\nimport * as pw from '@playwright/test';\nt('a', () => pw.chromium.launch());", "node:test");
     assert_eq!(of("import t from 'node:test'; t('a', () => {"), None);
 }
+
+/// Found on zod, whose core files all use them: the grammar predates TypeScript's `in`/`out` markers on type
+/// parameters, and a file that does not parse is assumed to import everything.
+#[test]
+fn variance_annotations_parse() {
+    for src in [
+        "import a from './a';\nexport interface Box<out T = unknown, in out U extends string = string> { v: T }\n",
+        "import a from './a';\nexport interface Box<\n  // what comes out\n  out T,\n  /** both, in one */ in out U,\n> { v: T }\n",
+        "import a from './a';\nexport type F<in T> = (x: T) => void;\nexport class C<const out T> { f() { return [1, out in a]; } }\n",
+    ] {
+        for lang in [Lang::TypeScript, Lang::Tsx] {
+            assert_eq!(js_imports(lang, src), vec!["./a".to_string()], "{src}");
+        }
+        assert!(js_imports(Lang::JavaScript, src).contains(&ANY.to_string()), "not JavaScript: {src}");
+    }
+    // Any other mistake in the file still counts.
+    let broken = "import a from './a';\nexport interface Box<out T> { v: T }\nfunction f( {\n";
+    assert!(js_imports(Lang::TypeScript, broken).contains(&ANY.to_string()));
+}
+
+/// Adding or changing a marker can fail a type check, so it is a change of that unit and of no other.
+#[test]
+fn a_changed_variance_annotation_is_a_changed_unit() {
+    let units = |marker: &str| js_units(Lang::TypeScript, &format!("export type F<{marker}T> = (x: T) => void;\nexport function g() {{ return 1; }}\n")).unwrap();
+    let (plain, marked, other) = (units(""), units("in "), units("in out "));
+    let differing = |a: &[RawUnit], b: &[RawUnit]| a.iter().zip(b).filter(|(x, y)| x.tokens != y.tokens).count();
+    assert_eq!((plain.len(), marked.len()), (other.len(), other.len()));
+    assert_eq!(differing(&plain, &marked), 1);
+    assert_eq!(differing(&marked, &other), 1);
+}
