@@ -6,12 +6,13 @@ use std::path::{Path, PathBuf};
 
 /// Most `ignore`-matched files whose content is fingerprinted; beyond this nothing is stored.
 pub const MAX_IGNORED_TRACKED: usize = 20_000;
+/// 7: a unit can be a type (`UnitKind::Type`), which an older trimtest cannot read.
 /// 6: a recording can name files (`RecEntry::whole`) of which it knows only that they were used, beside others it
 /// knows function by function. An older trimtest would take the missing functions for ones that never ran.
 /// 5: a computed load is stored as one `ANY_SOURCE_SPEC` edge instead of an edge to every non-test file. An older
 /// trimtest would read that marker as an edge to a file that does not exist and select too few tests, so it must
 /// not load these maps.
-pub const MAP_VERSION: u32 = 6;
+pub const MAP_VERSION: u32 = 7;
 /// The oldest format this trimtest still reads. A version-4 map names every file a computed load reaches, which
 /// selection still follows, so its recordings survive the upgrade.
 pub const OLDEST_READABLE_MAP_VERSION: u32 = 4;

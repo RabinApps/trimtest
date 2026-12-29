@@ -162,13 +162,25 @@ pub fn js_test_modules(lang: Lang, src: &str) -> Option<BTreeSet<String>> {
 /// statements (`n:NAME` for simple declarations, `x:#i` otherwise, including imports and re-exports).
 /// Default exports are anonymous to importers, so they carry no names (any change counts).
 /// `None` when the file does not parse cleanly.
+///
+/// A function passed to a call in such a statement (`const T = define('T', (inst) => { .. })`) runs only when something
+/// calls it, so it is a function unit of its own (`n:T>1`), and the statement keeps everything around it.
+/// Interfaces and type aliases are `Type` units (`type:NAME`): they never run.
 pub fn js_units(lang: Lang, src: &str) -> Option<Vec<RawUnit>> {
+    js_units_with_callbacks(lang, src).map(|(units, _)| units)
+}
+
+/// The start byte of each callback that is a unit of its own -> the unit's key.
+type Callbacks = std::collections::BTreeMap<usize, String>;
+
+fn js_units_with_callbacks(lang: Lang, src: &str) -> Option<(Vec<RawUnit>, Callbacks)> {
     let tree = parse(lang, src)?;
     if tree.root_node().has_error() {
         return None;
     }
     let bytes = src.as_bytes();
     let mut units: Vec<RawUnit> = Vec::new();
+    let mut callbacks = Callbacks::new();
     let mut positional = 0usize;
     let mut used: std::collections::BTreeMap<String, usize> = Default::default();
     let mut c = tree.root_node().walk();
@@ -184,19 +196,174 @@ pub fn js_units(lang: Lang, src: &str) -> Option<Vec<RawUnit>> {
             d
         };
         let decl = if is_export { child.child_by_field_name("declaration") } else { Some(child) };
-        let done = decl.map(|d| js_decl(d, child, is_default, bytes, &mut units, &mut positional, &mut used)).unwrap_or(false);
+        let done = decl.map(|d| js_decl(d, child, is_default, bytes, &mut units, &mut callbacks, &mut positional, &mut used)).unwrap_or(false);
         if !done {
             let mut tokens = String::new();
             let mut refs: std::collections::BTreeSet<String> = Default::default();
-            collect_k(child, bytes, &|_| false, &mut tokens, &mut refs, JS_REFS);
+            let split = if child.kind() == "expression_statement" { callbacks_of(child) } else { vec![] };
+            collect_around(child, bytes, &split, &mut tokens, &mut refs);
             if is_export && text(child, bytes).trim_start().starts_with("export *") {
                 refs.insert("*".to_string()); // `export * from` re-exports names we cannot see
             }
-            positional += 1;
-            units.push(RawUnit { key: format!("x:#{positional}"), kind: RawKind::Stmt, tokens, names: vec![], refs: refs.into_iter().collect(), body: (0, 0) });
+            // `import type` and `export type { .. }` leave nothing behind when the types are removed. They are numbered
+            // apart, so that adding one does not renumber the statements that run.
+            let mut cc = child.walk();
+            let erased = matches!(child.kind(), "import_statement" | "export_statement") && child.children(&mut cc).nth(1).is_some_and(|n| n.kind() == "type");
+            let (kind, key) = if erased { (RawKind::Type, js_type_key("#", &mut used)) } else { (RawKind::Stmt, js_stmt_key(&[], &mut positional, &mut used)) };
+            units.push(RawUnit { key: key.clone(), kind, tokens, names: vec![], refs: refs.into_iter().collect(), body: (0, 0) });
+            push_callbacks(&key, &split, bytes, &mut units, &mut callbacks);
         }
     }
-    Some(units)
+    Some((units, callbacks))
+}
+
+const FUNCTIONS: &[&str] = &["arrow_function", "function_expression", "function", "generator_function", "function_declaration", "generator_function_declaration", "method_definition"];
+
+/// The functions passed directly to a call in statement `n`, outside any other function or class, in source order.
+/// Only those whose body has lines of its own: line coverage must be able to tell the body from the call around it.
+fn callbacks_of(n: Node) -> Vec<Node> {
+    let mut out = Vec::new();
+    let mut stack = vec![n];
+    while let Some(n) = stack.pop() {
+        if matches!(n.kind(), "arrow_function" | "function_expression") && n.parent().is_some_and(|p| p.kind() == "arguments") && own_lines(n).is_some() {
+            out.push(n);
+        }
+        if FUNCTIONS.contains(&n.kind()) || n.kind() == "class_body" {
+            continue;
+        }
+        let mut c = n.walk();
+        let children: Vec<Node> = n.children(&mut c).collect();
+        stack.extend(children.into_iter().rev());
+    }
+    out
+}
+
+/// 1-based lines strictly between the braces of a function body, when every statement in it is on such a line.
+fn own_lines(function: Node) -> Option<(u32, u32)> {
+    let body = function.child_by_field_name("body").filter(|b| b.kind() == "statement_block")?;
+    let (open, close) = (body.start_position().row, body.end_position().row);
+    let mut c = body.walk();
+    let inside: Vec<Node> = body.named_children(&mut c).collect();
+    let apart = !inside.is_empty() && inside.iter().all(|s| s.start_position().row > open && s.end_position().row < close);
+    // Rows are 0-based: `open + 2` is the 1-based line after the brace, `close` the one before the closing brace.
+    apart.then_some((open as u32 + 2, close as u32))
+}
+
+/// The tokens and references of `n` without its `split` callbacks, each of which leaves a mark.
+fn collect_around(n: Node, src: &[u8], split: &[Node], tokens: &mut String, refs: &mut BTreeSet<String>) {
+    let ids: Vec<usize> = split.iter().map(|c| c.id()).collect();
+    collect_k(n, src, &|x| ids.contains(&x.id()), tokens, refs, JS_REFS);
+    tokens.push_str(&"\u{2}callback\u{1}".repeat(split.len()));
+}
+
+fn push_callbacks(key: &str, split: &[Node], src: &[u8], units: &mut Vec<RawUnit>, callbacks: &mut Callbacks) {
+    for (i, f) in split.iter().enumerate() {
+        let (mut tokens, mut refs) = (String::new(), BTreeSet::new());
+        collect_k(*f, src, &|_| false, &mut tokens, &mut refs, JS_REFS);
+        let key = format!("{key}>{}", i + 1);
+        callbacks.insert(f.start_byte(), key.clone());
+        units.push(RawUnit { key, kind: RawKind::Func, tokens, names: vec![], refs: refs.into_iter().collect(), body: own_lines(*f).unwrap_or((0, 0)) });
+    }
+}
+
+/// The functions a module creates when it loads, for matching them with the functions a runtime lists in source order.
+#[derive(Debug, PartialEq)]
+pub struct ModuleFunctions {
+    /// How many names the module exports itself or passes on by name (`export *` aside).
+    pub exports: usize,
+    /// In source order: the name the runtime gives the function (empty for one without, `None` when unsure), and the
+    /// key of its unit if it is a callback that has one.
+    pub functions: Vec<(Option<String>, Option<String>)>,
+}
+
+/// `None` when the file does not parse, or holds something at module level that compiles into functions of its own
+/// (a class, an enum, a namespace, a decorator) or that a test runner moves (`vi.mock`).
+pub fn js_module_functions(lang: Lang, src: &str) -> Option<ModuleFunctions> {
+    let (_, callbacks) = js_units_with_callbacks(lang, src)?;
+    if ["vi.mock", "vi.doMock", "vi.hoisted", "vi.unmock", "vitest.mock", "vitest.hoisted"].iter().any(|m| src.contains(m)) {
+        return None;
+    }
+    let tree = parse(lang, src)?;
+    let bytes = src.as_bytes();
+    let mut out = ModuleFunctions { exports: 0, functions: Vec::new() };
+    let mut stack = vec![tree.root_node()];
+    while let Some(n) = stack.pop() {
+        match n.kind() {
+            "class_declaration" | "abstract_class_declaration" | "class" | "enum_declaration" | "internal_module" | "module" | "decorator" | "import_alias" | "import_require_clause" => return None,
+            "ambient_declaration" | "interface_declaration" | "type_alias_declaration" | "function_signature" | "type_annotation" | "type_arguments" | "type_parameters" => continue,
+            "export_statement" => out.exports += exported_names(n)?,
+            k if FUNCTIONS.contains(&k) => {
+                out.functions.push((function_name(n, bytes), callbacks.get(&n.start_byte()).cloned()));
+                continue;
+            }
+            _ => {}
+        }
+        let mut c = n.walk();
+        let children: Vec<Node> = n.children(&mut c).collect();
+        stack.extend(children.into_iter().rev());
+    }
+    Some(out)
+}
+
+/// Does the file apply a decorator (`@Injectable()`)? A mention in a comment or a string is none. A file that does not
+/// parse may.
+pub fn js_has_decorator(lang: Lang, src: &str) -> bool {
+    if !src.contains('@') {
+        return false;
+    }
+    let Some(tree) = parse(lang, src).filter(|t| !t.root_node().has_error()) else { return true };
+    let mut stack = vec![tree.root_node()];
+    while let Some(n) = stack.pop() {
+        if n.kind() == "decorator" {
+            return true;
+        }
+        let mut c = n.walk();
+        stack.extend(n.children(&mut c));
+    }
+    false
+}
+
+/// The name V8 reports: its own, or that of the variable it is assigned to. A function passed to a call has none.
+fn function_name(n: Node, src: &[u8]) -> Option<String> {
+    if let Some(name) = n.child_by_field_name("name") {
+        // An accessor (`get x`) or a computed name depends on the engine.
+        let plain = n.kind() != "method_definition";
+        return plain.then(|| text(name, src).to_string());
+    }
+    let parent = n.parent()?;
+    match parent.kind() {
+        "arguments" => Some(String::new()),
+        "variable_declarator" => parent.child_by_field_name("name").filter(|x| x.kind() == "identifier").map(|x| text(x, src).to_string()),
+        _ => None,
+    }
+}
+
+/// How many names an export statement adds to the module, types aside.
+fn exported_names(n: Node) -> Option<usize> {
+    let mut c = n.walk();
+    let children: Vec<Node> = n.children(&mut c).collect();
+    let has = |k: &str| children.iter().any(|x| x.kind() == k);
+    if children.get(1).is_some_and(|x| x.kind() == "type") {
+        return Some(0);
+    }
+    if has("default") || has("namespace_export") {
+        return Some(1);
+    }
+    if let Some(clause) = children.iter().find(|x| x.kind() == "export_clause") {
+        let mut cc = clause.walk();
+        let count = clause.named_children(&mut cc).filter(|s| s.kind() == "export_specifier" && s.child(0).is_none_or(|k| k.kind() != "type")).count();
+        return Some(count);
+    }
+    let Some(decl) = n.child_by_field_name("declaration") else { return Some(0) };
+    match decl.kind() {
+        "interface_declaration" | "type_alias_declaration" | "ambient_declaration" | "function_signature" => Some(0),
+        "lexical_declaration" | "variable_declaration" => {
+            let mut cc = decl.walk();
+            let names: Vec<Node> = decl.named_children(&mut cc).filter(|d| d.kind() == "variable_declarator").collect();
+            names.iter().all(|d| d.child_by_field_name("name").is_some_and(|x| x.kind() == "identifier")).then_some(names.len())
+        }
+        _ => Some(1),
+    }
 }
 
 fn js_stmt_key(names: &[String], positional: &mut usize, used: &mut std::collections::BTreeMap<String, usize>) -> String {
@@ -216,8 +383,29 @@ fn js_stmt_key(names: &[String], positional: &mut usize, used: &mut std::collect
     }
 }
 
+fn js_type_key(name: &str, used: &mut std::collections::BTreeMap<String, usize>) -> String {
+    let base = format!("type:{name}");
+    let n = used.entry(base.clone()).or_insert(0);
+    *n += 1;
+    if *n == 1 {
+        base
+    } else {
+        format!("{base}#{n}")
+    }
+}
+
 /// Handle one declaration. Returns false when it should be treated as a generic positional statement.
-fn js_decl(decl: Node, outer: Node, is_default: bool, src: &[u8], units: &mut Vec<RawUnit>, positional: &mut usize, used: &mut std::collections::BTreeMap<String, usize>) -> bool {
+#[allow(clippy::too_many_arguments)]
+fn js_decl(
+    decl: Node,
+    outer: Node,
+    is_default: bool,
+    src: &[u8],
+    units: &mut Vec<RawUnit>,
+    callbacks: &mut Callbacks,
+    positional: &mut usize,
+    used: &mut std::collections::BTreeMap<String, usize>,
+) -> bool {
     let name_of = |n: Node| n.child_by_field_name("name").map(|x| text(x, src).to_string());
     let mut tokens = String::new();
     let mut refs: std::collections::BTreeSet<String> = Default::default();
@@ -232,7 +420,8 @@ fn js_decl(decl: Node, outer: Node, is_default: bool, src: &[u8], units: &mut Ve
         "lexical_declaration" | "variable_declaration" => {
             let mut c = decl.walk();
             let decls: Vec<Node> = decl.named_children(&mut c).filter(|n| n.kind() == "variable_declarator").collect();
-            collect_k(outer, src, &|_| false, &mut tokens, &mut refs, JS_REFS);
+            let split = callbacks_of(decl);
+            collect_around(outer, src, &split, &mut tokens, &mut refs);
             let refs: Vec<String> = refs.into_iter().collect();
             let names: Vec<String> = decls.iter().filter_map(|d| d.child_by_field_name("name").filter(|n| n.kind() == "identifier").map(|n| text(n, src).to_string())).collect();
             let all_simple = !decls.is_empty() && names.len() == decls.len();
@@ -246,7 +435,8 @@ fn js_decl(decl: Node, outer: Node, is_default: bool, src: &[u8], units: &mut Ve
             }
             let names = if all_simple { names } else { vec![] };
             let key = js_stmt_key(&names, positional, used);
-            units.push(RawUnit { key, kind: RawKind::Stmt, tokens, names, refs, body: (0, 0) });
+            units.push(RawUnit { key: key.clone(), kind: RawKind::Stmt, tokens, names, refs, body: (0, 0) });
+            push_callbacks(&key, &split, src, units, callbacks);
             true
         }
         "class_declaration" | "abstract_class_declaration" => {
@@ -282,7 +472,15 @@ fn js_decl(decl: Node, outer: Node, is_default: bool, src: &[u8], units: &mut Ve
             }
             true
         }
-        "interface_declaration" | "type_alias_declaration" | "enum_declaration" => {
+        "interface_declaration" | "type_alias_declaration" => {
+            let Some(name) = name_of(decl) else { return false };
+            collect_k(outer, src, &|_| false, &mut tokens, &mut refs, JS_REFS);
+            // Numbered apart from values: a type and a constant often share a name, and an added type must not renumber it.
+            let key = js_type_key(&name, used);
+            units.push(RawUnit { key, kind: RawKind::Type, tokens, names: vec![name], refs: refs.into_iter().collect(), body: (0, 0) });
+            true
+        }
+        "enum_declaration" => {
             let Some(name) = name_of(decl) else { return false };
             collect_k(outer, src, &|_| false, &mut tokens, &mut refs, JS_REFS);
             let names = vec![name];

@@ -222,6 +222,57 @@ fn config_delegates(text: &str) -> bool {
     re.find_iter(text).any(|m| !p.hidden[m.start()])
 }
 
+/// Does a Vite or Vitest config of project `dir` take settings from a file this reader does not follow?
+pub fn bundler_config_delegates(root: &Path, dir: &str) -> bool {
+    let Ok(rd) = std::fs::read_dir(root.join(dir)) else { return true };
+    rd.flatten().any(|e| {
+        let n = e.file_name().to_string_lossy().into_owned();
+        (n.starts_with("vite.config.") || n.starts_with("vitest.config.") || n.starts_with("vitest.workspace.")) && std::fs::read_to_string(e.path()).map_or(true, |t| config_delegates(&t))
+    })
+}
+
+/// Could any tsconfig of the repository set `option`? The one nearest to a source file applies to it, wherever the
+/// Vitest project is, so all of them count, with what they `extends`. A preset from a package, or a file that cannot be
+/// read, may set anything.
+pub fn tsconfig_may_mention(root: &Path, option: &str) -> bool {
+    let mut pending: Vec<String> = Vec::new();
+    let mut dirs = vec![String::new()];
+    while let Some(dir) = dirs.pop() {
+        for e in std::fs::read_dir(root.join(&dir)).into_iter().flatten().flatten() {
+            let n = e.file_name().to_string_lossy().into_owned();
+            if e.file_type().is_ok_and(|t| t.is_dir()) {
+                if n != "node_modules" && n != ".git" {
+                    dirs.push(join(&dir, &n));
+                }
+            } else if n.starts_with("tsconfig") && n.ends_with(".json") {
+                pending.push(join(&dir, &n));
+            }
+        }
+    }
+    let mut seen: std::collections::BTreeSet<String> = Default::default();
+    while let Some(rel) = pending.pop() {
+        if !seen.insert(rel.clone()) {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(root.join(&rel)) else { return true };
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(&strip_jsonc(&text)) else { return true };
+        if text.contains(option) {
+            return true;
+        }
+        let mut bases = Vec::new();
+        collect_strings(&v["extends"], &mut bases);
+        for b in bases {
+            // The `@tsconfig/*` presets set the language level and strictness only.
+            if b.starts_with("@tsconfig/") {
+                continue;
+            }
+            let Some(p) = b.starts_with('.').then(|| normalize(&join(parent(&rel), &b))).flatten() else { return true };
+            pending.push(if p.ends_with(".json") { p } else { format!("{p}.json") });
+        }
+    }
+    false
+}
+
 /// Vite `resolve.alias`: an object (`{ '@': dir }`) or a list of `{ find, replacement }`. `dirs` names the
 /// config's constants that hold its own directory (see [`js_dirname_consts`]).
 fn vite_aliases(text: &str, dir: &str, dirs: &[String]) -> Vec<(String, Vec<String>)> {

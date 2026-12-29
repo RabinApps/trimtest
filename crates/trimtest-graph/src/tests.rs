@@ -666,7 +666,7 @@ fn js_unit_split() {
             ("Svc.run", RawKind::Func),
             ("dflt", RawKind::Func),
             ("x:#2", RawKind::Stmt),
-            ("n:Opts", RawKind::Stmt),
+            ("type:Opts", RawKind::Type),
         ]
     );
     let star = units.iter().find(|u| u.key == "x:#2").unwrap();
@@ -931,4 +931,60 @@ fn a_changed_variance_annotation_is_a_changed_unit() {
     assert_eq!((plain.len(), marked.len()), (other.len(), other.len()));
     assert_eq!(differing(&plain, &marked), 1);
     assert_eq!(differing(&marked, &other), 1);
+}
+
+/// Found on zod: every schema is `export const $ZodX = $constructor("$ZodX", (inst, def) => { .. })`, so an edit inside
+/// one looked like a change to code that every test runs on import.
+#[test]
+fn a_callback_of_a_top_level_call_is_a_unit_of_its_own() {
+    let src =
+        |body: &str, arg: &str| format!("export const T: Make = make({arg}, (inst) => {{\n  {body}\n}}, {{ on: 1 }});\nregister(function () {{\n  go();\n}});\nconst one = make((x) => x + 1);\n");
+    let units = |body: &str, arg: &str| js_units(Lang::TypeScript, &src(body, arg)).unwrap();
+    let base = units("inst.a = helper;", "'T'");
+    let found: Vec<(&str, RawKind, (u32, u32))> = base.iter().map(|u| (u.key.as_str(), u.kind, u.body)).collect();
+    assert_eq!(found, vec![("n:T", RawKind::Stmt, (0, 0)), ("n:T>1", RawKind::Func, (2, 2)), ("x:#1", RawKind::Stmt, (0, 0)), ("x:#1>1", RawKind::Func, (5, 5)), ("n:one", RawKind::Stmt, (0, 0))]);
+    assert!(base[1].refs.contains(&"helper".to_string()) && !base[0].refs.contains(&"helper".to_string()));
+    let changed = |other: Vec<RawUnit>| -> Vec<String> { base.iter().zip(other).filter(|(a, b)| a.tokens != b.tokens).map(|(a, _)| a.key.clone()).collect() };
+    assert_eq!(changed(units("inst.a = other;", "'T'")), ["n:T>1"]);
+    assert_eq!(changed(units("inst.a = helper;", "'U'")), ["n:T"]);
+    // Adding or removing a callback changes the statement that holds it.
+    let without = js_units(Lang::TypeScript, "export const T: Make = make('T', , { on: 1 });\n").map_or_else(String::new, |u| u[0].tokens.clone());
+    assert_ne!(base[0].tokens, without);
+}
+
+#[test]
+fn a_decorator_is_told_from_a_mention_of_one() {
+    let has = |src| js_has_decorator(Lang::TypeScript, src);
+    assert!(has("@Injectable()\nexport class A {}\n"));
+    assert!(has("class A { constructor(@Inject() a: B) {} }\n"));
+    assert!(has("class A { @Prop b: B; }\n"));
+    assert!(!has("/**\n * @deprecated\n */\nexport const a = 'x@y';\n"));
+    assert!(has("export const = ( @"), "a file that does not parse may hold one");
+}
+
+#[test]
+fn types_are_units_that_never_run() {
+    let before = js_units(Lang::TypeScript, "export const T = 1;\nenum E { A }\n").unwrap();
+    let after =
+        js_units(Lang::TypeScript, "import type { X } from './x';\nexport interface T { a: X }\nexport type U = T;\nexport type { V } from './v';\nexport const T = 1;\nenum E { A }\n").unwrap();
+    let kinds: Vec<(&str, RawKind)> = after.iter().map(|u| (u.key.as_str(), u.kind)).collect();
+    assert_eq!(kinds, vec![("type:#", RawKind::Type), ("type:T", RawKind::Type), ("type:U", RawKind::Type), ("type:##2", RawKind::Type), ("n:T", RawKind::Stmt), ("n:E", RawKind::Stmt)]);
+    // The constant and the enum keep their keys and their content.
+    for u in before {
+        assert!(after.iter().any(|v| v.key == u.key && v.tokens == u.tokens), "{}", u.key);
+    }
+    // A module that is only imported for its types is still loaded for the rest of the list.
+    assert_eq!(js_units(Lang::TypeScript, "import { type X, y } from './x';\n").unwrap()[0].kind, RawKind::Stmt);
+}
+
+#[test]
+fn module_functions_in_source_order() {
+    let src = "import type { Q } from './q';\nexport * from './all';\nexport * as ns from './ns';\nexport { a, type B, c as d } from './abc';\nexport interface I { f(): void }\nexport function f() { return () => 1; }\nexport const T = make('T', (inst) => {\n  inst.f = () => 2;\n}), other = 3;\nconst o = { m() {}, p: () => 4 };\nlet g = async () => {};\n";
+    let got = js_module_functions(Lang::TypeScript, src).unwrap();
+    assert_eq!(got.exports, 1 + 2 + 1 + 2);
+    let named = |n: &str| Some(n.to_string());
+    assert_eq!(got.functions, vec![(named("f"), None), (named(""), named("n:T,other>1")), (None, None), (None, None), (named("g"), None)]);
+    for hidden in ["class A {}", "enum E { A }", "namespace N { export const x = 1 }", "const C = class {}", "vi.mock('./a', () => ({}))"] {
+        assert_eq!(js_module_functions(Lang::TypeScript, &format!("{src}{hidden}\n")), None, "{hidden}");
+    }
 }

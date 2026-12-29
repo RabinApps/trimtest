@@ -70,7 +70,7 @@ fn member_owner(u: &Unit, name: &str) -> Option<String> {
         UnitKind::Func => type_path(u),
         UnitKind::Class if meta(u, SWIFT_META_TYPE) == Some(name) => outer_path(&type_path(u)?),
         UnitKind::Class => type_path(u).filter(|_| u.refs.iter().any(|r| r.strip_prefix(SWIFT_META_HAS) == Some(name))),
-        UnitKind::Stmt => None,
+        UnitKind::Stmt | UnitKind::Type => None,
     }
 }
 
@@ -430,7 +430,7 @@ impl Swift {
             return true;
         }
         match u.kind {
-            UnitKind::Stmt => names.is_empty(),
+            UnitKind::Stmt | UnitKind::Type => names.is_empty(),
             UnitKind::Class => names.is_empty(),
             UnitKind::Func => {
                 let Some(name) = names.first().copied() else { return true };
@@ -591,7 +591,7 @@ impl Swift {
                     }
                 }
             }
-            UnitKind::Stmt => {}
+            UnitKind::Stmt | UnitKind::Type => {}
         }
     }
 
