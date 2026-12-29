@@ -46,7 +46,8 @@ trimtest record --coverage --lenient
 ```
 
 `--lenient` carries on when a test file fails when run on its own; without it, one such failure means no baseline is
-saved. Those files are not measured and keep using the static graph.
+saved. Those files are not measured and keep using the static graph. It is still an error when every test file of a runner fails that way and none is measured: then the runner itself
+cannot start, and a baseline with nothing measured would only look like a recording that does not help.
 
 In a large SwiftPM package, changing one line of behaviour in a library file can select most of the test files
 statically and far fewer with a recording. How many depends on how your code is connected.

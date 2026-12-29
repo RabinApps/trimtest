@@ -3,6 +3,11 @@ title: Changelog
 description: "trimtest release notes: new language and runner support, selection and soundness fixes, and changes to CI behaviour in each version."
 ---
 
+## 0.1.13 - 2026-12-29
+
+- JS/TS: the launcher for Jest, Vitest, Playwright, Mocha, Cypress, WebdriverIO and Detox now follows the package manager the project declares (`packageManager`, or `devEngines.packageManager`, in the nearest `package.json`) before its lockfile. A project that keeps a `pnpm-lock.yaml` and declares another manager got `pnpm exec`, which refuses to run there, so every test failed to start and `record --coverage` measured nothing. A declared manager trimtest has no launcher for runs the tools with `npx`. `[runner]` in `trimtest.toml` still wins. Found on zod, which declares `nub`.
+- `trimtest record --coverage --lenient` now fails when every test unit of a runner fails when run alone and none is measured, instead of writing a baseline with nothing recorded and exiting 0. That case means the runner cannot start (a launcher the project refuses, a missing tool), and it made a broken setup look like "recording does not help". `--lenient` still skips single tests that fail on their own. Found on zod.
+
 ## 0.1.12 - 2026-12-29
 
 - New `exclude_projects = [globs]` key in `trimtest.toml` leaves projects out by the names `trimtest detect` prints, for example `["gradle@android", "xcode@ios/*"]`. `ignore` stops tracking files, but a marker file in an ignored folder still made `detect` and `check` list an empty project. An excluded project is not listed, selected or recorded by any command, and its tests never run; `trimtest check` warns about an entry that matches no project (#150).
