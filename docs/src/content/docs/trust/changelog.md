@@ -3,6 +3,14 @@ title: Changelog
 description: "trimtest release notes: new language and runner support, selection and soundness fixes, and changes to CI behaviour in each version."
 ---
 
+## 0.1.12 - 2026-12-29
+
+- New `exclude_projects = [globs]` key in `trimtest.toml` leaves projects out by the names `trimtest detect` prints, for example `["gradle@android", "xcode@ios/*"]`. `ignore` stops tracking files, but a marker file in an ignored folder still made `detect` and `check` list an empty project. An excluded project is not listed, selected or recorded by any command, and its tests never run; `trimtest check` warns about an entry that matches no project (#150).
+- JS/TS recordings: a function passed to a top-level call (`export const User = define("User", (inst) => { .. })`) is a unit of its own under Vitest, and for plain JavaScript under Mocha and `node:test`. An edit inside one selects the tests that ran it instead of every test that loads the file. When its place among the module's functions is not certain, it counts as executed, as before.
+- Vitest recordings: a changed TypeScript `interface`, `type` or `import type` selects no recorded test when nothing in the project can turn a type into code or a failure (no `typecheck`, no Vite plugins, no decorators with `emitDecoratorMetadata`, a config trimtest can read). Added types no longer renumber the statements after them.
+- The recorded map is now format 7, because it can hold types. Older maps are still read, but a change to a TypeScript file with types can select more tests than before until you run `trimtest record --coverage` again. An older trimtest does not read the new format.
+- JS/TS: a TypeScript file with `in` or `out` variance markers on its type parameters (`interface Box<out T>`, TypeScript 4.7) is read again. The parser rejected it, so trimtest assumed that the file imports everything, and every test that reached it ran on every change. Found on zod, whose core files all use them.
+
 ## 0.1.11 - 2026-12-25
 
 - The install tabs on the docs site now open on the visitor's own platform (Windows, or macOS and Linux). A tab you picked earlier still wins.

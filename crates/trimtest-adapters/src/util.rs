@@ -16,6 +16,7 @@ pub fn raw_unit(u: RawUnit) -> Unit {
             RawKind::Func => UnitKind::Func,
             RawKind::Class => UnitKind::Class,
             RawKind::Stmt => UnitKind::Stmt,
+            RawKind::Type => UnitKind::Type,
         },
         hash: hash_str(&u.tokens),
         names: u.names,

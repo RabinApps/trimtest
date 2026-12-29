@@ -210,6 +210,7 @@ pub fn v8_scripts(dir: &Path) -> Result<BTreeMap<String, trimtest_core::FuncName
                 continue;
             }
             let entry = out.entry(url.split('?').next().unwrap_or(url).to_string()).or_default();
+            entry.outer.push(outer_functions(&funcs));
             for f in &funcs {
                 let name = f["functionName"].as_str().unwrap_or("");
                 if name.is_empty() {
@@ -223,6 +224,30 @@ pub fn v8_scripts(dir: &Path) -> Result<BTreeMap<String, trimtest_core::FuncName
         }
     }
     Ok(out)
+}
+
+/// The functions at depth 1 and 2 of a script (depth 0 is the script itself), in source order: (depth, name, called).
+fn outer_functions(funcs: &[serde_json::Value]) -> Vec<(u8, String, bool)> {
+    let mut spans: Vec<(u64, u64, &str, bool)> = funcs
+        .iter()
+        .filter_map(|f| {
+            let r = &f["ranges"][0];
+            Some((r["startOffset"].as_u64()?, r["endOffset"].as_u64()?, f["functionName"].as_str().unwrap_or(""), r["count"].as_u64().unwrap_or(0) > 0))
+        })
+        .collect();
+    spans.sort_by_key(|&(start, end, ..)| (start, std::cmp::Reverse(end)));
+    let mut open: Vec<u64> = Vec::new();
+    let mut out = Vec::new();
+    for (start, end, name, called) in spans {
+        while open.last().is_some_and(|&e| e <= start) {
+            open.pop();
+        }
+        if let depth @ 1..=2 = open.len() {
+            out.push((depth as u8, name.to_string(), called));
+        }
+        open.push(end);
+    }
+    out
 }
 
 /// coverage.py `json` report: measured files and their executed lines.

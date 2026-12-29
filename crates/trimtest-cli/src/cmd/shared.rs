@@ -77,6 +77,22 @@ pub(crate) fn narrow(adapters: Vec<Box<dyn Adapter>>, mut sel: Selection, scope:
     Ok((adapters, sel))
 }
 
+/// Names of the detected projects that `exclude_projects` leaves out.
+pub(crate) fn excluded_names(root: &Path, cfg: &Config) -> Vec<String> {
+    if cfg.exclude_projects.is_empty() {
+        return Vec::new();
+    }
+    trimtest_adapters::detect_all(root, cfg).iter().map(|a| a.name()).filter(|n| cfg.excludes_project(n)).collect()
+}
+
+/// The end of a "no project found" message when `exclude_projects` is the reason. Empty when it is not.
+pub(crate) fn excluded_note(excluded: &[String]) -> String {
+    if excluded.is_empty() {
+        return String::new();
+    }
+    format!("; exclude_projects in trimtest.toml leaves out {}", excluded.join(", "))
+}
+
 /// Selection plus the baseline id failures are scoped to.
 pub(crate) struct Computed {
     pub(crate) adapters: Vec<Box<dyn Adapter>>,
@@ -96,7 +112,7 @@ pub(crate) fn compute(root: &Path, base: Option<String>, full: bool, tier: Tier,
     let cfg = Config::load(root)?;
     let adapters = trimtest_adapters::detect(root, &cfg);
     if adapters.is_empty() {
-        bail!("no supported test project found under {} (looked for pytest, jest, vitest, playwright, mocha, node:test, bun, deno, cypress, webdriverio, cargo, go, flutter/dart, gradle/maven, swiftpm, Xcode projects, zig, pgTAP/psql scripts)", root.display());
+        bail!("no supported test project found under {} (looked for pytest, jest, vitest, playwright, mocha, node:test, bun, deno, cypress, webdriverio, cargo, go, flutter/dart, gradle/maven, swiftpm, Xcode projects, zig, pgTAP/psql scripts){}", root.display(), excluded_note(&excluded_names(root, &cfg)));
     }
     let mut map = Map::load(root)?;
     warn_if_stale(root, map.as_ref());

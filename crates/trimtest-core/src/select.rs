@@ -1510,6 +1510,7 @@ impl<'a> Pass<'a> {
         let a = self.a;
         let graph = self.graph;
         let rev = &self.rev;
+        let types_matter = a.types_matter(&self.ch.scan.sources);
         let old_cache = self.ch.recorded.and_then(|m| m.cache.get(&a.name()));
         for (t, e) in r {
             if self.valid_rec(t).is_none() {
@@ -1526,7 +1527,7 @@ impl<'a> Pass<'a> {
                         let mut importers: Vec<&str> = rev.all(f).into_iter().filter(|g| e.files.iter().any(|x| x == g)).collect();
                         let built_only = a.runs_only_when_built(f);
                         importers.extend(self.broad.iter().filter(|(_, full)| **full || !built_only).map(|(g, _)| *g).filter(|g| *g != f.as_str() && e.files.iter().any(|x| x == g)));
-                        unit_decision(f, o, n, exec, e, &importers, old_cache).map(|(r, k)| {
+                        unit_decision(f, o, n, exec, e, &importers, old_cache, types_matter).map(|(r, k)| {
                             unit_key = k;
                             r
                         })
@@ -1541,21 +1542,22 @@ impl<'a> Pass<'a> {
                     // that starts processes, whose children coverage cannot see) says nothing about which functions
                     // ran: it falls through to the file-level arm below.
                     (Some(n), Some(o), None) if !e.exec.is_empty() => {
+                        let runs_on_import = |k: UnitKind| k != UnitKind::Func && (k != UnitKind::Type || types_matter);
                         let changed_stmt = n.iter().any(|nu| {
                             let old_same = o.iter().find(|ou| ou.key == nu.key);
                             let changed = match old_same {
                                 Some(ou) => ou.hash != nu.hash,
                                 None => true,
                             };
-                            changed && (nu.kind == UnitKind::Stmt || nu.kind == UnitKind::Class)
-                        }) || o.iter().any(|ou| !n.iter().any(|nu| nu.key == ou.key) && (ou.kind == UnitKind::Stmt || ou.kind == UnitKind::Class));
+                            changed && runs_on_import(nu.kind)
+                        }) || o.iter().any(|ou| !n.iter().any(|nu| nu.key == ou.key) && runs_on_import(ou.kind));
                         if changed_stmt {
                             Some(format!("executes {f} (recorded)"))
                         } else {
                             let mut importers: Vec<&str> = rev.all(f).into_iter().filter(|g| e.files.iter().any(|x| x == g)).collect();
                             let built_only = a.runs_only_when_built(f);
                             importers.extend(self.broad.iter().filter(|(_, full)| **full || !built_only).map(|(g, _)| *g).filter(|g| *g != f.as_str() && e.files.iter().any(|x| x == g)));
-                            unit_decision(f, o, n, &[], e, &importers, old_cache).map(|(r, k)| {
+                            unit_decision(f, o, n, &[], e, &importers, old_cache, types_matter).map(|(r, k)| {
                                 unit_key = k;
                                 r
                             })
@@ -2083,7 +2085,17 @@ pub fn full_selection(scan: &Scan, adapters: &[Box<dyn Adapter>], reason: &str) 
 
 /// Function-level decision for one test and one changed file it executed.
 /// `exec` = function keys the test ran in `file` (from the recording, i.e. the old version).
-fn unit_decision(file: &str, old: &[Unit], new: &[Unit], exec: &[String], rec: &RecEntry, importers: &[&str], old_cache: Option<&BTreeMap<String, CacheEntry>>) -> Option<(String, String)> {
+#[allow(clippy::too_many_arguments)]
+fn unit_decision(
+    file: &str,
+    old: &[Unit],
+    new: &[Unit],
+    exec: &[String],
+    rec: &RecEntry,
+    importers: &[&str],
+    old_cache: Option<&BTreeMap<String, CacheEntry>>,
+    types_matter: bool,
+) -> Option<(String, String)> {
     let om: HashMap<&str, &Unit> = old.iter().map(|u| (u.key.as_str(), u)).collect();
     let nm: HashMap<&str, &Unit> = new.iter().map(|u| (u.key.as_str(), u)).collect();
     let keys: BTreeSet<&str> = om.keys().chain(nm.keys()).copied().collect();
@@ -2112,7 +2124,8 @@ fn unit_decision(file: &str, old: &[Unit], new: &[Unit], exec: &[String], rec: &
                     }
                 }
             }
-            UnitKind::Class | UnitKind::Stmt => {
+            UnitKind::Type if !types_matter => {}
+            UnitKind::Class | UnitKind::Stmt | UnitKind::Type => {
                 let names: BTreeSet<&str> = o.iter().chain(n.iter()).flat_map(|u| u.names.iter().map(String::as_str)).collect();
                 if names.is_empty() {
                     return Some((format!("module-level code in {file} changed ({k})"), k.to_string()));
@@ -2199,12 +2212,22 @@ mod tests {
         let new = vec![func("f", "1"), func("g", "2")];
         let ran_g = vec!["g".to_string()];
         let ran_f = vec!["f".to_string()];
-        assert!(unit_decision("m.py", &old, &new, &ran_g, &rec(&["g"]), &[], None).is_some());
-        assert!(unit_decision("m.py", &old, &new, &ran_f, &rec(&["f"]), &[], None).is_none(), "g changed but only f ran");
-        assert!(unit_decision("m.py", &old, &old, &ran_g, &rec(&["g"]), &[], None).is_none(), "nothing changed");
+        assert!(unit_decision("m.py", &old, &new, &ran_g, &rec(&["g"]), &[], None, true).is_some());
+        assert!(unit_decision("m.py", &old, &new, &ran_f, &rec(&["f"]), &[], None, true).is_none(), "g changed but only f ran");
+        assert!(unit_decision("m.py", &old, &old, &ran_g, &rec(&["g"]), &[], None, true).is_none(), "nothing changed");
         // A brand-new function cannot have run before.
         let added = vec![func("f", "1"), func("g", "1"), func("h", "1")];
-        assert!(unit_decision("m.py", &old, &added, &["h".to_string()], &rec(&["h"]), &[], None).is_none());
+        assert!(unit_decision("m.py", &old, &added, &["h".to_string()], &rec(&["h"]), &[], None, true).is_none());
+    }
+
+    #[test]
+    fn a_changed_type_counts_only_where_types_matter() {
+        let ty = |hash: &str| Unit { key: "type:T".into(), kind: UnitKind::Type, hash: hash.into(), names: vec!["T".into()], refs: vec![], lines: (0, 0) };
+        let uses = Unit { refs: vec!["T".into()], ..func("f", "1") };
+        let (old, new) = (vec![ty("1"), uses.clone()], vec![ty("2"), uses]);
+        let decide = |types_matter| unit_decision("m.ts", &old, &new, &["f".to_string()], &rec(&["f"]), &[], None, types_matter);
+        assert!(decide(true).is_some());
+        assert!(decide(false).is_none());
     }
 
     #[test]
@@ -2214,10 +2237,10 @@ mod tests {
         let old = vec![func("Base.run", "1"), func("Child.other", "1")];
         let new = vec![func("Base.run", "1"), func("Child.other", "1"), func("Child.run", "1")];
         let r = rec(&["Base.run"]);
-        assert!(unit_decision("m.py", &old, &new, &["Base.run".to_string()], &r, &[], None).is_some(), "override added");
+        assert!(unit_decision("m.py", &old, &new, &["Base.run".to_string()], &r, &[], None, true).is_some(), "override added");
         // An unrelated new method, or a new free function, still cannot have run.
         let added = vec![func("Base.run", "1"), func("Child.other", "1"), func("Child.fresh", "1"), func("helper", "1")];
-        assert!(unit_decision("m.py", &old, &added, &["Base.run".to_string()], &r, &[], None).is_none());
+        assert!(unit_decision("m.py", &old, &added, &["Base.run".to_string()], &r, &[], None, true).is_none());
     }
 
     fn git(d: &Path, args: &[&str]) {

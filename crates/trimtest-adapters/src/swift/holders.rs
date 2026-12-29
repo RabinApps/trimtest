@@ -146,7 +146,7 @@ pub(super) fn type_path(u: &Unit) -> Option<String> {
             let owner = path_of(owner.strip_suffix("var:").unwrap_or(owner).strip_suffix('.')?);
             (!owner.is_empty()).then_some(owner)
         }
-        UnitKind::Stmt => None,
+        UnitKind::Stmt | UnitKind::Type => None,
     }
 }
 
@@ -349,7 +349,7 @@ impl Holders {
         let path = type_path(u);
         let of = path.as_ref().map(|p| self.path_id(p));
         match u.kind {
-            UnitKind::Stmt => {
+            UnitKind::Stmt | UnitKind::Type => {
                 let exposes = self.ids(u.refs.iter().map(String::as_str).filter(|r| !r.starts_with('\u{1}')));
                 for name in declared(u) {
                     let name = self.id(name);

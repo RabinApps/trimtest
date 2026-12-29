@@ -20,7 +20,7 @@ mod tests;
 pub use dart::dart_units;
 pub use go::go_units;
 pub use java::java_units;
-pub use js::{js_imports, js_test_modules, js_units};
+pub use js::{js_has_decorator, js_imports, js_module_functions, js_test_modules, js_units, ModuleFunctions};
 pub use jsliteral::{js_config, js_dirname_consts, js_test_includes, Lit};
 pub use kotlin::kotlin_units;
 pub use python::{python_imports, python_units};
@@ -106,7 +106,33 @@ pub fn python_without_prose(src: &str) -> String {
 fn parse(lang: Lang, src: &str) -> Option<Tree> {
     let mut parser = Parser::new();
     parser.set_language(&lang.language()).ok()?;
-    parser.parse(src, None)
+    let tree = parser.parse(src, None)?;
+    if matches!(lang, Lang::TypeScript | Lang::Tsx) && tree.root_node().has_error() {
+        // Only a reading without any error replaces the first one: every other mistake must stay visible.
+        let joined = join_variance(src);
+        if let Some(t) = parser.parse(&joined, None).filter(|t| !t.root_node().has_error()) {
+            return Some(t);
+        }
+    }
+    Some(tree)
+}
+
+/// The TypeScript grammar does not know the variance markers of type parameters (`<out T, in out U>`). Glue each to
+/// its parameter with `_`, which makes `out_T` one identifier. No byte moves, so a caller that reads a node's text from
+/// the original source still sees the marker, and adding or removing one still changes the fingerprint.
+fn join_variance(src: &str) -> String {
+    static MARKER: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let marker = MARKER.get_or_init(|| regex::Regex::new(r"([<,]\s*(?:(?://[^\n]*\n|/\*(?s:.*?)\*/)\s*)*(?:const[ \t]+)?)(in[ \t]+out|in|out)([ \t]+)([A-Za-z_$][\w$]*)").unwrap());
+    let glue = |s: &str| s.replace([' ', '\t'], "_");
+    marker
+        .replace_all(src, |c: &regex::Captures| {
+            // `out` as a name of its own: `<out extends X>`, `[a, out in b]`, `f(a, out as T)`.
+            if matches!(&c[4], "extends" | "in" | "as" | "of" | "instanceof" | "satisfies") {
+                return c[0].to_string();
+            }
+            format!("{}{}{}{}", &c[1], glue(&c[2]), glue(&c[3]), &c[4])
+        })
+        .into_owned()
 }
 
 /// Comments that change behaviour and so belong in a fingerprint: Python coding cookies, JS/TS test
@@ -170,6 +196,8 @@ pub enum RawKind {
     Class,
     /// A module-level statement that runs at import.
     Stmt,
+    /// A type that is removed before the file runs (TypeScript `interface`, `type`, `import type`).
+    Type,
 }
 
 #[derive(Clone, Debug)]
