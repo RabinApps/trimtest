@@ -10,7 +10,7 @@ use trimtest_core::CoverageRun;
 use trimtest_core::{Adapter, Map};
 
 use super::run::{run_selection, FlakyOpts, RunOpts};
-use super::shared::{compute, limit, print_selection, run_process, Outcome};
+use super::shared::{compute, excluded_names, excluded_note, limit, print_selection, run_process, Outcome};
 use crate::{Level, Scope};
 
 /// The flags of `trimtest record`.
@@ -28,7 +28,7 @@ pub(crate) fn record(root: &Path, o: RecordOpts, level: Level) -> Result<()> {
     let cfg = Config::load(root)?;
     let adapters = trimtest_adapters::detect(root, &cfg);
     if adapters.is_empty() {
-        bail!("no supported test project found under {}", root.display());
+        bail!("no supported test project found under {}{}", root.display(), excluded_note(&excluded_names(root, &cfg)));
     }
     let old = Map::load(root)?;
     let timeout = limit(timeout.or(cfg.timeout));

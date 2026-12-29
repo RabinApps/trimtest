@@ -430,8 +430,17 @@ fn has_own_specs(root: &Path, dir: &str, configured: &[&String]) -> bool {
     })
 }
 
-/// Find projects by marker files (package.json, Cargo.toml, go.mod, ...) up to a few levels deep.
+/// Find projects by marker files (package.json, Cargo.toml, go.mod, ...) up to a few levels deep, without those
+/// `exclude_projects` leaves out.
 pub fn detect(root: &Path, cfg: &trimtest_core::config::Config) -> Vec<Box<dyn Adapter>> {
+    let mut found = detect_all(root, cfg);
+    // Only now: a project's workspace members and nested projects are worked out from every project there is.
+    found.retain(|a| !cfg.excludes_project(&a.name()));
+    found
+}
+
+/// [`detect`] with the projects `exclude_projects` leaves out still in the list.
+pub fn detect_all(root: &Path, cfg: &trimtest_core::config::Config) -> Vec<Box<dyn Adapter>> {
     detect_with(root, cfg, &go::go_workspace())
 }
 

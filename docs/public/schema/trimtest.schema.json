@@ -152,6 +152,14 @@
       "$ref": "#/$defs/CacheCfg",
       "description": "Result reuse across runs. Off by default; never changes which tests are selected."
     },
+    "exclude_projects": {
+      "default": [],
+      "description": "Globs of project names, as `trimtest detect` prints them, to leave out: `[\"gradle@android\", \"xcode@ios/*\"]`. A\npattern must match the whole name, and `*` also matches `/`. An excluded project is not listed, selected or\nrecorded, and its tests never run. A changed file only it tracks is reported as unobserved unless `ignore` or\n`unobserved_exclude` covers it.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
     "flaky": {
       "$ref": "#/$defs/Flaky",
       "description": "Flaky-test handling: retries, quarantine. Never changes which tests are selected."

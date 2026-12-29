@@ -66,7 +66,11 @@ fn init_template_is_idempotent_and_parses() {
     assert_eq!(first, std::fs::read_to_string(d.path().join("trimtest.toml")).unwrap());
     assert_eq!(gi, std::fs::read_to_string(d.path().join(".gitignore")).unwrap());
     // Uncommenting the documented top-level keys must still parse (they precede the tables).
-    let uncommented = first.replace("# ignore =", "ignore =").replace("# on_unobserved =", "on_unobserved =").replace("# unobserved_exclude =", "unobserved_exclude =");
+    let uncommented = first
+        .replace("# ignore =", "ignore =")
+        .replace("# exclude_projects =", "exclude_projects =")
+        .replace("# on_unobserved =", "on_unobserved =")
+        .replace("# unobserved_exclude =", "unobserved_exclude =");
     write(d.path(), "trimtest.toml", &uncommented);
     assert!(t(d.path(), &["check"]).status.success(), "{}", String::from_utf8_lossy(&t(d.path(), &["check"]).stderr));
 }

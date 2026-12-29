@@ -22,6 +22,12 @@ pub struct Config {
     /// Globs of files that are never tracked.
     #[serde(default)]
     pub ignore: Vec<String>,
+    /// Globs of project names, as `trimtest detect` prints them, to leave out: `["gradle@android", "xcode@ios/*"]`. A
+    /// pattern must match the whole name, and `*` also matches `/`. An excluded project is not listed, selected or
+    /// recorded, and its tests never run. A changed file only it tracks is reported as unobserved unless `ignore` or
+    /// `unobserved_exclude` covers it.
+    #[serde(default)]
+    pub exclude_projects: Vec<String>,
     /// Honour `.gitignore` when scanning (set to false to track gitignored generated sources).
     #[serde(default = "yes")]
     pub respect_gitignore: bool,
@@ -157,6 +163,7 @@ impl Default for Config {
             cache: CacheCfg::default(),
             map: BTreeMap::new(),
             ignore: Vec::new(),
+            exclude_projects: Vec::new(),
             respect_gitignore: true,
             tests: Vec::new(),
             runner: BTreeMap::new(),
@@ -376,6 +383,7 @@ impl Config {
                 .chain(self.full_run.exclude.iter_mut())
                 .chain(self.flaky.quarantine.iter_mut())
                 .chain(self.ignore.iter_mut())
+                .chain(self.exclude_projects.iter_mut())
                 .chain(self.tests.iter_mut())
                 .chain(self.unskippable.iter_mut())
                 .chain(self.unobserved_exclude.iter_mut())
@@ -399,6 +407,11 @@ impl Config {
         }
     }
 
+    /// Does `exclude_projects` leave the project with this name out?
+    pub fn excludes_project(&self, name: &str) -> bool {
+        self.exclude_projects.iter().any(|g| crate::glob::matches_name(g, name))
+    }
+
     /// Reject bad globs up front instead of silently matching nothing.
     pub fn validate(&self) -> Result<(), String> {
         for p in &self.project {
@@ -413,6 +426,7 @@ impl Config {
             .chain(self.full_run.extra.iter())
             .chain(self.full_run.exclude.iter())
             .chain(self.ignore.iter())
+            .chain(self.exclude_projects.iter())
             .chain(self.unobserved_exclude.iter())
             .chain(self.tests.iter())
             .chain(self.unskippable.iter())
@@ -575,6 +589,18 @@ mod tests {
         let c = load("unobserved_exclude = [\"skills/**\", \"SKILL.md\"]\n").unwrap();
         assert_eq!(c.unobserved_exclude, vec!["skills/**".to_string(), "SKILL.md".to_string()]);
         assert!(load("unobserved_exclude = [\"a[\"]\n").is_err(), "bad globs are rejected like `ignore`");
+    }
+
+    #[test]
+    fn exclude_projects_defaults_empty_parses_and_validates() {
+        assert!(!load("").unwrap().excludes_project("gradle@android"));
+        let c = load("exclude_projects = [\"gradle@android\", \"xcode@ios/*\"]\n").unwrap();
+        assert!(c.excludes_project("gradle@android") && c.excludes_project("xcode@ios/Runner.xcodeproj"));
+        assert!(!c.excludes_project("gradle@android/app") && !c.excludes_project("gradle"));
+        assert!(load("exclude_projects = [\"a[\"]\n").is_err());
+        let mut w: Config = toml::from_str("exclude_projects = ['xcode@ios\\*']\n").unwrap();
+        w.normalize_separators(true);
+        assert_eq!(w.exclude_projects, ["xcode@ios/*"]);
     }
 
     #[test]

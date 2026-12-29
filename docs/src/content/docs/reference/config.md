@@ -13,6 +13,7 @@ line of the file.
 | Key | Meaning |
 |---|---|
 | `ignore = [globs]` | files that are never tracked |
+| `exclude_projects = [globs]` | projects to leave out, by the names `trimtest detect` prints (see [below](#the-exclude_projects-key)) |
 | `tests = [globs]` | extra files that are tests, in **every** adapter that tracks them (see [below](#the-tests-key)) |
 | `import_roots = [dirs]` | extra Python import roots |
 | `respect_gitignore = false` | also track gitignored files |
@@ -58,6 +59,24 @@ run_full_on_default_branch = true
 [runner]
 python = "uv run"
 ```
+
+## The `exclude_projects` key
+
+`ignore` stops trimtest from tracking files, but a marker file in an ignored folder still makes a project, listed with
+0 files and 0 tests. Leave such projects out by name:
+
+```toml
+ignore = ["android/**", "ios/**", "macos/**"]
+exclude_projects = ["gradle@android", "ruby@android", "ruby@ios", "xcode@ios/*", "xcode@macos/*"]
+```
+
+- A pattern must match the whole name, and `*` also matches `/`: `*@android` leaves out every project whose root is
+  `android`, and `xcode@*` every Xcode project in a subfolder.
+- It applies to every command, not only to `detect` and `check`: **the tests of an excluded project never run**, not
+  even with `--full`.
+- A changed file that only an excluded project tracks is reported as unobserved, so with `on_unobserved = "full"` it
+  runs everything else. Add the folder to `ignore` or `unobserved_exclude` if no other project needs it.
+- `trimtest check` warns about an entry that matches no project.
 
 ## The `tests` key
 
