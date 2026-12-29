@@ -102,7 +102,7 @@ Options:
       --run                Run the full test suites first and only record when they pass
       --coverage           Also measure what each test executes (per-test coverage) for precise selection. Implies running every test unit individually; fails if any test fails
       --verbose            Print more: the changed files and per-test timing
-      --lenient            With --coverage: keep going when a test unit fails when run alone (order-dependent tests, for example). Those units are not measured and keep using the static graph
+      --lenient            With --coverage: keep going when a test unit fails when run alone (order-dependent tests, for example). Those units are not measured and keep using the static graph. Still an error when every unit of a runner fails and none is measured
       --quiet              Print less: only the summary lines
       --remeasure          Measure every test again instead of keeping recordings that are still valid
       --update-if-green    Run the affected tests first and re-record only if they all pass

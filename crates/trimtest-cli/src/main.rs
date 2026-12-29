@@ -87,6 +87,7 @@ enum Cmd {
         coverage: bool,
         /// With --coverage: keep going when a test unit fails when run alone (order-dependent
         /// tests, for example). Those units are not measured and keep using the static graph.
+        /// Still an error when every unit of a runner fails and none is measured.
         #[arg(long)]
         lenient: bool,
         /// Measure every test again instead of keeping recordings that are still valid.

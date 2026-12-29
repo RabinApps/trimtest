@@ -82,6 +82,30 @@ fn unmeasurable_units_do_not_abort_recording_of_the_rest() {
     assert!(m["rec"]["cargo"].get("src/b.rs").is_some(), "src/b.rs must be measured: {}", m["rec"]);
 }
 
+/// zod's tests were started with a package manager the project refuses, so every unit "failed when run alone".
+/// `--lenient` skipped all 205, wrote a baseline with nothing measured and exited 0.
+#[test]
+fn lenient_recording_fails_when_no_unit_of_a_runner_could_run() {
+    let d = tempfile::tempdir().unwrap();
+    // A launcher that always exits non-zero, on every platform: this binary with a command it does not have.
+    let launcher = format!("\"{}\" no-such-command", env!("CARGO_BIN_EXE_trimtest")).replace('\\', "/");
+    for (p, c) in [
+        ("pyproject.toml", "[project]\nname='x'\n".to_string()),
+        ("trimtest.toml", format!("[runner]\npython = '{launcher}'\n")),
+        ("pkg/__init__.py", String::new()),
+        ("pkg/a.py", "def f():\n    return 1\n".to_string()),
+        ("tests/test_a.py", "from pkg.a import f\n\ndef test_a():\n    assert f() == 1\n".to_string()),
+        ("tests/test_b.py", "from pkg.a import f\n\ndef test_b():\n    assert f() == 1\n".to_string()),
+    ] {
+        write(d.path(), p, &c);
+    }
+    let o = bin().arg("--root").arg(d.path()).args(["record", "--coverage", "--lenient"]).output().unwrap();
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(!o.status.success(), "a recording that measured nothing must fail: {}{err}", String::from_utf8_lossy(&o.stdout));
+    assert!(err.contains("all 2 test unit(s) failed when run alone") && err.contains("[runner]"), "{err}");
+    assert!(!d.path().join(".trimtest/map.json").exists(), "no baseline may be written");
+}
+
 /// coverage.py ignores `--include` when the project's config sets `source`, which would drop files
 /// outside it from the recording. Needs python3 with pytest and coverage; skipped otherwise.
 #[test]
