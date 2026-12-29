@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use trimtest_core::adapter::{join, normalize, parent, strip_root, under_root};
 use trimtest_core::{hash_str, Adapter, Command, CoverageRun, Covered, EnvVars, Extracted, FuncNames, Index, Unit};
-use trimtest_graph::{js_imports, js_units, token_stream, Lang};
+use trimtest_graph::{js_imports, js_module_functions, js_units, token_stream, Lang};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Flavor {
@@ -177,6 +177,19 @@ impl Js {
         })
     }
 
+    /// Does Vitest only remove the types of this project's TypeScript? Not when it type-checks, when a plugin sees the
+    /// source (Vue compiles `defineProps<Props>()` from the type), or when decorators keep type metadata.
+    fn only_strips_types(&self) -> bool {
+        let Some(root) = self.abs.ancestors().nth(self.root.split('/').filter(|d| !d.is_empty()).count()) else { return false };
+        self.flavor == Flavor::Vitest
+            && self.peers.vitest.as_ref().is_none_or(|v| v.unreadable.is_none())
+            && !self.typechecks(root)
+            && !self.config_mentions(root, "plugins")
+            && !self.config_mentions(root, "emitDecoratorMetadata")
+            && !crate::jsconfig::bundler_config_delegates(root, &self.root)
+            && !crate::jsconfig::tsconfig_may_mention(root, "emitDecoratorMetadata")
+    }
+
     fn in_e2e(&self, rel: &str) -> bool {
         self.e2e_dirs.iter().any(|d| under_root(d, rel)) || self.e2e_rules.iter().any(|r| r.matches_exactly(rel))
     }
@@ -296,6 +309,40 @@ impl Js {
             }),
         })
     }
+}
+
+/// Mark which callbacks ran (see [`trimtest_graph::js_units`]) by their place among the module's functions. A file whose
+/// functions do not line up exactly with what V8 lists is left alone, and then all its callbacks count as run.
+fn place_callbacks(flavor: Flavor, root: &Path, rel: &str, names: &mut FuncNames) {
+    // Vitest wraps a module in one more function and puts a getter for each export first. Node runs a file as it is.
+    let (depth, getters) = match flavor {
+        Flavor::Vitest => (2, true),
+        Flavor::Mocha | Flavor::NodeTest if matches!(ext(rel), "js" | "mjs" | "cjs") => (1, false),
+        _ => return,
+    };
+    let Some(module) = Lang::from_path(rel).zip(std::fs::read_to_string(root.join(rel)).ok()).and_then(|(l, src)| js_module_functions(l, &src)) else { return };
+    let getters = if getters { module.exports } else { 0 };
+    if names.outer.is_empty() {
+        return;
+    }
+    let mut called: BTreeSet<&String> = BTreeSet::new();
+    for load in &names.outer {
+        let listed: Vec<&(u8, String, bool)> = load.iter().filter(|f| f.0 == depth).collect();
+        let wrapped = depth == 1 || load.iter().filter(|f| f.0 == 1).count() == 1;
+        if !wrapped || listed.len() != getters + module.functions.len() {
+            return;
+        }
+        let (first, own) = listed.split_at(getters);
+        // For a function without a name V8 sometimes makes one up from what surrounds it (`module.define.check`).
+        let named = |v8: &str, name: &str| v8 == name || (name.is_empty() && v8.contains('.'));
+        let same = own.iter().zip(&module.functions).all(|(v8, (name, _))| name.as_ref().is_none_or(|n| named(&v8.1, n)));
+        if !same || !first.iter().all(|f| f.1.is_empty() || f.1 == "get") {
+            return;
+        }
+        called.extend(own.iter().zip(&module.functions).filter(|(v8, _)| v8.2).filter_map(|(_, (_, key))| key.as_ref()));
+    }
+    names.ran.extend(called.into_iter().cloned());
+    names.all.extend(module.functions.iter().filter_map(|(_, key)| key.clone()));
 }
 
 /// Every name that the code which ran mentions, imports and re-exports aside. A function can run where the worker's
@@ -516,6 +563,9 @@ impl Adapter for Js {
             }
         }
         Extracted { imports, provides: vec![], is_test, reads }
+    }
+    fn types_matter(&self) -> bool {
+        !self.only_strips_types()
     }
     fn reads_only_when_run(&self, rel: &str) -> bool {
         let name = rel.rsplit('/').next().unwrap_or(rel);
@@ -781,6 +831,7 @@ impl Adapter for Js {
             .collect();
         let (d1, d2, root) = (dir.clone(), dir, abs_root.to_path_buf());
         let typechecks = self.typechecks(abs_root);
+        let flavor = self.flavor;
         Some(CoverageRun {
             before: Box::new(move || {
                 let _ = std::fs::remove_dir_all(&d1);
@@ -795,7 +846,11 @@ impl Adapter for Js {
                         let e: &mut FuncNames = cov.funcs.entry(rel).or_default();
                         e.ran.extend(names.ran);
                         e.all.extend(names.all);
+                        e.outer.extend(names.outer);
                     }
+                }
+                for (rel, names) in &mut cov.funcs {
+                    place_callbacks(flavor, &root, rel, names);
                 }
                 // A script that ran from build output (`pkg/dist/index.js`) is its source's execution too.
                 for rel in cov.files.clone() {
@@ -1503,5 +1558,72 @@ mod tests {
         assert!(jest.opaque.contains("src/types.ts"), "{:?}", jest.opaque);
         let plain = v8_recording(Flavor::Jest, &[("package.json", "{}"), ("src/a.js", "exports.f = () => 1;\n"), ts], &["src/a.js"]);
         assert!(!plain.opaque.contains("src/types.ts"), "{:?}", plain.opaque);
+    }
+
+    /// The functions V8 lists for one load of a module, as (depth, name, called).
+    fn load(list: &[(u8, &str, bool)]) -> Vec<(u8, String, bool)> {
+        list.iter().map(|(d, n, c)| (*d, n.to_string(), *c)).collect()
+    }
+
+    const DEFINITIONS: &str = "export const A = define('A', (x) => {\n  x.a = 1;\n});\nexport const B = define('B', (x) => {\n  x.b = 1;\n});\nfunction help() {}\n";
+
+    fn callbacks_run(flavor: Flavor, rel: &str, src: &str, loads: &[Vec<(u8, String, bool)>]) -> Option<Vec<String>> {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join(rel), src).unwrap();
+        let mut names = FuncNames { ran: ["help".to_string()].into(), all: ["help".to_string()].into(), outer: loads.to_vec() };
+        place_callbacks(flavor, d.path(), rel, &mut names);
+        let units: Vec<Unit> = js_units(Lang::from_path(rel).unwrap(), src).unwrap().into_iter().map(crate::util::raw_unit).collect();
+        trimtest_core::executed_by_name(&units, &names)
+    }
+
+    #[test]
+    fn a_callback_that_did_not_run_is_told_from_one_that_did() {
+        let v = |x: &[&str]| Some(x.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        let all = v(&["n:A>1", "n:B>1", "help"]);
+        // Vitest: a wrapper, a getter for each of the two exports, then the module's own functions.
+        let vitest = |b: bool, tail: &str| load(&[(1, "", true), (2, "", true), (2, "", true), (2, "", false), (2, "", b), (2, tail, true)]);
+        assert_eq!(callbacks_run(Flavor::Vitest, "a.ts", DEFINITIONS, &[vitest(true, "help")]), v(&["n:B>1", "help"]));
+        // Loaded twice (two Vitest projects): run in either is run.
+        assert_eq!(callbacks_run(Flavor::Vitest, "a.ts", DEFINITIONS, &[vitest(false, "help"), vitest(true, "help")]), v(&["n:B>1", "help"]));
+        assert_eq!(callbacks_run(Flavor::Vitest, "a.ts", DEFINITIONS, &[vitest(false, "help")]), v(&["help"]));
+        // A made-up name for the first callback, as on zod.
+        let mut inferred = vitest(true, "help");
+        inferred[3].1 = "__vite_ssr_import_0__.define.check".into();
+        assert_eq!(callbacks_run(Flavor::Vitest, "a.ts", DEFINITIONS, &[inferred]), v(&["n:B>1", "help"]));
+        // Anything that does not line up: every callback counts as run.
+        assert_eq!(callbacks_run(Flavor::Vitest, "a.ts", DEFINITIONS, &[vitest(true, "renamed")]), all);
+        assert_eq!(callbacks_run(Flavor::Vitest, "a.ts", DEFINITIONS, &[vitest(true, "help"), vitest(true, "help")[..5].to_vec()]), all);
+        assert_eq!(callbacks_run(Flavor::Vitest, "a.ts", &format!("{DEFINITIONS}class C {{}}\n"), &[vitest(true, "help")]), all);
+        assert_eq!(callbacks_run(Flavor::Vitest, "a.ts", DEFINITIONS, &[]), all);
+        // Jest rewrites the module in its own way.
+        assert_eq!(callbacks_run(Flavor::Jest, "a.ts", DEFINITIONS, &[vitest(true, "help")]), all);
+        // Node runs plain JavaScript as it is.
+        let node = load(&[(1, "", true), (1, "", false), (1, "help", true)]);
+        assert_eq!(callbacks_run(Flavor::Mocha, "a.js", DEFINITIONS, std::slice::from_ref(&node)), v(&["n:A>1", "help"]));
+        assert_eq!(callbacks_run(Flavor::Mocha, "a.ts", DEFINITIONS, &[node]), all);
+    }
+
+    #[test]
+    fn types_matter_unless_vitest_only_removes_them() {
+        let matter = |flavor: Flavor, files: &[(&str, &str)]| {
+            let d = tempfile::tempdir().unwrap();
+            for (rel, text) in files {
+                std::fs::create_dir_all(d.path().join(rel).parent().unwrap()).unwrap();
+                std::fs::write(d.path().join(rel), text).unwrap();
+            }
+            let mut a = runner(flavor, "", all_peers(&[flavor]));
+            a.abs = d.path().to_path_buf();
+            a.types_matter()
+        };
+        let config = ("vitest.config.ts", "export default { test: { include: ['a.test.ts'] } };\n");
+        assert!(!matter(Flavor::Vitest, &[config]));
+        assert!(!matter(Flavor::Vitest, &[config, ("tsconfig.json", "{\"extends\": \"./base.json\"}"), ("base.json", "{}")]));
+        assert!(matter(Flavor::Jest, &[]));
+        assert!(matter(Flavor::Mocha, &[]));
+        for text in ["export default { test: { typecheck: { enabled: true } } }", "export default { plugins: [vue()] }", "import base from './base';\nexport default base"] {
+            assert!(matter(Flavor::Vitest, &[("vitest.config.ts", text)]), "{text}");
+        }
+        assert!(matter(Flavor::Vitest, &[config, ("pkg/tsconfig.json", "{\"extends\": \"../base.json\"}"), ("base.json", "{\"compilerOptions\":{\"emitDecoratorMetadata\":true}}")]));
+        assert!(matter(Flavor::Vitest, &[config, ("tsconfig.json", "{\"extends\": \"some-preset\"}")]));
     }
 }

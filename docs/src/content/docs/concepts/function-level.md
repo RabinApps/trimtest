@@ -36,7 +36,17 @@ This is conservative by construction:
 - `export default`, destructuring declarations, imports and re-exports, and any statement with no bound name are
   treated as "any change counts"; `export * from` makes every changed name relevant.
 
-TypeScript types are tracked by name like any other declaration. Verified on Vitest 2 and Jest 29. Vitest is
+A function passed to a call at the top level of a module (`export const User = define("User", (inst) => { .. })`) has
+no name. It is still a unit of its own under Vitest, and for plain JavaScript under Mocha and `node:test`, because it is
+matched with V8's list by its place among the module's functions. That needs a body on lines of its own. If the two
+lists differ in any way, all of them in that file count as executed. They always do in a file with a top-level class,
+enum or namespace, or with `vi.mock`.
+
+TypeScript types are tracked by name like any other declaration. Under Vitest a changed `interface`, `type` or
+`import type` selects no recorded test, because types are removed before the code runs. That holds only when trimtest
+can read the Vitest config and it uses neither `typecheck`, plugins, nor settings from another file, and when no
+`tsconfig*.json` sets `emitDecoratorMetadata` or extends a preset from a package other than `@tsconfig/*`. The word
+`typecheck` in `package.json` is enough to track them. Verified on Vitest 2 and Jest 29. Vitest is
 measured with `--pool=threads` because forked workers are killed before they flush V8 coverage.
 
 ## Other languages

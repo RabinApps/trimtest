@@ -72,6 +72,8 @@ pub enum UnitKind {
     Class,
     /// Module-level statement that runs at import.
     Stmt,
+    /// A type that is removed before the file runs (TypeScript). See [`Adapter::types_matter`].
+    Type,
 }
 
 /// A separately fingerprinted piece of a file (function-level tracking).
@@ -108,6 +110,9 @@ pub struct FuncNames {
     pub ran: BTreeSet<String>,
     /// Names of every function the runtime listed (called or not).
     pub all: BTreeSet<String>,
+    /// For every time a script was loaded: its functions at depth 1 and 2 in source order, as (depth, name, was it
+    /// called). A callback has no name, so only its place tells which one it is.
+    pub outer: Vec<Vec<(u8, String, bool)>>,
 }
 
 /// Names a function unit may appear under in a runtime's function list (`Cls.m` -> `m`;
@@ -204,6 +209,11 @@ pub trait Adapter: Send + Sync {
     /// type-check)? When it did not run in a measured test, its globs are no evidence that the test read anything.
     fn reads_only_when_run(&self, _rel: &str) -> bool {
         false
+    }
+    /// Can a change to a type that is removed before the file runs (`UnitKind::Type`) change a test's result? Yes, unless
+    /// the adapter knows that nothing type-checks the code or compiles its types into it.
+    fn types_matter(&self) -> bool {
+        true
     }
     /// Semantic fingerprint: must not change for formatting/comment-only edits,
     /// and must change for anything that can alter behavior.
