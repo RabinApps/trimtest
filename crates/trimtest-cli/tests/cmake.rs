@@ -14,6 +14,13 @@ fn write(dir: &Path, rel: &str, content: &str) {
     std::fs::write(p, content).unwrap();
 }
 
+/// Edit a file after a build. Make 3.81, the one macOS ships, compares whole seconds, so it takes a file written in
+/// the same second as the last build for unchanged.
+fn edit_after_build(dir: &Path, rel: &str, content: &str) {
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    write(dir, rel, content);
+}
+
 fn have_cmake() -> bool {
     let ok = |t: &str| Command::new(t).arg("--version").output().is_ok_and(|o| o.status.success());
     let have = ok("cmake") && ok("ctest") && ok("c++") && ok("make");
@@ -153,12 +160,12 @@ fn run_builds_and_runs_only_the_selected_programs_and_fails_with_them() {
     }
     let d = built("");
     let p = d.path();
-    write(p, "src/add.cpp", "#include \"add.h\"\nint add(int a, int b) { return a - b; }\n");
+    edit_after_build(p, "src/add.cpp", "#include \"add.h\"\nint add(int a, int b) { return a - b; }\n");
     let o = tm(p, &["run"]);
     let out = text(&o);
     assert_eq!(o.status.code(), Some(1), "{out}");
     assert!(out.contains("--target add_test") && out.contains("add_test.run") && !out.contains("mul_test.run"), "{out}");
-    write(p, "src/add.cpp", "#include \"add.h\"\nint add(int a, int b) { return b + a; }\n");
+    edit_after_build(p, "src/add.cpp", "#include \"add.h\"\nint add(int a, int b) { return b + a; }\n");
     let o = tm(p, &["run"]);
     assert_eq!(o.status.code(), Some(0), "{}", text(&o));
 }
@@ -169,7 +176,7 @@ fn a_build_that_fails_does_not_run_the_old_programs() {
         return;
     }
     let d = built("");
-    write(d.path(), "src/add.cpp", "this is not C++\n");
+    edit_after_build(d.path(), "src/add.cpp", "this is not C++\n");
     let o = tm(d.path(), &["run"]);
     let out = text(&o);
     assert_eq!(o.status.code(), Some(1), "{out}");
@@ -229,7 +236,7 @@ add_custom_command(TARGET cases POST_BUILD COMMAND cases ${list}_tests.cmake $<T
     sh(p, &["cmake", "--build", "build", "--parallel", "4"]);
     assert!(tm(p, &["record"]).status.success());
     // A test that no earlier build listed: it must run, and it fails.
-    write(p, "tests/cases.cpp", &cases("\"Sum.small (1)\", \"Sum.bad\""));
+    edit_after_build(p, "tests/cases.cpp", &cases("\"Sum.small (1)\", \"Sum.bad\""));
     assert_eq!(selected(p), set(&["tests/cases.cpp"]));
     let o = tm(p, &["run"]);
     let out = text(&o);
@@ -247,8 +254,7 @@ fn a_new_source_that_a_glob_takes_up_is_part_of_the_build() {
     write(d.path(), "tests/more_test.cpp", "int main() { return 0; }\n");
     sh(d.path(), &["cmake", "-S", ".", "-B", "build"]);
     assert!(tm(d.path(), &["record"]).status.success());
-    std::thread::sleep(std::time::Duration::from_millis(1100));
-    write(d.path(), "src/more/new.cpp", "int fresh;\n");
+    edit_after_build(d.path(), "src/more/new.cpp", "int fresh;\n");
     assert!(selected(d.path()).contains("tests/more_test.cpp"));
 }
 
