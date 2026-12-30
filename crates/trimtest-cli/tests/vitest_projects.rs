@@ -271,3 +271,40 @@ fn a_member_directory_with_glob_characters_is_not_a_pattern() {
     write(p, "packages/(app)/vitest.config.ts", "export default { test: { include: ['*.check.ts'] } };\n");
     assert!(select(p, &["--full"]).2.contains("cannot read which tests"));
 }
+
+/// Vite+ has its own Vitest: tests import `vite-plus/test`, and `vp test` runs them.
+#[test]
+fn vite_plus_tests_are_found_and_run_with_vp() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path();
+    write(p, "package.json", r#"{"name":"x","packageManager":"pnpm@10.32.1","devDependencies":{"vite-plus":"catalog:"}}"#);
+    write(p, "vite.config.ts", "import { defineConfig } from 'vite-plus';\nexport default defineConfig({ test: { passWithNoTests: true }, fmt: { singleQuote: true } });\n");
+    for n in ["a", "b"] {
+        write(p, &format!("src/{n}.js"), &format!("export const {n} = () => 1;\n"));
+        write(p, &format!("src/{n}.test.js"), &format!("import {{ expect, test }} from 'vite-plus/test';\nimport {{ {n} }} from './{n}.js';\ntest('{n}', () => expect({n}()).toBe(1));\n"));
+    }
+    commit(p);
+    assert_eq!(listed(p), ["src/a.test.js", "src/b.test.js"]);
+    assert_eq!(after(p, "src/a.js", "export const a = () => 2;\n"), (vec!["src/a.test.js".to_string()], false));
+    write(p, "src/a.js", "export const a = () => 2;\n");
+    let o = tm(p, &["run", "--base", "HEAD", "--dry-run"]);
+    let out = String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr);
+    assert!(out.contains("pnpm exec vp test run src/a.test.js") || out.contains("pnpm exec vp test run ./src/a.test.js"), "{out}");
+}
+
+/// Vite+ is a linter and a bundler too. With Jest there, and no `vp test`, the tests stay Jest's; with a `vitest`
+/// dependency, its own command is used.
+#[test]
+fn vite_plus_does_not_take_tests_from_jest_or_vitest() {
+    let names = |pkg: &str| {
+        let d = tempfile::tempdir().unwrap();
+        write(d.path(), "package.json", pkg);
+        write(d.path(), "a.test.js", "test('a', () => {});\n");
+        commit(d.path());
+        String::from_utf8_lossy(&tm(d.path(), &["run", "--full", "--dry-run"]).stdout).into_owned()
+    };
+    let jest = names(r#"{"devDependencies":{"vite-plus":"1","jest":"30"},"scripts":{"lint":"vp lint"}}"#);
+    assert!(jest.contains("jest") && !jest.contains("vp test"), "{jest}");
+    let vitest = names(r#"{"devDependencies":{"vite-plus":"1","vitest":"5"}}"#);
+    assert!(vitest.contains("vitest run") && !vitest.contains("vp test"), "{vitest}");
+}

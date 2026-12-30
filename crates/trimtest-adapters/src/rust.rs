@@ -67,10 +67,8 @@ pub struct Rust {
     pub expr: OnceLock<Option<Regex>>,
 }
 
-/// Number of enclosing inline `mod name { ... }` blocks at each byte offset (strings and comments
-/// blanked first). `super::` inside `mod tests { use super::*; }` names the file's own module, not
-/// the file's parent.
-fn inline_mod_depths(src: &str) -> Vec<u8> {
+/// `src` with comments and string contents replaced by spaces, byte for byte, so offsets stay valid.
+fn blank_literals(src: &str) -> String {
     let b = src.as_bytes();
     let n = b.len();
     let mut blank = vec![b' '; n];
@@ -82,8 +80,13 @@ fn inline_mod_depths(src: &str) -> Vec<u8> {
                 i += 1;
             }
         } else if b[i..].starts_with(b"/*") {
-            let end = b[i + 2..].windows(2).position(|w| w == b"*/").map(|e| i + 2 + e + 2).unwrap_or(n);
+            i = b[i + 2..].windows(2).position(|w| w == b"*/").map(|e| i + 2 + e + 2).unwrap_or(n);
+        } else if let Some(end) = raw_string_end(b, i) {
             i = end;
+        } else if b[i..].starts_with(b"'\"'") {
+            i += 3;
+        } else if b[i..].starts_with(b"'\\\"'") {
+            i += 4;
         } else if c == b'"' {
             i += 1;
             while i < n && b[i] != b'"' {
@@ -98,7 +101,32 @@ fn inline_mod_depths(src: &str) -> Vec<u8> {
             i += 1;
         }
     }
-    let text = String::from_utf8_lossy(&blank).to_string();
+    String::from_utf8_lossy(&blank).to_string()
+}
+
+/// Where the raw string (`r"..."`, `r#"..."#`, `br"..."`) that starts at `i` ends.
+fn raw_string_end(b: &[u8], i: usize) -> Option<usize> {
+    let word = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
+    // The `r` of `br` and `cr` follows a letter; that of any other word is not a prefix.
+    let prefixed = i > 0 && matches!(b[i - 1], b'b' | b'c') && (i < 2 || !word(b[i - 2]));
+    if b[i] != b'r' || (i > 0 && word(b[i - 1]) && !prefixed) {
+        return None;
+    }
+    let hashes = b[i + 1..].iter().take_while(|c| **c == b'#').count();
+    let open = i + 1 + hashes;
+    if b.get(open) != Some(&b'"') {
+        return None;
+    }
+    let close: Vec<u8> = std::iter::once(b'"').chain(std::iter::repeat_n(b'#', hashes)).collect();
+    Some(b[open + 1..].windows(close.len()).position(|w| w == close).map_or(b.len(), |e| open + 1 + e + close.len()))
+}
+
+/// Number of enclosing inline `mod name { ... }` blocks at each byte offset (strings and comments
+/// blanked first). `super::` inside `mod tests { use super::*; }` names the file's own module, not
+/// the file's parent.
+fn inline_mod_depths(src: &str) -> Vec<u8> {
+    let n = src.len();
+    let text = blank_literals(src);
     let mod_open = Regex::new(r"\bmod\s+\w+\s*$").unwrap();
     let mut depths = vec![0u8; n];
     let mut stack: Vec<bool> = Vec::new();
@@ -303,7 +331,8 @@ pub fn expand_use(tree: &str) -> Vec<String> {
         };
         if let Some(i) = s.find('{') {
             let head = s[..i].trim().trim_end_matches("::");
-            let end = s.rfind('}').unwrap_or(s.len());
+            // Text that only looks like a tree (a sentence in a string) can close a brace before it opens one.
+            let end = s.rfind('}').filter(|end| *end > i).unwrap_or(s.len());
             let np = j(prefix, head);
             for part in split_top(&s[i + 1..end]) {
                 go(&np, part, out);
@@ -508,11 +537,15 @@ impl Adapter for Rust {
         }
         let depths = inline_mod_depths(src);
         let depth_at = |off: usize| depths.get(off).copied().unwrap_or(0) as usize;
-        for c in re(&USE, r"(?ms)^[ \t]*(?:pub(?:\([^)]*\))?[ \t]+)?use[ \t]+(.*?);").captures_iter(src) {
-            let d = depth_at(c.get(0).map(|m| m.start()).unwrap_or(0));
-            for p in expand_use(&c[1]) {
-                if let Some(p) = adjust_relative(&p, d) {
-                    imports.push(format!("use:{p}"));
+        // Read twice. A line of a string that starts with "use" would otherwise run on to the next `;` and hide the
+        // real `use` in between; the source as written still counts, for doctests in block comments.
+        for text in [src, blank_literals(src).as_str()] {
+            for c in re(&USE, r"(?ms)^[ \t]*(?:pub(?:\([^)]*\))?[ \t]+)?use[ \t]+(.*?);").captures_iter(text) {
+                let d = depth_at(c.get(0).map(|m| m.start()).unwrap_or(0));
+                for p in expand_use(&c[1]) {
+                    if let Some(p) = adjust_relative(&p, d) {
+                        imports.push(format!("use:{p}"));
+                    }
                 }
             }
         }
@@ -870,6 +903,37 @@ mod tests {
         let mut got = expand_use("crate::a::{b::C, d as e, self, f::*}");
         got.sort();
         assert_eq!(got, vec!["crate::a", "crate::a::b::C", "crate::a::d", "crate::a::f"]);
+    }
+
+    #[test]
+    fn a_brace_closed_before_it_opens_is_no_use_tree() {
+        let _ = expand_use("(needs major {A}, at least v{A}.{b}): {why}. Refusing to load");
+        let _ = expand_use("a} b {c");
+        let _ = expand_use("a::{b, c} d}, e {f");
+    }
+
+    /// The first line that starts with "use" is text. It must neither stop trimtest nor hide the import after it.
+    #[test]
+    fn a_string_line_that_starts_with_use_does_not_hide_a_real_use() {
+        let r = rs("", &[("", "[package]\nname = \"x\"\n")]);
+        for text in ["\"cannot\n    use (needs {A}.{b}, at least v{A}.{b}): {why}\"", "r#\"a \"quoted\" word,\n    use {this} instead\"#", "{ let _ = '\"'; \"cannot\n    use {it}\" }"] {
+            let src = format!("fn why() -> &'static str {{\n    {text}\n}}\nuse crate::{{a::f, b::g}};\n");
+            let got = r.extract("src/lib.rs", &src).imports;
+            assert!(got.contains(&"use:crate::a::f".to_string()) && got.contains(&"use:crate::b::g".to_string()), "{text}: {got:?}");
+        }
+    }
+
+    #[test]
+    fn blanked_source_keeps_its_length_and_its_code() {
+        let src = "let a = r\"x\\\"; let b = br##\"y\"# z\"##; /* c */ let d = \"e\\\"f\"; for r in v {} // g\n";
+        let got = blank_literals(src);
+        assert_eq!(got.len(), src.len());
+        for code in ["let a", "let b", "let d", "for r in v {}"] {
+            assert_eq!(got.find(code), src.find(code), "{code}: {got}");
+        }
+        for text in ["x", "y", "z", "c", "g"] {
+            assert!(!got.split_whitespace().any(|w| w == text), "{text}: {got}");
+        }
     }
 
     #[test]

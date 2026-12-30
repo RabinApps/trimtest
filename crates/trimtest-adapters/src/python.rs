@@ -1,4 +1,5 @@
 use crate::util::*;
+use std::collections::BTreeSet;
 use std::path::Path;
 use trimtest_core::adapter::{join, normalize, parent, strip_root, under_root};
 use trimtest_core::{hash_str, Adapter, Command, CoverageRun, Covered, Extracted, Index, Unit};
@@ -83,6 +84,46 @@ pub(crate) fn detect_runner(root: &Path, dir: &str, markers: &Markers) -> PyRunn
     }
 }
 
+/// Directory names whose Python files are data or somebody else's code, not this repository's tests.
+const NOT_OWN_TESTS: &[&str] = &["fixtures", "__fixtures__", "testdata", "test_data", "test-data", "vendor", "third_party", "site-packages"];
+
+/// Projects without any Python config file: the directories to run their tests from. `projects` are the directories
+/// that do have a config; what is below one of them is that project's.
+///
+/// Only a file that uses unittest or imports pytest counts, since a name like `test_gpu.py` alone may be a script, and
+/// a repository that never ran it as a test must not get a new, failing suite. Imports decide where the tests run from:
+/// the directory that holds `tests` or `test`, or else the file's own, and above the package when that is one.
+pub(crate) fn loose_projects(root: &Path, markers: &Markers, projects: &[String]) -> BTreeSet<String> {
+    static USES: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let uses = crate::util::re(&USES, r"(?m)^\s*(?:import|from)\s+pytest\b|\bTestCase\b");
+    let mut found = BTreeSet::new();
+    for (dir, names) in markers {
+        if projects.iter().any(|p| under_root(p, dir)) || dir.split('/').any(|c| NOT_OWN_TESTS.contains(&c)) {
+            continue;
+        }
+        let is_test = |n: &String| {
+            let named = n.ends_with(".py") && (n.starts_with("test_") || n.ends_with("_test.py"));
+            named && {
+                let src = crate::read(root, dir, n);
+                uses.is_match(&src) && (src.contains("pytest") || src.contains("unittest"))
+            }
+        };
+        if !names.iter().any(is_test) {
+            continue;
+        }
+        let parts: Vec<&str> = dir.split('/').collect();
+        let mut from = match parts.iter().position(|c| matches!(*c, "tests" | "test")) {
+            Some(at) => parts[..at].join("/"),
+            None => dir.clone(),
+        };
+        while !from.is_empty() && markers.get(&from).is_some_and(|n| n.iter().any(|n| n == "__init__.py")) {
+            from = parent(&from).to_string();
+        }
+        found.insert(from);
+    }
+    found
+}
+
 /// Directories of projects that run Gherkin features with behave: those with `behave.ini`/`.behaverc`
 /// or a `[behave]` section, and the parent of every `features/steps/` directory of Python files.
 pub(crate) fn behave_dirs(root: &Path, markers: &Markers) -> Vec<String> {
@@ -154,6 +195,8 @@ pub struct Python {
     pub doctest: bool,
     /// The `python_files` pytest reads from its config (see `pytest_test_files`).
     pub test_files: PyTestFiles,
+    /// Projects below this one that run their own tests. Only set for a project without a config file.
+    pub nested: Vec<String>,
 }
 
 /// What the pytest config says about which files are test modules (`python_files`).
@@ -360,6 +403,9 @@ fn computed_load(src: &str) -> bool {
 
 impl Python {
     fn is_test_file(&self, rel: &str) -> bool {
+        if self.nested.iter().any(|d| under_root(d, rel)) {
+            return false;
+        }
         let n = file_name(rel);
         match self.runner {
             PyRunner::Pytest => is_test_name(rel, &self.test_files.globs),
@@ -735,6 +781,8 @@ impl Adapter for Python {
         };
         if !all {
             argv.extend(tests.iter().map(|t| safe_arg(strip_root(&self.root, t))));
+        } else {
+            argv.extend(self.nested.iter().map(|d| format!("--ignore={}", strip_root(&self.root, d))));
         }
         vec![Command { cwd: self.root.clone(), argv }]
     }
@@ -894,7 +942,15 @@ mod tests {
 
     fn steps_in(prefix: &[&str], repo: &Path) -> Vec<Vec<String>> {
         let scratch = tempfile::tempdir().unwrap();
-        let py = Python { runner: PyRunner::Pytest, root: String::new(), prefix: prefix.iter().map(|s| s.to_string()).collect(), extra_roots: vec![], doctest: false, test_files: Default::default() };
+        let py = Python {
+            runner: PyRunner::Pytest,
+            root: String::new(),
+            prefix: prefix.iter().map(|s| s.to_string()).collect(),
+            extra_roots: vec![],
+            doctest: false,
+            test_files: Default::default(),
+            nested: vec![],
+        };
         let run = py.coverage("tests/test_a.py", repo, scratch.path()).expect("a coverage run");
         run.steps.into_iter().map(|(c, _)| c.argv).collect()
     }
@@ -986,6 +1042,7 @@ mod tests {
             extra_roots: vec![],
             doctest: false,
             test_files: Default::default(),
+            nested: vec![],
         };
 
         // uv answers to the variable ...
@@ -1010,6 +1067,7 @@ mod tests {
             extra_roots: vec![],
             doctest: false,
             test_files: Default::default(),
+            nested: vec![],
         };
         assert_eq!(py(&["uv", "run"]).runner_stem(), Some("uv"));
         assert_eq!(py(&["poetry", "run"]).runner_stem(), Some("poetry"));
@@ -1040,7 +1098,7 @@ mod tests {
     const UNITTEST_FILE: &str = "import unittest\n\nclass T(unittest.TestCase):\n    def test_a(self):\n        self.assertTrue(True)\n";
 
     fn with_runner(runner: PyRunner) -> Python {
-        Python { runner, root: String::new(), prefix: vec![], extra_roots: vec![], doctest: false, test_files: Default::default() }
+        Python { runner, root: String::new(), prefix: vec![], extra_roots: vec![], doctest: false, test_files: Default::default(), nested: vec![] }
     }
 
     fn argvs(py: &Python, tests: &[&str]) -> Vec<Vec<String>> {
@@ -1056,6 +1114,41 @@ mod tests {
     fn unittest_detected_when_nothing_says_pytest() {
         let names = detected(&[("pyproject.toml", "[project]\nname = \"x\"\n"), ("tests/test_a.py", UNITTEST_FILE)]);
         assert_eq!(names, ["unittest"]);
+    }
+
+    #[test]
+    fn tests_without_any_config_file_are_found() {
+        let pytest = "import pytest\n\ndef test_a():\n    assert True\n";
+        assert_eq!(detected(&[("scripts/tests/test_a.py", UNITTEST_FILE), ("scripts/validate/links.py", "")]), ["unittest@scripts"]);
+        assert_eq!(detected(&[(".github/workflows/check/tests/test_a.py", pytest), (".github/workflows/check/check.py", "")]), ["pytest@.github/workflows/check"]);
+        assert_eq!(detected(&[("tests/unit/tests/test_a.py", pytest)]), ["pytest"], "the outermost tests directory counts");
+        assert_eq!(detected(&[("lessons/code/test_a.py", UNITTEST_FILE)]), ["unittest@lessons/code"]);
+        // Inside a package the imports start above it.
+        assert_eq!(detected(&[("app/pkg/__init__.py", ""), ("app/pkg/test_a.py", pytest)]), ["pytest@app"]);
+        // Same-named files in two directories cannot be collected together, so each directory is its own project.
+        assert_eq!(detected(&[("a/test_x.py", pytest), ("b/test_x.py", UNITTEST_FILE)]), ["pytest@a", "unittest@b"]);
+    }
+
+    #[test]
+    fn a_loose_project_leaves_the_tests_of_projects_below_it_alone() {
+        let pytest = "import pytest\n\ndef test_a():\n    assert True\n";
+        let repo = tempfile::tempdir().unwrap();
+        write_all(repo.path(), &[("tests/test_a.py", pytest), ("sub/tests/test_b.py", pytest), ("svc/pyproject.toml", "[project]\nname = \"svc\"\n"), ("svc/tests/test_c.py", pytest)]);
+        let all = crate::detect(repo.path(), &trimtest_core::config::Config::default());
+        assert_eq!(all.iter().map(|a| a.name()).collect::<Vec<_>>(), ["pytest", "pytest@sub", "pytest@svc"]);
+        let outer = &all[0];
+        assert!(outer.extract("tests/test_a.py", pytest).is_test);
+        assert!(!outer.extract("sub/tests/test_b.py", pytest).is_test && !outer.extract("svc/tests/test_c.py", pytest).is_test);
+        assert!(outer.owns("sub/helper.py"), "still a file that a test here can import");
+        assert_eq!(outer.run_commands(&[], true)[0].argv, strs(&["python3", "-m", "pytest", "--ignore=sub", "--ignore=svc"]));
+    }
+
+    #[test]
+    fn a_loose_project_needs_a_real_test_outside_other_projects() {
+        assert!(detected(&[("tools/test_gpu.py", "def test_gpu():\n    print('ok')\n\ntest_gpu()\n")]).is_empty(), "a script with a test-like name");
+        assert!(detected(&[("tests/fixtures/py/test_a.py", UNITTEST_FILE), ("vendor/x/tests/test_a.py", UNITTEST_FILE)]).is_empty());
+        assert_eq!(detected(&[("pyproject.toml", "[tool.pytest.ini_options]\n"), ("sub/tests/test_a.py", UNITTEST_FILE)]), ["pytest"], "the enclosing project owns it");
+        assert_eq!(detected(&[("conftest.py", ""), ("sub/tests/test_a.py", UNITTEST_FILE)]), ["pytest"]);
     }
 
     #[test]
@@ -1510,7 +1603,7 @@ mod soundness_tests {
     use super::*;
 
     fn with_runner(runner: PyRunner) -> Python {
-        Python { runner, root: String::new(), prefix: vec![], extra_roots: vec![], doctest: false, test_files: Default::default() }
+        Python { runner, root: String::new(), prefix: vec![], extra_roots: vec![], doctest: false, test_files: Default::default(), nested: vec![] }
     }
 
     fn edges_of(py: &Python, from: &str, src: &str, files: &[&str]) -> Vec<String> {
