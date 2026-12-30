@@ -9,12 +9,8 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
 
-# Everything except Windows runs on the self-hosted `kinhin` fleet. A `kinhin` job lands on whichever runner has
-# room, Linux or macOS, so its steps must work on both, without root or apt. `kinhin-macos` is for the jobs that
-# are about macOS. This repository is public, so a pull request from a fork must never run on the fleet (it could
-# execute arbitrary code there): fork pull requests use GitHub-hosted runners, and steps marked `github-hosted`
-# install what the kinhin images already carry.
-# Also set "Require approval for all outside collaborators" under Settings -> Actions.
+# Every job runs on GitHub's own runners. This repository is public, so a pull request from a fork can run any code
+# here: keep these jobs off self-hosted runners.
 # A newer commit on a branch or pull request cancels the runs still going for the older one. main, develop and tags
 # are never cancelled, so a release or a deploy always finishes. github.ref is refs/pull/N/merge for a pull request,
 # so each one (fork or not) gets its own group; github.head_ref is only a branch name and would collide across forks.
@@ -27,7 +23,7 @@ jobs:
   # Markdown skips them. The jobs skip with `if:` rather than a `paths` filter, which would leave required checks
   # pending forever; if this job fails they run anyway.
   changes:
-    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || 'kinhin' }}
+    runs-on: ubuntu-latest
     permissions:
       pull-requests: read
     outputs:
@@ -58,10 +54,7 @@ jobs:
 
   # Formatting is enforced: run `cargo fmt --all` before committing (config in rustfmt.toml).
   fmt:
-    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || 'kinhin' }}
-    env:
-      RUSTUP_HOME: /tmp/rustup-${{ github.job }}-${{ github.run_id }}
-      CARGO_HOME: /tmp/cargo-${{ github.job }}-${{ github.run_id }}
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -74,10 +67,7 @@ jobs:
   msrv:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
-    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || 'kinhin' }}
-    env:
-      RUSTUP_HOME: /tmp/rustup-${{ github.job }}-${{ github.run_id }}
-      CARGO_HOME: /tmp/cargo-${{ github.job }}-${{ github.run_id }}
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.90.0
@@ -85,10 +75,7 @@ jobs:
 
   # Licenses, advisories, duplicate versions and registries, per deny.toml.
   deny:
-    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || 'kinhin' }}
-    env:
-      RUSTUP_HOME: /tmp/rustup-${{ github.job }}-${{ github.run_id }}
-      CARGO_HOME: /tmp/cargo-${{ github.job }}-${{ github.run_id }}
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -100,12 +87,14 @@ jobs:
   test:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
-    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || 'kinhin' }}
-    env:
-      RUSTUP_HOME: /tmp/rustup-${{ github.job }}-${{ github.run_id }}
-      CARGO_HOME: /tmp/cargo-${{ github.job }}-${{ github.run_id }}
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      # The runner image has Maven and Gradle, so the JVM tests run here; see the JDK note in the `trimtest` job.
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 17
       - uses: astral-sh/setup-uv@v10.4.2
         with:
           enable-cache: false
@@ -153,9 +142,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # A draft runs the `kinhin` leg only.
-        os: ${{ fromJSON(github.event_name == 'pull_request' && github.event.pull_request.draft && '["kinhin"]' || '["kinhin","macos","windows"]') }}
-    runs-on: ${{ matrix.os == 'windows' && 'windows-latest' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && (matrix.os == 'macos' && 'macos-latest' || 'ubuntu-latest')) || (matrix.os == 'macos' && 'kinhin-macos' || 'kinhin') }}
+        # A draft runs the Linux leg only.
+        os: ${{ fromJSON(github.event_name == 'pull_request' && github.event.pull_request.draft && '["linux"]' || '["linux","macos","windows"]') }}
+    runs-on: ${{ matrix.os == 'linux' && 'ubuntu-latest' || matrix.os == 'macos' && 'macos-latest' || 'windows-latest' }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -166,7 +155,7 @@ jobs:
 
   # The PyPI wheel builder and the release job's publisher check (packaging/pypi), run only on Linux in releases.
   pypi-package:
-    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || 'kinhin' }}
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v10.4.2
@@ -185,8 +174,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
-    # As `npm-package`: the macOS leg runs on a kinhin Mac, except for fork pull requests.
-    runs-on: ${{ matrix.os == 'macos-latest' && !(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'kinhin-macos' || matrix.os }}
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -201,9 +189,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # A draft runs the `kinhin` leg only.
-        os: ${{ fromJSON(github.event_name == 'pull_request' && github.event.pull_request.draft && '["kinhin"]' || '["kinhin","macos","windows"]') }}
-    runs-on: ${{ matrix.os == 'windows' && 'windows-latest' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && (matrix.os == 'macos' && 'macos-latest' || 'ubuntu-latest')) || (matrix.os == 'macos' && 'kinhin-macos' || 'kinhin') }}
+        # A draft runs the Linux leg only.
+        os: ${{ fromJSON(github.event_name == 'pull_request' && github.event.pull_request.draft && '["linux"]' || '["linux","macos","windows"]') }}
+    runs-on: ${{ matrix.os == 'linux' && 'ubuntu-latest' || matrix.os == 'macos' && 'macos-latest' || 'windows-latest' }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
@@ -214,7 +202,7 @@ jobs:
       - run: go test -count=1 ./cmd/...
       # `go install` fetches the whole repository as a module zip, so a file name it rejects anywhere breaks releases.
       - name: The repository can be zipped as a Go module
-        if: matrix.os == 'kinhin'
+        if: matrix.os == 'linux'
         run: |
           test -z "$(gofmt -l cmd packaging/go)"
           cd packaging/go/zipcheck
@@ -225,12 +213,14 @@ jobs:
   real-tools:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
-    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || 'kinhin' }}
-    env:
-      RUSTUP_HOME: /tmp/rustup-${{ github.job }}-${{ github.run_id }}
-      CARGO_HOME: /tmp/cargo-${{ github.job }}-${{ github.run_id }}
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      # The runner image has Maven and Gradle, so the JVM tests run here; see the JDK note in the `trimtest` job.
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 17
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: llvm-tools-preview
@@ -252,10 +242,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/jest" "$RUNNER_TEMP/pw"
           (cd "$RUNNER_TEMP/jest" && npm init -y >/dev/null && npm install --no-audit --no-fund jest@29)
           (cd "$RUNNER_TEMP/pw" && npm init -y >/dev/null && npm install --no-audit --no-fund @playwright/test)
-          # The browser's system libraries are baked into the kinhin images; only a GitHub runner may use apt.
-          deps=""
-          if [ "$RUNNER_ENVIRONMENT" = github-hosted ] && [ "$RUNNER_OS" = Linux ]; then deps="--with-deps"; fi
-          (cd "$RUNNER_TEMP/pw" && npx playwright install $deps chromium)
+          (cd "$RUNNER_TEMP/pw" && npx playwright install --with-deps chromium)
           echo "TRIMTEST_JEST_DIR=$RUNNER_TEMP/jest" >> "$GITHUB_ENV"
           echo "TRIMTEST_PLAYWRIGHT_DIR=$RUNNER_TEMP/pw" >> "$GITHUB_ENV"
       # TRIMTEST_REQUIRE_TOOLS turns "skipping: tool missing" into a failure for exactly the tools this job
@@ -270,12 +257,14 @@ jobs:
   test-macos:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
-    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'macos-latest' || 'kinhin-macos' }}
-    env:
-      RUSTUP_HOME: /tmp/rustup-${{ github.job }}-${{ github.run_id }}
-      CARGO_HOME: /tmp/cargo-${{ github.job }}-${{ github.run_id }}
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7
+      # The runner image has Maven and Gradle, so the JVM tests run here; see the JDK note in the `trimtest` job.
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 17
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
@@ -373,15 +362,12 @@ jobs:
           if (Test-Path "$env:TRIMTEST_INSTALL_DIR/trimtest.exe") { throw 'a tampered install left a binary behind' }
 
   # One job per extra toolchain, so a failing install or test names the toolchain and cannot hide behind the
-  # others. GitHub-hosted runners (fork pull requests are safe), and each runs only the tests that need its tool,
+  # others. Each runs only the tests that need its tool,
   # with that tool required. The language setup actions put the tool on PATH, which is all the tests look at.
   real-tools-go:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
-    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || 'kinhin' }}
-    env:
-      RUSTUP_HOME: /tmp/rustup-${{ github.job }}-${{ github.run_id }}
-      CARGO_HOME: /tmp/cargo-${{ github.job }}-${{ github.run_id }}
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -395,19 +381,15 @@ jobs:
   real-tools-ruby:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
-    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || 'kinhin' }}
-    env:
-      RUSTUP_HOME: /tmp/rustup-${{ github.job }}-${{ github.run_id }}
-      CARGO_HOME: /tmp/cargo-${{ github.job }}-${{ github.run_id }}
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: ruby/setup-ruby@v1
-        if: runner.environment == 'github-hosted'
         with:
           ruby-version: "3.3"
       # minitest ships with Ruby; the test also runs its rspec half when `rspec/core` loads.
-      # A gem home of the job's own: the runner's Ruby may not be writable.
+      # A gem home of the job's own, so nothing depends on where the runner's Ruby installs gems.
       - run: |
           export GEM_HOME="$RUNNER_TEMP/gems"
           gem install rspec --no-document
@@ -420,26 +402,13 @@ jobs:
   real-tools-php:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
-    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || 'kinhin' }}
-    env:
-      RUSTUP_HOME: /tmp/rustup-${{ github.job }}-${{ github.run_id }}
-      CARGO_HOME: /tmp/cargo-${{ github.job }}-${{ github.run_id }}
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: shivammathur/setup-php@v2
-        if: runner.environment == 'github-hosted'
         with:
           php-version: "8.3"
-      # `kinhin` may be a Mac whose image predates php. Homebrew refuses to run twice at once, so retry.
-      - name: Install php on a self-hosted Mac that lacks it
-        if: runner.environment == 'self-hosted' && runner.os == 'macOS'
-        run: |
-          for _ in 1 2 3 4 5 6 7 8 9 10; do
-            command -v php && exit 0
-            HOMEBREW_NO_AUTO_UPDATE=1 brew install php || sleep 30
-          done
-          command -v php
       - name: Download PHPUnit (the test wraps the phar as vendor/bin/phpunit)
         run: |
           curl -fsSL -o "$RUNNER_TEMP/phpunit.phar" https://phar.phpunit.de/phpunit-11.phar
@@ -451,49 +420,26 @@ jobs:
   real-tools-dotnet:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
-    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || 'kinhin' }}
-    env:
-      RUSTUP_HOME: /tmp/rustup-${{ github.job }}-${{ github.run_id }}
-      CARGO_HOME: /tmp/cargo-${{ github.job }}-${{ github.run_id }}
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: 8.0.x
-        env:
-          # The default install directory needs root on a self-hosted Linux runner.
-          DOTNET_INSTALL_DIR: ${{ runner.temp }}/dotnet
       # The test restores xunit from nuget.org.
-      # NuGet's default scratch dir is /tmp/NuGetScratch, shared by every account on a kinhin host: another
-      # account's lock file there makes restore fail. A per-job directory avoids it. (`runner` is not available
-      # in a job-level env, so it is set here.)
       - run: cargo test -p trimtest --locked --test dotnet_elixir -- dotnet_real_tool --nocapture
         env:
           TRIMTEST_REQUIRE_TOOLS: dotnet
-          NUGET_SCRATCH: ${{ runner.temp }}/nuget-scratch
 
   real-tools-elixir:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
-    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || 'kinhin' }}
-    env:
-      RUSTUP_HOME: /tmp/rustup-${{ github.job }}-${{ github.run_id }}
-      CARGO_HOME: /tmp/cargo-${{ github.job }}-${{ github.run_id }}
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
-      # `kinhin` may be a Mac whose image predates elixir. setup-beam installs into the runner's tool cache, which
-      # needs no Homebrew: the runner user cannot always write there. On a self-hosted runner it needs ImageOS.
-      - name: Name the image of a self-hosted Mac that lacks elixir
-        id: mac
-        if: runner.environment == 'self-hosted' && runner.os == 'macOS'
-        run: |
-          command -v mix && exit 0
-          echo "ImageOS=macos$(sw_vers -productVersion | cut -d. -f1)" >> "$GITHUB_ENV"
-          echo "needs_elixir=true" >> "$GITHUB_OUTPUT"
       - uses: erlef/setup-beam@v1
-        if: runner.environment == 'github-hosted' || steps.mac.outputs.needs_elixir == 'true'
         with:
           otp-version: "27"
           elixir-version: "1.17"

@@ -33,8 +33,8 @@ Before planning any task, run through the "Hard-won lessons" checklist below.
 - Batch fixes and push once. Every push to a pull request restarts CI and cancels the run in progress.
 - Open the pull request as a draft while you expect more pushes: a draft skips the macOS, Windows and
   `real-tools` jobs. Mark it ready for review when the work is done.
-- CI runs on the self-hosted `kinhin` fleet except for Windows. A `kinhin` job may land on Linux or macOS and has
-  no root or apt, so write its steps to work on both.
+- CI runs on GitHub's own runners (`ubuntu-latest`, `macos-latest`, `windows-latest`). Keep it off self-hosted runners:
+  the repository is public, so a fork's pull request can run any code.
 - Do not merge until the run for the latest commit has finished green. Skipped jobs on a draft are not a pass.
 - For a UI change, include a screenshot of the result in the pull request description.
 - For a CLI command change, include test output (or command output) as proof in the pull request description.
