@@ -297,6 +297,10 @@ impl Adapter for Go {
                         let n = e.file_name().to_string_lossy().to_string();
                         let rel = join(d, &n);
                         let x = ext(&n);
+                        // Go never compiles the test files of another package into this test.
+                        if n.ends_with("_test.go") && *d != test_dir {
+                            continue;
+                        }
                         if (x == "go" && (n.ends_with("_test.go") || !seen.contains(&rel) || (!cov.files.contains(&rel) && runs_at_load(&e.path())))) || is_native(x) {
                             cov.opaque.insert(rel);
                         }
