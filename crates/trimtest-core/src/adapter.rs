@@ -84,12 +84,13 @@ pub struct Unit {
     pub hash: String,
     /// Names bound at module/class level.
     pub names: Vec<String>,
-    /// Identifiers the unit mentions (`*` = wildcard import).
+    /// Identifiers the unit mentions (`*` = wildcard import). A function whose return type is written out also lists
+    /// `->`, and `->name` for each name in its signature (TypeScript).
     pub refs: Vec<String>,
     /// 1-based inclusive body lines for functions, (0, 0) otherwise.
     pub lines: (u32, u32),
-    /// No other file can read its names, and running it does nothing but bind them: only code of the file itself that
-    /// mentions a name can notice a change.
+    /// No other file can read its names, and running it (a type does not run) does nothing but bind them: only code of
+    /// the file itself that mentions a name can notice a change.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub private: bool,
 }
@@ -366,6 +367,11 @@ pub trait Adapter: Send + Sync {
     /// tool invalidates it, since the files it reports may differ.
     fn tool_version(&self, _abs_root: &std::path::Path) -> String {
         String::new()
+    }
+    /// Can several units be measured at the same time? Only when a measurement writes nowhere but to its own scratch
+    /// directory and the runner's own caches allow it: no build directory or report file that two would share.
+    fn measures_side_by_side(&self) -> bool {
+        false
     }
     /// Run one test unit under the ecosystem's coverage tooling. `scratch` is a private,
     /// empty directory for outputs. `None` = this adapter has no recorded tier.

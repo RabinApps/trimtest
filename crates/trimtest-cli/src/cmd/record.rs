@@ -2,6 +2,7 @@
 
 use anyhow::{bail, Context, Result};
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use trimtest_core::config::Config;
 use trimtest_core::map::RecEntry;
 use trimtest_core::select::{full_selection, scan, Tier};
@@ -10,7 +11,7 @@ use trimtest_core::CoverageRun;
 use trimtest_core::{Adapter, Map};
 
 use super::run::{run_selection, FlakyOpts, RunOpts};
-use super::shared::{compute, excluded_names, excluded_note, limit, print_selection, run_process, Outcome};
+use super::shared::{compute, excluded_names, excluded_note, limit, print_selection, run_process, write_std, Outcome};
 use crate::{Level, Scope};
 
 /// The flags of `trimtest record`.
@@ -21,10 +22,11 @@ pub(crate) struct RecordOpts {
     pub(crate) remeasure: bool,
     pub(crate) update_if_green: bool,
     pub(crate) timeout: Option<u64>,
+    pub(crate) jobs: usize,
 }
 
 pub(crate) fn record(root: &Path, o: RecordOpts, level: Level) -> Result<()> {
-    let RecordOpts { run_first, coverage, lenient, remeasure, update_if_green, timeout } = o;
+    let RecordOpts { run_first, coverage, lenient, remeasure, update_if_green, timeout, jobs } = o;
     let cfg = Config::load(root)?;
     let adapters = trimtest_adapters::detect(root, &cfg);
     if adapters.is_empty() {
@@ -108,7 +110,7 @@ pub(crate) fn record(root: &Path, o: RecordOpts, level: Level) -> Result<()> {
                 let _ = trimtest_core::map::write_atomic(&Map::dir(root).join("rec-progress.json"), json.as_bytes());
             }
         };
-        let rec = record_coverage(root, &adapters, &sc, lenient, timeout, reused, &mut checkpoint);
+        let rec = record_coverage(root, &adapters, &sc, lenient, timeout, jobs, reused, &mut checkpoint);
         // Before the baseline is scanned, and whether or not every measurement worked.
         if let Ok(after) = scan(root, &adapters, &cfg, old.as_ref()) {
             remove_new_profiles(root, &sc.snap, &after.snap);
@@ -227,12 +229,282 @@ pub(crate) fn reuse_recordings(measured_with: &dyn Fn(&str, &String) -> bool, re
     out
 }
 
+/// What came of measuring one test unit.
+enum Measured {
+    Recorded(Box<RecEntry>),
+    /// The unit failed when run alone.
+    Failed,
+    /// It ran, but there is no measurement to trust.
+    Nothing,
+    /// Nothing here can be measured.
+    Unsupported,
+}
+
+/// Measures the test units of one adapter.
+struct Measurer<'a> {
+    root: &'a Path,
+    adapter: &'a dyn Adapter,
+    graph: &'a std::collections::BTreeMap<String, trimtest_core::map::CacheEntry>,
+    sc: &'a trimtest_core::select::Scan,
+    timeout: Option<std::time::Duration>,
+    scratch_root: &'a Path,
+    tool: String,
+    stop: &'a [String],
+    by_function: &'a [String],
+    /// How many units the adapter has.
+    of: usize,
+    /// Hold each unit's output until it is done, because others run at the same time.
+    held: bool,
+}
+
+impl Measurer<'_> {
+    /// Run unit number `i` alone under coverage and work out what it depends on.
+    fn measure(&self, i: usize, test: &String, entry: &trimtest_core::map::CacheEntry) -> Result<Measured> {
+        let Measurer { root, graph, sc, timeout, scratch_root, stop, by_function, held, .. } = *self;
+        let a = self.adapter;
+        let stopped = |f: &str| is_stopped(stop, f) && !graph.get(f).is_some_and(|e| e.ex.is_test);
+        let scratch = scratch_root.join(format!("{}-{}", a.name().replace(['/', '\\', '@', ':', '*', '?', '"', '<', '>', '|'], "_"), i));
+        let _ = std::fs::remove_dir_all(&scratch);
+        std::fs::create_dir_all(&scratch)?;
+        // A unit with nothing to measure (doctest-only file, unsupported runner) keeps the static graph;
+        // the others of this adapter are still measured.
+        let Some(mut run) = a.coverage(test, root, &scratch) else { return Ok(Measured::Unsupported) };
+        let title = format!("[{}/{}] {} {}", i + 1, self.of, a.name(), test);
+        if !held {
+            println!("{title}");
+        }
+        // Several at once: each one's output waits in a file until it is done, so that it stays in one piece.
+        let output = scratch.with_extension("log");
+        let _ = std::fs::remove_file(&output);
+        let started = std::time::Instant::now();
+        let measure = |run: &CoverageRun| -> Result<(bool, bool)> {
+            (run.before)();
+            for (cmd, env) in &run.steps {
+                let dir = root.join(&cmd.cwd);
+                let mut process = trimtest_core::proc::command(&cmd.argv, &dir);
+                process.envs(env.iter().map(|(k, v)| (k, v)));
+                if held {
+                    let log = std::fs::OpenOptions::new().create(true).append(true).open(&output)?;
+                    process.stdin(std::process::Stdio::null()).stdout(log.try_clone()?).stderr(log);
+                }
+                let outcome = run_process(&mut process, timeout).with_context(|| format!("failed to start `{}` (is it installed?)", cmd.argv[0]))?;
+                match outcome {
+                    Outcome::Passed => {}
+                    Outcome::Failed => return Ok((false, false)),
+                    Outcome::TimedOut => return Ok((true, true)),
+                }
+            }
+            Ok((true, false))
+        };
+        let (mut ok, mut timed_out) = measure(&run)?;
+        if !ok {
+            if let Some(other) = a.coverage_fallback(test, root, &scratch) {
+                run = other;
+                (ok, timed_out) = measure(&run)?;
+            }
+        }
+        let dur_ms = started.elapsed().as_millis() as u64;
+        if held {
+            let said = std::fs::read(&output).unwrap_or_default();
+            write_std(false, &[format!("{title}\n").as_bytes(), &said].concat());
+        }
+        if timed_out {
+            // Not a success and not a failure of the test: there is no measurement, so the static graph
+            // (which selects at least as much) keeps covering it.
+            eprintln!(
+                "trimtest: measuring {test} ran longer than {}s and was killed (with everything it started); it is not recorded and keeps using the static graph",
+                timeout.map(|t| t.as_secs()).unwrap_or(0)
+            );
+            return Ok(Measured::Nothing);
+        }
+        if !ok {
+            return Ok(Measured::Failed);
+        }
+        let incomplete = |e: &anyhow::Error| e.is::<trimtest_adapters::IncompleteCoverage>();
+        let mut parsed = (run.parse)();
+        if parsed.as_ref().is_err_and(incomplete) && measure(&run)? == (true, false) {
+            parsed = (run.parse)();
+        }
+        // Still incomplete (or the second run did not pass): a partial report would record too few files.
+        if let Some(e) = parsed.as_ref().err().filter(|e| incomplete(e)) {
+            eprintln!("trimtest: warning: measuring {test}: {e}; it is not recorded and keeps using the static graph");
+            return Ok(Measured::Nothing);
+        }
+        let mut covered = parsed.with_context(|| format!("reading coverage for {test}"))?;
+        let measured = covered.files.clone();
+        let mut files = covered.files;
+        // Opaque files (constants, inline code, test helpers) can't be proven by coverage, so
+        // keep the ones the test statically depends on. A measurement that can only add to the
+        // static graph (browser coverage) keeps all of them.
+        if covered.unmapped {
+            println!("  {test} ran code that coverage cannot trace; recording it as depending on every project file");
+            files = graph.keys().cloned().collect();
+            covered.lines.clear();
+            covered.funcs.clear();
+        } else if !covered.opaque.is_empty() || (covered.extends_static && !files.is_empty()) {
+            let mut seen: std::collections::BTreeSet<&str> = Default::default();
+            let mut stack: Vec<&str> = vec![test.as_str()];
+            let mut any_source_done = false;
+            while let Some(n) = stack.pop() {
+                // As in selection: nothing is followed out of a `stop_at` file, and only a test's own computed
+                // import leads into one.
+                if let Some(e) = graph.get(n).filter(|_| !stopped(n)) {
+                    let computed = n == test.as_str() && e.ex.imports.iter().any(|s| s == trimtest_core::adapter::ANY_SPEC);
+                    for d in &e.edges {
+                        // The broad marker reaches every file, as the explicit edges to each file used to.
+                        let unbuilt = d == trimtest_core::adapter::ANY_UNBUILT_SPEC;
+                        if unbuilt || d == trimtest_core::adapter::ANY_SPEC {
+                            for f in graph.keys().filter(|f| !unbuilt || !a.runs_only_when_built(f)) {
+                                if seen.insert(f.as_str()) {
+                                    stack.push(f.as_str());
+                                }
+                            }
+                        } else if d == trimtest_core::adapter::ANY_SOURCE_SPEC {
+                            // A computed load: an edge to every non-test file but this one. Past the test itself
+                            // the same files every time, so they are listed once.
+                            if computed || !std::mem::replace(&mut any_source_done, true) {
+                                for (f, _) in graph.iter().filter(|(f, g)| !g.ex.is_test && f.as_str() != n) {
+                                    if (computed || !stopped(f)) && seen.insert(f.as_str()) {
+                                        stack.push(f.as_str());
+                                    }
+                                }
+                            }
+                        } else if (computed || !stopped(d)) && seen.insert(d.as_str()) {
+                            stack.push(d.as_str());
+                        }
+                    }
+                }
+            }
+            let keep_all = covered.extends_static;
+            files.extend(seen.into_iter().filter(|f| keep_all || covered.opaque.contains(*f)).map(String::from));
+        }
+        // What the test's own process loaded, file by file. Beyond a `stop_at` file only `by_function` ones count:
+        // the owner cut the others off.
+        if let Some(loaded) = &covered.loaded {
+            files.extend(loaded.iter().filter(|f| graph.contains_key(*f) && (!stopped(f) || is_stopped(by_function, f))).cloned());
+        }
+        // Function-level: which function bodies ran, using this snapshot's unit line ranges.
+        let mut exec: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+        for (f, lines) in &covered.lines {
+            if let Some(units) = graph.get(f).and_then(|g| g.units.as_ref()) {
+                exec.insert(f.clone(), trimtest_core::executed_units(units, lines));
+            }
+        }
+        // JS: no line data, but function names tell which units ran.
+        for (f, names) in &covered.funcs {
+            if let Some(units) = graph.get(f).and_then(|g| g.units.as_ref()) {
+                if let Some(keys) = trimtest_core::executed_by_name(units, names) {
+                    exec.insert(f.clone(), keys);
+                }
+            }
+        }
+        // A measurement that adds to the static graph does not see every process that runs the project's code (a
+        // server the test talks to): function by function only where the owner said so. `ran` keeps the rest,
+        // because it is complete for the test's own process.
+        let mut ran = exec.clone();
+        let (mut whole, mut unrun): (Vec<String>, Vec<String>) = Default::default();
+        if covered.extends_static && !covered.funcs.is_empty() {
+            exec.retain(|f, _| f != test && is_stopped(by_function, f) && !covered.unnamed.contains(f));
+            if !exec.is_empty() {
+                whole = files.iter().filter(|f| !exec.contains_key(*f)).cloned().collect();
+                if let Some(loaded) = &covered.loaded {
+                    let ran = |f: &String| loaded.contains(f) || measured.contains(f) || covered.unnamed.contains(f);
+                    unrun = whole.iter().filter(|f| *f != test && !ran(f) && a.reads_only_when_run(f)).cloned().collect();
+                }
+            }
+            if covered.loaded.is_none() {
+                ran.clear();
+            }
+        }
+        let edge = |spec: &str| graph.get(test).is_some_and(|g| g.edges.iter().any(|d| d == spec));
+        let unbuilt = edge(trimtest_core::adapter::ANY_UNBUILT_SPEC) && !edge(trimtest_core::adapter::ANY_SPEC);
+        // Children are invisible to the measurement: a test that ran code which starts processes depends on
+        // the whole project. Only what ran counts, not everything the test imports.
+        let spawns = |f: &str| {
+            let Some(src) = sc.sources.get(f) else { return false };
+            let mut code = a.runnable_source(src);
+            if let (Some(units), Some(ran)) = (graph.get(f).and_then(|g| g.units.as_ref()), ran.get(f)) {
+                code = trimtest_core::without_unexecuted(&code, units, ran);
+            }
+            a.spawns_processes(&code)
+        };
+        if sc.sources.get(test).is_some_and(|src| a.spawns_processes(&a.runnable_source(src)))
+            || files.iter().any(|f| !stopped(f) && covered.loaded.as_ref().is_none_or(|l| l.contains(f)) && spawns(f))
+        {
+            println!("  {test} starts other processes or bundles code; recording it as depending on every project file");
+            // As in the static tier: what is only run from build output needs a test that looks for it.
+            files.extend(graph.keys().filter(|f| !unbuilt || !a.runs_only_when_built(f)).cloned());
+            exec.clear();
+            whole.clear();
+            unrun.clear();
+        }
+        if files.is_empty() {
+            eprintln!("  warning: no executed files recorded for {test}; it keeps using the static graph");
+            return Ok(Measured::Nothing);
+        }
+        if a.records_test_file() && !files.contains(test.as_str()) {
+            eprintln!("  warning: the measurement of {test} does not include the test file itself (it did not run under coverage); it keeps using the static graph");
+            return Ok(Measured::Nothing);
+        }
+        Ok(Measured::Recorded(Box::new(RecEntry {
+            spawn_checked: true,
+            bundles_checked: true,
+            unbuilt,
+            fp: entry.fp.clone(),
+            files: files.into_iter().collect(),
+            exec,
+            tool: self.tool.clone(),
+            stop_at: stop.to_vec(),
+            by_function: by_function.to_vec(),
+            whole,
+            unrun,
+            dur: Some(dur_ms),
+        })))
+    }
+
+    /// Measure `units`, `jobs` at a time, and hand each result to `done` as it comes in. The first error stops the rest.
+    fn measure_all(&self, units: &[(usize, &String, &trimtest_core::map::CacheEntry)], jobs: usize, done: &mut dyn FnMut(&str, Measured)) -> Result<()> {
+        if !self.held {
+            for (i, test, entry) in units {
+                done(test, self.measure(*i, test, entry)?);
+            }
+            return Ok(());
+        }
+        let next = AtomicUsize::new(0);
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::scope(|s| {
+            for _ in 0..jobs.min(units.len()) {
+                let (tx, next) = (tx.clone(), &next);
+                s.spawn(move || {
+                    while let Some((i, test, entry)) = units.get(next.fetch_add(1, Ordering::SeqCst)) {
+                        if tx.send((*test, self.measure(*i, test, entry))).is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+            drop(tx);
+            for (test, result) in &rx {
+                match result {
+                    Ok(m) => done(test, m),
+                    Err(e) => {
+                        next.store(units.len(), Ordering::SeqCst);
+                        return Err(e);
+                    }
+                }
+            }
+            Ok(())
+        })
+    }
+}
+
 pub(crate) fn record_coverage(
     root: &Path,
     adapters: &[Box<dyn Adapter>],
     sc: &trimtest_core::select::Scan,
     lenient: bool,
     timeout: Option<std::time::Duration>,
+    jobs: usize,
     reused: Recorded,
     checkpoint: &mut dyn FnMut(&Recorded),
 ) -> Result<Recorded> {
@@ -243,209 +515,46 @@ pub(crate) fn record_coverage(
     for (a, graph) in adapters.iter().zip(&sc.graphs) {
         let tests: Vec<(&String, &trimtest_core::map::CacheEntry)> = graph.iter().filter(|(_, e)| e.ex.is_test).collect();
         let mut supported = false;
-        // Units run here, and those among them that failed when run alone.
-        let (mut ran_alone, mut failed_alone) = (0usize, 0usize);
-        let tool = a.tool_version(root);
-        let stop = stop_globs(&cfg, &a.name());
-        let by_function = function_globs(&cfg, &a.name());
-        let stopped = |f: &str| is_stopped(stop, f) && !graph.get(f).is_some_and(|e| e.ex.is_test);
+        // Units run here.
+        let mut ran_alone = 0usize;
+        let mut units = Vec::new();
         for (i, (test, entry)) in tests.iter().enumerate() {
             if out.get(&a.name()).map(|m| m.contains_key(*test)).unwrap_or(false) {
                 println!("[{}/{}] {} {} (recording still valid)", i + 1, tests.len(), a.name(), test);
                 supported = true;
                 continue;
             }
-            let scratch = scratch_root.join(format!("{}-{}", a.name().replace(['/', '\\', '@', ':', '*', '?', '"', '<', '>', '|'], "_"), i));
-            let _ = std::fs::remove_dir_all(&scratch);
-            std::fs::create_dir_all(&scratch)?;
-            // A unit with nothing to measure (doctest-only file, unsupported runner) keeps the static graph;
-            // the others of this adapter are still measured.
-            let Some(mut run) = a.coverage(test, root, &scratch) else { continue };
-            supported = true;
-            println!("[{}/{}] {} {}", i + 1, tests.len(), a.name(), test);
-            let started = std::time::Instant::now();
-            let measure = |run: &CoverageRun| -> Result<(bool, bool)> {
-                (run.before)();
-                for (cmd, env) in &run.steps {
-                    let dir = root.join(&cmd.cwd);
-                    let outcome = run_process(trimtest_core::proc::command(&cmd.argv, &dir).envs(env.iter().map(|(k, v)| (k, v))), timeout)
-                        .with_context(|| format!("failed to start `{}` (is it installed?)", cmd.argv[0]))?;
-                    match outcome {
-                        Outcome::Passed => {}
-                        Outcome::Failed => return Ok((false, false)),
-                        Outcome::TimedOut => return Ok((true, true)),
-                    }
-                }
-                Ok((true, false))
-            };
-            ran_alone += 1;
-            let (mut ok, mut timed_out) = measure(&run)?;
-            if !ok {
-                if let Some(other) = a.coverage_fallback(test, root, &scratch) {
-                    run = other;
-                    (ok, timed_out) = measure(&run)?;
-                }
-            }
-            let dur_ms = started.elapsed().as_millis() as u64;
-            if timed_out {
-                // Not a success and not a failure of the test: there is no measurement, so the static graph
-                // (which selects at least as much) keeps covering it.
-                eprintln!(
-                    "trimtest: measuring {test} ran longer than {}s and was killed (with everything it started); it is not recorded and keeps using the static graph",
-                    timeout.map(|t| t.as_secs()).unwrap_or(0)
-                );
-                continue;
-            }
-            if !ok {
-                failed.push((*test).clone());
-                failed_alone += 1;
-                continue;
-            }
-            let incomplete = |e: &anyhow::Error| e.is::<trimtest_adapters::IncompleteCoverage>();
-            let mut parsed = (run.parse)();
-            if parsed.as_ref().is_err_and(incomplete) && measure(&run)? == (true, false) {
-                parsed = (run.parse)();
-            }
-            // Still incomplete (or the second run did not pass): a partial report would record too few files.
-            if let Some(e) = parsed.as_ref().err().filter(|e| incomplete(e)) {
-                eprintln!("trimtest: warning: measuring {test}: {e}; it is not recorded and keeps using the static graph");
-                continue;
-            }
-            let mut covered = parsed.with_context(|| format!("reading coverage for {test}"))?;
-            let measured = covered.files.clone();
-            let mut files = covered.files;
-            // Opaque files (constants, inline code, test helpers) can't be proven by coverage, so
-            // keep the ones the test statically depends on. A measurement that can only add to the
-            // static graph (browser coverage) keeps all of them.
-            if covered.unmapped {
-                println!("  {test} ran code that coverage cannot trace; recording it as depending on every project file");
-                files = graph.keys().cloned().collect();
-                covered.lines.clear();
-                covered.funcs.clear();
-            } else if !covered.opaque.is_empty() || (covered.extends_static && !files.is_empty()) {
-                let mut seen: std::collections::BTreeSet<&str> = Default::default();
-                let mut stack: Vec<&str> = vec![test.as_str()];
-                let mut any_source_done = false;
-                while let Some(n) = stack.pop() {
-                    // As in selection: nothing is followed out of a `stop_at` file, and only a test's own computed
-                    // import leads into one.
-                    if let Some(e) = graph.get(n).filter(|_| !stopped(n)) {
-                        let computed = n == test.as_str() && e.ex.imports.iter().any(|s| s == trimtest_core::adapter::ANY_SPEC);
-                        for d in &e.edges {
-                            // The broad marker reaches every file, as the explicit edges to each file used to.
-                            let unbuilt = d == trimtest_core::adapter::ANY_UNBUILT_SPEC;
-                            if unbuilt || d == trimtest_core::adapter::ANY_SPEC {
-                                for f in graph.keys().filter(|f| !unbuilt || !a.runs_only_when_built(f)) {
-                                    if seen.insert(f.as_str()) {
-                                        stack.push(f.as_str());
-                                    }
-                                }
-                            } else if d == trimtest_core::adapter::ANY_SOURCE_SPEC {
-                                // A computed load: an edge to every non-test file but this one. Past the test itself
-                                // the same files every time, so they are listed once.
-                                if computed || !std::mem::replace(&mut any_source_done, true) {
-                                    for (f, _) in graph.iter().filter(|(f, g)| !g.ex.is_test && f.as_str() != n) {
-                                        if (computed || !stopped(f)) && seen.insert(f.as_str()) {
-                                            stack.push(f.as_str());
-                                        }
-                                    }
-                                }
-                            } else if (computed || !stopped(d)) && seen.insert(d.as_str()) {
-                                stack.push(d.as_str());
-                            }
-                        }
-                    }
-                }
-                let keep_all = covered.extends_static;
-                files.extend(seen.into_iter().filter(|f| keep_all || covered.opaque.contains(*f)).map(String::from));
-            }
-            // What the test's own process loaded, file by file. Beyond a `stop_at` file only `by_function` ones count:
-            // the owner cut the others off.
-            if let Some(loaded) = &covered.loaded {
-                files.extend(loaded.iter().filter(|f| graph.contains_key(*f) && (!stopped(f) || is_stopped(by_function, f))).cloned());
-            }
-            // Function-level: which function bodies ran, using this snapshot's unit line ranges.
-            let mut exec: std::collections::BTreeMap<String, Vec<String>> = Default::default();
-            for (f, lines) in &covered.lines {
-                if let Some(units) = graph.get(f).and_then(|g| g.units.as_ref()) {
-                    exec.insert(f.clone(), trimtest_core::executed_units(units, lines));
-                }
-            }
-            // JS: no line data, but function names tell which units ran.
-            for (f, names) in &covered.funcs {
-                if let Some(units) = graph.get(f).and_then(|g| g.units.as_ref()) {
-                    if let Some(keys) = trimtest_core::executed_by_name(units, names) {
-                        exec.insert(f.clone(), keys);
-                    }
-                }
-            }
-            // A measurement that adds to the static graph does not see every process that runs the project's code (a
-            // server the test talks to): function by function only where the owner said so. `ran` keeps the rest,
-            // because it is complete for the test's own process.
-            let mut ran = exec.clone();
-            let (mut whole, mut unrun): (Vec<String>, Vec<String>) = Default::default();
-            if covered.extends_static && !covered.funcs.is_empty() {
-                exec.retain(|f, _| f != *test && is_stopped(by_function, f) && !covered.unnamed.contains(f));
-                if !exec.is_empty() {
-                    whole = files.iter().filter(|f| !exec.contains_key(*f)).cloned().collect();
-                    if let Some(loaded) = &covered.loaded {
-                        let ran = |f: &String| loaded.contains(f) || measured.contains(f) || covered.unnamed.contains(f);
-                        unrun = whole.iter().filter(|f| *f != *test && !ran(f) && a.reads_only_when_run(f)).cloned().collect();
-                    }
-                }
-                if covered.loaded.is_none() {
-                    ran.clear();
-                }
-            }
-            let edge = |spec: &str| graph.get(*test).is_some_and(|g| g.edges.iter().any(|d| d == spec));
-            let unbuilt = edge(trimtest_core::adapter::ANY_UNBUILT_SPEC) && !edge(trimtest_core::adapter::ANY_SPEC);
-            // Children are invisible to the measurement: a test that ran code which starts processes depends on
-            // the whole project. Only what ran counts, not everything the test imports.
-            let spawns = |f: &str| {
-                let Some(src) = sc.sources.get(f) else { return false };
-                let mut code = a.runnable_source(src);
-                if let (Some(units), Some(ran)) = (graph.get(f).and_then(|g| g.units.as_ref()), ran.get(f)) {
-                    code = trimtest_core::without_unexecuted(&code, units, ran);
-                }
-                a.spawns_processes(&code)
-            };
-            if sc.sources.get(*test).is_some_and(|src| a.spawns_processes(&a.runnable_source(src)))
-                || files.iter().any(|f| !stopped(f) && covered.loaded.as_ref().is_none_or(|l| l.contains(f)) && spawns(f))
-            {
-                println!("  {test} starts other processes or bundles code; recording it as depending on every project file");
-                // As in the static tier: what is only run from build output needs a test that looks for it.
-                files.extend(graph.keys().filter(|f| !unbuilt || !a.runs_only_when_built(f)).cloned());
-                exec.clear();
-                whole.clear();
-                unrun.clear();
-            }
-            if files.is_empty() {
-                eprintln!("  warning: no executed files recorded for {test}; it keeps using the static graph");
-                continue;
-            }
-            if a.records_test_file() && !files.contains(test.as_str()) {
-                eprintln!("  warning: the measurement of {test} does not include the test file itself (it did not run under coverage); it keeps using the static graph");
-                continue;
-            }
-            out.entry(a.name()).or_default().insert(
-                (*test).clone(),
-                RecEntry {
-                    spawn_checked: true,
-                    bundles_checked: true,
-                    unbuilt,
-                    fp: entry.fp.clone(),
-                    files: files.into_iter().collect(),
-                    exec,
-                    tool: tool.clone(),
-                    stop_at: stop.to_vec(),
-                    by_function: by_function.to_vec(),
-                    whole,
-                    unrun,
-                    dur: Some(dur_ms),
-                },
-            );
-            checkpoint(&out);
+            units.push((i, *test, *entry));
         }
+        let measurer = Measurer {
+            root,
+            adapter: a.as_ref(),
+            graph,
+            sc,
+            timeout,
+            scratch_root: &scratch_root,
+            tool: a.tool_version(root),
+            stop: stop_globs(&cfg, &a.name()),
+            by_function: function_globs(&cfg, &a.name()),
+            of: tests.len(),
+            held: jobs > 1 && units.len() > 1 && a.measures_side_by_side(),
+        };
+        let mut failed_here: Vec<String> = Vec::new();
+        measurer.measure_all(&units, jobs, &mut |test, measured| {
+            supported |= !matches!(measured, Measured::Unsupported);
+            ran_alone += usize::from(!matches!(measured, Measured::Unsupported));
+            match measured {
+                Measured::Recorded(entry) => {
+                    out.entry(a.name()).or_default().insert(test.to_string(), *entry);
+                    checkpoint(&out);
+                }
+                Measured::Failed => failed_here.push(test.to_string()),
+                Measured::Nothing | Measured::Unsupported => {}
+            }
+        })?;
+        failed_here.sort();
+        let failed_alone = failed_here.len();
+        failed.append(&mut failed_here);
         if !supported && !tests.is_empty() {
             println!("{}: no coverage support yet; using the static graph", a.name());
         }

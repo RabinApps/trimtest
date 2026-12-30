@@ -361,7 +361,7 @@ impl Log {
     }
 }
 
-fn write_std(err: bool, bytes: &[u8]) {
+pub(crate) fn write_std(err: bool, bytes: &[u8]) {
     use std::io::Write;
     if err {
         let _ = std::io::stderr().write_all(bytes);

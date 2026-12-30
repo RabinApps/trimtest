@@ -803,6 +803,43 @@ fn a_private_constant_does_not_pass_through_export_star() {
     assert_eq!(behind_a_barrel("const A = 1;\n", "const A = 2;\n"), set(&[]), "changed, and nothing that ran reads it");
 }
 
+/// Shaped after zod commits a68a1aee, d941e959 and 410dd264: Vitest type-checks, and a function gains a private helper.
+#[test]
+fn a_private_name_used_in_a_typed_body_does_not_pass_through_export_star() {
+    let select = |before: &str, after: &str| {
+        let lib = |extra: &str| format!("{extra}export function run(): number {{ return 1; }}\n");
+        let d = repo(&[
+            ("package.json", r#"{"devDependencies":{"vitest":"1"}}"#),
+            ("vitest.config.ts", "export default { test: { include: ['src/**/*.test.ts'], typecheck: { enabled: true } } };\n"),
+            ("src/lib.ts", &lib(before)),
+            ("src/barrel.ts", "export * from './lib';\n"),
+            ("src/a.test.ts", "import { run } from './barrel';\nimport { test } from 'vitest';\ntest('a', () => run());\n"),
+        ]);
+        inject_rec_for(&d, "vitest", "src/a.test.ts", &["src/barrel.ts", "src/lib.ts", "src/a.test.ts"], serde_json::json!({ "src/lib.ts": ["run"] }));
+        write(d.path(), "src/lib.ts", &lib(after));
+        selected(&d)
+    };
+    let all = set(&["src/a.test.ts"]);
+    let plain = "export function other(s: string): boolean { return !s; }\n";
+    for quiet in [
+        "const bad = /x/;\nexport function other(s: string): boolean { return !s || bad.test(s); }\n",
+        "type Bad = string;\nexport function other(s: string): boolean { const t: Bad = s; return !t; }\n",
+        "interface Bad { s: string }\nexport const other2 = (s: string): boolean => ({ s } as Bad).s === '';\n",
+    ] {
+        assert_eq!(select(plain, quiet), set(&[]), "added: {quiet}");
+        assert_eq!(select(quiet, plain), set(&[]), "removed: {quiet}");
+    }
+    for seen in [
+        "const bad = /x/;\nexport function other(s: string) { return bad; }\n",
+        "type Bad = string;\nexport function other(s: Bad): boolean { return !s; }\n",
+        "type Bad = string;\nexport type Good = Bad;\n",
+        "export type Bad = string;\nexport function other(s: string): boolean { const t: Bad = s; return !t; }\n",
+    ] {
+        assert_eq!(select(plain, seen), all, "added: {seen}");
+        assert_eq!(select(seen, plain), all, "removed: {seen}");
+    }
+}
+
 #[test]
 fn a_constant_that_others_may_notice_still_passes_through_export_star() {
     let all = set(&["src/a.test.ts"]);

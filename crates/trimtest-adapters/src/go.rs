@@ -248,6 +248,9 @@ impl Adapter for Go {
     fn tool_version(&self, abs_root: &std::path::Path) -> String {
         tool_output(&["go", "version"], &abs_root.join(&self.root))
     }
+    fn measures_side_by_side(&self) -> bool {
+        true
+    }
     fn coverage(&self, test: &str, abs_root: &std::path::Path, scratch: &std::path::Path) -> Option<CoverageRun> {
         // Sources of other local modules are outside `./...`: stay on the static graph.
         if !self.local_modules.is_empty() || !test.ends_with("_test.go") || self.module.is_empty() {

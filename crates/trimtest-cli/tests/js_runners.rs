@@ -88,6 +88,57 @@ fn node_test_recording_selects_by_executed_function_and_runs_escaped_paths() {
     assert_eq!(tm(p, &["run"]).status.code(), Some(0));
 }
 
+/// What each test executed, without how long it took.
+fn recordings(d: &Path) -> serde_json::Value {
+    let map: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(d.join(".trimtest/map.json")).unwrap()).unwrap();
+    let mut rec = map["rec"].clone();
+    for tests in rec.as_object_mut().unwrap().values_mut() {
+        for e in tests.as_object_mut().unwrap().values_mut() {
+            e.as_object_mut().unwrap().remove("dur");
+        }
+    }
+    rec
+}
+
+#[test]
+fn recording_with_jobs_measures_side_by_side_and_finds_the_same() {
+    if node_major().map(|m| m < 22).unwrap_or(true) {
+        common::skip_or_fail("node22", "node 22+ not available");
+        return;
+    }
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path();
+    write(p, "package.json", r#"{"name":"n","private":true,"scripts":{"test":"node --test"}}"#);
+    write(p, "src/math.js", MATH);
+    let uses = |f: &str| format!("const test = require('node:test');\nconst m = require('../src/math');\ntest('{f}', () => {{ console.log('ran {f}'); m.{f}(1, 2); }});\n");
+    write(p, "test/add.test.js", &uses("add"));
+    write(p, "test/mul.test.js", &uses("mul"));
+    write(p, "test/broken.test.js", &uses("missing"));
+    assert!(!tm(p, &["record", "--coverage", "--jobs", "3"]).status.success(), "a failing test still fails the recording");
+    let one = tm(p, &["record", "--coverage", "--lenient", "--remeasure"]);
+    let alone = recordings(p);
+    let many = tm(p, &["record", "--coverage", "--lenient", "--remeasure", "--jobs", "3"]);
+    for o in [&one, &many] {
+        assert!(o.status.success() && out(o).contains("2 measured") && out(o).contains("static graph: test/broken.test.js"), "{}", out(o));
+    }
+    assert_eq!(recordings(p), alone);
+    let said = out(&many);
+    let after = said.split("node-test test/mul.test.js").nth(1).unwrap_or_else(|| panic!("{said}"));
+    assert!(after.split("] node-test ").next().unwrap().contains("ran mul"), "each test's output follows its own name: {said}");
+
+    // Each of these two passes only while the other one runs too.
+    let waits = |me: &str, other: &str| {
+        format!(
+            "const test = require('node:test');\nconst fs = require('node:fs');\ntest('{me}', async () => {{\n  fs.writeFileSync('{me}.tmp', '');\n  for (let i = 0; i < 200; i++) {{\n    if (fs.existsSync('{other}.tmp')) return;\n    await new Promise((r) => setTimeout(r, 50));\n  }}\n  throw new Error('alone');\n}});\n"
+        )
+    };
+    std::fs::remove_file(p.join("test/broken.test.js")).unwrap();
+    write(p, "test/x.test.js", &waits("x", "y"));
+    write(p, "test/y.test.js", &waits("y", "x"));
+    let o = tm(p, &["record", "--coverage", "--jobs", "2"]);
+    assert!(o.status.success() && out(&o).contains("4 measured"), "{}", out(&o));
+}
+
 #[test]
 fn node_test_runs_a_dash_named_root_file_with_its_absolute_path() {
     // Node 24.14.1: `node --test ./-x.test.js` fails with `bad option: -x.test.js`, but the absolute path runs it

@@ -446,6 +446,14 @@ fn exported_names(n: Node) -> Option<usize> {
     }
 }
 
+/// The marked references of function `f`, declared by `whole`, when its return type is written out (see [`SIGNATURE`]).
+fn signature_refs(whole: Node, f: Node, src: &[u8]) -> Vec<String> {
+    let (Some(_), Some(body)) = (f.child_by_field_name("return_type"), f.child_by_field_name("body")) else { return vec![] };
+    let mut names = BTreeSet::new();
+    collect_k(whole, src, &|n| n.id() == body.id(), &mut String::new(), &mut names, JS_REFS);
+    std::iter::once(String::new()).chain(names).map(|n| format!("{SIGNATURE}{n}")).collect()
+}
+
 /// Can evaluating `n` neither fail nor be noticed by other code? True for literals, functions, and arrays, objects,
 /// sets and maps of those. Anything that reads a name or makes another call may run code of its own.
 fn only_makes_a_value(n: Node, src: &[u8]) -> bool {
@@ -547,6 +555,7 @@ fn js_decl(
         "function_declaration" | "generator_function_declaration" => {
             let Some(name) = name_of(decl) else { return false };
             collect_k(outer, src, &|_| false, &mut tokens, &mut refs, JS_REFS);
+            refs.extend(signature_refs(outer, decl, src));
             let body = decl.child_by_field_name("body").map(|b| (b.start_position().row as u32 + 1, b.end_position().row as u32 + 1)).unwrap_or((0, 0));
             units.push(RawUnit { key: name, kind: RawKind::Func, tokens, names: vec![], refs: refs.into_iter().collect(), body });
             true
@@ -563,6 +572,7 @@ fn js_decl(
                 let value = decls[0].child_by_field_name("value");
                 if matches!(value.map(|v| v.kind()), Some("arrow_function") | Some("function_expression") | Some("function") | Some("generator_function")) {
                     let body = value.and_then(|v| v.child_by_field_name("body")).map(|b| (b.start_position().row as u32 + 1, b.end_position().row as u32 + 1)).unwrap_or((0, 0));
+                    let refs = refs.into_iter().chain(value.map(|v| signature_refs(outer, v, src)).unwrap_or_default()).collect();
                     units.push(RawUnit { key: names[0].clone(), kind: RawKind::Func, tokens, names: vec![], refs, body });
                     return true;
                 }
@@ -603,6 +613,7 @@ fn js_decl(
                 let mut t = String::new();
                 let mut r: std::collections::BTreeSet<String> = Default::default();
                 collect_k(m, src, &|_| false, &mut t, &mut r, JS_REFS);
+                r.extend(signature_refs(m, m, src));
                 let body = m.child_by_field_name("body").map(|b| (b.start_position().row as u32 + 1, b.end_position().row as u32 + 1)).unwrap_or((0, 0));
                 units.push(RawUnit { key: format!("{name}.{mname}"), kind: RawKind::Func, tokens: t, names: vec![], refs: r.into_iter().collect(), body });
             }
@@ -613,7 +624,8 @@ fn js_decl(
             collect_k(outer, src, &|_| false, &mut tokens, &mut refs, JS_REFS);
             // Numbered apart from values: a type and a constant often share a name, and an added type must not renumber it.
             let key = js_type_key(&name, used);
-            units.push(RawUnit { key, kind: RawKind::Type, tokens, names: vec![name], refs: refs.into_iter().collect(), body: (0, 0) });
+            let kind = if outer.kind() == "export_statement" { RawKind::Type } else { RawKind::PrivateType };
+            units.push(RawUnit { key, kind, tokens, names: vec![name], refs: refs.into_iter().collect(), body: (0, 0) });
             true
         }
         "enum_declaration" => {

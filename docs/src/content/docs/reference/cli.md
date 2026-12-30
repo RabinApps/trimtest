@@ -107,6 +107,7 @@ Options:
       --remeasure          Measure every test again instead of keeping recordings that are still valid
       --update-if-green    Run the affected tests first and re-record only if they all pass
       --timeout <SECONDS>  Kill a runner command (and everything it started) after this many seconds. A test whose measurement times out is not recorded and keeps using the static graph. Overrides `timeout` in trimtest.toml; 0 means no limit
+      --jobs <N>           With --coverage: measure up to N test units at once (default 1). For runners whose measurements cannot disturb each other (Jest, Vitest, Mocha, node:test, pytest, Go); the others still go one at a time. Only use it when the tests themselves can run at the same time: no shared port, database or file [default: 1]
   -h, --help               Print help
 ```
 

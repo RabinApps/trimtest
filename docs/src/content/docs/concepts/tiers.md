@@ -76,6 +76,10 @@ recording (`--tier static` ignores them). Recordings:
 - are ignored if the test file changed since, if the coverage tool version changed, or if you compare against
   another `--base`; those tests fall back to the static graph.
 
+Measuring one test file at a time is slow for a large suite. `--jobs 4` measures up to four at once, for Jest, Vitest,
+Mocha, `node:test`, pytest and Go. Use it only when your tests can run at the same time: two that need the same port,
+database or file would fail, or wait for each other.
+
 Re-recording keeps every recording whose test file and executed files are unchanged and re-measures the rest
 (`--remeasure` forces everything). `record` baselines the tree *after* the run, so files tests create, like
 `Cargo.lock`, are not seen as changes.

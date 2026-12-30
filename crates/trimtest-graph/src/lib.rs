@@ -202,7 +202,13 @@ pub enum RawKind {
     PrivateValue,
     /// A type that is removed before the file runs (TypeScript `interface`, `type`, `import type`).
     Type,
+    /// A `Type` that no other file can name.
+    PrivateType,
 }
+
+/// Starts the extra references of a function whose return type is written out: this alone, and before each name its
+/// signature mentions. What only the body of such a function mentions cannot change its type for other files.
+pub const SIGNATURE: &str = "->";
 
 #[derive(Clone, Debug)]
 pub struct RawUnit {
