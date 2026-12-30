@@ -649,6 +649,7 @@ pub(crate) fn detect_with(root: &Path, cfg: &trimtest_core::config::Config, ws: 
                 );
             }
             peers.vitest = if vitest { jsdiscovery::vitest_rules(root, dir, names) } else { None };
+            aliases.extend(peers.vitest.iter().flat_map(|v| v.aliases.iter().cloned()));
             let (deno_aliases, mut exact_imports) = jsrunners::deno_imports(root, dir, names);
             exact_imports.extend(jsreach::worker_main(root, dir, names).map(|main| ("cloudflare:test".to_string(), main)));
             if peers.has(Flavor::Deno) {
@@ -681,6 +682,15 @@ pub(crate) fn detect_with(root: &Path, cfg: &trimtest_core::config::Config, ws: 
                 if flag && (claim(kind, dir) || own_config) {
                     let mut setup_files = rc.setup_files.clone();
                     match flavor {
+                        Flavor::Vitest => {
+                            if let Some(v) = &peers.vitest {
+                                setup_files.extend(v.setup_files.iter().cloned());
+                                // Said here, not where the file is read: a workspace member's config is not used on its own.
+                                if let Some(config) = &v.unreadable {
+                                    eprintln!("trimtest: warning: cannot read which tests `{config}` includes; any change here runs the whole suite");
+                                }
+                            }
+                        }
                         Flavor::Mocha => setup_files.extend(jsrunners::mocha_setup(root, dir, names, &pkg, &scripts)),
                         Flavor::NodeTest => setup_files.extend(jsrunners::node_setup(dir, &scripts)),
                         Flavor::Bun => setup_files.extend(jsrunners::bun_setup(root, dir)),

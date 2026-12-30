@@ -21,7 +21,7 @@ pub use dart::dart_units;
 pub use go::go_units;
 pub use java::java_units;
 pub use js::{js_has_decorator, js_imports, js_module_functions, js_test_modules, js_units, ModuleFunctions};
-pub use jsliteral::{js_config, js_dirname_consts, js_test_includes, Lit};
+pub use jsliteral::{js_config, js_config_with, js_dirname_consts, js_test_includes, merge_config, Lit};
 pub use kotlin::kotlin_units;
 pub use python::{python_imports, python_units};
 pub use rust::rust_units;

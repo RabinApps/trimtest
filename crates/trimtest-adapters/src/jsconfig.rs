@@ -121,6 +121,13 @@ fn load_file(root: &Path, rel: &str, depth: u32) -> Option<Loaded> {
 /// `tsconfig.json` (or `jsconfig.json`) of a project directory, with the aliases of its Vite/Vitest and
 /// Jest configs added: they decide what a bare specifier resolves to just as `paths` does.
 pub fn load_tsconfig(root: &Path, dir: &str) -> TsConfig {
+    let mut cfg = tsconfig_paths(root, dir);
+    cfg.aliases.extend(bundler_aliases(root, dir));
+    cfg
+}
+
+/// The `paths` and `baseUrl` of a directory's tsconfig files.
+pub fn tsconfig_paths(root: &Path, dir: &str) -> TsConfig {
     let mut cfg = TsConfig::default();
     let mut primary = None;
     for name in ["tsconfig.json", "jsconfig.json"] {
@@ -161,7 +168,6 @@ pub fn load_tsconfig(root: &Path, dir: &str) -> TsConfig {
             pending.push(p);
         }
     }
-    cfg.aliases.extend(bundler_aliases(root, dir));
     cfg
 }
 

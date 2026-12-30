@@ -1,0 +1,273 @@
+//! Vitest configs that build on other files: projects named by folder, glob or file, and `mergeConfig` with an imported
+//! base. Shaped after zod's configuration.
+use std::path::Path;
+use std::process::Command;
+
+fn write(dir: &Path, rel: &str, content: &str) {
+    let p = dir.join(rel);
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    std::fs::write(p, content).unwrap();
+}
+
+fn tm(d: &Path, args: &[&str]) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_trimtest")).arg("--root").arg(d).args(args).env_remove("GITHUB_OUTPUT").output().unwrap()
+}
+
+fn commit(d: &Path) {
+    for args in [&["init", "-q"][..], &["add", "-A"], &["commit", "-qm", "base"]] {
+        let o = Command::new("git").current_dir(d).args(["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"]).args(args).output().unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    }
+}
+
+/// The selected tests, whether the run is a full one, and stderr.
+fn select(d: &Path, args: &[&str]) -> (Vec<String>, bool, String) {
+    let o = tm(d, &[&["select", "--json"], args].concat());
+    let err = String::from_utf8_lossy(&o.stderr).into_owned();
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap_or_else(|e| panic!("{e}: {err}"));
+    let a = v["adapters"].as_array().unwrap().iter().find(|a| a["adapter"] == "vitest").unwrap_or_else(|| panic!("no vitest: {v}"));
+    let mut t: Vec<String> = a["selected"].as_array().unwrap().iter().map(|s| s["test"].as_str().unwrap().to_string()).collect();
+    t.sort();
+    (t, a["full"].is_string(), err)
+}
+
+fn listed(d: &Path) -> Vec<String> {
+    let (tests, _, err) = select(d, &["--full"]);
+    assert!(!err.contains("cannot read"), "{err}");
+    tests
+}
+
+/// What `edit` selects, and whether that is a full run. The edit is undone.
+fn after(d: &Path, rel: &str, content: &str) -> (Vec<String>, bool) {
+    let old = std::fs::read_to_string(d.join(rel)).ok();
+    write(d, rel, content);
+    let (tests, full, _) = select(d, &["--base", "HEAD"]);
+    match old {
+        Some(old) => write(d, rel, &old),
+        None => std::fs::remove_file(d.join(rel)).unwrap(),
+    }
+    (tests, full)
+}
+
+const ROOT: &str = r#"import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { type ViteUserConfig, defineConfig } from "vitest/config";
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+
+export default defineConfig({
+  resolve: { conditions: ["@acme/source", "default"] },
+  test: {
+    projects: [
+      "packages/*",
+      "./vitest.compile.config.ts",
+      {
+        extends: true,
+        test: {
+          name: { label: "eager", color: "cyan" },
+          include: ["packages/core/src/**/*.test.ts"],
+          setupFiles: [resolve(__dirname, "scripts/eager.ts")],
+          typecheck: { enabled: false },
+        },
+      },
+    ],
+    watch: false,
+    setupFiles: [resolve(__dirname, "scripts/fail-on-console.ts")],
+    typecheck: { include: ["**/*.test.ts"], enabled: true, tsconfig: "./tsconfig.json" },
+  },
+}) as ViteUserConfig;
+"#;
+const COMPILE: &str = r#"import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { type ViteUserConfig, defineConfig } from "vitest/config";
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+
+export default defineConfig({
+  test: {
+    name: "compile",
+    include: ["packages/core/checks/*.check.ts"],
+    setupFiles: [resolve(__dirname, "tools/enable-compile.ts")],
+  },
+}) as ViteUserConfig;
+"#;
+const BASE: &str = r#"import { defineConfig } from "vitest/config";
+import { fileURLToPath } from "node:url";
+import { dirname, resolve } from "node:path";
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+
+export default defineConfig({
+  test: { setupFiles: [resolve(__dirname, "tools/base-setup.ts")], silent: true },
+});
+"#;
+fn member(define: &str, base: &str, test: &str) -> String {
+    format!("import {{ {define}, mergeConfig }} from \"vitest/config\";\nimport rootConfig from \"{base}\";\n\nexport default mergeConfig(\n  rootConfig,\n  {define}({{ test: {{ {test} }} }})\n) as object;\n")
+}
+const VT: &str = "import { test } from 'vitest';\ntest('a', () => {});\n";
+
+/// Root config with a folder glob, a config file and an inline project; members that merge the root's config (with its
+/// own `projects`) or a shared base; one member without a config.
+fn zod_like() -> tempfile::TempDir {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path();
+    let importing = |f: &str| format!("import {{ test }} from 'vitest';\nimport {{ f }} from '{f}';\ntest('a', () => f());\n");
+    for (rel, text) in [
+        ("package.json", r#"{"name":"root","private":true,"workspaces":["packages/*"],"devDependencies":{"vitest":"4"}}"#.to_string()),
+        ("tsconfig.json", "{}".into()),
+        ("vitest.config.ts", ROOT.into()),
+        ("vitest.compile.config.ts", COMPILE.into()),
+        ("vitest.root.mjs", BASE.into()),
+        ("scripts/eager.ts", "globalThis.eager = 1;\n".into()),
+        ("scripts/fail-on-console.ts", "globalThis.foc = 1;\n".into()),
+        ("tools/enable-compile.ts", "globalThis.compile = 1;\n".into()),
+        ("tools/base-setup.ts", "globalThis.base = 1;\n".into()),
+        ("packages/core/package.json", r#"{"name":"@acme/core"}"#.into()),
+        ("packages/core/vitest.config.ts", member("defineProject", "../../vitest.config.js", "typecheck: { tsconfig: './tsconfig.json' }")),
+        ("packages/core/src/a.ts", "export function f() { return 1; }\n".into()),
+        ("packages/core/src/b.ts", "export function f() { return 2; }\n".into()),
+        ("packages/core/src/a.test.ts", importing("./a")),
+        ("packages/core/src/b.test.ts", importing("./b")),
+        ("packages/core/checks/c.check.ts", importing("../src/b")),
+        ("packages/core/checks/helper.ts", "export const h = 1;\n".into()),
+        ("packages/docs/package.json", r#"{"name":"@acme/docs"}"#.into()),
+        ("packages/docs/vitest.config.ts", member("defineConfig", "../../vitest.root.mjs", "include: ['content/*.spec.ts'], typecheck: { enabled: false }")),
+        ("packages/docs/content/d.spec.ts", VT.into()),
+        ("packages/docs/other/e.spec.ts", VT.into()),
+        ("packages/plain/package.json", r#"{"name":"@acme/plain"}"#.into()),
+        ("packages/plain/p.test.ts", VT.into()),
+        ("elsewhere/x.test.ts", VT.into()),
+    ] {
+        write(p, rel, &text);
+    }
+    commit(p);
+    d
+}
+
+const ALL: [&str; 5] = ["packages/core/checks/c.check.ts", "packages/core/src/a.test.ts", "packages/core/src/b.test.ts", "packages/docs/content/d.spec.ts", "packages/plain/p.test.ts"];
+
+#[test]
+fn projects_named_by_folder_and_file_are_read() {
+    let d = zod_like();
+    // `docs/other` is outside that member's include, and `elsewhere` is in no project.
+    assert_eq!(listed(d.path()), ALL);
+}
+
+#[test]
+fn an_edit_selects_only_its_importers() {
+    let d = zod_like();
+    let p = d.path();
+    assert_eq!(after(p, "packages/core/src/a.ts", "export function f() { return 9; }\n"), (vec!["packages/core/src/a.test.ts".to_string()], false));
+    assert_eq!(after(p, "packages/core/src/b.ts", "export function f() { return 9; }\n"), (vec!["packages/core/checks/c.check.ts".to_string(), "packages/core/src/b.test.ts".to_string()], false));
+}
+
+#[test]
+fn every_file_the_config_is_built_from_counts() {
+    let d = zod_like();
+    let p = d.path();
+    for rel in ["vitest.config.ts", "vitest.compile.config.ts", "vitest.root.mjs", "packages/docs/vitest.config.ts"] {
+        let text = std::fs::read_to_string(p.join(rel)).unwrap().replace("test: {", "test: { retry: 1,");
+        assert!(after(p, rel, &text).1, "{rel} must force a full run");
+    }
+    // A setup file is found where the config that names it is, not where it is imported.
+    for rel in ["scripts/eager.ts", "scripts/fail-on-console.ts", "tools/enable-compile.ts", "tools/base-setup.ts"] {
+        assert_eq!(after(p, rel, "globalThis.changed = 1;\n").0, ALL, "{rel}");
+    }
+}
+
+#[test]
+fn what_cannot_be_resolved_still_runs_everything() {
+    let docs = |body: &str| ("packages/docs/vitest.config.ts", body.to_string());
+    let base = |line: &str| member("defineProject", "../../vitest.root.mjs", "").replace("export default", &format!("{line}\nexport default"));
+    for (rel, text) in [
+        docs(&member("defineProject", "../../gone.mjs", "")),
+        docs(&member("defineProject", "@acme/config", "")),
+        docs(&member("defineProject", "../../vitest.root.mjs", "include: process.env.X")),
+        docs(&member("defineProject", "../../vitest.root.mjs", "...more")),
+        docs(&member("defineProject", "../../vitest.root.mjs", "setupFiles: [pick()]")),
+        docs(&member("defineProject", "../../vitest.root.mjs", "includeSource: ['src/*.ts']")),
+        docs(&member("defineProject", "../../vitest.root.mjs", "root: '../plain'")),
+        docs(&member("defineProject", "../../vitest.root.mjs", "browser: { instances: [{ browser: 'chromium', include: ['x/*.ts'] }] }")),
+        docs(&member("defineProject", "../../vitest.root.mjs", "include: ['../../../out/*.ts']")),
+        docs(&base("rootConfig.test.include = ['x/*.ts'];")),
+        docs(&base("change(rootConfig);")),
+        docs(&base("").replace("\"vitest/config\"", "\"./merge\"")),
+        docs("export default makeConfig();\n"),
+        // The base imports the file that imports it.
+        ("vitest.root.mjs", "import docs from './packages/docs/vitest.config.ts';\nexport default docs;\n".to_string()),
+        ("vitest.root.mjs", BASE.replace("test: {", "test: { include: globs(),")),
+        ("vitest.config.ts", ROOT.replace("\"./vitest.compile.config.ts\"", "\"./gone.config.ts\"")),
+        ("vitest.config.ts", ROOT.replace("\"packages/*\"", "\"packages/*/*\"")),
+        ("vitest.config.ts", ROOT.replace("\"packages/*\"", "...members")),
+        ("vitest.config.ts", ROOT.replace("\"packages/*\"", "\"packages/@(core|docs)\"")),
+        ("vitest.config.ts", ROOT.replace("extends: true", "extends: './gone.ts'")),
+    ] {
+        let d = zod_like();
+        let p = d.path();
+        write(p, rel, &text);
+        let o = Command::new("git").current_dir(p).args(["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-qam", "x"]).output().unwrap();
+        assert!(o.status.success());
+        let (_, full, err) = select(p, &["--base", "HEAD"]);
+        assert!(err.contains("cannot read which tests `vitest.config.ts` includes"), "{rel}: {text}\n{err}");
+        assert!(!full);
+        assert!(after(p, "packages/core/src/a.ts", "export function f() { return 9; }\n").1, "{rel}: {text}");
+    }
+}
+
+#[test]
+fn merged_includes_add_up_and_the_projects_of_a_member_are_ignored() {
+    let d = zod_like();
+    let p = d.path();
+    write(p, "vitest.root.mjs", &BASE.replace("test: {", "test: { include: ['other/*.spec.ts'],"));
+    assert_eq!(listed(p), [&ALL[..4], &["packages/docs/other/e.spec.ts", ALL[4]]].concat());
+}
+
+#[test]
+fn a_string_extends_and_a_negated_glob() {
+    let d = zod_like();
+    let p = d.path();
+    write(p, "vitest.config.ts", &ROOT.replace("\"packages/*\"", "\"packages/*\", \"!packages/plain\", { extends: './vitest.extra.ts', test: { include: ['elsewhere/*.ts'] } }"));
+    write(p, "vitest.extra.ts", "export default { test: { setupFiles: ['./tools/extra.ts'], typecheck: { enabled: true } } };\n");
+    write(p, "tools/extra.ts", "globalThis.extra = 1;\n");
+    write(p, "elsewhere/types.test-d.ts", VT);
+    commit_all(p);
+    let all = [&["elsewhere/types.test-d.ts", "elsewhere/x.test.ts"], &ALL[..4]].concat();
+    assert_eq!(listed(p), all);
+    assert_eq!(after(p, "tools/extra.ts", "globalThis.extra = 2;\n").0, all);
+}
+
+fn commit_all(p: &Path) {
+    for args in [&["add", "-A"][..], &["commit", "-qm", "more"]] {
+        let o = Command::new("git").current_dir(p).args(["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"]).args(args).output().unwrap();
+        assert!(o.status.success());
+    }
+}
+
+#[test]
+fn aliases_of_a_member_config_are_followed() {
+    let d = zod_like();
+    let p = d.path();
+    let config = member("defineProject", "../../vitest.root.mjs", "").replace("defineProject({", "defineProject({ resolve: { alias: { '~lib': resolve(__dirname, 'lib'), '#x': where() } },");
+    write(p, "packages/docs/vitest.config.ts", &config);
+    write(p, "packages/docs/lib/util.ts", "export const u = 1;\n");
+    write(p, "packages/docs/content/far.ts", "export const far = 1;\n");
+    write(p, "packages/docs/content/util.test.ts", "import { u } from '~lib/util';\nimport { test } from 'vitest';\ntest('u', () => u);\n");
+    write(p, "packages/docs/content/x.test.ts", "import x from '#x/y';\nimport { test } from 'vitest';\ntest('x', () => x);\n");
+    commit_all(p);
+    assert!(after(p, "packages/docs/lib/util.ts", "export const u = 2;\n").0.contains(&"packages/docs/content/util.test.ts".to_string()));
+    // An alias whose target cannot be read may lead anywhere, for the imports it covers only.
+    assert_eq!(after(p, "packages/docs/content/far.ts", "export const far = 2;\n").0, ["packages/docs/content/x.test.ts"]);
+}
+
+#[test]
+fn a_member_directory_with_glob_characters_is_not_a_pattern() {
+    let d = zod_like();
+    let p = d.path();
+    write(p, "packages/(app)/package.json", r#"{"name":"@acme/app"}"#);
+    write(p, "packages/(app)/g.test.ts", VT);
+    let mut all: Vec<&str> = vec!["packages/(app)/g.test.ts"];
+    all.extend(ALL);
+    assert_eq!(listed(p), all);
+    write(p, "packages/(app)/vitest.config.ts", "export default { test: { include: ['*.check.ts'] } };\n");
+    assert!(select(p, &["--full"]).2.contains("cannot read which tests"));
+}
