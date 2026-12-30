@@ -198,6 +198,8 @@ pub enum RawKind {
     Class,
     /// A module-level statement that runs at import.
     Stmt,
+    /// A statement like `Stmt` that no other file can read and that does nothing but bind plain values.
+    PrivateValue,
     /// A type that is removed before the file runs (TypeScript `interface`, `type`, `import type`).
     Type,
 }

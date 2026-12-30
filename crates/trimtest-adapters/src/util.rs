@@ -15,13 +15,14 @@ pub fn raw_unit(u: RawUnit) -> Unit {
         kind: match u.kind {
             RawKind::Func => UnitKind::Func,
             RawKind::Class => UnitKind::Class,
-            RawKind::Stmt => UnitKind::Stmt,
+            RawKind::Stmt | RawKind::PrivateValue => UnitKind::Stmt,
             RawKind::Type => UnitKind::Type,
         },
         hash: hash_str(&u.tokens),
         names: u.names,
         refs: u.refs,
         lines: u.body,
+        private: u.kind == RawKind::PrivateValue,
     }
 }
 

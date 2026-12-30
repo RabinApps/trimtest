@@ -88,6 +88,10 @@ pub struct Unit {
     pub refs: Vec<String>,
     /// 1-based inclusive body lines for functions, (0, 0) otherwise.
     pub lines: (u32, u32),
+    /// No other file can read its names, and running it does nothing but bind them: only code of the file itself that
+    /// mentions a name can notice a change.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub private: bool,
 }
 
 /// `src` with the bodies of the functions that did not run blanked, given the keys of those that did.

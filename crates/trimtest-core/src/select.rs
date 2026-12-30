@@ -2169,6 +2169,11 @@ fn unit_decision(
                         return Some((format!("executes a method of {} (class header changed)", k.trim_start_matches("class:")), k.to_string()));
                     }
                 }
+                // `export *` passes on names we cannot see, but never one the file keeps to itself. A type check also
+                // reads the functions that never ran: there, a function using the name keeps the wide answer.
+                let private = o.iter().chain(n.iter()).all(|u| u.private);
+                let checked = |units: &[Unit]| types_matter && units.iter().any(|v| v.key != k && v.refs.iter().any(|r| names.contains(r.as_str())));
+                let hidden = private && !checked(old) && !checked(new);
                 // Name-based propagation: executed code (here and in importers) that mentions a
                 // changed name. Statements and class headers run on import, so they always count.
                 let mentions = |units: &[Unit], ran: Option<&Vec<String>>, skip_key: Option<&str>| -> Option<String> {
@@ -2179,7 +2184,7 @@ fn unit_decision(
                         if v.kind == UnitKind::Func && ran.map(|r| !r.contains(&v.key)).unwrap_or(false) {
                             continue;
                         }
-                        if v.refs.iter().any(|r| r == "*") {
+                        if !hidden && v.refs.iter().any(|r| r == "*") {
                             return Some("*".to_string());
                         }
                         if let Some(nm) = names.iter().find(|nm| v.refs.iter().any(|r| r == **nm)) {
@@ -2220,7 +2225,7 @@ mod tests {
     }
 
     fn func(key: &str, hash: &str) -> Unit {
-        Unit { key: key.into(), kind: UnitKind::Func, hash: hash.into(), names: vec![], refs: vec![], lines: (1, 2) }
+        Unit { key: key.into(), kind: UnitKind::Func, hash: hash.into(), names: vec![], refs: vec![], lines: (1, 2), private: false }
     }
 
     fn rec(exec: &[&str]) -> RecEntry {
@@ -2256,12 +2261,24 @@ mod tests {
 
     #[test]
     fn a_changed_type_counts_only_where_types_matter() {
-        let ty = |hash: &str| Unit { key: "type:T".into(), kind: UnitKind::Type, hash: hash.into(), names: vec!["T".into()], refs: vec![], lines: (0, 0) };
+        let ty = |hash: &str| Unit { key: "type:T".into(), kind: UnitKind::Type, hash: hash.into(), names: vec!["T".into()], refs: vec![], lines: (0, 0), private: false };
         let uses = Unit { refs: vec!["T".into()], ..func("f", "1") };
         let (old, new) = (vec![ty("1"), uses.clone()], vec![ty("2"), uses]);
         let decide = |types_matter| unit_decision("m.ts", &old, &new, &["f".to_string()], &rec(&["f"]), &[], None, types_matter);
         assert!(decide(true).is_some());
         assert!(decide(false).is_none());
+    }
+
+    #[test]
+    fn a_private_value_counts_for_a_type_check_when_any_function_reads_it() {
+        let value = |hash: &str| Unit { key: "n:A".into(), kind: UnitKind::Stmt, hash: hash.into(), names: vec!["A".into()], refs: vec!["A".into()], lines: (0, 0), private: true };
+        let reads = |name: &str| Unit { refs: vec![name.into()], ..func("never_ran", "1") };
+        let star = CacheEntry { fp: String::new(), ex: Default::default(), edges: vec![], units: Some(vec![Unit { key: "x:#1".into(), names: vec![], refs: vec!["*".into()], ..value("1") }]) };
+        let cache: BTreeMap<String, CacheEntry> = [("barrel.ts".to_string(), star)].into();
+        let decide = |name: &str, types_matter| unit_decision("m.ts", &[value("1"), reads(name)], &[value("2"), reads(name)], &[], &rec(&[]), &["barrel.ts"], Some(&cache), types_matter);
+        assert!(decide("A", true).is_some(), "its type may show in the type of a function that never ran");
+        assert!(decide("A", false).is_none());
+        assert!(decide("B", true).is_none(), "nothing reads it");
     }
 
     #[test]

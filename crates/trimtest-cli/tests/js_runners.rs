@@ -189,6 +189,43 @@ fn mocha_recording_selects_by_executed_function() {
     assert_eq!(selected(p), set(&["test/[mul].js", "test/add.js", "test/other.js"]));
 }
 
+/// How many tests each project counts.
+fn totals(d: &Path) -> std::collections::BTreeMap<String, u64> {
+    let v: serde_json::Value = serde_json::from_slice(&tm(d, &["select", "--json"]).stdout).unwrap();
+    v["adapters"].as_array().unwrap().iter().map(|a| (a["adapter"].as_str().unwrap().to_string(), a["total_tests"].as_u64().unwrap())).collect()
+}
+
+/// Shaped after axios: the root only starts the tests of nested packages, which have their own runners.
+#[test]
+fn a_nested_package_keeps_its_bun_and_node_tests_to_itself() {
+    let nested = |script: &str| {
+        let d = tempfile::tempdir().unwrap();
+        write(d.path(), "package.json", &serde_json::json!({ "scripts": { "test:bun": script } }).to_string());
+        write(d.path(), "smoke/bun/package.json", r#"{"devDependencies":{"@types/bun":"1"}}"#);
+        write(d.path(), "smoke/bun/a.test.ts", "import { test } from 'bun:test';\ntest('a', () => {});\n");
+        write(d.path(), "smoke/cjs/package.json", r#"{"devDependencies":{"mocha":"1"}}"#);
+        write(d.path(), "smoke/cjs/b.test.cjs", "it('b', () => {});\n");
+        write(d.path(), "docs/package.json", "{}");
+        write(d.path(), "docs/c.test.js", "import test from 'node:test';\ntest('c', () => {});\n");
+        totals(d.path())
+    };
+    let own = [("bun@smoke/bun", 1), ("mocha@smoke/cjs", 1), ("node-test@docs", 1)].map(|(k, v)| (k.to_string(), v)).into();
+    for script in ["bun test --cwd smoke/bun", "bun test --cwd=./smoke/bun/", "cd smoke/bun && bun test"] {
+        assert_eq!(nested(script), own, "{script}");
+    }
+    assert!(nested("bun test").contains_key("bun"), "runs in the root");
+    assert!(nested("cd smoke/bun && ls; cd ../.. && bun test").contains_key("bun"), "came back");
+}
+
+/// A folder without a `package.json` is no project of its own, so nobody else would run its tests.
+#[test]
+fn bun_tests_in_a_plain_folder_stay_with_the_root() {
+    let d = tempfile::tempdir().unwrap();
+    write(d.path(), "package.json", r#"{"scripts":{"test":"bun test --cwd smoke"}}"#);
+    write(d.path(), "smoke/a.test.ts", "test('a', () => {});\n");
+    assert_eq!(totals(d.path()), [("bun".to_string(), 1)].into());
+}
+
 #[test]
 fn bun_static_graph_selects_importers_and_runs_dot_slash_paths() {
     if !have("bun") {

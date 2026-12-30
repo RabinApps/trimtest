@@ -557,6 +557,7 @@ pub(crate) fn detect_with(root: &Path, cfg: &trimtest_core::config::Config, ws: 
     let forced = |kind: &str, dir: &str| cfg.project.iter().any(|p| p.kind == kind && p.dir.trim_matches('/') == dir);
     let mut maestro_roots: std::collections::BTreeSet<String> = Default::default();
 
+    let packages: std::collections::BTreeSet<String> = markers.iter().filter(|(_, names)| names.iter().any(|n| n == "package.json")).map(|(d, _)| d.clone()).collect();
     let uv_roots = uv_workspace_roots(root, &markers);
     for (dir, names) in &markers {
         // Python
@@ -641,7 +642,7 @@ pub(crate) fn detect_with(root: &Path, cfg: &trimtest_core::config::Config, ws: 
                 e2e.extend(detox::e2e_dirs(dir, &detox_config_text(root, dir, names, &pkg)));
             }
             // Mocha, node:test, Bun, Deno, Cypress, WebdriverIO: detected from config, scripts and sources.
-            let mut peers = jsrunners::detect(root, dir, names, &pkg, &deps, has_pkg);
+            let mut peers = jsrunners::detect(root, dir, names, &pkg, &deps, has_pkg, &packages);
             if peers.wdio_guess {
                 eprintln!(
                     "trimtest: warning: no literal `specs` in the WebdriverIO config under `{}`; assuming test/specs/, e2e/ and *.e2e.* (declare it as a string array, or add [tests] globs)",
