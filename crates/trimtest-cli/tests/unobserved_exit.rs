@@ -384,3 +384,54 @@ fn a_narrowed_full_run_still_exits_3_for_a_file_none_of_its_tests_read() {
     assert_eq!(out.status.code(), Some(3), "nothing reads src/loose.cjs\n{text}");
     assert!(text.contains("src/loose.cjs") && !text.contains("  src/hook.cjs"), "only the unread script is untraced\n{text}");
 }
+
+/// A recorded pytest project: `tests/conftest.py` imports `helpers.py` and applies to `tests/test_a.py`, which names
+/// neither. `lonely/conftest.py` has no test below it.
+fn conftest_repo() -> TempDir {
+    let d = tempfile::tempdir().unwrap();
+    write(d.path(), "pyproject.toml", "[project]\nname='x'\n[tool.pytest.ini_options]\n");
+    write(d.path(), "helpers.py", "X = 1\n");
+    write(d.path(), "tests/conftest.py", "import helpers\n");
+    write(d.path(), "tests/test_a.py", "def test_a():\n    assert True\n");
+    write(d.path(), "other/test_b.py", "def test_b():\n    assert True\n");
+    write(d.path(), "lonely/conftest.py", "Y = 1\n");
+    let out = bin().arg("--root").arg(d.path()).arg("record").output().unwrap();
+    assert!(out.status.success(), "record failed: {}", String::from_utf8_lossy(&out.stderr));
+    d
+}
+
+/// `select` with `extra`: (stdout and stderr, exit code).
+fn select(d: &TempDir, extra: &[&str]) -> (String, Option<i32>) {
+    let out = bin().arg("--root").arg(d.path()).arg("select").args(extra).output().unwrap();
+    (format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)), out.status.code())
+}
+
+/// A `conftest.py` no test imports still reaches the tests it applies to, and so does a file it imports. Reporting
+/// either as "no test is known to reach" next to the tests it selected is a contradiction, and made `--strict` run
+/// everything.
+#[test]
+fn a_conftest_that_selects_tests_is_not_reported_as_reaching_none() {
+    for changed in ["tests/conftest.py", "helpers.py"] {
+        let d = conftest_repo();
+        let old = std::fs::read_to_string(d.path().join(changed)).unwrap();
+        write(d.path(), changed, &format!("{old}Z = 2\n"));
+        for extra in [&[][..], &["--strict"][..]] {
+            let (text, _) = select(&d, extra);
+            assert!(text.contains("tests/test_a.py"), "{changed} {extra:?}: the test below the conftest runs\n{text}");
+            assert!(!text.contains("other/test_b.py"), "{changed} {extra:?}: a test outside its directory does not\n{text}");
+            assert!(!text.contains("no test is known to reach") && !text.contains("not known to affect any test"), "{changed} {extra:?}\n{text}");
+        }
+    }
+}
+
+/// A `conftest.py` with no test below it selects nothing: that one is still reported, and `--strict` runs everything.
+#[test]
+fn a_conftest_with_no_test_below_it_is_still_reported() {
+    let d = conftest_repo();
+    write(d.path(), "lonely/conftest.py", "Y = 2\n");
+    let (text, code) = select(&d, &["--exit-code"]);
+    assert!(text.contains("no test is known to reach") && text.contains("lonely/conftest.py"), "{text}");
+    assert_eq!(code, Some(3), "{text}");
+    let (text, _) = select(&d, &["--strict"]);
+    assert!(text.contains("FULL RUN, 2 tests"), "{text}");
+}
