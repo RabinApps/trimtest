@@ -27,7 +27,7 @@ import { Tabs, TabItem } from '@astrojs/starlight/components';
 <CardGrid stagger>
   <Card title="Language-agnostic" icon="puzzle">
     One core, one adapter per ecosystem: Python (pytest), JS/TS (Jest, Vitest, Playwright), Rust, Go,
-    Java/Kotlin (Gradle, Maven), Swift, Dart/Flutter, C and C++ (Meson), Zig, Ruby, PHP, .NET, Elixir and SQL. It drives each project's own runner.
+    Java/Kotlin (Gradle, Maven), Swift, Dart/Flutter, C and C++ (CMake, Meson), Zig, Ruby, PHP, .NET, Elixir and SQL. It drives each project's own runner.
   </Card>
   <Card title="Conservative by design" icon="approve-check">
     A change it cannot trace, a lockfile, a deleted file nothing depends on: trimtest runs the whole suite
@@ -72,6 +72,7 @@ trimtest run                   # run just those
 | [C, C++ (Meson)](/languages/meson/) | `meson test` | sources in `meson.build`, `#include`, linked libraries |
 | [Zig](/languages/others/) | `zig build test` | `@import("x.zig")`, inline `test` blocks |
 | [Ruby, PHP, .NET, Elixir](/languages/others/) | RSpec, Minitest, PHPUnit, dotnet test, mix test | each language's own imports and references |
+| [C, C++ (CMake)](/languages/cpp/) | CTest (CMake) | what CMake links into each test program, `#include` |
 | [SQL](/languages/sql/) | pgTAP, psql | included files and database objects |
 
 See the [support matrix](/reference/support-matrix/) for how mature each one is.

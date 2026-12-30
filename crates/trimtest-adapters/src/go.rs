@@ -242,11 +242,13 @@ impl Adapter for Go {
         Some(go_units(src)?.into_iter().map(crate::util::raw_unit).collect())
     }
     fn spawns_processes(&self, src: &str) -> bool {
-        static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-        crate::util::re(&RE, r"exec\.Command|os/exec|os\.StartProcess|syscall\.Exec").is_match(src)
+        starts_a_process(src)
     }
     fn tool_version(&self, abs_root: &std::path::Path) -> String {
         tool_output(&["go", "version"], &abs_root.join(&self.root))
+    }
+    fn measures_side_by_side(&self) -> bool {
+        true
     }
     fn coverage(&self, test: &str, abs_root: &std::path::Path, scratch: &std::path::Path) -> Option<CoverageRun> {
         // Sources of other local modules are outside `./...`: stay on the static graph.
@@ -266,6 +268,7 @@ impl Adapter for Go {
         let argv: Vec<String> =
             ["go", "test", "-count=1", "-coverpkg=./...", "-run"].iter().map(|s| s.to_string()).chain([format!("^({})$", names.join("|")), format!("-coverprofile={}", out.display()), pkg]).collect();
         let (root, module, proj) = (abs_root.to_path_buf(), self.module.clone(), self.root.clone());
+        let test_dir = parent(test).to_string();
         Some(CoverageRun {
             before: Box::new(|| {}),
             steps: vec![(Command { cwd: self.root.clone(), argv }, vec![])],
@@ -294,11 +297,22 @@ impl Adapter for Go {
                         let n = e.file_name().to_string_lossy().to_string();
                         let rel = join(d, &n);
                         let x = ext(&n);
+                        // Go never compiles the test files of another package into this test.
+                        if n.ends_with("_test.go") && *d != test_dir {
+                            continue;
+                        }
                         if (x == "go" && (n.ends_with("_test.go") || !seen.contains(&rel) || (!cov.files.contains(&rel) && runs_at_load(&e.path())))) || is_native(x) {
                             cov.opaque.insert(rel);
                         }
                     }
                 }
+                // Loaded without running any of its functions, which the profile would show.
+                for f in cov.opaque.iter().filter(|f| seen.contains(*f) && !cov.files.contains(*f)) {
+                    let Some(units) = std::fs::read_to_string(root.join(f)).ok().and_then(|src| go_units(&src)) else { continue };
+                    cov.idle.insert(f.clone(), units.into_iter().map(|u| u.key).collect());
+                }
+                // The other tests of the package were left out by `-run`.
+                cov.idle.extend(tests_left_out(&root.join(&test_dir), &names).into_iter().map(|(file, keys)| (join(&test_dir, &file), keys)));
                 Ok(cov)
             }),
         })
@@ -410,6 +424,55 @@ pub fn go_work_uses(text: &str) -> Vec<String> {
     out
 }
 
+/// The test functions in the `_test.go` files of `dir` that a run limited to `names` does not start, by file name. Only the
+/// ones no other test code names, which could call them.
+fn tests_left_out(dir: &std::path::Path, names: &[String]) -> Vec<(String, BTreeSet<String>)> {
+    static WORD: OnceLock<Regex> = OnceLock::new();
+    let word = crate::util::re(&WORD, r"\b(?:Test|Benchmark|Fuzz|Example)\w*");
+    let sources: Vec<(String, String)> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .filter(|n| n.ends_with("_test.go"))
+        .filter_map(|n| std::fs::read_to_string(dir.join(&n)).ok().map(|src| (n, src)))
+        .collect();
+    let mut mentions: std::collections::HashMap<&str, usize> = Default::default();
+    for (_, src) in &sources {
+        for line in src.lines().filter(|l| !l.trim_start().starts_with("//")) {
+            word.find_iter(line).for_each(|m| *mentions.entry(m.as_str()).or_default() += 1);
+        }
+    }
+    let left_out = |name: &str| name != "TestMain" && mentions.get(name) == Some(&1) && !names.iter().any(|n| n == name);
+    sources
+        .iter()
+        .filter_map(|(file, src)| {
+            let keys: BTreeSet<String> = go_units(src)?.into_iter().map(|u| u.key).filter(|k| left_out(k)).collect();
+            (!keys.is_empty()).then(|| (file.clone(), keys))
+        })
+        .collect()
+}
+
+/// Does this source start a process, rather than only import `os/exec` or name it in a comment (to look a program up, or
+/// to tell its errors apart)?
+fn starts_a_process(src: &str) -> bool {
+    static STARTS: OnceLock<Regex> = OnceLock::new();
+    static ALIAS: OnceLock<Regex> = OnceLock::new();
+    static CMD: OnceLock<Regex> = OnceLock::new();
+    static RUNS: OnceLock<Regex> = OnceLock::new();
+    if crate::util::re(&STARTS, r"exec(?:abs)?\.Command|os\.StartProcess|syscall\.(?:Exec|ForkExec|StartProcess)").is_match(src) {
+        return true;
+    }
+    // Under another name its uses are not recognizable.
+    if crate::util::re(&ALIAS, r#"([\w.]+)\s*["`]os/exec["`]"#).captures_iter(src).any(|c| !matches!(&c[1], "import" | "exec")) {
+        return true;
+    }
+    // A command can also be filled in by hand, or come from elsewhere and be started here. A pointer to one, or its type
+    // for reflection, starts nothing.
+    let mut commands = crate::util::re(&CMD, r"\bexec\.Cmd\b").find_iter(src).map(|m| src[..m.start()].trim_end()).peekable();
+    commands.peek().is_some() && (crate::util::re(&RUNS, r"\.\s*(?:Run|Start|Output|CombinedOutput)\b").is_match(src) || commands.any(|before| !before.ends_with('*') && !before.ends_with("TypeFor[")))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -431,6 +494,42 @@ mod tests {
             out.extend(go.resolve(test, &imp, &idx));
         }
         out
+    }
+
+    #[test]
+    fn tests_left_out_by_run_are_those_nothing_else_calls() {
+        let d = tempfile::tempdir().unwrap();
+        write(d.path(), "p/a_test.go", "package p\n\nfunc TestA(t *testing.T) {\n\tTestShared(t)\n}\n");
+        write(d.path(), "p/b_test.go", "package p\n\n// TestB is alone.\nfunc TestB(t *testing.T) {\n\thelp()\n}\n\nfunc TestShared(t *testing.T) {\n\thelp()\n}\n\nfunc TestMain(m *testing.M) {\n\thelp()\n}\n\nfunc help() {\n\tprintln()\n}\n");
+        write(d.path(), "p/p.go", "package p\n\nfunc TestNot() {\n\tprintln()\n}\n");
+        let left = tests_left_out(&d.path().join("p"), &["TestA".to_string()]);
+        assert_eq!(left, vec![("b_test.go".to_string(), BTreeSet::from(["TestB".to_string()]))]);
+    }
+
+    #[test]
+    fn importing_or_naming_os_exec_does_not_start_a_process() {
+        for src in [
+            "package a\n\n// Env is the os/exec environment.\nfunc Env() {}\n",
+            "package a\n\nimport \"os/exec\"\n\nfunc Has() bool { _, err := exec.LookPath(\"node\"); return err == nil }\n",
+            "package a\n\nimport (\n\t\"os\"\n\t\"os/exec\"\n)\n\nvar t = reflect.TypeFor[exec.Cmd]()\n\ntype W struct{ c *exec.Cmd }\n",
+        ] {
+            assert!(!starts_a_process(src), "{src}");
+        }
+        for src in [
+            "exec.Command(\"ls\")",
+            "f := exec.CommandContext",
+            "import e \"os/exec\"\nfunc a() { e.Command(\"ls\") }",
+            "import . \"os/exec\"\nfunc a() { Command(\"ls\") }",
+            "import (\n\t\"os\"\n\trun \"os/exec\"\n)",
+            "c := &exec.Cmd{Path: p}",
+            "var c exec.Cmd",
+            "c := new(exec.Cmd)",
+            "func start(c *exec.Cmd) error { return c.Start() }",
+            "os.StartProcess(p, a, nil)",
+            "syscall.ForkExec(p, a, nil)",
+        ] {
+            assert!(starts_a_process(src), "{src}");
+        }
     }
 
     #[test]

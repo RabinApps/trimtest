@@ -86,6 +86,15 @@ fn print_estimate(root: &Path, sel: &Selection) -> Result<()> {
     Ok(())
 }
 
+/// `w` quoted for a POSIX shell when it holds more than plain characters.
+fn shell_word(w: &str) -> String {
+    if !w.is_empty() && w.chars().all(|c| c.is_ascii_alphanumeric() || "-_./=:,+@%".contains(c)) {
+        w.to_string()
+    } else {
+        format!("'{}'", w.replace('\'', "'\\''"))
+    }
+}
+
 /// Write `any`, `count` and `matrix` for GitHub Actions (`needs.x.outputs.matrix` with `fromJSON`).
 pub(crate) fn github_output(adapters: &[Box<dyn Adapter>], sel: &Selection) -> Result<()> {
     let mut matrix = Vec::new();
@@ -99,6 +108,14 @@ pub(crate) fn github_output(adapters: &[Box<dyn Adapter>], sel: &Selection) -> R
         count += if full { s.total_tests } else { tests.len() };
         let (full, size) = run_shape(a.as_ref(), s);
         for batch in if full { vec![Vec::new()] } else { tests.chunks(size).map(|c| c.to_vec()).collect() } {
+            // A follow-up needs what the commands before it left behind, so they are one job.
+            let late = a.follow_up_commands(&batch, full);
+            if !late.is_empty() {
+                let steps: Vec<String> = a.run_commands(&batch, full).iter().chain(&late).map(|c| c.argv.iter().map(|w| shell_word(w)).collect::<Vec<_>>().join(" ")).collect();
+                let cwd = late[0].cwd.clone();
+                matrix.push(serde_json::json!({ "adapter": a.name(), "cwd": if cwd.is_empty() { ".".to_string() } else { cwd }, "command": steps.join(" && ") }));
+                continue;
+            }
             for c in a.run_commands(&batch, full) {
                 matrix.push(serde_json::json!({ "adapter": a.name(), "cwd": if c.cwd.is_empty() { ".".to_string() } else { c.cwd.clone() }, "command": c.argv.join(" ") }));
             }

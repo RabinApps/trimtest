@@ -870,6 +870,9 @@ impl Adapter for Js {
         }
         vec![Command { cwd: self.root.clone(), argv }]
     }
+    fn measures_side_by_side(&self) -> bool {
+        matches!(self.flavor, Flavor::Jest | Flavor::Vitest | Flavor::Mocha | Flavor::NodeTest)
+    }
     fn coverage(&self, test: &str, abs_root: &Path, scratch: &Path) -> Option<CoverageRun> {
         // Bun and Deno report lcov, not V8 coverage; Cypress and WebdriverIO have no recording here.
         if matches!(self.flavor, Flavor::Bun | Flavor::Deno) {

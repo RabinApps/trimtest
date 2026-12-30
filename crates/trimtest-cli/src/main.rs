@@ -101,6 +101,11 @@ enum Cmd {
         /// in trimtest.toml; 0 means no limit.
         #[arg(long, value_name = "SECONDS")]
         timeout: Option<u64>,
+        /// With --coverage: measure up to N test units at once (default 1). For runners whose measurements cannot
+        /// disturb each other (Jest, Vitest, Mocha, node:test, pytest, Go); the others still go one at a time. Only
+        /// use it when the tests themselves can run at the same time: no shared port, database or file.
+        #[arg(long, value_name = "N", requires = "coverage", default_value_t = 1, value_parser = clap::builder::RangedU64ValueParser::<usize>::new().range(1..))]
+        jobs: usize,
     },
     /// Print the tests affected by the current changes.
     Select {
@@ -278,8 +283,8 @@ fn real_main() -> Result<()> {
         }
         Cmd::Check => cmd::inspect::check(&root),
         Cmd::Detect => cmd::inspect::detect(&root),
-        Cmd::Record { run, coverage, lenient, remeasure, update_if_green, timeout } => {
-            cmd::record::record(&root, RecordOpts { run_first: run, coverage, lenient, remeasure, update_if_green, timeout }, level)
+        Cmd::Record { run, coverage, lenient, remeasure, update_if_green, timeout, jobs } => {
+            cmd::record::record(&root, RecordOpts { run_first: run, coverage, lenient, remeasure, update_if_green, timeout, jobs }, level)
         }
         Cmd::Select { base, full, json, paths, tier, format, estimate, exit_code, scope } => {
             cmd::select::select_cmd(&root, SelectOpts { base, full, json, paths, tier, format, estimate, exit_code, scope }, level)

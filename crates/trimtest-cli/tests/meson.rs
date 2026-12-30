@@ -128,3 +128,42 @@ fn run_builds_and_runs_only_the_selected_test_with_real_meson() {
     let log = std::fs::read_to_string(d.path().join("build/meson-logs/testlog.json")).unwrap();
     assert_eq!(log.lines().count(), 2, "{log}");
 }
+
+/// The same tests, declared for CMake too.
+const CMAKE: &str = "cmake_minimum_required(VERSION 3.14)
+project(demo C)
+enable_testing()
+include_directories(include)
+add_library(core STATIC src/core.c)
+add_executable(test_add tests/test_add.c)
+target_link_libraries(test_add core)
+add_executable(test_name tests/test_name.c src/name.c)
+add_test(NAME add COMMAND test_add)
+add_test(NAME name COMMAND test_name)
+";
+
+#[test]
+fn a_project_with_cmake_too_runs_the_selected_test_of_both_without_sharing_a_build_directory() {
+    let works = |tool: &str| Command::new(tool).arg("--version").output().is_ok_and(|o| o.status.success());
+    if !["meson", "ninja", "cmake", "ctest", "make", "cc"].iter().all(|t| works(t)) {
+        eprintln!("skipped: needs meson, ninja, cmake, make and a C compiler");
+        return;
+    }
+    let d = tempfile::tempdir().unwrap();
+    for (p, c) in FILES {
+        write(d.path(), p, c);
+    }
+    write(d.path(), "CMakeLists.txt", CMAKE);
+    let out = Command::new("cmake").args(["-S", ".", "-B", "build"]).current_dir(d.path()).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(trimtest(d.path(), &["record"]).status.success());
+
+    write(d.path(), "src/core.c", "#include <core.h>\nint add(int a, int b) { return b + a; }\n");
+    assert_eq!(selected(&d), set(&[ADD]));
+    let out = trimtest(d.path(), &["run"]);
+    let text = String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{text}");
+    assert!(text.contains("demo:add") && text.contains("ctest"), "both runners run it: {text}");
+    assert!(d.path().join("builddir/meson-private").exists());
+    assert!(!d.path().join("build/meson-private").exists(), "Meson must not write into the CMake build directory: {text}");
+}

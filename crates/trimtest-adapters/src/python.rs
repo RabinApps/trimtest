@@ -806,6 +806,9 @@ impl Adapter for Python {
         let py_args: Vec<&str> = py.iter().map(String::as_str).collect();
         format!("{}; {}", crate::util::tool_output(&cov_args, &abs_root.join(&self.root)), crate::util::tool_output(&py_args, abs_root))
     }
+    fn measures_side_by_side(&self) -> bool {
+        self.runner == PyRunner::Pytest
+    }
     fn coverage(&self, test: &str, abs_root: &Path, scratch: &Path) -> Option<CoverageRun> {
         let proj = abs_root.join(&self.root);
         let data = scratch.join("cov.data");

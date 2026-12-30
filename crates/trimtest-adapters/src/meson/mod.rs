@@ -186,7 +186,14 @@ impl Meson {
         let found = ["build", "builddir", "_build"].iter().map(|s| s.to_string()).chain(below("")).find(|d| ready(d));
         // `build/debug`, `out/x64`
         let found = found.or_else(|| ["build", "builddir", "_build", "out"].iter().flat_map(|d| below(d)).find(|d| ready(d)));
-        found.map_or(("build".to_string(), false), |d| (d, true))
+        found.map_or_else(|| (self.new_build_dir(), false), |d| (d, true))
+    }
+
+    /// Where to set up a build. `build` is left to CMake in a project that has both: one directory cannot hold two builds.
+    fn new_build_dir(&self) -> String {
+        let cmake = self.abs.join("CMakeLists.txt").is_file();
+        let free = |d: &&str| !(cmake && *d == "build") && !self.abs.join(d).join("CMakeCache.txt").exists();
+        ["build", "builddir"].into_iter().find(free).unwrap_or("build-meson").to_string()
     }
 
     /// Names of the tests an existing build has, and of those that its last run (since `started`) ran.

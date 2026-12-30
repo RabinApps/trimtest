@@ -7,7 +7,7 @@ head:
 ---
 
 trimtest walks the repository for project markers (a `pyproject.toml`, `package.json`, `Cargo.toml`, `go.mod`,
-`pubspec.yaml`, `Package.swift`, `build.zig`, `meson.build`, `pom.xml`, `build.gradle*`, ...) and treats each as a project with
+`pubspec.yaml`, `Package.swift`, `build.zig`, `CMakeLists.txt`, `meson.build`, `pom.xml`, `build.gradle*`, ...) and treats each as a project with
 its own adapter, runner and baseline.
 
 ```bash

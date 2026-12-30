@@ -51,6 +51,7 @@ Comment and spacing edits select nothing.
 
 trimtest uses the build directory that is already set up: `build`, `builddir`, `_build`, or another directory of the project.
 Set `TRIMTEST_MESON_BUILD_DIR` to choose one. When there is none, it runs `meson setup build` first, with default options.
+A project that also has a `CMakeLists.txt` gets `builddir` instead, because `build` is where trimtest looks for CMake.
 The selected tests run with one `meson test` command, which also builds what they need and nothing else.
 
 To start Meson another way, set the launcher in `trimtest.toml`:

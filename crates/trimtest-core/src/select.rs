@@ -28,6 +28,10 @@ pub fn is_skipped_dir(path: &Path) -> bool {
     if ALWAYS_SKIP.contains(&name) {
         return true;
     }
+    // A CMake build directory, whatever its name. One made inside the sources is not only that.
+    if path.join("CMakeCache.txt").exists() && !path.join("CMakeLists.txt").exists() {
+        return true;
+    }
     let parent = path.parent().unwrap_or(path);
     let has = |files: &[&str]| files.iter().any(|f| parent.join(f).exists());
     match name {
@@ -105,7 +109,7 @@ fn is_inert(path: &str) -> bool {
 /// Extensions of files that are program text some adapter parses for imports.
 const CODE_EXT: &[&str] = &[
     "js", "jsx", "mjs", "cjs", "ts", "tsx", "mts", "cts", "py", "pyi", "rs", "go", "java", "kt", "kts", "rb", "php", "cs", "fs", "vb", "ex", "exs", "erl", "hrl", "dart", "swift", "m", "mm", "h",
-    "hpp", "c", "cc", "cpp", "zig", "scala", "groovy", "gradle",
+    "hpp", "hh", "hxx", "inl", "ipp", "tpp", "c", "cc", "cpp", "cxx", "cu", "zig", "scala", "groovy", "gradle",
 ];
 
 /// A tracked file a test may read at run time without executing a line of it: data, fixtures, configuration,
@@ -2117,6 +2121,21 @@ pub fn full_selection(scan: &Scan, adapters: &[Box<dyn Adapter>], reason: &str) 
     Selection { baseline: "none".into(), changed: vec![], unobserved: vec![], adapters: out }
 }
 
+/// A type check reads code that never runs. Can it notice, in another file or in code that did not change, that unit `k`
+/// (binding `names`, which only this file can read) was added or removed? Not when only functions that changed too
+/// mention a name, in a body whose return type is written out: then nothing of it shows in their types. Such a
+/// function is judged by its own change.
+fn unseen_by_type_check(k: &str, names: &BTreeSet<&str>, old: &[Unit], new: &[Unit]) -> bool {
+    let mentions = |v: &Unit| v.refs.iter().any(|r| names.contains(r.as_str()));
+    let shows = |v: &Unit| !v.refs.iter().any(|r| r == "->") || v.refs.iter().any(|r| r.strip_prefix("->").is_some_and(|r| names.contains(r)));
+    let one_side = |has: &[Unit], without: &[Unit]| {
+        // Something must use it: `noUnusedLocals` reports a name that nothing does.
+        let users: Vec<&Unit> = has.iter().filter(|v| v.key != k && mentions(v)).collect();
+        !without.iter().any(|v| v.key == k || mentions(v)) && !users.is_empty() && users.iter().all(|v| v.kind == UnitKind::Func && !shows(v))
+    };
+    one_side(new, old) || one_side(old, new)
+}
+
 /// Function-level decision for one test and one changed file it executed.
 /// `exec` = function keys the test ran in `file` (from the recording, i.e. the old version).
 #[allow(clippy::too_many_arguments)]
@@ -2170,6 +2189,8 @@ fn unit_decision(
                         return Some((format!("executes a method of {} (class header changed)", k.trim_start_matches("class:")), k.to_string()));
                     }
                 }
+                // `export *` passes on names we cannot see, but never one the file keeps to itself.
+                let hidden = o.iter().chain(n.iter()).all(|u| u.private) && (!types_matter || unseen_by_type_check(k, &names, old, new));
                 // Name-based propagation: executed code (here and in importers) that mentions a
                 // changed name. Statements and class headers run on import, so they always count.
                 let mentions = |units: &[Unit], ran: Option<&Vec<String>>, skip_key: Option<&str>| -> Option<String> {
@@ -2180,7 +2201,7 @@ fn unit_decision(
                         if v.kind == UnitKind::Func && ran.map(|r| !r.contains(&v.key)).unwrap_or(false) {
                             continue;
                         }
-                        if v.refs.iter().any(|r| r == "*") {
+                        if !hidden && v.refs.iter().any(|r| r == "*") {
                             return Some("*".to_string());
                         }
                         if let Some(nm) = names.iter().find(|nm| v.refs.iter().any(|r| r == **nm)) {
@@ -2221,7 +2242,7 @@ mod tests {
     }
 
     fn func(key: &str, hash: &str) -> Unit {
-        Unit { key: key.into(), kind: UnitKind::Func, hash: hash.into(), names: vec![], refs: vec![], lines: (1, 2) }
+        Unit { key: key.into(), kind: UnitKind::Func, hash: hash.into(), names: vec![], refs: vec![], lines: (1, 2), private: false }
     }
 
     fn rec(exec: &[&str]) -> RecEntry {
@@ -2257,12 +2278,45 @@ mod tests {
 
     #[test]
     fn a_changed_type_counts_only_where_types_matter() {
-        let ty = |hash: &str| Unit { key: "type:T".into(), kind: UnitKind::Type, hash: hash.into(), names: vec!["T".into()], refs: vec![], lines: (0, 0) };
+        let ty = |hash: &str| Unit { key: "type:T".into(), kind: UnitKind::Type, hash: hash.into(), names: vec!["T".into()], refs: vec![], lines: (0, 0), private: false };
         let uses = Unit { refs: vec!["T".into()], ..func("f", "1") };
         let (old, new) = (vec![ty("1"), uses.clone()], vec![ty("2"), uses]);
         let decide = |types_matter| unit_decision("m.ts", &old, &new, &["f".to_string()], &rec(&["f"]), &[], None, types_matter);
         assert!(decide(true).is_some());
         assert!(decide(false).is_none());
+    }
+
+    #[test]
+    fn a_type_check_sees_a_private_name_unless_only_changed_bodies_use_it() {
+        let unit = |key: &str, kind: UnitKind, hash: &str, refs: &[&str]| Unit {
+            key: key.into(),
+            kind,
+            hash: hash.into(),
+            names: vec![],
+            refs: refs.iter().map(|r| r.to_string()).collect(),
+            lines: (0, 0),
+            private: false,
+        };
+        let star = CacheEntry { fp: String::new(), ex: Default::default(), edges: vec![], units: Some(vec![unit("x:#1", UnitKind::Stmt, "1", &["*"])]) };
+        let cache: BTreeMap<String, CacheEntry> = [("barrel.ts".to_string(), star)].into();
+        let decide = |old: &[Unit], new: &[Unit]| unit_decision("m.ts", old, new, &[], &rec(&[]), &["barrel.ts"], Some(&cache), true).is_some();
+        let wide = |old: &[Unit], new: &[Unit]| {
+            assert_eq!(decide(old, new), decide(new, old), "adding and removing are the same");
+            decide(old, new)
+        };
+        let f = |hash: &str, refs: &[&str]| unit("f", UnitKind::Func, hash, refs);
+        for (key, kind) in [("n:A", UnitKind::Stmt), ("type:A", UnitKind::Type)] {
+            let a = |hash: &str| Unit { names: vec!["A".into()], private: true, ..unit(key, kind, hash, &["A"]) };
+            let plain = f("1", &["->", "->x", "x"]);
+            let before = [plain.clone()];
+            assert!(!wide(&before, &[a("1"), f("2", &["->", "->x", "x", "A"])]), "only a body that changed too");
+            assert!(wide(&before, &[a("1"), f("2", &["->", "->A", "A"])]), "in the signature");
+            assert!(wide(&before, &[a("1"), f("2", &["A"])]), "the return type is inferred");
+            assert!(wide(&before, &[a("1"), plain]), "nothing uses it");
+            let user = f("1", &["->", "A"]);
+            assert!(wide(std::slice::from_ref(&user), &[a("1"), user.clone()]), "code that did not change mentioned it: it hides something");
+            assert!(wide(&[a("1"), user.clone()], &[a("2"), user]), "changed: a body that did not may no longer fit");
+        }
     }
 
     #[test]

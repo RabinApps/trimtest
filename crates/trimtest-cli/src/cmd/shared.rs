@@ -112,7 +112,7 @@ pub(crate) fn compute(root: &Path, base: Option<String>, full: bool, tier: Tier,
     let cfg = Config::load(root)?;
     let adapters = trimtest_adapters::detect(root, &cfg);
     if adapters.is_empty() {
-        bail!("no supported test project found under {} (looked for pytest, jest, vitest, playwright, mocha, node:test, bun, deno, cypress, webdriverio, cargo, go, flutter/dart, gradle/maven, swiftpm, Xcode projects, zig, meson, pgTAP/psql scripts){}", root.display(), excluded_note(&excluded_names(root, &cfg)));
+        bail!("no supported test project found under {} (looked for pytest, jest, vitest, playwright, mocha, node:test, bun, deno, cypress, webdriverio, cargo, go, flutter/dart, gradle/maven, swiftpm, Xcode projects, zig, CMake/CTest, Meson, pgTAP/psql scripts){}", root.display(), excluded_note(&excluded_names(root, &cfg)));
     }
     let mut map = Map::load(root)?;
     warn_if_stale(root, map.as_ref());
@@ -221,6 +221,12 @@ pub(crate) fn run_shape(a: &dyn Adapter, s: &trimtest_core::select::AdapterSelec
     let everything = a.full_selection_is_unfiltered() && s.total_tests > 0 && tests.len() == s.total_tests && a.unrunnable(&tests).is_empty();
     let full = (s.full.is_some() || everything) && !(a.full_run_needs_files() && !tests.is_empty());
     (full, a.batch_size().unwrap_or(CHUNK))
+}
+
+/// The commands of one batch in order, each with whether it is a follow-up. Those are worked out when they are reached,
+/// after the caller ran the ones before.
+pub(crate) fn commands<'a>(a: &'a dyn Adapter, tests: &'a [String], all: bool) -> impl Iterator<Item = (trimtest_core::Command, bool)> + 'a {
+    a.run_commands(tests, all).into_iter().map(|c| (c, false)).chain(std::iter::once_with(move || a.follow_up_commands(tests, all)).flatten().map(|c| (c, true)))
 }
 
 /// A project with no tests (a nested example package) would make runners like pytest exit with "no tests
@@ -361,7 +367,7 @@ impl Log {
     }
 }
 
-fn write_std(err: bool, bytes: &[u8]) {
+pub(crate) fn write_std(err: bool, bytes: &[u8]) {
     use std::io::Write;
     if err {
         let _ = std::io::stderr().write_all(bytes);

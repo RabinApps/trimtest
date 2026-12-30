@@ -76,6 +76,10 @@ recording (`--tier static` ignores them). Recordings:
 - are ignored if the test file changed since, if the coverage tool version changed, or if you compare against
   another `--base`; those tests fall back to the static graph.
 
+Measuring one test file at a time is slow for a large suite. `--jobs 4` measures up to four at once, for Jest, Vitest,
+Mocha, `node:test`, pytest and Go. Use it only when your tests can run at the same time: two that need the same port,
+database or file would fail, or wait for each other.
+
 Re-recording keeps every recording whose test file and executed files are unchanged and re-measures the rest
 (`--remeasure` forces everything). `record` baselines the tree *after* the run, so files tests create, like
 `Cargo.lock`, are not seen as changes.
@@ -108,6 +112,7 @@ Re-recording keeps every recording whose test file and executed files are unchan
 | .NET (xUnit, NUnit, MSTest) | yes | yes (coverlet collector, Cobertura; file-level) | no |
 | Elixir (ExUnit) | yes | no | no |
 | SQL / PostgreSQL (pgTAP, psql scripts) | yes | no | no |
+| C, C++ (CMake with CTest) | yes | no | no |
 
 ## Soundness of the file-level recordings (Ruby, PHP, .NET, Bun, Deno)
 
@@ -145,7 +150,7 @@ files. Both record whole files (a loaded file counts as used), so selection is n
 
 ## What "falls back to the static graph" means
 
-C and C++, Zig, Cypress, WebdriverIO, Elixir and SQL have no recorded tier, so they use the static graph; so does any other language where `record --coverage` has no support. They do **not** run every test: the
+Zig, Cypress, WebdriverIO, Elixir, SQL and C/C++ have no recorded tier, so they use the static graph; so does any other language where `record --coverage` has no support. They do **not** run every test: the
 graph decides, and the safety rules still apply. Go, Swift and Dart resolve imports at compile time, so the
 static graph is already exact there, before any recording. Statement-less files such as Go constants never appear in coverage output,
 which would make recordings *less* safe, so they are deliberately not recorded.

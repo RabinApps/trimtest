@@ -84,10 +84,15 @@ pub struct Unit {
     pub hash: String,
     /// Names bound at module/class level.
     pub names: Vec<String>,
-    /// Identifiers the unit mentions (`*` = wildcard import).
+    /// Identifiers the unit mentions (`*` = wildcard import). A function whose return type is written out also lists
+    /// `->`, and `->name` for each name in its signature (TypeScript).
     pub refs: Vec<String>,
     /// 1-based inclusive body lines for functions, (0, 0) otherwise.
     pub lines: (u32, u32),
+    /// No other file can read its names, and running it (a type does not run) does nothing but bind them: only code of
+    /// the file itself that mentions a name can notice a change.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub private: bool,
 }
 
 /// `src` with the bodies of the functions that did not run blanked, given the keys of those that did.
@@ -161,6 +166,9 @@ pub struct Covered {
     /// helpers outside the measured classes). Selection treats the ones a test statically
     /// depends on as executed.
     pub opaque: BTreeSet<String>,
+    /// Functions (unit keys) of opaque files that certainly did not run. What only they do, such as starting a
+    /// process, says nothing about the test; every change to the file still does.
+    pub idle: BTreeMap<String, BTreeSet<String>>,
     /// The measurement can only add to what the static graph already says (browser coverage cannot see
     /// backend code, markup, styles or config): the test keeps every file it statically depends on.
     pub extends_static: bool,
@@ -251,6 +259,11 @@ pub trait Adapter: Send + Sync {
     }
     /// Native commands that run `tests` (or everything when `all`).
     fn run_commands(&self, tests: &[String], all: bool) -> Vec<Command>;
+    /// Commands to run after those of [`Adapter::run_commands`] succeeded, worked out only then: the names of a compiled
+    /// project's tests can be known only once it is built.
+    fn follow_up_commands(&self, _tests: &[String], _all: bool) -> Vec<Command> {
+        Vec::new()
+    }
     /// Why any change this adapter owns must run its whole suite: it is configured, but what it runs
     /// is unknown (`total_tests` is what could be found). Such a suite runs even when that is nothing.
     fn run_all_reason(&self, _total_tests: usize) -> Option<String> {
@@ -362,6 +375,11 @@ pub trait Adapter: Send + Sync {
     /// tool invalidates it, since the files it reports may differ.
     fn tool_version(&self, _abs_root: &std::path::Path) -> String {
         String::new()
+    }
+    /// Can several units be measured at the same time? Only when a measurement writes nowhere but to its own scratch
+    /// directory and the runner's own caches allow it: no build directory or report file that two would share.
+    fn measures_side_by_side(&self) -> bool {
+        false
     }
     /// Run one test unit under the ecosystem's coverage tooling. `scratch` is a private,
     /// empty directory for outputs. `None` = this adapter has no recorded tier.

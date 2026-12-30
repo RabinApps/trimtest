@@ -80,6 +80,19 @@ pub struct Config {
     /// `testDir`, `testMatch` or `projects` (from `process.env`, say).
     #[serde(default)]
     pub playwright: Playwright,
+    /// C and C++ projects built with CMake.
+    #[serde(default)]
+    pub cmake: Cmake,
+}
+
+/// `[cmake]`: where the build of a CMake project is.
+#[derive(Debug, Default, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Cmake {
+    /// The configured build directory (repo-relative or absolute) that says what each test is built from, and in which
+    /// `trimtest run` builds and tests. Unset = `build`, or the configured directory found in the project.
+    #[serde(default)]
+    pub build_dir: Option<String>,
 }
 
 /// `[playwright]`: state what an unreadable Playwright config resolves to, so the runner stops being
@@ -128,12 +141,12 @@ pub enum OnUnobserved {
 
 /// The `[[project]] kind` values the adapters recognise.
 pub const PROJECT_KINDS: &[&str] =
-    &["python", "js", "rust", "go", "dart", "jvm", "swift", "zig", "meson", "ruby", "php", "dotnet", "elixir", "sql", "patrol", "maestro", "detox", "android-instrumented"];
+    &["python", "js", "rust", "go", "dart", "jvm", "swift", "zig", "meson", "ruby", "php", "dotnet", "elixir", "sql", "cmake", "patrol", "maestro", "detox", "android-instrumented"];
 
 /// `[[project]]`: force an adapter of `kind` at `dir`.
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct Project {
-    /// `python`, `js`, `rust`, `go`, `dart`, `jvm`, `swift`, `zig`, `meson`, `ruby`, `php`, `dotnet`, `elixir` or `sql` (plus `patrol`, `maestro`, `detox`, `android-instrumented`).
+    /// `python`, `js`, `rust`, `go`, `dart`, `jvm`, `swift`, `zig`, `meson`, `ruby`, `php`, `dotnet`, `elixir`, `sql` or `cmake` (plus `patrol`, `maestro`, `detox`, `android-instrumented`).
     pub kind: String,
     pub dir: String,
 }
@@ -159,6 +172,7 @@ impl Default for Config {
             max_depth: None,
             project: Vec::new(),
             playwright: Playwright::default(),
+            cmake: Cmake::default(),
             full_run: FullRun::default(),
             flaky: Flaky::default(),
             cache: CacheCfg::default(),

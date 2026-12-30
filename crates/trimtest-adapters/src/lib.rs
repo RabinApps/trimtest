@@ -1,6 +1,7 @@
 //! Per-ecosystem adapters and project detection.
 mod android_instr;
 mod cfamily;
+mod cmake;
 mod cov;
 #[cfg(test)]
 mod pw_cov_test;
@@ -531,8 +532,9 @@ pub(crate) fn detect_with(root: &Path, cfg: &trimtest_core::config::Config, ws: 
             "ruby" => "Gemfile",
             "php" => "composer.json",
             "sql" => sql::MARKER,
+            "cmake" => "CMakeLists.txt",
             other => {
-                eprintln!("trimtest: warning: [[project]] kind `{other}` is not recognised (python, js, rust, go, dart, jvm, swift, zig, meson, patrol, maestro, detox, android-instrumented, dotnet, elixir, ruby, php, sql)");
+                eprintln!("trimtest: warning: [[project]] kind `{other}` is not recognised (python, js, rust, go, dart, jvm, swift, zig, meson, patrol, maestro, detox, android-instrumented, dotnet, elixir, ruby, php, sql, cmake)");
                 continue;
             }
         };
@@ -569,6 +571,7 @@ pub(crate) fn detect_with(root: &Path, cfg: &trimtest_core::config::Config, ws: 
     let forced = |kind: &str, dir: &str| cfg.project.iter().any(|p| p.kind == kind && p.dir.trim_matches('/') == dir);
     let mut maestro_roots: std::collections::BTreeSet<String> = Default::default();
 
+    let packages: std::collections::BTreeSet<String> = markers.iter().filter(|(_, names)| names.iter().any(|n| n == "package.json")).map(|(d, _)| d.clone()).collect();
     let uv_roots = uv_workspace_roots(root, &markers);
     for (dir, names) in &markers {
         // Python
@@ -662,7 +665,7 @@ pub(crate) fn detect_with(root: &Path, cfg: &trimtest_core::config::Config, ws: 
                 e2e.extend(detox::e2e_dirs(dir, &detox_config_text(root, dir, names, &pkg)));
             }
             // Mocha, node:test, Bun, Deno, Cypress, WebdriverIO: detected from config, scripts and sources.
-            let mut peers = jsrunners::detect(root, dir, names, &pkg, &deps, has_pkg);
+            let mut peers = jsrunners::detect(root, dir, names, &pkg, &deps, has_pkg, &packages);
             if peers.wdio_guess {
                 eprintln!(
                     "trimtest: warning: no literal `specs` in the WebdriverIO config under `{}`; assuming test/specs/, e2e/ and *.e2e.* (declare it as a string array, or add [tests] globs)",
@@ -937,6 +940,12 @@ pub(crate) fn detect_with(root: &Path, cfg: &trimtest_core::config::Config, ws: 
     for dir in dotnet::roots(&markers, &|rel| std::fs::read_to_string(root.join(rel)).unwrap_or_default()) {
         if claim("dotnet", &dir) {
             out.push(Box::new(dotnet::Dotnet::load(root, &dir, &markers)));
+        }
+    }
+    // C and C++ with CMake and CTest.
+    for dir in cmake::roots(root, &markers, &|d| forced("cmake", d)) {
+        if claim("cmake", &dir) {
+            out.push(Box::new(cmake::Cmake::load(root, &dir, cfg.cmake.build_dir.as_deref())));
         }
     }
     // SQL (pgTAP, psql scripts): detected last, so a plain script folder only counts when no other project shares its root.
