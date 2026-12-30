@@ -1095,6 +1095,19 @@ fn read_by_tests(a: &dyn Adapter, graph: &BTreeMap<String, CacheEntry>, all_chan
 }
 
 impl<'a> Pass<'a> {
+    /// For an adapter that runs in full: the changed files its selection would have traced without the full run. A
+    /// trigger changed beside a file does not make that file untraced. One the adapter cannot trace is left out, so it
+    /// is still reported and `--strict` still runs every project. Selects nothing.
+    fn traced(&self) -> BTreeSet<String> {
+        let mut scratch = Chosen { graph: self.graph, picked: BTreeMap::new(), dropped: BTreeMap::new() };
+        let (mut handled, mut traced, mut missed) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
+        self.reach(&mut scratch, &mut handled, &mut traced, &mut missed);
+        self.user_mappings(&mut scratch, &mut handled, &mut traced);
+        self.non_code_files(&mut scratch, &mut traced);
+        traced.extend(handled.into_iter().filter(|c| !missed.contains(c)));
+        traced
+    }
+
     fn new(ch: &'a Change<'a>, a: &'a dyn Adapter, graph: &'a BTreeMap<String, CacheEntry>, tests: &'a [&'a String]) -> Pass<'a> {
         let rev = Rev::new(graph, ch.old_map.and_then(|m| m.cache.get(&a.name())));
         // Recorded tier: only trust a recording made against the current version of the test file.
@@ -1793,6 +1806,8 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
     // Changed files that are full-run triggers for a project that runs in full. Kept apart from `handled`, which also
     // turns the directory fallback off for a file: these only stop being reported as unobserved.
     let mut covered: BTreeSet<String> = BTreeSet::new();
+    // Changed files a project that runs in full traces (see `Pass::traced`). Kept apart from `observed` for that reason.
+    let mut traced_in_full: BTreeSet<String> = BTreeSet::new();
     let mut unobserved: BTreeSet<String> = BTreeSet::new();
     // Changed files some adapter's test does reach: the others tracking them does not make them unobserved.
     let mut observed: BTreeSet<String> = BTreeSet::new();
@@ -1816,6 +1831,14 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
             None => None,
         };
         if let Some(r) = full {
+            if all_changed.iter().any(|c| !handled.contains(c) && !covered.contains(c) && !is_doc_noise(c)) {
+                let mut pass = Pass::new(&ch, a.as_ref(), graph, tests);
+                if let Some(base) = merge_base {
+                    pass.base = Some(base);
+                    pass.keep_users_of_removed_names(base);
+                }
+                traced_in_full.extend(pass.traced());
+            }
             sel.selected = tests.iter().map(|t| SelectedTest::full(t, &r)).collect();
             sel.full = Some(r);
             out.push(sel);
@@ -1903,10 +1926,10 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
         }
     }
 
-    unobserved.retain(|c| !observed.contains(c));
+    unobserved.retain(|c| !observed.contains(c) && !traced_in_full.contains(c));
     unobserved.extend(e2e_missed);
     for c in &all_changed {
-        if !handled.contains(c) && !covered.contains(c) && !is_doc_noise(c) {
+        if !handled.contains(c) && !covered.contains(c) && !traced_in_full.contains(c) && !is_doc_noise(c) {
             unobserved.insert(c.clone());
         }
     }
