@@ -1,1 +1,0 @@
-- Releases no longer leave PyPI behind when GitHub has no free macOS runner, as happened with 0.1.11 and 0.1.13 until the job was re-run. The macOS and Windows wheels are now checked before any channel publishes, and a release that misses a channel for any reason ends in a failed job and an open issue that names it.
