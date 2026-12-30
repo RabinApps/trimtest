@@ -16,6 +16,7 @@ description: Which languages and runners trimtest supports on which tier, and wh
 | Swift (SwiftPM) | yes | yes (`swift test --enable-code-coverage`) | yes |
 | Objective-C (SwiftPM targets) | yes | yes (same tool, file-level) | no |
 | Swift, Objective-C (Xcode projects) | yes | yes (`xcodebuild -enableCodeCoverage`, `xccov`) | yes |
+| C, C++ (Meson) | yes | no | no |
 | Zig | yes | no | no |
 | Python (unittest, nose2, behave) | yes | yes (coverage.py) | yes |
 | Mocha, `node:test` | yes | yes (V8 coverage) | yes (by function name) |
@@ -38,7 +39,7 @@ newest ones with matching care:
 | Maturity | Runners |
 |---|---|
 | Stable: run against the real tool and benchmarked by mutation on several real repositories with zero misses | pytest, Vitest, `go test`, `cargo test`, Maven (Java, Kotlin), `dart test`, `flutter test` (including a real Flutter app) |
-| Beta: run against the real tool, with zero misses where benchmarked by mutation, but on one repository, a small suite or few mutations, or verified by hand only | Jest (one repository, 9 test files; the suite caught 3 of 12 faults), SwiftPM (one Linux repository), Mocha, `node:test`, Deno, Python unittest, Ruby (RSpec), PHP (PHPUnit), .NET (xUnit). Bun was benched on a repository with a single source file, so that run says little. Gradle and Playwright (Chromium) were verified by hand on small real projects, not by mutation. nose2, behave and Minitest ran against the real tool but were not benched |
+| Beta: run against the real tool, with zero misses where benchmarked by mutation, but on one repository, a small suite or few mutations, or verified by hand only | Jest (one repository, 9 test files; the suite caught 3 of 12 faults), SwiftPM (one Linux repository), Mocha, `node:test`, Deno, Python unittest, Ruby (RSpec), PHP (PHPUnit), .NET (xUnit). C and C++ with Meson was checked with planted changes on scrcpy and json-c. Bun was benched on a repository with a single source file, so that run says little. Gradle and Playwright (Chromium) were verified by hand on small real projects, not by mutation. nose2, behave and Minitest ran against the real tool but were not benched |
 | Experimental: not run against a real runner here (they need a device or browser, or the runner was unavailable), covered by unit and injected-recording tests only; Elixir is the exception, run against real `mix test` but with a benchmark that shows no precision | Elixir (ExUnit; the benchmark selected every test on every mutation, so it shows no precision), Flutter Patrol, Maestro, Detox, Android instrumented, Cypress, WebdriverIO, Pest, NUnit, MSTest, Zig, SQL (pgTAP, psql), Objective-C (SwiftPM; needs macOS, not run here), Xcode projects (run on macOS only; iOS simulators, UI tests and CocoaPods not run here) |
 
 Experimental runners have the static graph as their floor, and config, lock files and native projects run
@@ -55,7 +56,7 @@ benchmark; only their static tier was benchmarked (RSpec, PHPUnit). Treat them a
 
 `go test`, `swift test`, pytest with coverage.py, Jest 29, Vitest, Playwright (real Chromium), `cargo test` with
 `cargo llvm-cov`, Gradle 8 and Maven 3 with JaCoCo, Dart 3 and Flutter 3 (static and recorded), Mocha, `node:test`,
-Bun, Deno, behave, nose2, RSpec, Minitest, PHPUnit, xUnit and ExUnit.
+Bun, Deno, behave, nose2, RSpec, Minitest, PHPUnit, xUnit, ExUnit and `meson test`.
 "Verified" means the real-tool tests ran, not that a benchmark covered them (see Maturity). `patrol_cli` was only checked for how it parses
 the arguments trimtest builds. Zig is covered by unit tests and `--dry-run` so far.
 
@@ -69,7 +70,7 @@ push, and the soundness bench reports zero misses on each, over a smaller set of
 
 - Xcode projects that reference targets of another `.xcodeproj`, and binary or XCFramework targets.
 - Android-specific test runners and Android Gradle modules (they fall back to the static graph).
-- Recorded tier for Zig, and for Playwright projects that run Firefox or WebKit (Chromium only).
+- Recorded tier for C, C++ and Zig, and for Playwright projects that run Firefox or WebKit (Chromium only).
 
 Recordings are tied to the coverage tool version and the commit they were made at; against another `--base`
 they are ignored with a warning.

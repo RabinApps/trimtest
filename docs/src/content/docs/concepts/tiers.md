@@ -94,6 +94,7 @@ Re-recording keeps every recording whose test file and executed files are unchan
 | Dart, Flutter | yes | yes (`dart test --coverage`, `flutter test --coverage`) | yes |
 | Swift (SwiftPM) | yes | yes (`swift test --enable-code-coverage`) | yes |
 | Objective-C (SwiftPM targets) | yes | yes (same tool, file-level) | no |
+| C, C++ (Meson) | yes | no | no |
 | Zig | yes | no | no |
 | Python (unittest, nose2, behave) | yes | yes (coverage.py) | yes |
 | Mocha, `node:test` | yes | yes (V8 coverage) | yes (by function name) |
@@ -144,7 +145,7 @@ files. Both record whole files (a loaded file counts as used), so selection is n
 
 ## What "falls back to the static graph" means
 
-Zig, Cypress, WebdriverIO, Elixir and SQL have no recorded tier, so they use the static graph; so does any other language where `record --coverage` has no support. They do **not** run every test: the
+C and C++, Zig, Cypress, WebdriverIO, Elixir and SQL have no recorded tier, so they use the static graph; so does any other language where `record --coverage` has no support. They do **not** run every test: the
 graph decides, and the safety rules still apply. Go, Swift and Dart resolve imports at compile time, so the
 static graph is already exact there, before any recording. Statement-less files such as Go constants never appear in coverage output,
 which would make recordings *less* safe, so they are deliberately not recorded.

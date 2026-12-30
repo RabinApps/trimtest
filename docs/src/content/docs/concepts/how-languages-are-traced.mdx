@@ -71,7 +71,9 @@ that test then falls back to the static graph. The [safety rules](/concepts/safe
 
 <TraceFlow id="dotnet" />
 
-## Zig, Elixir, SQL and device runners
+## C, C++, Zig, Elixir, SQL and device runners
+
+<TraceFlow id="meson" />
 
 <TraceFlow id="zig" />
 
@@ -101,6 +103,7 @@ that test then falls back to the static graph. The [safety rules](/concepts/safe
 | Ruby | static graph | Ruby's own Coverage module (loaded files) | file |
 | PHP | static graph | log of files each PHP process loaded | file |
 | .NET | static graph | coverlet collector (Cobertura) | file |
+| C and C++ (Meson) | sources and libraries in `meson.build`, `#include` lines | not recorded | static graph only |
 | Zig | static graph, conservative around named modules | not recorded | static graph only |
 | Elixir | static graph | not recorded | static graph only |
 | SQL / PostgreSQL | static graph | not recorded | static graph only |

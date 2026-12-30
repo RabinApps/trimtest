@@ -1940,7 +1940,8 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
         unobserved.insert("(ignored paths too many to track)".to_string());
     }
     // trimtest's own state and VCS metadata are never test input.
-    unobserved.retain(|c| !c.split('/').any(|p| p == ".trimtest" || p == ".git"));
+    // `meson setup` leaves an empty lock file beside the subprojects.
+    unobserved.retain(|c| !c.split('/').any(|p| p == ".trimtest" || p == ".git") && !format!("/{c}").ends_with("/subprojects/.wraplock"));
     // Paths the user acknowledges as not test input (`unobserved_exclude`, e.g. agent skills):
     // never reported as unobserved, so no strict full run and no exit-3 uncertainty. They are
     // still listed in `changed`, and a test reaching one still selects normally.

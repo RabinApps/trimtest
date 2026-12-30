@@ -32,6 +32,7 @@ language-agnostic core and one adapter per ecosystem. See how it compares with
 | PHP | PHPUnit, Pest | static graph and a file-level recorded tier, see [other languages](https://trimtest.dev/languages/others/) | Beta (PHPUnit, one repo); Pest Experimental |
 | .NET | xUnit, NUnit, MSTest | static graph and a file-level recorded tier (coverlet), see [other languages](https://trimtest.dev/languages/others/) | Beta (xUnit, one repo); NUnit, MSTest Experimental |
 | Elixir | ExUnit | static graph, see [other languages](https://trimtest.dev/languages/others/) | Beta (one repo) |
+| C, C++ (Meson) | `meson test` | sources in `meson.build`, `#include`, linked libraries | Beta |
 | Zig | `zig build test` | `@import("x.zig")`, inline `test` blocks | Experimental |
 | SQL / PostgreSQL | pgTAP (`pg_prove`), plain `psql` scripts | object names (`create table users` and `users`), `\i`/`\ir` includes | Experimental |
 | Mobile E2E | Maestro, Android instrumented | static map | Experimental (need a device) |

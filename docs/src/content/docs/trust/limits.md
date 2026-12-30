@@ -78,7 +78,7 @@ order selected tests, but that is ordering, not detection.
   depends on every non-test file of its project and is selected for any change there. Only test files and only
   non-literal arguments count: `require('./a')` and `import_module('pkg.a')` stay precise. Loads in non-test code
   (a plugin loader in the library itself) are still not traced by name; recording (`--coverage`) sees them.
-- Frameworks without a recording (Elixir, Zig, SQL, Cypress, WebdriverIO, Patrol, Maestro, Detox,
+- Frameworks without a recording (C and C++, Elixir, Zig, SQL, Cypress, WebdriverIO, Patrol, Maestro, Detox,
   Android instrumented; and Ruby, PHP, .NET, Bun and Deno until `record --coverage` has run, or where it
   [steps aside](/concepts/tiers/)) are never trimmed below their static graph. Their config, lock files and native projects run
   everything, and dynamic loading (computed `require`/`import`, reflection, `eval`, Rails autoload, framework apps)

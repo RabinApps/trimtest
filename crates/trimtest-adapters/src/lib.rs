@@ -17,6 +17,7 @@ mod jsreach;
 mod jsrunners;
 mod jvm;
 mod maestro;
+mod meson;
 mod mobile;
 mod pbxproj;
 mod php;
@@ -463,6 +464,8 @@ fn is_member(root: &Path, kind: &str, outer: &str, dir: &str, ws: &go::GoWorkspa
             let t = read(root, outer, "pyproject.toml");
             t.contains("tool.uv.workspace") || t.contains("tool.hatch.envs") || t.contains("tool.pdm") || t.contains("tool.poetry.packages")
         }
+        // Meson enters its own directories, which have no `project()`; a nested project is built by itself.
+        "meson" => false,
         _ => true,
     }
 }
@@ -518,6 +521,7 @@ pub(crate) fn detect_with(root: &Path, cfg: &trimtest_core::config::Config, ws: 
             "jvm" => "pom.xml",
             "swift" => "Package.swift",
             "zig" => "build.zig",
+            "meson" => "meson.build",
             "patrol" => "pubspec.yaml",
             "maestro" => ".trimtest-maestro",
             "detox" => "package.json",
@@ -528,7 +532,7 @@ pub(crate) fn detect_with(root: &Path, cfg: &trimtest_core::config::Config, ws: 
             "php" => "composer.json",
             "sql" => sql::MARKER,
             other => {
-                eprintln!("trimtest: warning: [[project]] kind `{other}` is not recognised (python, js, rust, go, dart, jvm, swift, zig, patrol, maestro, detox, android-instrumented, dotnet, elixir, ruby, php, sql)");
+                eprintln!("trimtest: warning: [[project]] kind `{other}` is not recognised (python, js, rust, go, dart, jvm, swift, zig, meson, patrol, maestro, detox, android-instrumented, dotnet, elixir, ruby, php, sql)");
                 continue;
             }
         };
@@ -839,6 +843,21 @@ pub(crate) fn detect_with(root: &Path, cfg: &trimtest_core::config::Config, ws: 
         // Zig
         if names.iter().any(|n| n == "build.zig") && claim("zig", dir) {
             out.push(Box::new(zig::Zig { root: dir.clone() }));
+        }
+        // Meson (C, C++)
+        if names.iter().any(|n| n == "meson.build") {
+            // A dependency copied into the repository is not a suite of this project.
+            let copied = dir.split('/').any(|c| matches!(c, "subprojects" | "vendor" | "third_party" | "third-party"));
+            if (meson::is_project(&read(root, dir, "meson.build")) && !copied || forced("meson", dir)) && claim("meson", dir) {
+                let mut launcher = runner_prefix(cfg, &["meson"], root, dir, &[]);
+                if launcher.is_empty() {
+                    launcher = vec!["meson".into()];
+                }
+                let project = meson::Meson::load(root, dir, launcher);
+                if project.has_tests() || forced("meson", dir) {
+                    out.push(Box::new(project));
+                }
+            }
         }
         // Maestro: flows live in `.maestro/` beside the app; each such folder is its own project.
         let maestro_root = if names.iter().any(|n| n == ".trimtest-maestro") { Some(dir.clone()) } else { maestro_root_of(dir) };

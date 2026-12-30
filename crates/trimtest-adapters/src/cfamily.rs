@@ -284,7 +284,7 @@ pub fn data_reads(src: &str) -> Vec<String> {
     out.into_iter().collect()
 }
 
-fn escape_glob(name: &str) -> String {
+pub fn escape_glob(name: &str) -> String {
     name.chars().flat_map(|c| if "*?[]{}!".contains(c) { vec!['\\', c] } else { vec![c] }).collect()
 }
 
@@ -347,6 +347,14 @@ fn by_suffix(path: &str, idx: &Index) -> Vec<String> {
 pub fn defines_main(src: &str) -> bool {
     static R: OnceLock<Regex> = OnceLock::new();
     re(&R, r"\b(?:w?main|wWinMain|WinMain|SDL_main)\s*\([^;{]*\)[^;{=]*\{").is_match(&program_text(src, true))
+}
+
+/// Does the file start another program, or load code by a name chosen at run time? A test linked with it can run
+/// anything the project builds, and no include says what.
+pub fn starts_other_code(src: &str) -> bool {
+    static R: OnceLock<Regex> = OnceLock::new();
+    re(&R, r"\b(?:system|_?w?popen|_?w?exec(?:l|le|lp|lpe|v|ve|vp|vpe|veat)|fexecve|posix_spawnp?|_?w?spawn[lv]p?e?|CreateProcess\w*|ShellExecute\w*|g_spawn_\w+|dlopen|dlmopen|LoadLibrary\w*|g_module_open\w*)\s*\(")
+        .is_match(&program_text(src, true))
 }
 
 #[cfg(test)]
@@ -474,6 +482,16 @@ mod tests {
     fn include_next_looks_past_the_first_match() {
         let idx = index(&["wrap/a.h", "real/a.h"]);
         assert_eq!(resolve_include("wrap/a.h", "next<a.h>", &dirs(&["wrap"]), &idx).len(), 2);
+    }
+
+    #[test]
+    fn programs_and_plugins_started_at_run_time() {
+        for yes in ["execvp(argv[0], argv);", "r = system (cmd);", "h = dlopen(path, RTLD_NOW);", "posix_spawnp(&p, a, 0, 0, v, e);"] {
+            assert!(starts_other_code(yes), "{yes}");
+        }
+        for no in ["// system(x)", "s = \"system(x)\";", "file_system(x);", "my_exec(x);", "int system;"] {
+            assert!(!starts_other_code(no), "{no}");
+        }
     }
 
     #[test]
