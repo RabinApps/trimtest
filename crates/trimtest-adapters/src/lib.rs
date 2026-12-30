@@ -1,5 +1,6 @@
 //! Per-ecosystem adapters and project detection.
 mod android_instr;
+mod cfamily;
 mod cov;
 #[cfg(test)]
 mod pw_cov_test;
