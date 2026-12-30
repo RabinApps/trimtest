@@ -498,6 +498,7 @@ impl Measurer<'_> {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn record_coverage(
     root: &Path,
     adapters: &[Box<dyn Adapter>],
