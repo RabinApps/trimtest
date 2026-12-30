@@ -12,6 +12,21 @@
       },
       "type": "object"
     },
+    "Cmake": {
+      "additionalProperties": false,
+      "description": "`[cmake]`: where the build of a CMake project is.",
+      "properties": {
+        "build_dir": {
+          "default": null,
+          "description": "The configured build directory (repo-relative or absolute) that says what each test is built from, and in which\n`trimtest run` builds and tests. Unset = `build`, or the configured directory found in the project.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "Flaky": {
       "additionalProperties": false,
       "description": "`[flaky]`: retry failing test units and quarantine known-flaky ones. Off by default.",
@@ -133,7 +148,7 @@
           "type": "string"
         },
         "kind": {
-          "description": "`python`, `js`, `rust`, `go`, `dart`, `jvm`, `swift`, `zig`, `ruby`, `php`, `dotnet`, `elixir` or `sql` (plus `patrol`, `maestro`, `detox`, `android-instrumented`).",
+          "description": "`python`, `js`, `rust`, `go`, `dart`, `jvm`, `swift`, `zig`, `ruby`, `php`, `dotnet`, `elixir`, `sql` or `cmake` (plus `patrol`, `maestro`, `detox`, `android-instrumented`).",
           "type": "string"
         }
       },
@@ -151,6 +166,10 @@
     "cache": {
       "$ref": "#/$defs/CacheCfg",
       "description": "Result reuse across runs. Off by default; never changes which tests are selected."
+    },
+    "cmake": {
+      "$ref": "#/$defs/Cmake",
+      "description": "C and C++ projects built with CMake."
     },
     "exclude_projects": {
       "default": [],
@@ -283,6 +302,5 @@
     }
   },
   "title": "trimtest.toml",
-  "type": "object",
-  "$id": "https://trimtest.dev/schema/trimtest.schema.json"
+  "type": "object"
 }

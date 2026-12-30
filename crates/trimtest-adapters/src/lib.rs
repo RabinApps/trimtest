@@ -1,6 +1,7 @@
 //! Per-ecosystem adapters and project detection.
 mod android_instr;
 mod cfamily;
+mod cmake;
 mod cov;
 #[cfg(test)]
 mod pw_cov_test;
@@ -527,8 +528,9 @@ pub(crate) fn detect_with(root: &Path, cfg: &trimtest_core::config::Config, ws: 
             "ruby" => "Gemfile",
             "php" => "composer.json",
             "sql" => sql::MARKER,
+            "cmake" => "CMakeLists.txt",
             other => {
-                eprintln!("trimtest: warning: [[project]] kind `{other}` is not recognised (python, js, rust, go, dart, jvm, swift, zig, patrol, maestro, detox, android-instrumented, dotnet, elixir, ruby, php, sql)");
+                eprintln!("trimtest: warning: [[project]] kind `{other}` is not recognised (python, js, rust, go, dart, jvm, swift, zig, patrol, maestro, detox, android-instrumented, dotnet, elixir, ruby, php, sql, cmake)");
                 continue;
             }
         };
@@ -900,6 +902,12 @@ pub(crate) fn detect_with(root: &Path, cfg: &trimtest_core::config::Config, ws: 
     for dir in dotnet::roots(&markers, &|rel| std::fs::read_to_string(root.join(rel)).unwrap_or_default()) {
         if claim("dotnet", &dir) {
             out.push(Box::new(dotnet::Dotnet::load(root, &dir, &markers)));
+        }
+    }
+    // C and C++ with CMake and CTest.
+    for dir in cmake::roots(root, &markers, &|d| forced("cmake", d)) {
+        if claim("cmake", &dir) {
+            out.push(Box::new(cmake::Cmake::load(root, &dir, cfg.cmake.build_dir.as_deref())));
         }
     }
     // SQL (pgTAP, psql scripts): detected last, so a plain script folder only counts when no other project shares its root.

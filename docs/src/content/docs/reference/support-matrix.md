@@ -29,6 +29,7 @@ description: Which languages and runners trimtest supports on which tier, and wh
 | .NET (xUnit, NUnit, MSTest) | yes | yes (coverlet collector, Cobertura; file-level) | no |
 | Elixir (ExUnit) | yes | no | no |
 | SQL / PostgreSQL (pgTAP, psql scripts) | yes | no | no |
+| C, C++ (CMake with CTest) | yes | no | no |
 
 ## Maturity
 
@@ -39,7 +40,7 @@ newest ones with matching care:
 |---|---|
 | Stable: run against the real tool and benchmarked by mutation on several real repositories with zero misses | pytest, Vitest, `go test`, `cargo test`, Maven (Java, Kotlin), `dart test`, `flutter test` (including a real Flutter app) |
 | Beta: run against the real tool, with zero misses where benchmarked by mutation, but on one repository, a small suite or few mutations, or verified by hand only | Jest (one repository, 9 test files; the suite caught 3 of 12 faults), SwiftPM (one Linux repository), Mocha, `node:test`, Deno, Python unittest, Ruby (RSpec), PHP (PHPUnit), .NET (xUnit). Bun was benched on a repository with a single source file, so that run says little. Gradle and Playwright (Chromium) were verified by hand on small real projects, not by mutation. nose2, behave and Minitest ran against the real tool but were not benched |
-| Experimental: not run against a real runner here (they need a device or browser, or the runner was unavailable), covered by unit and injected-recording tests only; Elixir is the exception, run against real `mix test` but with a benchmark that shows no precision | Elixir (ExUnit; the benchmark selected every test on every mutation, so it shows no precision), Flutter Patrol, Maestro, Detox, Android instrumented, Cypress, WebdriverIO, Pest, NUnit, MSTest, Zig, SQL (pgTAP, psql), Objective-C (SwiftPM; needs macOS, not run here), Xcode projects (run on macOS only; iOS simulators, UI tests and CocoaPods not run here) |
+| Experimental: not run against a real runner here (they need a device or browser, or the runner was unavailable), covered by unit and injected-recording tests only. The exceptions are Elixir, run against real `mix test` but with a benchmark that shows no precision, and C and C++, which is new | Elixir (ExUnit; the benchmark selected every test on every mutation, so it shows no precision), Flutter Patrol, Maestro, Detox, Android instrumented, Cypress, WebdriverIO, Pest, NUnit, MSTest, Zig, SQL (pgTAP, psql), Objective-C (SwiftPM; needs macOS, not run here), C and C++ with CMake (run against real CMake and CTest on Linux only, with Ninja and Makefiles), Xcode projects (run on macOS only; iOS simulators, UI tests and CocoaPods not run here) |
 
 Experimental runners have the static graph as their floor, and config, lock files and native projects run
 everything, but that floor is only as good as the graph. For browser and device runners (Cypress, WebdriverIO,
@@ -69,7 +70,8 @@ push, and the soundness bench reports zero misses on each, over a smaller set of
 
 - Xcode projects that reference targets of another `.xcodeproj`, and binary or XCFramework targets.
 - Android-specific test runners and Android Gradle modules (they fall back to the static graph).
-- Recorded tier for Zig, and for Playwright projects that run Firefox or WebKit (Chromium only).
+- C and C++ projects built with Bazel, GN, Meson, Makefiles or Visual Studio without CMake.
+- Recorded tier for Zig, C and C++, and for Playwright projects that run Firefox or WebKit (Chromium only).
 
 Recordings are tied to the coverage tool version and the commit they were made at; against another `--base`
 they are ignored with a warning.

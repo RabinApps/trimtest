@@ -18,7 +18,7 @@ use trimtest_core::map::Map;
 use trimtest_core::select::AdapterSelection;
 use trimtest_core::Selection;
 
-use super::shared::{compute, limit, nothing_to_run, run_process, run_shape, Computed, Outcome};
+use super::shared::{commands, compute, limit, nothing_to_run, run_process, run_shape, Computed, Outcome};
 use crate::{Level, Scope, TierArg};
 
 /// Exit code when a mutation escaped the selected tests (see the exit-codes page).
@@ -401,7 +401,7 @@ fn run_adapter(root: &Path, a: &dyn Adapter, s: &AdapterSelection, reference: bo
     let full = if reference { full } else { shaped };
     let batches: Vec<Vec<String>> = if full { vec![Vec::new()] } else { tests.chunks(size).map(|c| c.to_vec()).collect() };
     for batch in batches {
-        for cmd in a.run_commands(&batch, full) {
+        for (cmd, _) in commands(a, &batch, full) {
             if crate::signals::received() {
                 bail!("interrupted");
             }

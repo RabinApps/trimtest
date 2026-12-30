@@ -1,0 +1,1 @@
+- C and C++ projects built with CMake are supported (experimental): trimtest reads from a configured build directory what each CTest program is built from, builds only the selected programs and runs their tests. Without a configured build directory every test runs. `[cmake] build_dir` names the directory.

@@ -677,7 +677,7 @@ pub(crate) fn objc_classes(src: &str) -> Vec<String> {
 
 /// `src` with every comment turned into whitespace (a line comment keeps its newline), strings and characters kept
 /// whole: the preprocessor does the same, so `@implementation /* note */ Worker` is the class `Worker`.
-fn blank_c_comments(src: &str) -> String {
+pub(crate) fn blank_c_comments(src: &str) -> String {
     let b = src.as_bytes();
     let mut out = String::with_capacity(src.len());
     let (mut i, mut start) = (0, 0);

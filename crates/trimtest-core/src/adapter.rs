@@ -251,6 +251,11 @@ pub trait Adapter: Send + Sync {
     }
     /// Native commands that run `tests` (or everything when `all`).
     fn run_commands(&self, tests: &[String], all: bool) -> Vec<Command>;
+    /// Commands to run after those of [`Adapter::run_commands`] succeeded, worked out only then: the names of a compiled
+    /// project's tests can be known only once it is built.
+    fn follow_up_commands(&self, _tests: &[String], _all: bool) -> Vec<Command> {
+        Vec::new()
+    }
     /// Why any change this adapter owns must run its whole suite: it is configured, but what it runs
     /// is unknown (`total_tests` is what could be found). Such a suite runs even when that is nothing.
     fn run_all_reason(&self, _total_tests: usize) -> Option<String> {
