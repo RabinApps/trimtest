@@ -1456,6 +1456,7 @@ impl<'a> Pass<'a> {
             }
             // Scope files (conftest.py etc.) affect everything beneath their directory, whether
             // they changed themselves or something they import did.
+            let mut scoped = false;
             for &r in &seen {
                 if let Some(dir) = a.scope_dir(r) {
                     // A recording only knows the files that existed when it was made: a scope file added or
@@ -1468,9 +1469,15 @@ impl<'a> Pass<'a> {
                         // as if unrecorded, which runs more tests, never fewer.
                         if under_root(&dir, t) && (appeared_or_gone || self.valid_rec(t).is_none_or(|e| !e.files.iter().any(|f| f == r))) {
                             chosen.add(t, if r == seed.as_str() { format!("{seed} changed (applies to {dir}/)") } else { format!("{r} imports a changed file (applies to {dir}/)") }, 1, "static");
+                            scoped = true;
                         }
                     }
                 }
+            }
+            // A change that selected a test this way reached it, though no test imports the scope file. A file only
+            // read by the seed is left as it was: `handled` above decides that one.
+            if scoped && via.is_none() {
+                observed.insert(seed.clone());
             }
         }
         orphan_deleted
