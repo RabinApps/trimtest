@@ -20,6 +20,17 @@ macOS and Windows, x86_64 and arm64. Windows archives are `trimtest-<target>.zip
 
 The hashes in the manifests are for v0.1.1; after each release take the new ones from the release's `SHA256SUMS`.
 
+## When a release is incomplete
+
+The last job of `release.yml`, `complete`, fails unless every channel's job succeeded, and opens an issue named
+"Release vX.Y.Z is incomplete" that lists the others. Usually GitHub had no free runner or a registry was down: open the
+run and choose "Re-run failed jobs", which also runs the jobs that were skipped. The issue closes itself when the re-run
+completes the release. A job that only warns because its channel is not set up counts as a success. Its tests run
+with the PyPI ones, in `packaging/pypi`.
+
+The macOS and Windows checks are steps of the `build` job, which every channel waits for. Without a macOS runner
+nothing is published, rather than all channels but one. (The Go module is the exception: the tag itself publishes it.)
+
 ## Homebrew
 
 The formula lives in the tap `RabinApps/homebrew-tap`, which other projects share. `packaging/homebrew/trimtest.rb`
@@ -73,7 +84,8 @@ made by `tag-release.yml`.
 
 `packaging/pypi/build.py` repacks the release archives into one wheel per platform; each holds that archive's binary and
 no Python code, and the static Linux builds are tagged for both glibc (`manylinux`) and musl (`musllinux`). `pip install
-trimtest`, `uv add --dev trimtest` and `uvx trimtest` use them. Tests: `python3 -m unittest discover -s packaging/pypi`.
+trimtest`, `uv add --dev trimtest` and `uvx trimtest` use them. The `build` job installs the macOS arm64
+and Windows wheels on their own systems, `pypi-pack` the Linux ones. Tests: `python3 -m unittest discover -s packaging/pypi`.
 
 One-time setup, before the first stable release: on pypi.org, signed in with two-factor authentication, open
 [Publishing](https://pypi.org/manage/account/publishing/) and add a pending GitHub publisher with project name
