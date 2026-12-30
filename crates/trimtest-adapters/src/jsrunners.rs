@@ -6,6 +6,7 @@
 use crate::js::Flavor;
 use crate::jsconfig::{strip_jsonc, RE_PREFIX};
 use crate::util::{ext, file_name};
+use std::collections::BTreeSet;
 use std::path::Path;
 use trimtest_core::adapter::{join, normalize};
 
@@ -508,9 +509,16 @@ fn json_strings(v: &serde_json::Value) -> Vec<String> {
 }
 
 /// Bounded scan for sources that import `node:test` / `bun:test` (a project can use them with no config).
-fn scan_imports(root: &Path, dir: &str) -> (bool, bool) {
+/// A directory in `packages` is a project of its own, which finds the runner of its files itself.
+fn scan_imports(root: &Path, dir: &str, packages: &BTreeSet<String>) -> (bool, bool) {
     let (mut node, mut bun) = (false, false);
-    let walker = ignore::WalkBuilder::new(root.join(dir)).hidden(false).require_git(false).max_depth(Some(8)).filter_entry(|e| !trimtest_core::select::skip_entry(e)).build();
+    let nested: BTreeSet<std::path::PathBuf> = packages.iter().filter(|d| *d != dir).map(|d| root.join(d)).collect();
+    let walker = ignore::WalkBuilder::new(root.join(dir))
+        .hidden(false)
+        .require_git(false)
+        .max_depth(Some(8))
+        .filter_entry(move |e| !trimtest_core::select::skip_entry(e) && (e.depth() == 0 || !nested.contains(e.path())))
+        .build();
     let mut seen = 0usize;
     for e in walker.flatten() {
         if !e.file_type().map(|t| t.is_file()).unwrap_or(false) {
@@ -547,8 +555,30 @@ pub fn runs_vite_plus(pkg: &serde_json::Value) -> bool {
     package_scripts(pkg).iter().any(|s| crate::util::re(&RE, r"(?:^|[\s&;|])vp\s+test\b").is_match(s))
 }
 
-/// Detect the new-style runners of a directory. `names` are the file names in it; `deps` all dependencies.
-pub fn detect(root: &Path, dir: &str, names: &[String], pkg: &serde_json::Value, deps: &[String], has_pkg: bool) -> Peers {
+/// The scripts without each `bun test` that runs in another project (`bun test --cwd DIR`, `cd DIR && bun test`).
+fn bun_scripts_run_here(dir: &str, scripts: &[String], packages: &BTreeSet<String>) -> Vec<String> {
+    let elsewhere = |to: &str| normalize(&join(dir, to.trim_end_matches('/'))).is_some_and(|d| d != dir && packages.contains(&d));
+    let mut out = Vec::new();
+    for s in scripts {
+        let mut moved = false;
+        for seg in s.split(['&', ';', '|']) {
+            let words = shell_words(seg);
+            if words.first().is_some_and(|w| w == "cd") {
+                moved = words.get(1).is_some_and(|to| elsewhere(to));
+                continue;
+            }
+            let cwd = words.iter().enumerate().find_map(|(i, w)| w.strip_prefix("--cwd=").or_else(|| (w == "--cwd").then(|| words.get(i + 1).map(String::as_str)).flatten()));
+            if !cwd.map_or(moved, elsewhere) {
+                out.push(seg.to_string());
+            }
+        }
+    }
+    out
+}
+
+/// Detect the new-style runners of a directory. `names` are the file names in it; `deps` all dependencies;
+/// `packages` every directory of the repository with a `package.json`.
+pub fn detect(root: &Path, dir: &str, names: &[String], pkg: &serde_json::Value, deps: &[String], has_pkg: bool, packages: &BTreeSet<String>) -> Peers {
     let dep = |ns: &[&str]| deps.iter().any(|d| ns.contains(&d.as_str()));
     let has = |pats: &[&str]| names.iter().any(|n| pats.iter().any(|p| trimtest_core::glob::matches(p, n)));
     let scripts = package_scripts(pkg);
@@ -607,7 +637,7 @@ pub fn detect(root: &Path, dir: &str, names: &[String], pkg: &serde_json::Value,
     }
 
     // node:test and Bun: scripts or a source scan
-    let (scan_node, scan_bun) = if has_pkg || has(&["bunfig.toml"]) { scan_imports(root, dir) } else { (false, false) };
+    let (scan_node, scan_bun) = if has_pkg || has(&["bunfig.toml"]) { scan_imports(root, dir, packages) } else { (false, false) };
     // `node --test` with no paths, as opposed to `node --test some/glob`.
     let node_script = regex::Regex::new(r"\bnode\b[^&|;]*\s--test(?:\s|$|[<>])").unwrap();
     // Options of `node` that take the next word: their values are not test paths.
@@ -646,10 +676,11 @@ pub fn detect(root: &Path, dir: &str, names: &[String], pkg: &serde_json::Value,
             p.globs.push((Flavor::NodeTest, g));
         }
     }
-    if has(&["bunfig.toml"]) || dep(&["@types/bun", "bun-types"]) || script(r"\bbun\s+test\b") || scan_bun {
+    let bun_test = regex::Regex::new(r"\bbun\s+test\b").unwrap();
+    let bun_scripts = bun_scripts_run_here(dir, &scripts, packages);
+    if has(&["bunfig.toml"]) || dep(&["@types/bun", "bun-types"]) || bun_scripts.iter().any(|s| bun_test.is_match(s)) || scan_bun {
         p.flavors.push(Flavor::Bun);
-        let tool = regex::Regex::new(r"\bbun\s+test\b").unwrap();
-        let g: Vec<String> = script_paths(&scripts, &tool, &["--preload", "--timeout", "--rerun-each", "--bail", "-t", "--test-name-pattern", "--coverage-reporter", "--coverage-dir"])
+        let g: Vec<String> = script_paths(&bun_scripts, &bun_test, &["--preload", "--timeout", "--rerun-each", "--bail", "-t", "--test-name-pattern", "--coverage-reporter", "--coverage-dir"])
             .iter()
             .filter(|v| v.contains('/') || v.contains('*'))
             .filter_map(|v| to_glob(dir, v))
@@ -733,7 +764,7 @@ mod tests {
                 deps.extend(o.keys().cloned());
             }
         }
-        detect(d, "", &names(d), &pkg, &deps, d.join("package.json").exists())
+        detect(d, "", &names(d), &pkg, &deps, d.join("package.json").exists(), &BTreeSet::new())
     }
 
     #[test]

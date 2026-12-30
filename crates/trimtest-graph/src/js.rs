@@ -446,6 +446,68 @@ fn exported_names(n: Node) -> Option<usize> {
     }
 }
 
+/// The marked references of function `f`, declared by `whole`, when its return type is written out (see [`SIGNATURE`]).
+fn signature_refs(whole: Node, f: Node, src: &[u8]) -> Vec<String> {
+    let (Some(_), Some(body)) = (f.child_by_field_name("return_type"), f.child_by_field_name("body")) else { return vec![] };
+    let mut names = BTreeSet::new();
+    collect_k(whole, src, &|n| n.id() == body.id(), &mut String::new(), &mut names, JS_REFS);
+    std::iter::once(String::new()).chain(names).map(|n| format!("{SIGNATURE}{n}")).collect()
+}
+
+/// Can evaluating `n` neither fail nor be noticed by other code? True for literals, functions, and arrays, objects,
+/// sets and maps of those. Anything that reads a name or makes another call may run code of its own.
+fn only_makes_a_value(n: Node, src: &[u8]) -> bool {
+    let mut c = n.walk();
+    let children: Vec<Node> = n.named_children(&mut c).filter(|x| x.kind() != "comment").collect();
+    let all = |nodes: &[Node]| nodes.iter().all(|x| only_makes_a_value(*x, src));
+    match n.kind() {
+        "string" | "number" | "true" | "false" | "null" | "undefined" | "regex" | "arrow_function" | "function_expression" | "generator_function" => true,
+        "template_string" => children.iter().all(|x| x.kind() != "template_substitution"),
+        "array" | "object" | "parenthesized_expression" => all(&children),
+        "pair" => n.child_by_field_name("key").is_some_and(|k| k.kind() != "computed_property_name") && n.child_by_field_name("value").is_some_and(|v| only_makes_a_value(v, src)),
+        // `x as const`, `x satisfies T`: the type is gone at run time.
+        "as_expression" | "satisfies_expression" => children.first().is_some_and(|x| only_makes_a_value(*x, src)),
+        "unary_expression" => n.child_by_field_name("argument").is_some_and(|a| a.kind() == "number") && n.child_by_field_name("operator").is_some_and(|o| text(o, src) == "-"),
+        "new_expression" => {
+            let args = n.child_by_field_name("arguments").map(|a| {
+                let mut c = a.walk();
+                a.named_children(&mut c).filter(|x| x.kind() != "comment").collect::<Vec<_>>()
+            });
+            let args = args.unwrap_or_default();
+            let entries = |x: &Node| x.kind() == "array" && only_makes_a_value(*x, src);
+            let pairs = |x: &Node| {
+                let mut c = x.walk();
+                let ok = entries(x) && x.named_children(&mut c).filter(|e| e.kind() != "comment").all(|e| e.kind() == "array");
+                ok
+            };
+            let class = n.child_by_field_name("constructor").filter(|x| x.kind() == "identifier").map(|x| text(x, src)).unwrap_or("");
+            let fits = match class {
+                "Set" => args.is_empty() || args.len() == 1 && entries(&args[0]),
+                "Map" => args.is_empty() || args.len() == 1 && pairs(&args[0]),
+                "WeakMap" | "WeakSet" => args.is_empty(),
+                _ => false,
+            };
+            fits && !names_its_own(n, class, src)
+        }
+        _ => false,
+    }
+}
+
+/// Does the file of `n` use `class` for anything but `new class()` and types? It may then declare one of its own.
+fn names_its_own(n: Node, class: &str, src: &[u8]) -> bool {
+    let mut root = n;
+    while let Some(p) = root.parent() {
+        root = p;
+    }
+    let mut own = false;
+    walk(root, &mut |x| {
+        let declared = x.kind() == "type_identifier" && x.parent().is_some_and(|p| p.kind().ends_with("class_declaration"));
+        let used = matches!(x.kind(), "identifier" | "shorthand_property_identifier_pattern") && x.parent().is_none_or(|p| p.kind() != "new_expression" && p.kind() != "binary_expression");
+        own |= (declared || used) && text(x, src) == class;
+    });
+    own
+}
+
 fn js_stmt_key(names: &[String], positional: &mut usize, used: &mut std::collections::BTreeMap<String, usize>) -> String {
     if names.is_empty() {
         *positional += 1;
@@ -493,6 +555,7 @@ fn js_decl(
         "function_declaration" | "generator_function_declaration" => {
             let Some(name) = name_of(decl) else { return false };
             collect_k(outer, src, &|_| false, &mut tokens, &mut refs, JS_REFS);
+            refs.extend(signature_refs(outer, decl, src));
             let body = decl.child_by_field_name("body").map(|b| (b.start_position().row as u32 + 1, b.end_position().row as u32 + 1)).unwrap_or((0, 0));
             units.push(RawUnit { key: name, kind: RawKind::Func, tokens, names: vec![], refs: refs.into_iter().collect(), body });
             true
@@ -509,13 +572,16 @@ fn js_decl(
                 let value = decls[0].child_by_field_name("value");
                 if matches!(value.map(|v| v.kind()), Some("arrow_function") | Some("function_expression") | Some("function") | Some("generator_function")) {
                     let body = value.and_then(|v| v.child_by_field_name("body")).map(|b| (b.start_position().row as u32 + 1, b.end_position().row as u32 + 1)).unwrap_or((0, 0));
+                    let refs = refs.into_iter().chain(value.map(|v| signature_refs(outer, v, src)).unwrap_or_default()).collect();
                     units.push(RawUnit { key: names[0].clone(), kind: RawKind::Func, tokens, names: vec![], refs, body });
                     return true;
                 }
             }
             let names = if all_simple { names } else { vec![] };
             let key = js_stmt_key(&names, positional, used);
-            units.push(RawUnit { key: key.clone(), kind: RawKind::Stmt, tokens, names, refs, body: (0, 0) });
+            let private = all_simple && outer.kind() != "export_statement" && decls.iter().all(|d| d.child_by_field_name("value").is_none_or(|v| only_makes_a_value(v, src)));
+            let kind = if private { RawKind::PrivateValue } else { RawKind::Stmt };
+            units.push(RawUnit { key: key.clone(), kind, tokens, names, refs, body: (0, 0) });
             push_callbacks(&key, &split, src, units, callbacks);
             true
         }
@@ -547,6 +613,7 @@ fn js_decl(
                 let mut t = String::new();
                 let mut r: std::collections::BTreeSet<String> = Default::default();
                 collect_k(m, src, &|_| false, &mut t, &mut r, JS_REFS);
+                r.extend(signature_refs(m, m, src));
                 let body = m.child_by_field_name("body").map(|b| (b.start_position().row as u32 + 1, b.end_position().row as u32 + 1)).unwrap_or((0, 0));
                 units.push(RawUnit { key: format!("{name}.{mname}"), kind: RawKind::Func, tokens: t, names: vec![], refs: r.into_iter().collect(), body });
             }
@@ -557,7 +624,8 @@ fn js_decl(
             collect_k(outer, src, &|_| false, &mut tokens, &mut refs, JS_REFS);
             // Numbered apart from values: a type and a constant often share a name, and an added type must not renumber it.
             let key = js_type_key(&name, used);
-            units.push(RawUnit { key, kind: RawKind::Type, tokens, names: vec![name], refs: refs.into_iter().collect(), body: (0, 0) });
+            let kind = if outer.kind() == "export_statement" { RawKind::Type } else { RawKind::PrivateType };
+            units.push(RawUnit { key, kind, tokens, names: vec![name], refs: refs.into_iter().collect(), body: (0, 0) });
             true
         }
         "enum_declaration" => {
