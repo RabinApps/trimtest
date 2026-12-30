@@ -49,6 +49,9 @@ pub struct RecEntry {
     /// this cannot rule out a test that reaches such code.
     #[serde(default)]
     pub spawn_checked: bool,
+    /// The same check looked for code that bundles files, too.
+    #[serde(default)]
+    pub bundles_checked: bool,
     /// Made while the test did not look for build output, so `files` may leave out what is only run from it. Cannot
     /// rule the test out once it does (see [`crate::adapter::ANY_UNBUILT_SPEC`]).
     #[serde(default)]
@@ -74,6 +77,13 @@ pub struct RecEntry {
     /// balancing reads it; selection never does. Absent in recordings made before it existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dur: Option<u64>,
+}
+
+impl RecEntry {
+    /// Did the recording look for everything `a` knows to use files that the measurement cannot see?
+    pub fn checked_for(&self, a: &dyn crate::adapter::Adapter) -> bool {
+        self.spawn_checked && (self.bundles_checked || !a.bundles_code())
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

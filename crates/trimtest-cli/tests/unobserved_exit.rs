@@ -384,3 +384,173 @@ fn a_narrowed_full_run_still_exits_3_for_a_file_none_of_its_tests_read() {
     assert_eq!(out.status.code(), Some(3), "nothing reads src/loose.cjs\n{text}");
     assert!(text.contains("src/loose.cjs") && !text.contains("  src/hook.cjs"), "only the unread script is untraced\n{text}");
 }
+
+/// A recorded pytest project: `tests/conftest.py` imports `helpers.py` and applies to `tests/test_a.py`, which names
+/// neither. `lonely/conftest.py` has no test below it.
+fn conftest_repo() -> TempDir {
+    let d = tempfile::tempdir().unwrap();
+    write(d.path(), "pyproject.toml", "[project]\nname='x'\n[tool.pytest.ini_options]\n");
+    write(d.path(), "helpers.py", "X = 1\n");
+    write(d.path(), "tests/conftest.py", "import helpers\n");
+    write(d.path(), "tests/test_a.py", "def test_a():\n    assert True\n");
+    write(d.path(), "other/test_b.py", "def test_b():\n    assert True\n");
+    write(d.path(), "lonely/conftest.py", "Y = 1\n");
+    let out = bin().arg("--root").arg(d.path()).arg("record").output().unwrap();
+    assert!(out.status.success(), "record failed: {}", String::from_utf8_lossy(&out.stderr));
+    d
+}
+
+/// `select` with `extra`: (stdout and stderr, exit code).
+fn select(d: &TempDir, extra: &[&str]) -> (String, Option<i32>) {
+    let out = bin().arg("--root").arg(d.path()).arg("select").args(extra).output().unwrap();
+    (format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)), out.status.code())
+}
+
+/// A `conftest.py` no test imports still reaches the tests it applies to, and so does a file it imports. Reporting
+/// either as "no test is known to reach" next to the tests it selected is a contradiction, and made `--strict` run
+/// everything.
+#[test]
+fn a_conftest_that_selects_tests_is_not_reported_as_reaching_none() {
+    for changed in ["tests/conftest.py", "helpers.py"] {
+        let d = conftest_repo();
+        let old = std::fs::read_to_string(d.path().join(changed)).unwrap();
+        write(d.path(), changed, &format!("{old}Z = 2\n"));
+        for extra in [&[][..], &["--strict"][..]] {
+            let (text, _) = select(&d, extra);
+            assert!(text.contains("tests/test_a.py"), "{changed} {extra:?}: the test below the conftest runs\n{text}");
+            assert!(!text.contains("other/test_b.py"), "{changed} {extra:?}: a test outside its directory does not\n{text}");
+            assert!(!text.contains("no test is known to reach") && !text.contains("not known to affect any test"), "{changed} {extra:?}\n{text}");
+        }
+    }
+}
+
+/// A `conftest.py` with no test below it selects nothing: that one is still reported, and `--strict` runs everything.
+#[test]
+fn a_conftest_with_no_test_below_it_is_still_reported() {
+    let d = conftest_repo();
+    write(d.path(), "lonely/conftest.py", "Y = 2\n");
+    let (text, code) = select(&d, &["--exit-code"]);
+    assert!(text.contains("no test is known to reach") && text.contains("lonely/conftest.py"), "{text}");
+    assert_eq!(code, Some(3), "{text}");
+    let (text, _) = select(&d, &["--strict"]);
+    assert!(text.contains("FULL RUN, 2 tests"), "{text}");
+}
+
+/// Two Python projects with one passing test each, committed to git, then `edits` are changed.
+fn two_projects_repo(edits: &[&str]) -> TempDir {
+    let d = tempfile::tempdir().unwrap();
+    let git = |args: &[&str]| {
+        let o = Command::new("git").arg("-C").arg(d.path()).args(args).output().unwrap();
+        assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
+    };
+    for p in ["a", "b"] {
+        write(d.path(), &format!("{p}/pyproject.toml"), &format!("[project]\nname='{p}'\n"));
+        write(d.path(), &format!("{p}/Makefile"), "# 1\n");
+        write(d.path(), &format!("{p}/tests/__init__.py"), "");
+        write(d.path(), &format!("{p}/used.py"), "X = 1\n");
+        write(d.path(), &format!("{p}/loose.py"), "X = 1\n");
+        write(d.path(), &format!("{p}/named_by_{p}.txt"), "1\n");
+        write(
+            d.path(),
+            &format!("{p}/tests/test_{p}.py"),
+            &format!("import unittest\nimport used\n\nDATA = 'named_by_{p}.txt'\n\nclass T(unittest.TestCase):\n    def test_it(self):\n        self.assertTrue(True)\n"),
+        );
+    }
+    for f in [".github/workflows/ci.yml", ".github/workflows/release.yml", "data/rates.txt"] {
+        write(d.path(), f, "# 1\n");
+    }
+    git(&["init", "-q"]);
+    git(&["config", "user.email", "t@t"]);
+    git(&["config", "user.name", "t"]);
+    git(&["add", "-A"]);
+    git(&["commit", "-qm", "base"]);
+    for f in edits {
+        let old = std::fs::read_to_string(d.path().join(f)).unwrap();
+        write(d.path(), f, &format!("{old}# 2\n"));
+    }
+    d
+}
+
+/// A full run covers every changed file that triggers it, not only the one its reason names.
+#[test]
+fn a_passing_full_run_covers_every_trigger_that_changed() {
+    let workflows = [".github/workflows/ci.yml", ".github/workflows/release.yml"];
+    let of_a = ["a/Makefile", "a/pyproject.toml"];
+    // Every project in full, a narrowed run, and one project in full beside one with nothing to run.
+    for (edits, extra) in [(&workflows, &[][..]), (&workflows, &["--project", "@a"][..]), (&of_a, &[][..]), (&of_a, &["--project", "@a"][..])] {
+        let d = two_projects_repo(edits);
+        let out = run(&d, &[&["--base", "HEAD"], extra].concat());
+        let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert!(text.contains("FULL RUN"), "{edits:?} {extra:?}\n{text}");
+        assert!(!text.contains("no test is known to reach"), "{edits:?} {extra:?}\n{text}");
+        assert_eq!(out.status.code(), Some(0), "{edits:?} {extra:?}\n{text}");
+    }
+}
+
+/// Two triggers of one project are no reason for `--strict` to run the others.
+#[test]
+fn strict_does_not_run_other_projects_for_a_second_trigger() {
+    let (text, _) = select(&two_projects_repo(&["a/Makefile", "a/pyproject.toml"]), &["--base", "HEAD", "--strict"]);
+    assert!(text.contains("unittest@a: FULL RUN") && text.contains("unittest@b: 0 of 1 tests selected"), "{text}");
+}
+
+/// A changed file that is no trigger and that no test reaches is still reported beside two triggers.
+#[test]
+fn an_untraced_file_beside_two_triggers_still_exits_3() {
+    let d = two_projects_repo(&["a/Makefile", "a/pyproject.toml", "data/rates.txt"]);
+    let out = run(&d, &["--base", "HEAD"]);
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert_eq!(out.status.code(), Some(3), "{text}");
+    assert!(text.contains("  data/rates.txt") && !text.contains("  a/pyproject.toml"), "only the data file is untraced\n{text}");
+}
+
+/// A trigger changed beside a file one of the project's tests reaches (a source file, the test itself, a data file it
+/// names) does not make that file untraced: the full run ran those tests.
+#[test]
+fn a_passing_full_run_covers_the_files_its_tests_reach() {
+    for changed in ["a/used.py", "a/tests/test_a.py", "a/named_by_a.txt"] {
+        for extra in [&[][..], &["--strict"][..], &["--project", "@a"][..]] {
+            let d = two_projects_repo(&["a/pyproject.toml", changed]);
+            let out = run(&d, &[&["--base", "HEAD"], extra].concat());
+            let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            assert!(text.contains("unittest@a: FULL RUN") && !text.contains("unittest@b: FULL RUN"), "{changed} {extra:?}\n{text}");
+            assert!(!text.contains("no test is known to reach"), "{changed} {extra:?}\n{text}");
+            assert_eq!(out.status.code(), Some(0), "{changed} {extra:?}\n{text}");
+        }
+    }
+}
+
+/// One shard of a run in which every project runs in full.
+#[test]
+fn a_shard_of_a_full_run_covers_the_files_its_tests_reach() {
+    let d = two_projects_repo(&[".github/workflows/ci.yml", "a/used.py"]);
+    let out = run(&d, &["--base", "HEAD", "--shard", "1/1"]);
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert_eq!(out.status.code(), Some(0), "{text}");
+}
+
+/// Deleting a source file with no recording to trace it makes its project run in full, which covers the deletion.
+#[test]
+fn a_full_run_forced_by_a_deleted_file_covers_it() {
+    let d = two_projects_repo(&[]);
+    std::fs::remove_file(d.path().join("a/loose.py")).unwrap();
+    let out = run(&d, &["--base", "HEAD"]);
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(text.contains("unittest@a: FULL RUN"), "{text}");
+    assert_eq!(out.status.code(), Some(0), "{text}");
+}
+
+/// A source file no test reaches is as untraced beside a trigger as it is alone: exit 3, and `--strict` runs every
+/// project, since another one could depend on it in a way trimtest cannot see.
+#[test]
+fn an_unreached_source_file_beside_a_trigger_is_still_reported() {
+    for edits in [&["a/loose.py"][..], &["a/pyproject.toml", "a/loose.py"][..]] {
+        let d = two_projects_repo(edits);
+        let out = run(&d, &["--base", "HEAD"]);
+        let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert_eq!(out.status.code(), Some(3), "{edits:?}\n{text}");
+        assert!(text.contains("  a/loose.py"), "{edits:?}\n{text}");
+        let (text, _) = select(&d, &["--base", "HEAD", "--strict"]);
+        assert!(text.contains("unittest@a: FULL RUN") && text.contains("unittest@b: FULL RUN"), "{edits:?}\n{text}");
+    }
+}

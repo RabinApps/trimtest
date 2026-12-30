@@ -823,8 +823,9 @@ struct Pass<'a> {
     base: Option<&'a str>,
 }
 
-/// Stage 1: why this adapter must run everything, if it must.
-fn full_run_reason(ch: &Change, a: &dyn Adapter, force_full: &Option<String>, handled: &mut BTreeSet<String>) -> Option<String> {
+/// Stage 1: why this adapter must run everything, if it must. The reason names one file, which goes into `handled`.
+/// `covered` gets every changed file that is a trigger for this adapter: its full run accounts for all of them.
+fn full_run_reason(ch: &Change, a: &dyn Adapter, force_full: &Option<String>, handled: &mut BTreeSet<String>, covered: &mut BTreeSet<String>) -> Option<String> {
     let triggers = a.full_run_triggers();
     let extra = ch.cfg.full_run.extra.clone();
     let mut full_reason = force_full.clone();
@@ -848,9 +849,6 @@ fn full_run_reason(ch: &Change, a: &dyn Adapter, force_full: &Option<String>, ha
         }
     }
     for c in ch.all_changed {
-        if full_reason.is_some() {
-            break;
-        }
         let t_hit = trigger_applies(a.root(), c) && triggers.iter().any(|g| glob::matches_trigger(g, c));
         // Cross-cutting defaults (CI, Docker, env, ...) also fire for a file outside every project (a root `.github/`).
         // A CI folder (`.github/`) governs everything beside it, whether or not a project sits at that level.
@@ -861,9 +859,11 @@ fn full_run_reason(ch: &Change, a: &dyn Adapter, force_full: &Option<String>, ha
                     None => trigger_applies(a.root(), c) || !ch.adapters.iter().any(|x| trigger_applies(x.root(), c)),
                 });
         if t_hit || extra.iter().any(|g| glob::matches_trigger(g, c)) {
-            full_reason = Some(format!("{c} is a full-run trigger"));
-            handled.insert(c.clone());
-            break;
+            covered.insert(c.clone());
+            if full_reason.is_none() {
+                full_reason = Some(format!("{c} is a full-run trigger"));
+                handled.insert(c.clone());
+            }
         }
     }
     // Deleting a tracked source file we cannot trace without a map edge -> be conservative.
@@ -1095,6 +1095,19 @@ fn read_by_tests(a: &dyn Adapter, graph: &BTreeMap<String, CacheEntry>, all_chan
 }
 
 impl<'a> Pass<'a> {
+    /// For an adapter that runs in full: the changed files its selection would have traced without the full run. A
+    /// trigger changed beside a file does not make that file untraced. One the adapter cannot trace is left out, so it
+    /// is still reported and `--strict` still runs every project. Selects nothing.
+    fn traced(&self) -> BTreeSet<String> {
+        let mut scratch = Chosen { graph: self.graph, picked: BTreeMap::new(), dropped: BTreeMap::new() };
+        let (mut handled, mut traced, mut missed) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
+        self.reach(&mut scratch, &mut handled, &mut traced, &mut missed);
+        self.user_mappings(&mut scratch, &mut handled, &mut traced);
+        self.non_code_files(&mut scratch, &mut traced);
+        traced.extend(handled.into_iter().filter(|c| !missed.contains(c)));
+        traced
+    }
+
     fn new(ch: &'a Change<'a>, a: &'a dyn Adapter, graph: &'a BTreeMap<String, CacheEntry>, tests: &'a [&'a String]) -> Pass<'a> {
         let rev = Rev::new(graph, ch.old_map.and_then(|m| m.cache.get(&a.name())));
         // Recorded tier: only trust a recording made against the current version of the test file.
@@ -1382,7 +1395,7 @@ impl<'a> Pass<'a> {
                 }
                 // A recording rules out a broad test only if it checked what ran for code that starts processes:
                 // what child processes run is never measured.
-                if r != seed.as_str() && (!self.broad.contains_key(r) || self.valid_rec(r).is_some_and(|e| e.spawn_checked)) {
+                if r != seed.as_str() && (!self.broad.contains_key(r) || self.valid_rec(r).is_some_and(|e| e.checked_for(self.a))) {
                     if let Some(e) = self.valid_rec(r) {
                         // Measured execution replaces the static guess for this test (see below). A changed data
                         // file is not code, so it never shows up in the recording: if the test ran the file that
@@ -1456,6 +1469,7 @@ impl<'a> Pass<'a> {
             }
             // Scope files (conftest.py etc.) affect everything beneath their directory, whether
             // they changed themselves or something they import did.
+            let mut scoped = false;
             for &r in &seen {
                 if let Some(dir) = a.scope_dir(r) {
                     // A recording only knows the files that existed when it was made: a scope file added or
@@ -1468,9 +1482,15 @@ impl<'a> Pass<'a> {
                         // as if unrecorded, which runs more tests, never fewer.
                         if under_root(&dir, t) && (appeared_or_gone || self.valid_rec(t).is_none_or(|e| !e.files.iter().any(|f| f == r))) {
                             chosen.add(t, if r == seed.as_str() { format!("{seed} changed (applies to {dir}/)") } else { format!("{r} imports a changed file (applies to {dir}/)") }, 1, "static");
+                            scoped = true;
                         }
                     }
                 }
+            }
+            // A change that selected a test this way reached it, though no test imports the scope file. A file only
+            // read by the seed is left as it was: `handled` above decides that one.
+            if scoped && via.is_none() {
+                observed.insert(seed.clone());
             }
         }
         orphan_deleted
@@ -1783,6 +1803,11 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
     let default_branch_run = cfg.run_full_on_default_branch && on_default_branch(&scan.root);
     let mut out = Vec::new();
     let mut handled: BTreeSet<String> = BTreeSet::new();
+    // Changed files that are full-run triggers for a project that runs in full. Kept apart from `handled`, which also
+    // turns the directory fallback off for a file: these only stop being reported as unobserved.
+    let mut covered: BTreeSet<String> = BTreeSet::new();
+    // Changed files a project that runs in full traces (see `Pass::traced`). Kept apart from `observed` for that reason.
+    let mut traced_in_full: BTreeSet<String> = BTreeSet::new();
     let mut unobserved: BTreeSet<String> = BTreeSet::new();
     // Changed files some adapter's test does reach: the others tracking them does not make them unobserved.
     let mut observed: BTreeSet<String> = BTreeSet::new();
@@ -1797,7 +1822,7 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
         let tests = &tests_by_adapter[ai];
         let mut sel = AdapterSelection { adapter: a.name(), full: None, total_tests: tests.len(), selected: Vec::new(), reached: Vec::new() };
 
-        let full = match full_run_reason(&ch, a.as_ref(), &force_full, &mut handled) {
+        let full = match full_run_reason(&ch, a.as_ref(), &force_full, &mut handled, &mut covered) {
             Some(r) => Some(r),
             None if default_branch_run => {
                 handled.extend(all_changed.iter().filter(|c| a.owns(c)).cloned());
@@ -1806,6 +1831,14 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
             None => None,
         };
         if let Some(r) = full {
+            if all_changed.iter().any(|c| !handled.contains(c) && !covered.contains(c) && !is_doc_noise(c)) {
+                let mut pass = Pass::new(&ch, a.as_ref(), graph, tests);
+                if let Some(base) = merge_base {
+                    pass.base = Some(base);
+                    pass.keep_users_of_removed_names(base);
+                }
+                traced_in_full.extend(pass.traced());
+            }
             sel.selected = tests.iter().map(|t| SelectedTest::full(t, &r)).collect();
             sel.full = Some(r);
             out.push(sel);
@@ -1893,10 +1926,10 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
         }
     }
 
-    unobserved.retain(|c| !observed.contains(c));
+    unobserved.retain(|c| !observed.contains(c) && !traced_in_full.contains(c));
     unobserved.extend(e2e_missed);
     for c in &all_changed {
-        if !handled.contains(c) && !is_doc_noise(c) {
+        if !handled.contains(c) && !covered.contains(c) && !traced_in_full.contains(c) && !is_doc_noise(c) {
             unobserved.insert(c.clone());
         }
     }
@@ -2197,6 +2230,7 @@ mod tests {
             whole: Vec::new(),
             unrun: Vec::new(),
             spawn_checked: false,
+            bundles_checked: false,
             unbuilt: false,
             fp: "x".into(),
             files: vec!["m.py".into()],
@@ -2990,6 +3024,7 @@ mod tests {
                 files: vec!["test_a.py".into(), "m.py".into()],
                 exec: BTreeMap::new(),
                 spawn_checked: true,
+                bundles_checked: true,
                 unbuilt: false,
                 tool: String::new(),
                 stop_at: Vec::new(),
@@ -3039,6 +3074,7 @@ mod tests {
                 files: vec!["test_a.py".into(), "m.py".into()],
                 exec: BTreeMap::new(),
                 spawn_checked: true,
+                bundles_checked: true,
                 unbuilt: false,
                 tool: String::new(),
                 stop_at: Vec::new(),

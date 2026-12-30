@@ -22,16 +22,30 @@ Pin it in the project from npm: `npm install --save-dev --save-exact @trimtest/c
 
 | Runner | Rule |
 |---|---|
-| Vitest | `test.include` and `test.exclude` of the config, including `test.projects` and `vitest.workspace.*` objects; `*.test.*` and `*.spec.*` when there is no `include` |
+| Vitest | `test.include` and `test.exclude` of the config, for every entry of `test.projects` or `vitest.workspace.*`: objects, folders, globs and config files; `*.test.*` and `*.spec.*` when there is no `include` |
 | Jest | `*.test.*`, `*.spec.*`, `__tests__/`, plus literal `testMatch` |
 | Playwright | `testDir`, `testMatch` and `testIgnore` of each config, top level and per project |
 | `node:test` | files that import `node:test`, or that a `node --test <paths>` script names; Node's naming rules only when a script runs bare `node --test` |
 | Mocha, Bun, Deno, Cypress, WebdriverIO | their config's spec globs, else their naming conventions |
 
 Configs are read, never executed. For Vitest, `include` in `coverage`, `deps` or `optimizeDeps` is not a test glob.
-`vitest.config.*` wins over `vite.config.*`. When the include needs evaluation (a spread, a variable, a
-`mergeConfig`, a project given as a file path) trimtest warns, lists every `*.test.*` and `*.spec.*` file, reports
-the selection as uncertain and runs the whole Vitest suite on any change it tracks. A config that changes its object
+`vitest.config.*` wins over `vite.config.*`.
+
+A Vitest config may be built from other files. trimtest follows:
+
+- **Projects named by a string**: a folder or glob (`"packages/*"`), or a config file (`"./vitest.unit.config.ts"`). A
+  folder without a config is a project with Vitest's defaults.
+- **`mergeConfig(base, {..})`** from `vite` or `vitest/config`, where `base` is the default export of a file imported by
+  relative path, and `extends: "./other.config.ts"` in a project. Lists such as `include` add up, as they do in Vite.
+
+The setup files and aliases of those files count for every test of the project, and a change to one of the files runs the
+whole suite.
+
+When anything that decides which tests run needs evaluation (a spread, a function call, a base config from a package, a
+named import, an extglob such as `@(a|b)`), trimtest warns, lists every `*.test.*` and `*.spec.*` file, reports
+the selection as uncertain and runs the whole Vitest suite on any change it tracks. The same goes for a config that
+is built from other files and sets `includeSource`, a `root` of its own in a member's config, or setup files that cannot
+be read. A config that changes its object
 after declaring it (also through an alias or destructuring), or uses string escapes, counts as unreadable too, and so
 does a value named by a constant that a config function shadows. A second Vitest config that you run with `-c` is not read.
 
@@ -51,6 +65,16 @@ It also follows what leaves the project:
   helper. A path made of variables only is not seen: link it with `[map]`.
 - **The Worker** that a test loads with `cloudflare:test`: `main` in `wrangler.jsonc`, `wrangler.json` or
   `wrangler.toml`.
+
+## Tests that bundle code
+
+A test that calls a bundler (esbuild, Rollup, Rolldown, Vite, webpack, Rspack, Parcel, tsup, tsdown and others) depends on
+every file of the project, like a test that starts a process. The files in the bundle are named by a path, by a string of
+code or by a package's build output, so neither the imports nor a recording can tell which ones they are. The rule holds
+for a helper that bundles, too. An import that is not used, a type, and functions that only work on their arguments
+(esbuild's `transform`, Vite's `normalizePath`) do not count.
+
+trimtest does not build anything: if such a test bundles build output, build before you run the selected tests.
 
 ## Recording
 

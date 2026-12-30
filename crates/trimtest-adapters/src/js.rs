@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use trimtest_core::adapter::{join, normalize, parent, strip_root, under_root};
 use trimtest_core::{hash_str, Adapter, Command, CoverageRun, Covered, EnvVars, Extracted, FuncNames, Index, Unit};
-use trimtest_graph::{js_has_decorator, js_imports, js_module_functions, js_units, token_stream, Lang};
+use trimtest_graph::{js_has_decorator, js_imports, js_module_functions, js_package_use, js_units, token_stream, Lang};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Flavor {
@@ -157,7 +157,12 @@ impl Js {
         rd.flatten().any(|e| {
             let n = e.file_name().to_string_lossy().to_string();
             (n.starts_with("vitest.config.") || n.starts_with("vite.config.") || n.starts_with("vitest.workspace.")) && std::fs::read_to_string(e.path()).map(|t| t.contains(needle)).unwrap_or(false)
-        })
+        }) || self.other_configs_mention(abs_root, needle)
+    }
+
+    /// Does a config that this project's Vitest config refers to or imports contain `needle`?
+    fn other_configs_mention(&self, abs_root: &Path, needle: &str) -> bool {
+        self.flavor == Flavor::Vitest && self.peers.vitest.as_ref().is_some_and(|v| v.mentions(abs_root, needle))
     }
 
     /// Does this runner type-check the TypeScript it loads (ts-jest, Vitest `typecheck`)? Then a type error in a file
@@ -174,7 +179,7 @@ impl Js {
             let n = e.file_name().to_string_lossy().to_string();
             (n == "package.json" || n.starts_with("jest.config.") || n.starts_with("vitest.config.") || n.starts_with("vite.config.") || n.starts_with("vitest.workspace."))
                 && std::fs::read_to_string(e.path()).map(|t| t.contains(needle)).unwrap_or(false)
-        })
+        }) || self.other_configs_mention(abs_root, needle)
     }
 
     /// Does Vitest only remove the types of this project's TypeScript? Not when it type-checks, when a plugin sees the
@@ -474,11 +479,65 @@ impl Js {
         static RUNTIME: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
         let found = crate::util::re(&RE, r#"child_process|\bexeca\b|\bcross-spawn\b|\bnew\s+Worker\s*\(|worker_threads|\bcluster\.fork\b|\bshelljs\b|\bzx\b"#).find(src);
         let found = found.or_else(|| {
-            let runtime = crate::util::re(&RUNTIME, r#"\bDeno\.(?:Command|run)\b|\bBun\.(?:spawn|spawnSync|\$)\b|\bBun\.\$|from\s+['"]bun['"]"#);
+            let runtime = crate::util::re(&RUNTIME, r#"\bDeno\.(?:Command|run|bundle)\b|\bBun\.(?:spawn|spawnSync|build|\$)\b|\bBun\.\$|from\s+['"]bun['"]"#);
             runtime.find(src).filter(|_| matches!(self.flavor, Flavor::Bun | Flavor::Deno))
         });
         found.map(|m| m.range())
     }
+}
+
+/// Packages that read a project's files themselves when a test calls them. What goes into a bundle is named by a
+/// path, by a string of code or by what a build left behind, never by an import of the test, and V8 does not see it run.
+const BUNDLERS: &[&str] = &[
+    "esbuild",
+    "esbuild-wasm",
+    "rollup",
+    "@rollup/browser",
+    "@rollup/wasm-node",
+    "rolldown",
+    "vite",
+    "rolldown-vite",
+    "webpack",
+    "@rspack/core",
+    "@rsbuild/core",
+    "@rslib/core",
+    "@parcel/core",
+    "tsup",
+    "tsdown",
+    "unbuild",
+    "microbundle",
+    "browserify",
+    "metro",
+    "@vercel/ncc",
+];
+
+/// What they export that works on its arguments only.
+const NOT_BUNDLING: &[&str] = &[
+    "analyzeMetafile",
+    "analyzeMetafileSync",
+    "createFilter",
+    "createLogger",
+    "defineConfig",
+    "formatMessages",
+    "formatMessagesSync",
+    "loadEnv",
+    "mergeConfig",
+    "normalizePath",
+    "parseAst",
+    "parseAstAsync",
+    "searchForWorkspaceRoot",
+    "transform",
+    "transformSync",
+    "transformWithEsbuild",
+    "transformWithOxc",
+    "version",
+];
+
+/// Where the source first uses a bundler, and the name it uses.
+fn bundler_at(src: &str) -> Option<(usize, String)> {
+    // Parsing is the slow part, and few files name a bundler.
+    let named = |p: &&str| ['"', '\'', '`'].iter().any(|q| src.contains(&format!("{q}{p}{q}")));
+    BUNDLERS.iter().any(named).then(|| js_package_use(src, BUNDLERS, NOT_BUNDLING)).flatten()
 }
 
 impl Adapter for Js {
@@ -557,6 +616,9 @@ impl Adapter for Js {
         };
         if is_test {
             imports.extend(self.setup_files.iter().map(|p| format!("setup:{p}")));
+            if let Some(v) = self.peers.vitest.as_ref().filter(|_| self.flavor == Flavor::Vitest) {
+                imports.extend(v.setup_imports.iter().cloned());
+            }
             // Code loaded through a computed path cannot be traced statically: depend on everything.
             // A script or binary started as a child process is not in the import graph either.
             if crate::jsrunners::has_dynamic_load(src) || self.spawns_processes(src) {
@@ -629,12 +691,18 @@ impl Adapter for Js {
         version
     }
     fn spawns_processes(&self, src: &str) -> bool {
-        self.spawn_at(src).is_some()
+        self.spawn_at(src).is_some() || bundler_at(src).is_some()
+    }
+    fn bundles_code(&self) -> bool {
+        true
     }
     fn every_file_cause(&self, rel: &str, src: &str, is_test: bool) -> Option<String> {
         let line = |at: usize| src[..at].matches('\n').count() + 1;
         if let Some(m) = self.spawn_at(src) {
             return Some(format!("which starts processes (line {}: {})", line(m.start), &src[m]));
+        }
+        if let Some((at, name)) = bundler_at(src) {
+            return Some(format!("which bundles code (line {}: {name})", line(at)));
         }
         if let Some(at) = crate::jsrunners::dynamic_load_at(src).filter(|_| is_test) {
             let text = src[at..].lines().next().unwrap_or("").trim();
@@ -737,6 +805,8 @@ impl Adapter for Js {
             Flavor::Wdio => &["wdio.conf.*", "wdio.*.conf.*", "wdio.*"],
             _ => &[],
         };
+        // Vitest's project list may name configs, and those may import others, that no pattern below matches.
+        let read = self.peers.vitest.iter().filter(|_| self.flavor == Flavor::Vitest).flat_map(|v| v.files.iter()).map(|f| crate::jsrunners::glob_escape(f));
         extra
             .iter()
             .copied()
@@ -767,6 +837,7 @@ impl Adapter for Js {
                 ".swcrc",
             ])
             .map(|s| s.to_string())
+            .chain(read)
             .collect()
     }
     fn run_commands(&self, tests: &[String], all: bool) -> Vec<Command> {

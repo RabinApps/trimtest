@@ -69,6 +69,7 @@ mod tests {
             files: vec![],
             exec: BTreeMap::new(),
             spawn_checked: false,
+            bundles_checked: false,
             unbuilt: false,
             tool: String::new(),
             stop_at: vec![],
