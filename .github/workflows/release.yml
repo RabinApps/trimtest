@@ -462,7 +462,7 @@ jobs:
 
   # The verdict on a release: fails, and opens an issue, unless every channel above published. `always()` because GitHub
   # skips a job whose dependency was cancelled or skipped, which is the case this is here to report. Every job that
-  # publishes belongs in `needs` (packaging/release/test_complete.py checks that).
+  # publishes belongs in `needs` (packaging/pypi/test_complete.py checks that).
   complete:
     needs: [publish, npm, pypi, pub, crates, homebrew, winget]
     if: always() && startsWith(github.ref, 'refs/tags/v')

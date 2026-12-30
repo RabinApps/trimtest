@@ -25,7 +25,8 @@ The hashes in the manifests are for v0.1.1; after each release take the new ones
 The last job of `release.yml`, `complete`, fails unless every channel's job succeeded, and opens an issue named
 "Release vX.Y.Z is incomplete" that lists the others. Usually GitHub had no free runner or a registry was down: open the
 run and choose "Re-run failed jobs", which also runs the jobs that were skipped. The issue closes itself when the re-run
-completes the release. A job that only warns because its channel is not set up counts as a success.
+completes the release. A job that only warns because its channel is not set up counts as a success. Its tests run
+with the PyPI ones, in `packaging/pypi`.
 
 The macOS and Windows checks are steps of the `build` job, which every channel waits for. Without a macOS runner
 nothing is published, rather than all channels but one. (The Go module is the exception: the tag itself publishes it.)

@@ -1,4 +1,4 @@
-# python3 -m unittest discover -s packaging/release -v
+# The final check of a release (packaging/release/complete.py). python3 -m unittest discover -s packaging/pypi -v
 import json
 import os
 import re
@@ -9,8 +9,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-HERE = Path(__file__).resolve().parent
-WORKFLOW = (HERE.parents[1] / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
+REPO = Path(__file__).resolve().parents[2]
+WORKFLOW = (REPO / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
 CHANNELS = ["crates", "homebrew", "npm", "pub", "publish", "pypi", "winget"]
 
 # Stands in for `gh`: prints $OPEN for `issue list` and logs every other call.
@@ -75,7 +75,7 @@ class CompleteTest(unittest.TestCase):
                 "GITHUB_REPOSITORY": "o/r",
                 "GITHUB_RUN_ID": "7",
             }
-            result = subprocess.run([sys.executable, str(HERE / "complete.py"), tag], env=env, capture_output=True, text=True)
+            result = subprocess.run([sys.executable, str(REPO / "packaging" / "release" / "complete.py"), tag], env=env, capture_output=True, text=True)
             return result, [json.loads(line) for line in log.read_text().splitlines()]
 
     def test_a_complete_release_passes_quietly(self):
