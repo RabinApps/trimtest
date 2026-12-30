@@ -175,6 +175,7 @@ mod tests {
             files: files.iter().map(|s| s.to_string()).collect(),
             exec: Default::default(),
             spawn_checked: true,
+            bundles_checked: true,
             unbuilt: false,
             tool: "t1".into(),
             stop_at: vec![],

@@ -30,6 +30,8 @@ pub use swift::{
     SWIFT_META_MACRO, SWIFT_META_MEM, SWIFT_META_PRIVATE, SWIFT_META_PROTOCOL, SWIFT_META_RISKY, SWIFT_META_SEALED, SWIFT_META_SIG, SWIFT_META_STATED, SWIFT_META_TYPE, SWIFT_META_WEAK,
 };
 
+pub use js::js_package_use;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Lang {
     Python,

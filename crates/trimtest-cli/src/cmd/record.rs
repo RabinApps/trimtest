@@ -217,7 +217,7 @@ pub(crate) fn reuse_recordings(measured_with: &dyn Fn(&str, &String) -> bool, re
             let unchanged_deps = e.files.iter().all(|f| sc.snap.get(f).is_some_and(|fp| measured_with(f, fp)));
             // A narrow recording made before this check cannot be trusted for a test that reaches spawning code.
             let finds_now = graph.get(test).is_some_and(|g| g.edges.iter().any(|d| d == trimtest_core::adapter::ANY_SPEC));
-            let checked = e.spawn_checked || !graph.get(test).is_some_and(|g| g.edges.iter().any(|d| d == trimtest_core::adapter::ANY_SPEC || d == trimtest_core::adapter::ANY_UNBUILT_SPEC));
+            let checked = e.checked_for(a.as_ref()) || !graph.get(test).is_some_and(|g| g.edges.iter().any(|d| d == trimtest_core::adapter::ANY_SPEC || d == trimtest_core::adapter::ANY_UNBUILT_SPEC));
             let same_stop = e.stop_at == stop_globs(cfg, &a.name()) && e.by_function == function_globs(cfg, &a.name());
             if unchanged_test && unchanged_deps && checked && same_stop && !(e.unbuilt && finds_now) {
                 out.entry(a.name()).or_default().insert(test.clone(), e.clone());
@@ -412,7 +412,7 @@ pub(crate) fn record_coverage(
             if sc.sources.get(*test).is_some_and(|src| a.spawns_processes(&a.runnable_source(src)))
                 || files.iter().any(|f| !stopped(f) && covered.loaded.as_ref().is_none_or(|l| l.contains(f)) && spawns(f))
             {
-                println!("  {test} starts other processes; recording it as depending on every project file");
+                println!("  {test} starts other processes or bundles code; recording it as depending on every project file");
                 // As in the static tier: what is only run from build output needs a test that looks for it.
                 files.extend(graph.keys().filter(|f| !unbuilt || !a.runs_only_when_built(f)).cloned());
                 exec.clear();
@@ -431,6 +431,7 @@ pub(crate) fn record_coverage(
                 (*test).clone(),
                 RecEntry {
                     spawn_checked: true,
+                    bundles_checked: true,
                     unbuilt,
                     fp: entry.fp.clone(),
                     files: files.into_iter().collect(),

@@ -1382,7 +1382,7 @@ impl<'a> Pass<'a> {
                 }
                 // A recording rules out a broad test only if it checked what ran for code that starts processes:
                 // what child processes run is never measured.
-                if r != seed.as_str() && (!self.broad.contains_key(r) || self.valid_rec(r).is_some_and(|e| e.spawn_checked)) {
+                if r != seed.as_str() && (!self.broad.contains_key(r) || self.valid_rec(r).is_some_and(|e| e.checked_for(self.a))) {
                     if let Some(e) = self.valid_rec(r) {
                         // Measured execution replaces the static guess for this test (see below). A changed data
                         // file is not code, so it never shows up in the recording: if the test ran the file that
@@ -2204,6 +2204,7 @@ mod tests {
             whole: Vec::new(),
             unrun: Vec::new(),
             spawn_checked: false,
+            bundles_checked: false,
             unbuilt: false,
             fp: "x".into(),
             files: vec!["m.py".into()],
@@ -2997,6 +2998,7 @@ mod tests {
                 files: vec!["test_a.py".into(), "m.py".into()],
                 exec: BTreeMap::new(),
                 spawn_checked: true,
+                bundles_checked: true,
                 unbuilt: false,
                 tool: String::new(),
                 stop_at: Vec::new(),
@@ -3046,6 +3048,7 @@ mod tests {
                 files: vec!["test_a.py".into(), "m.py".into()],
                 exec: BTreeMap::new(),
                 spawn_checked: true,
+                bundles_checked: true,
                 unbuilt: false,
                 tool: String::new(),
                 stop_at: Vec::new(),

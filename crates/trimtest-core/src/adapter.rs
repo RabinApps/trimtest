@@ -324,6 +324,11 @@ pub trait Adapter: Send + Sync {
     fn spawns_processes(&self, _src: &str) -> bool {
         false
     }
+    /// Does [`Adapter::spawns_processes`] also find code that bundles files? A recording from before it did cannot rule
+    /// out a test that reaches such code.
+    fn bundles_code(&self) -> bool {
+        false
+    }
     /// Can a process run this file only after a build, from the build output (a test bundle, an executable)? A
     /// process started by a test does not depend on such a file unless the test finds that output.
     fn runs_only_when_built(&self, _rel: &str) -> bool {

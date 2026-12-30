@@ -988,3 +988,38 @@ fn module_functions_in_source_order() {
         assert_eq!(js_module_functions(Lang::TypeScript, &format!("{src}{hidden}\n")), None, "{hidden}");
     }
 }
+
+#[test]
+fn a_package_is_used_only_where_one_of_its_exports_is() {
+    let used = |src: &str| js_package_use(src, &["esbuild", "vite"], &["transform", "defineConfig"]).map(|(at, name)| (src[..at].matches('\n').count() + 1, name));
+    for (src, name) in [
+        ("import { build } from 'esbuild';\nbuild({});", "build"),
+        ("import { build as b } from 'esbuild';\nrun(b);", "b"),
+        ("import esbuild from 'esbuild';\nesbuild.build({});", "esbuild"),
+        ("import * as e from 'esbuild';\ne.context({});", "e"),
+        ("import * as e from 'esbuild';\nconst { build } = e;", "e"),
+        ("const { build } = require('esbuild');\nbuild({});", "build"),
+        ("const { build: b } = await import('esbuild');\nb({});", "b"),
+        ("const e = require('esbuild');\ne['build']({});", "e"),
+        ("import { build } from 'esbuild';\nexport const View = () => <A b={build} />;", "build"),
+    ] {
+        assert_eq!(used(src), Some((2, name.to_string())), "{src}");
+    }
+    for src in ["require('esbuild').buildSync({});", "import('esbuild').then((e) => e.build({}));", "export { build } from 'esbuild';", "export * from 'esbuild';"] {
+        assert!(used(src).is_some(), "{src}");
+    }
+    for src in [
+        "import { build } from 'esbuild';",
+        "import { build } from 'esbuild';\n// build it\nrun('build', { build: true });\ntype B = typeof build;",
+        "import type { build } from 'esbuild';\nbuild();",
+        "import { type BuildOptions, transform } from 'esbuild';\ntransform('a');",
+        "import * as e from 'esbuild';\ne.transform('a');",
+        "import { defineConfig } from 'vite';\nexport default defineConfig({ build: {} });",
+        "require('esbuild').transform('a');",
+        "import { build } from './esbuild';\nbuild();",
+        "vi.mock('esbuild');",
+        "export { transform } from 'esbuild';",
+    ] {
+        assert_eq!(used(src), None, "{src}");
+    }
+}

@@ -202,6 +202,7 @@ fn the_marker_keys_results_as_explicit_edges_did() {
             files: vec!["lib/b.py".into()],
             exec: BTreeMap::new(),
             spawn_checked: true,
+            bundles_checked: true,
             unbuilt: false,
             tool: String::new(),
             stop_at: vec![],

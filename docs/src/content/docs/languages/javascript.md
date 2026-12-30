@@ -66,6 +66,16 @@ It also follows what leaves the project:
 - **The Worker** that a test loads with `cloudflare:test`: `main` in `wrangler.jsonc`, `wrangler.json` or
   `wrangler.toml`.
 
+## Tests that bundle code
+
+A test that calls a bundler (esbuild, Rollup, Rolldown, Vite, webpack, Rspack, Parcel, tsup, tsdown and others) depends on
+every file of the project, like a test that starts a process. The files in the bundle are named by a path, by a string of
+code or by a package's build output, so neither the imports nor a recording can tell which ones they are. The rule holds
+for a helper that bundles, too. An import that is not used, a type, and functions that only work on their arguments
+(esbuild's `transform`, Vite's `normalizePath`) do not count.
+
+trimtest does not build anything: if such a test bundles build output, build before you run the selected tests.
+
 ## Recording
 
 `record --coverage` sets `NODE_V8_COVERAGE` and runs each test file alone. Node children inherit it, so tests that
