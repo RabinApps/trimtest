@@ -447,7 +447,14 @@ fn two_projects_repo(edits: &[&str]) -> TempDir {
         write(d.path(), &format!("{p}/pyproject.toml"), &format!("[project]\nname='{p}'\n"));
         write(d.path(), &format!("{p}/Makefile"), "# 1\n");
         write(d.path(), &format!("{p}/tests/__init__.py"), "");
-        write(d.path(), &format!("{p}/tests/test_{p}.py"), "import unittest\n\nclass T(unittest.TestCase):\n    def test_it(self):\n        self.assertTrue(True)\n");
+        write(d.path(), &format!("{p}/used.py"), "X = 1\n");
+        write(d.path(), &format!("{p}/loose.py"), "X = 1\n");
+        write(d.path(), &format!("{p}/named_by_{p}.txt"), "1\n");
+        write(
+            d.path(),
+            &format!("{p}/tests/test_{p}.py"),
+            &format!("import unittest\nimport used\n\nDATA = 'named_by_{p}.txt'\n\nclass T(unittest.TestCase):\n    def test_it(self):\n        self.assertTrue(True)\n"),
+        );
     }
     for f in [".github/workflows/ci.yml", ".github/workflows/release.yml", "data/rates.txt"] {
         write(d.path(), f, "# 1\n");
@@ -495,4 +502,55 @@ fn an_untraced_file_beside_two_triggers_still_exits_3() {
     let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     assert_eq!(out.status.code(), Some(3), "{text}");
     assert!(text.contains("  data/rates.txt") && !text.contains("  a/pyproject.toml"), "only the data file is untraced\n{text}");
+}
+
+/// A trigger changed beside a file one of the project's tests reaches (a source file, the test itself, a data file it
+/// names) does not make that file untraced: the full run ran those tests.
+#[test]
+fn a_passing_full_run_covers_the_files_its_tests_reach() {
+    for changed in ["a/used.py", "a/tests/test_a.py", "a/named_by_a.txt"] {
+        for extra in [&[][..], &["--strict"][..], &["--project", "@a"][..]] {
+            let d = two_projects_repo(&["a/pyproject.toml", changed]);
+            let out = run(&d, &[&["--base", "HEAD"], extra].concat());
+            let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            assert!(text.contains("unittest@a: FULL RUN") && !text.contains("unittest@b: FULL RUN"), "{changed} {extra:?}\n{text}");
+            assert!(!text.contains("no test is known to reach"), "{changed} {extra:?}\n{text}");
+            assert_eq!(out.status.code(), Some(0), "{changed} {extra:?}\n{text}");
+        }
+    }
+}
+
+/// One shard of a run in which every project runs in full.
+#[test]
+fn a_shard_of_a_full_run_covers_the_files_its_tests_reach() {
+    let d = two_projects_repo(&[".github/workflows/ci.yml", "a/used.py"]);
+    let out = run(&d, &["--base", "HEAD", "--shard", "1/1"]);
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert_eq!(out.status.code(), Some(0), "{text}");
+}
+
+/// Deleting a source file with no recording to trace it makes its project run in full, which covers the deletion.
+#[test]
+fn a_full_run_forced_by_a_deleted_file_covers_it() {
+    let d = two_projects_repo(&[]);
+    std::fs::remove_file(d.path().join("a/loose.py")).unwrap();
+    let out = run(&d, &["--base", "HEAD"]);
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(text.contains("unittest@a: FULL RUN"), "{text}");
+    assert_eq!(out.status.code(), Some(0), "{text}");
+}
+
+/// A source file no test reaches is as untraced beside a trigger as it is alone: exit 3, and `--strict` runs every
+/// project, since another one could depend on it in a way trimtest cannot see.
+#[test]
+fn an_unreached_source_file_beside_a_trigger_is_still_reported() {
+    for edits in [&["a/loose.py"][..], &["a/pyproject.toml", "a/loose.py"][..]] {
+        let d = two_projects_repo(edits);
+        let out = run(&d, &["--base", "HEAD"]);
+        let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert_eq!(out.status.code(), Some(3), "{edits:?}\n{text}");
+        assert!(text.contains("  a/loose.py"), "{edits:?}\n{text}");
+        let (text, _) = select(&d, &["--base", "HEAD", "--strict"]);
+        assert!(text.contains("unittest@a: FULL RUN") && text.contains("unittest@b: FULL RUN"), "{edits:?}\n{text}");
+    }
 }
