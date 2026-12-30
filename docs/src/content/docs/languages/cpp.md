@@ -60,6 +60,8 @@ project, may use anything, so every change selects it.
   programs gain the most, and a change to a library that every program links runs every program.
 - A file opened at run time through a name that is put together by the program is not known. Name it in
   `REQUIRED_FILES`, or link it with [`[map]`](/reference/config/).
+- A plugin that a program loads at run time (`dlopen`) counts only when the program's target depends on it
+  (`add_dependencies`).
 - Generated files are traced with the Ninja and Makefile generators. With other generators (Visual Studio, Xcode), a
   program that uses generated files is selected by every change.
 - A generated file that was not built yet hides what it includes, so its programs are selected by every change until
