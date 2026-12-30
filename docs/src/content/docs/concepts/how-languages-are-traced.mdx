@@ -71,7 +71,9 @@ that test then falls back to the static graph. The [safety rules](/concepts/safe
 
 <TraceFlow id="dotnet" />
 
-## Zig, Elixir, SQL and device runners
+## C and C++, Zig, Elixir, SQL and device runners
+
+<TraceFlow id="cpp" />
 
 <TraceFlow id="zig" />
 
@@ -104,6 +106,7 @@ that test then falls back to the static graph. The [safety rules](/concepts/safe
 | Zig | static graph, conservative around named modules | not recorded | static graph only |
 | Elixir | static graph | not recorded | static graph only |
 | SQL / PostgreSQL | static graph | not recorded | static graph only |
+| C and C++ (CMake) | what CMake links into each test program, plus `#include` | not recorded | static graph only |
 | Device and E2E runners | static graph | not recorded | static graph only |
 
 Tests that start other processes (`Command::new`, `subprocess`, `ProcessBuilder`, `Process()`) cannot be measured

@@ -52,6 +52,11 @@ pub fn matches(pattern: &str, path: &str) -> bool {
     })
 }
 
+/// A glob that matches exactly the path `p`, whatever glob characters it holds.
+pub fn escape(p: &str) -> String {
+    p.chars().flat_map(|c| if "*?[]{}!\\".contains(c) { vec!['\\', c] } else { vec![c] }).collect()
+}
+
 /// Like [`matches`], but as JavaScript runners read globs: `*` stays inside one directory. For patterns whose
 /// match means "leave this file out", where matching too much would skip a test.
 pub fn matches_segments(pattern: &str, path: &str) -> bool {
@@ -110,6 +115,14 @@ mod tests {
             assert!(matches_segments("fixtures/**/*.{json,yaml}", "fixtures/a/b.json"));
         }
         assert!(start.elapsed() < std::time::Duration::from_secs(5), "{:?}", start.elapsed());
+    }
+
+    #[test]
+    fn an_escaped_path_matches_itself_only() {
+        for p in ["a/b[1].txt", "a/{x,y}.c", "a/st*r", "a/!b"] {
+            assert!(matches(&escape(p), p), "{p}");
+        }
+        assert!(!matches(&escape("a/b[1].txt"), "a/b1.txt"));
     }
 
     #[test]

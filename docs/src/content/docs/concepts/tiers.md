@@ -111,6 +111,7 @@ Re-recording keeps every recording whose test file and executed files are unchan
 | .NET (xUnit, NUnit, MSTest) | yes | yes (coverlet collector, Cobertura; file-level) | no |
 | Elixir (ExUnit) | yes | no | no |
 | SQL / PostgreSQL (pgTAP, psql scripts) | yes | no | no |
+| C, C++ (CMake with CTest) | yes | no | no |
 
 ## Soundness of the file-level recordings (Ruby, PHP, .NET, Bun, Deno)
 
@@ -148,7 +149,7 @@ files. Both record whole files (a loaded file counts as used), so selection is n
 
 ## What "falls back to the static graph" means
 
-Zig, Cypress, WebdriverIO, Elixir and SQL have no recorded tier, so they use the static graph; so does any other language where `record --coverage` has no support. They do **not** run every test: the
+Zig, Cypress, WebdriverIO, Elixir, SQL and C/C++ have no recorded tier, so they use the static graph; so does any other language where `record --coverage` has no support. They do **not** run every test: the
 graph decides, and the safety rules still apply. Go, Swift and Dart resolve imports at compile time, so the
 static graph is already exact there, before any recording. Statement-less files such as Go constants never appear in coverage output,
 which would make recordings *less* safe, so they are deliberately not recorded.

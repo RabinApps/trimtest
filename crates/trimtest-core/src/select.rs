@@ -28,6 +28,10 @@ pub fn is_skipped_dir(path: &Path) -> bool {
     if ALWAYS_SKIP.contains(&name) {
         return true;
     }
+    // A CMake build directory, whatever its name. One made inside the sources is not only that.
+    if path.join("CMakeCache.txt").exists() && !path.join("CMakeLists.txt").exists() {
+        return true;
+    }
     let parent = path.parent().unwrap_or(path);
     let has = |files: &[&str]| files.iter().any(|f| parent.join(f).exists());
     match name {
@@ -105,7 +109,7 @@ fn is_inert(path: &str) -> bool {
 /// Extensions of files that are program text some adapter parses for imports.
 const CODE_EXT: &[&str] = &[
     "js", "jsx", "mjs", "cjs", "ts", "tsx", "mts", "cts", "py", "pyi", "rs", "go", "java", "kt", "kts", "rb", "php", "cs", "fs", "vb", "ex", "exs", "erl", "hrl", "dart", "swift", "m", "mm", "h",
-    "hpp", "c", "cc", "cpp", "zig", "scala", "groovy", "gradle",
+    "hpp", "hh", "hxx", "inl", "ipp", "tpp", "c", "cc", "cpp", "cxx", "cu", "zig", "scala", "groovy", "gradle",
 ];
 
 /// A tracked file a test may read at run time without executing a line of it: data, fixtures, configuration,

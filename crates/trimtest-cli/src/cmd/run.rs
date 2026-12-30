@@ -16,7 +16,7 @@ use trimtest_core::result_cache::{unit_key, Results};
 use trimtest_core::select::{Scan, Tier, UNSKIPPABLE_REASON};
 use trimtest_core::{hash_str, Adapter, Selection};
 
-use super::shared::{compute, exec, limit, nothing_to_run, print_selection, run_shape, write_last, Computed, LastCtx, Log, Outcome, Ran};
+use super::shared::{commands, compute, exec, limit, nothing_to_run, print_selection, run_shape, write_last, Computed, LastCtx, Log, Outcome, Ran};
 use crate::{Level, Scope, TierArg};
 
 /// The flags of `trimtest run`.
@@ -260,7 +260,7 @@ pub(crate) struct RunOpts<'a> {
 fn passes_alone(o: &RunOpts, a: &dyn Adapter, test: &str, started: Instant, log: &mut Log, capture: bool) -> bool {
     let one = [test.to_string()];
     let clock = SystemTime::now();
-    for c in a.run_commands(&one, false) {
+    for (c, _) in commands(a, &one, false) {
         let left = o.total.map(|t| t.saturating_sub(started.elapsed()));
         if left == Some(Duration::ZERO) {
             return false;
@@ -345,7 +345,11 @@ fn run_unit(o: &RunOpts, plan: &Plan, u: &Unit, started: Instant, live: bool, ca
     let mut cmd_fail = false;
     let mut last_fail: Option<Fail> = None;
     let mut failed: Vec<String> = Vec::new();
-    for c in a.run_commands(&u.batch, u.full) {
+    for (c, late) in commands(a, &u.batch, u.full) {
+        // Without the build before it, a follow-up would test the programs of an earlier build.
+        if late && cmd_fail {
+            break;
+        }
         let dir = o.root.join(join("", &c.cwd));
         out.log.out(&format!("\n$ (cd {}) {}", if c.cwd.is_empty() { "." } else { &c.cwd }, c.argv.join(" ")));
         if o.dry_run {

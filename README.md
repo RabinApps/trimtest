@@ -34,6 +34,7 @@ language-agnostic core and one adapter per ecosystem. See how it compares with
 | Elixir | ExUnit | static graph, see [other languages](https://trimtest.dev/languages/others/) | Beta (one repo) |
 | Zig | `zig build test` | `@import("x.zig")`, inline `test` blocks | Experimental |
 | SQL / PostgreSQL | pgTAP (`pg_prove`), plain `psql` scripts | object names (`create table users` and `users`), `\i`/`\ir` includes | Experimental |
+| C, C++ | CMake with CTest | what CMake links into each test program, `#include`, see [C and C++](https://trimtest.dev/languages/cpp/) | Experimental |
 | Mobile E2E | Maestro, Android instrumented | static map | Experimental (need a device) |
 
 Maturity mirrors the [support matrix](https://trimtest.dev/reference/support-matrix/), which defines the levels and is the
