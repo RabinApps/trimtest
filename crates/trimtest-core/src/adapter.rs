@@ -166,6 +166,9 @@ pub struct Covered {
     /// helpers outside the measured classes). Selection treats the ones a test statically
     /// depends on as executed.
     pub opaque: BTreeSet<String>,
+    /// Functions (unit keys) of opaque files that certainly did not run. What only they do, such as starting a
+    /// process, says nothing about the test; every change to the file still does.
+    pub idle: BTreeMap<String, BTreeSet<String>>,
     /// The measurement can only add to what the static graph already says (browser coverage cannot see
     /// backend code, markup, styles or config): the test keeps every file it statically depends on.
     pub extends_static: bool,

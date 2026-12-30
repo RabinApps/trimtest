@@ -85,6 +85,29 @@ fn go_test_that_execs_a_command_is_selected_when_the_command_source_changes() {
     assert!(selected(&v).contains("app/app_test.go"), "spawning test must run when the command it execs changes: {v}");
 }
 
+/// Recorded with coverage: only a test that ran code which starts a process depends on every file.
+#[test]
+fn go_recording_ignores_processes_that_only_code_that_did_not_run_would_start() {
+    if !std::process::Command::new("go").arg("version").output().is_ok_and(|o| o.status.success()) {
+        return;
+    }
+    let d = repo(&[
+        ("go.mod", "module example.com/x\n\ngo 1.21\n"),
+        ("cmd/tool/main.go", "package main\n\nfunc main() {}\n"),
+        // Loaded by every test of `app`; only `Convert` starts a process.
+        ("conv/conv.go", "package conv\n\nimport \"os/exec\"\n\nvar Name = \"conv\"\n\nfunc Convert() error {\n\treturn exec.Command(\"go\", \"version\").Run()\n}\n"),
+        ("app/app.go", "package app\n\nimport \"example.com/x/conv\"\n\nfunc Name() string {\n\treturn conv.Name\n}\n\nfunc Run() error {\n\treturn conv.Convert()\n}\n"),
+        ("app/plain_test.go", "package app\n\nimport \"testing\"\n\nfunc TestPlain(t *testing.T) {\n\tif Name() != \"conv\" {\n\t\tt.Fatal()\n\t}\n}\n"),
+        ("app/calls_test.go", "package app\n\nimport \"testing\"\n\nfunc TestCalls(t *testing.T) {\n\tif err := Run(); err != nil {\n\t\tt.Fatal(err)\n\t}\n}\n"),
+        ("app/starts_test.go", "package app\n\nimport (\n\t\"os/exec\"\n\t\"testing\"\n)\n\nfunc TestStarts(t *testing.T) {\n\texec.Command(\"go\", \"version\").Run()\n}\n"),
+    ]);
+    let out = bin().arg("--root").arg(d.path()).args(["record", "--coverage"]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    write(d.path(), "cmd/tool/main.go", "package main\n\nfunc main() { println(\"v2\") }\n");
+    let v = select_json(&d);
+    assert_eq!(selected(&v), set(&["app/calls_test.go", "app/starts_test.go"]), "{v}");
+}
+
 #[test]
 fn unreached_source_is_listed_and_full_mode_runs_everything() {
     let files: &[(&str, &str)] = &[

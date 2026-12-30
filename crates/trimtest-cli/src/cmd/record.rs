@@ -423,8 +423,13 @@ impl Measurer<'_> {
         let spawns = |f: &str| {
             let Some(src) = sc.sources.get(f) else { return false };
             let mut code = a.runnable_source(src);
-            if let (Some(units), Some(ran)) = (graph.get(f).and_then(|g| g.units.as_ref()), ran.get(f)) {
-                code = trimtest_core::without_unexecuted(&code, units, ran);
+            if let Some(units) = graph.get(f).and_then(|g| g.units.as_ref()) {
+                if let Some(ran) = ran.get(f) {
+                    code = trimtest_core::without_unexecuted(&code, units, ran);
+                } else if let Some(idle) = covered.idle.get(f) {
+                    let ran: Vec<String> = units.iter().map(|u| u.key.clone()).filter(|k| !idle.contains(k)).collect();
+                    code = trimtest_core::without_unexecuted(&code, units, &ran);
+                }
             }
             a.spawns_processes(&code)
         };
