@@ -5,6 +5,9 @@ use super::*;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Lit {
     Str(String),
+    /// A path built from the config file's own directory (`resolve(__dirname, "x")`), not normalized. Unlike a plain
+    /// string it means the same file wherever the value is used. Only [`js_config_with`] returns it.
+    Here(String),
     Bool(bool),
     /// A regex literal: pattern and flags.
     Regex(String, String),
@@ -30,6 +33,20 @@ impl Lit {
 /// The value of `export default` / `module.exports`, looking through `defineConfig(..)` and friends,
 /// casts and top-level constants. `Opaque` when there is none or it cannot be read.
 pub fn js_config(lang: Lang, src: &str) -> Lit {
+    fn plain(v: Lit) -> Lit {
+        match v {
+            Lit::Here(p) => Lit::Str(p),
+            Lit::Array(a) => Lit::Array(a.into_iter().map(plain).collect()),
+            Lit::Object(o) => Lit::Object(o.into_iter().map(|(k, v)| (k, plain(v))).collect()),
+            v => v,
+        }
+    }
+    plain(js_config_with(lang, src, "", &|_| Lit::Opaque))
+}
+
+/// [`js_config`] for a config that builds on other files. `import` gives the default export of a relative specifier,
+/// and `here` is the directory this file is in: paths built from it come back as [`Lit::Here`] below `here`.
+pub fn js_config_with(lang: Lang, src: &str, here: &str, import: &dyn Fn(&str) -> Lit) -> Lit {
     let Some(tree) = parse(lang, src) else { return Lit::Opaque };
     let root = tree.root_node();
     if root.has_error() {
@@ -38,9 +55,25 @@ pub fn js_config(lang: Lang, src: &str) -> Lit {
     let bytes = src.as_bytes();
     let mut consts: Vec<(String, Node)> = Vec::new();
     let mut exported: Option<Node> = None;
+    let mut defaults: Vec<(String, String)> = Vec::new();
+    let mut merges = false;
     let mut c = root.walk();
     for stmt in root.named_children(&mut c) {
         match stmt.kind() {
+            "import_statement" => {
+                let Some(from) = stmt.child_by_field_name("source").and_then(|s| string_value(s, bytes)) else { continue };
+                let Some(clause) = named(stmt).into_iter().find(|n| n.kind() == "import_clause") else { continue };
+                for part in named(clause) {
+                    match part.kind() {
+                        "identifier" if from.starts_with('.') => defaults.push((text(part, bytes).to_string(), from.clone())),
+                        // Only Vite's own function is known to merge the way `merge` does.
+                        "named_imports" if matches!(from.as_str(), "vite" | "vitest/config") => {
+                            merges |= named(part).iter().any(|s| s.child_by_field_name("alias").is_none() && s.child_by_field_name("name").map(|n| text(n, bytes)) == Some("mergeConfig"));
+                        }
+                        _ => {}
+                    }
+                }
+            }
             "export_statement" => {
                 if let Some(v) = stmt.child_by_field_name("value") {
                     exported = Some(v);
@@ -65,7 +98,67 @@ pub fn js_config(lang: Lang, src: &str) -> Lit {
         return Lit::Opaque;
     }
     consts.retain(|(n, v)| !assigned.contains(n) && !(passed.contains(n) && matches!(v.kind(), "object" | "array" | "call_expression")));
-    exported.map(|n| eval(n, bytes, &consts, 0)).unwrap_or(Lit::Opaque)
+    // Neither is an imported object that this file changes, or hands to a function that may.
+    defaults.retain(|(n, _)| !assigned.contains(n) && !passed.contains(n));
+    let imports = defaults.into_iter().map(|(n, from)| (n, import(&from))).collect();
+    let scope = Scope { consts, imports, dirs: js_dirname_consts(lang, src), here, merges };
+    exported.map(|n| eval(n, bytes, &scope, 0)).unwrap_or(Lit::Opaque)
+}
+
+/// What the names in a config file stand for.
+#[derive(Clone)]
+struct Scope<'a> {
+    consts: Vec<(String, Node<'a>)>,
+    /// Default imports of other files.
+    imports: Vec<(String, Lit)>,
+    /// Constants that hold the file's own directory, besides `__dirname`.
+    dirs: Vec<String>,
+    here: &'a str,
+    /// `mergeConfig` is Vite's.
+    merges: bool,
+}
+
+/// Vite's `mergeConfig(base, over)`: objects merge key by key, arrays are joined (a single value counts as an array of
+/// one), and otherwise `over` wins. What cannot be seen on either side stays unseen in the result.
+pub fn merge_config(base: Lit, over: Lit) -> Lit {
+    match (base, over) {
+        (Lit::Object(base), Lit::Object(over)) => {
+            // One entry per key, the last one, as the object itself has; a spread hides what came before it, so it stays.
+            let mut out: Vec<(String, Lit)> = Vec::new();
+            let mut put = |k: String, v: Lit, merge: bool| match out.iter_mut().find(|(x, _)| *x == k && k != "...") {
+                Some((_, old)) => *old = if merge { merge_config(std::mem::replace(old, Lit::Opaque), v) } else { v },
+                None => out.push((k, v)),
+            };
+            for (k, v) in base {
+                put(k, v, false);
+            }
+            for (i, (k, v)) in over.iter().enumerate() {
+                if k == "..." || !over[i + 1..].iter().any(|(x, _)| x == k) {
+                    put(k.clone(), v.clone(), true);
+                }
+            }
+            Lit::Object(out)
+        }
+        (Lit::Opaque, Lit::Object(mut over)) => {
+            over.push(("...".to_string(), Lit::Opaque));
+            Lit::Object(over)
+        }
+        (Lit::Array(mut a), Lit::Array(b)) => {
+            a.extend(b);
+            Lit::Array(a)
+        }
+        (Lit::Array(mut a), b) => {
+            a.push(b);
+            Lit::Array(a)
+        }
+        (a, Lit::Array(mut b)) => {
+            b.insert(0, a);
+            Lit::Array(b)
+        }
+        // The unseen side may be an array (or, as `over`, nothing at all).
+        (Lit::Opaque, _) | (_, Lit::Opaque) => Lit::Opaque,
+        (_, over) => over,
+    }
 }
 
 /// Top-level constants that hold the config file's own directory: `const here =
@@ -284,11 +377,11 @@ fn named<'a>(node: Node<'a>) -> Vec<Node<'a>> {
     node.named_children(&mut c).filter(|n| n.kind() != "comment").collect()
 }
 
-fn eval(node: Node, src: &[u8], consts: &[(String, Node)], depth: u32) -> Lit {
+fn eval(node: Node, src: &[u8], scope: &Scope, depth: u32) -> Lit {
     if depth > 16 {
         return Lit::Opaque;
     }
-    let again = |n: Node| eval(n, src, consts, depth + 1);
+    let again = |n: Node| eval(n, src, scope, depth + 1);
     match node.kind() {
         // Escapes are not decoded: a string that has one is unreadable rather than wrong.
         "string" | "template_string" if text(node, src).contains('\\') => Lit::Opaque,
@@ -315,13 +408,15 @@ fn eval(node: Node, src: &[u8], consts: &[(String, Node)], depth: u32) -> Lit {
                             _ => ("...".to_string(), Lit::Opaque),
                         }
                     }
-                    "shorthand_property_identifier" => (text(p, src).to_string(), lookup(text(p, src), src, consts, depth)),
+                    "shorthand_property_identifier" => (text(p, src).to_string(), lookup(text(p, src), src, scope, depth)),
                     "method_definition" => (p.child_by_field_name("name").map(|n| text(n, src).to_string()).unwrap_or_default(), Lit::Opaque),
                     _ => ("...".to_string(), Lit::Opaque),
                 })
                 .collect(),
         ),
-        "identifier" => lookup(text(node, src), src, consts, depth),
+        "identifier" if is_dirname(text(node, src), scope) => Lit::Here(scope.here.to_string()),
+        "member_expression" if text(node, src) == "import.meta.dirname" => Lit::Here(scope.here.to_string()),
+        "identifier" => lookup(text(node, src), src, scope, depth),
         "parenthesized_expression" | "as_expression" | "satisfies_expression" | "non_null_expression" => named(node).first().map(|n| again(*n)).unwrap_or(Lit::Opaque),
         "call_expression" => {
             let f = node.child_by_field_name("function").map(|f| text(f, src)).unwrap_or("");
@@ -329,16 +424,20 @@ fn eval(node: Node, src: &[u8], consts: &[(String, Node)], depth: u32) -> Lit {
             match f {
                 "defineConfig" | "defineProject" | "defineWorkspace" if args.len() == 1 => again(args[0]),
                 // `path.join(__dirname, "e2e")`: relative to the config's own directory.
-                "path.join" | "path.resolve" | "join" | "resolve" if args.first().map(|a| text(*a, src)) == Some("__dirname") => {
-                    let parts: Vec<Lit> = args[1..].iter().map(|a| again(*a)).collect();
-                    let strs: Vec<&str> = parts.iter().filter_map(|p| if let Lit::Str(s) = p { Some(s.as_str()) } else { None }).collect();
-                    if strs.len() == parts.len() {
-                        Lit::Str(if strs.is_empty() { ".".to_string() } else { strs.join("/") })
-                    } else {
-                        Lit::Opaque
+                "path.join" | "path.resolve" | "join" | "resolve" => {
+                    let Some(Lit::Here(base)) = args.first().map(|a| again(*a)) else { return Lit::Opaque };
+                    let mut out = base;
+                    for a in &args[1..] {
+                        match again(*a) {
+                            // `resolve(dir, "/x")` starts over at `/x`.
+                            Lit::Str(s) if !s.starts_with('/') => out = if out.is_empty() { s } else { format!("{out}/{s}") },
+                            _ => return Lit::Opaque,
+                        }
                     }
+                    Lit::Here(if out.is_empty() { ".".to_string() } else { out })
                 }
-                // `mergeConfig(base, {..})`: what the later object says is visible, the rest is not.
+                "mergeConfig" if scope.merges && matches!(args.len(), 2 | 3) => merge_config(again(args[0]), again(args[1])),
+                // Some other `mergeConfig(base, {..})`: what the later object says is visible, the rest is not.
                 "mergeConfig" => match args.last().map(|a| again(*a)) {
                     Some(Lit::Object(mut o)) => {
                         o.push(("...".to_string(), Lit::Opaque));
@@ -353,7 +452,11 @@ fn eval(node: Node, src: &[u8], consts: &[(String, Node)], depth: u32) -> Lit {
         "arrow_function" | "function_expression" => {
             // A top-level constant the function shadows is not what its body names.
             let bound = bound_by(node, src);
-            let visible: Vec<(String, Node)> = consts.iter().filter(|(n, _)| !bound.contains(n)).cloned().collect();
+            let mut visible = scope.clone();
+            visible.consts.retain(|(n, _)| !bound.contains(n));
+            visible.imports.retain(|(n, _)| !bound.contains(n));
+            visible.dirs.retain(|n| !bound.contains(n));
+            visible.merges &= !bound.iter().any(|n| n == "mergeConfig");
             let again = |n: Node| eval(n, src, &visible, depth + 1);
             match node.child_by_field_name("body") {
                 Some(b) if b.kind() == "statement_block" => {
@@ -373,6 +476,13 @@ fn eval(node: Node, src: &[u8], consts: &[(String, Node)], depth: u32) -> Lit {
     }
 }
 
-fn lookup(name: &str, src: &[u8], consts: &[(String, Node)], depth: u32) -> Lit {
-    consts.iter().find(|(n, _)| n == name).map(|(_, v)| eval(*v, src, consts, depth + 1)).unwrap_or(Lit::Opaque)
+fn is_dirname(name: &str, scope: &Scope) -> bool {
+    name == "__dirname" || scope.dirs.iter().any(|d| d == name)
+}
+
+fn lookup(name: &str, src: &[u8], scope: &Scope, depth: u32) -> Lit {
+    match scope.consts.iter().find(|(n, _)| n == name) {
+        Some((_, v)) => eval(*v, src, scope, depth + 1),
+        None => scope.imports.iter().find(|(n, _)| n == name).map(|(_, v)| v.clone()).unwrap_or(Lit::Opaque),
+    }
 }

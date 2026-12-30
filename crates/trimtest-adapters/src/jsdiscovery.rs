@@ -2,10 +2,11 @@
 //!
 //! Anything that cannot be read without running the config widens the answer (the default naming
 //! rule stays in play, or the whole project runs); it never narrows it.
+use crate::jsconfig::UNREADABLE;
 use crate::util::{ext, file_name};
 use std::path::Path;
-use trimtest_core::adapter::{join, normalize};
-use trimtest_graph::{js_config, js_test_includes, Lang, Lit};
+use trimtest_core::adapter::{join, normalize, parent};
+use trimtest_graph::{js_config, js_config_with, js_test_includes, merge_config, Lang, Lit};
 
 const CONFIG_EXTS: &[&str] = &["ts", "js", "mts", "mjs", "cts", "cjs"];
 
@@ -39,11 +40,20 @@ fn expand_optional(g: &str) -> Vec<String> {
 
 // ---- Vitest ---------------------------------------------------------------------------------------
 
+/// The config names Vitest looks for in a project directory, in its order.
+const PROJECT_CONFIGS: &[&str] = &["vitest.config", "vite.config"];
+const PROJECT_CONFIG_EXTS: &[&str] = &["ts", "mts", "cts", "js", "mjs", "cjs"];
+
 #[derive(Clone, Debug, Default)]
 pub struct VitestProject {
+    /// Repo-relative directory the default naming rule applies below.
+    pub dir: String,
     /// Repo-relative include globs; `None` = Vitest's default naming rule.
     pub include: Option<Vec<String>>,
     pub exclude: Vec<String>,
+    /// Repo-relative globs of the files Vitest type-checks as tests.
+    pub typecheck: Vec<String>,
+    pub typecheck_exclude: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -51,74 +61,45 @@ pub struct VitestRules {
     pub projects: Vec<VitestProject>,
     /// The config file that could not be read, if so: any change then runs the whole suite.
     pub unreadable: Option<String>,
+    /// Every config file that was read, repo-relative: the project's own and those it refers to or imports.
+    pub files: Vec<String>,
+    /// What the files besides the project's own config add to every test: setup files (repo-relative), setup modules
+    /// (as import specifiers) and aliases.
+    pub setup_files: Vec<String>,
+    pub setup_imports: Vec<String>,
+    pub aliases: Vec<(String, Vec<String>)>,
 }
 
 impl VitestRules {
     pub fn matches(&self, rel: &str) -> bool {
         let hit = |g: &String| trimtest_core::glob::matches(g, rel);
+        let out = |globs: &[String]| globs.iter().any(|g| trimtest_core::glob::matches_segments(g, rel));
         script(rel)
             && self.projects.iter().any(|p| {
-                !p.exclude.iter().any(|g| trimtest_core::glob::matches_segments(g, rel))
-                    && match &p.include {
-                        Some(inc) => inc.iter().any(hit),
-                        None => default_name(rel),
-                    }
+                let included = match &p.include {
+                    Some(inc) => inc.iter().any(hit),
+                    None => trimtest_core::adapter::under_root(&p.dir, rel) && default_name(rel),
+                };
+                (included && !out(&p.exclude)) || (p.typecheck.iter().any(hit) && !out(&p.typecheck_exclude))
             })
     }
+
+    /// Does any config file that was read contain `needle`?
+    pub fn mentions(&self, root: &Path, needle: &str) -> bool {
+        self.files.iter().any(|f| std::fs::read_to_string(root.join(f)).map_or(true, |t| t.contains(needle)))
+    }
 }
 
-/// The `test` settings of one config object, before inheritance.
-#[derive(Default)]
-struct TestBlock {
-    include: Option<Vec<String>>,
-    exclude: Vec<String>,
-    /// Directory `include` is relative to.
-    base: Option<String>,
-    unreadable: bool,
-}
-
-fn strings(v: &Lit) -> (Vec<String>, bool) {
+/// A list setting's items; a single value is a list of one.
+fn items(v: &Lit) -> Vec<&Lit> {
     match v {
-        Lit::Str(s) => (vec![s.clone()], true),
-        Lit::Array(a) => {
-            let out: Vec<String> = a.iter().filter_map(|x| if let Lit::Str(s) = x { Some(s.clone()) } else { None }).collect();
-            let all = out.len() == a.len();
-            (out, all)
-        }
-        _ => (vec![], false),
+        Lit::Array(a) => a.iter().collect(),
+        one => vec![one],
     }
 }
 
-fn test_block(config: &Lit) -> TestBlock {
-    let mut b = TestBlock { unreadable: !matches!(config, Lit::Object(_)) || config.has_spread(), ..Default::default() };
-    let Some(test) = config.get("test") else { return b };
-    b.unreadable |= !matches!(test, Lit::Object(_)) || test.has_spread();
-    b.base = match test.get("dir").or_else(|| test.get("root")).or_else(|| config.get("root")) {
-        Some(Lit::Str(s)) => Some(s.clone()),
-        Some(_) => {
-            b.unreadable = true;
-            None
-        }
-        None => None,
-    };
-    if let Some(v) = test.get("include") {
-        let (globs, all) = strings(v);
-        let globs: Vec<String> = globs.iter().flat_map(|g| expand_optional(g)).collect();
-        b.unreadable |= !all || !globs.iter().all(|g| usable_glob(g));
-        b.include = Some(globs.into_iter().filter(|g| !g.starts_with('!')).collect());
-    }
-    // An exclude we cannot read only means fewer files are excluded.
-    if let Some(v) = test.get("exclude") {
-        b.exclude = strings(v).0.iter().flat_map(|g| expand_optional(g)).filter(|g| usable_glob(g)).collect();
-    }
-    b
-}
-
-/// A block's globs as repo-relative ones, under its `root` / `dir`.
-fn anchored(dir: &str, base: Option<&str>, include: Option<Vec<String>>, exclude: Vec<String>) -> VitestProject {
-    let at = base.and_then(|b| normalize(&join(dir, b))).unwrap_or_else(|| dir.to_string());
-    let anchor = |g: String| join(&at, g.trim_start_matches("./"));
-    VitestProject { include: include.map(|i| i.into_iter().map(anchor).collect()), exclude: exclude.into_iter().map(anchor).collect() }
+fn is_glob(s: &str) -> bool {
+    s.contains(['*', '?', '[', ']', '{', '}', '(', ')', '!'])
 }
 
 /// Rules from `vitest.workspace.*`, `vitest.config.*` or else `vite.config.*`; `None` without such a file.
@@ -126,55 +107,409 @@ pub fn vitest_rules(root: &Path, dir: &str, names: &[String]) -> Option<VitestRu
     let find = |stem: &str| CONFIG_EXTS.iter().map(|e| format!("{stem}.{e}")).find(|n| names.contains(n));
     let workspace = find("vitest.workspace");
     let name = workspace.clone().or_else(|| find("vitest.config")).or_else(|| find("vite.config"))?;
-    let value = read_config(root, dir, &name);
-    Some(match read_projects(dir, &value, workspace.is_some()) {
-        Some(projects) => VitestRules { projects, unreadable: None },
+    let config = join(dir, &name);
+    let mut reader = VitestReader { root, dir, read: Default::default(), rules: Default::default(), followed: false, complete: true };
+    let value = reader.read_file(&config);
+    let projects = reader.projects(&value, workspace.is_some());
+    // Settings of other files that decide what a test loads are new ground for the other readers, which only see the
+    // project's own config: when one of them cannot be read, neither can the whole.
+    reader.followed |= reader.read.files.borrow().len() > 1 || reader.read.merged.get();
+    let projects = projects.filter(|_| reader.complete || !reader.followed);
+    let mut rules = if reader.followed { reader.rules } else { VitestRules::default() };
+    rules.files = reader.read.files.into_inner().into_iter().collect();
+    match projects {
+        Some(projects) => rules.projects = projects,
         None => {
-            let config = join(dir, &name);
-            eprintln!("trimtest: warning: cannot read which tests `{config}` includes; any change here runs the whole suite");
-            VitestRules { projects: vec![VitestProject::default(), VitestProject { include: Some(literal_includes(root, dir, &name)), exclude: vec![] }], unreadable: Some(config) }
+            let everywhere = VitestProject { dir: dir.to_string(), ..Default::default() };
+            rules.projects = vec![everywhere, VitestProject { include: Some(literal_includes(root, dir, &name)), ..Default::default() }];
+            rules.unreadable = Some(config);
         }
-    })
+    }
+    Some(rules)
 }
 
-/// The projects of a config, or `None` when any part that decides discovery needs evaluation.
-fn read_projects(dir: &str, value: &Lit, workspace: bool) -> Option<Vec<VitestProject>> {
-    let root = test_block(value);
-    let nested = value.get("test").and_then(|t| t.get("projects").or_else(|| t.get("workspace")));
-    let entries = match (value, nested) {
-        (Lit::Array(a), _) if workspace => a,
-        (_, Some(Lit::Array(a))) if !workspace => a,
-        (_, None) if !workspace => return (!root.unreadable).then(|| vec![anchored(dir, root.base.as_deref(), root.include, root.exclude)]),
-        _ => return None,
-    };
-    entries
-        .iter()
-        .map(|e| {
-            // A string entry names other config files.
-            if !matches!(e, Lit::Object(_)) {
+/// The config files read so far.
+#[derive(Default)]
+struct Files {
+    files: std::cell::RefCell<std::collections::BTreeSet<String>>,
+    /// The files being read, outermost first: an import of one of them is a cycle.
+    open: std::cell::RefCell<Vec<String>>,
+    /// Was a `mergeConfig` seen?
+    merged: std::cell::Cell<bool>,
+}
+
+impl Files {
+    /// The exported value of a config file, with the configs it imports.
+    fn value(&self, root: &Path, rel: &str) -> Lit {
+        let Ok(text) = std::fs::read_to_string(root.join(rel)) else { return Lit::Opaque };
+        self.files.borrow_mut().insert(rel.to_string());
+        if self.open.borrow().iter().any(|f| f == rel) {
+            return Lit::Opaque;
+        }
+        self.merged.set(self.merged.get() || text.contains("mergeConfig"));
+        self.open.borrow_mut().push(rel.to_string());
+        let import = |spec: &str| imported_file(root, rel, spec).map_or(Lit::Opaque, |f| self.value(root, &f));
+        let value = Lang::from_path(rel).map_or(Lit::Opaque, |l| js_config_with(l, &text, parent(rel), &import));
+        self.open.borrow_mut().pop();
+        value
+    }
+}
+
+/// The one file a relative import names. TypeScript sources are imported under the name they compile to, and which of
+/// two candidates wins depends on the bundler: then there is no answer.
+fn imported_file(root: &Path, from: &str, spec: &str) -> Option<String> {
+    let p = normalize(&join(parent(from), spec))?;
+    let mut candidates = vec![p.clone()];
+    for (js, ts) in [(".js", ".ts"), (".mjs", ".mts"), (".cjs", ".cts")] {
+        candidates.extend(p.strip_suffix(js).map(|stem| format!("{stem}{ts}")));
+    }
+    if !CONFIG_EXTS.contains(&ext(&p)) {
+        candidates.extend(CONFIG_EXTS.iter().map(|e| format!("{p}.{e}")));
+    }
+    candidates.retain(|c| root.join(c).is_file());
+    (candidates.len() == 1).then(|| candidates.remove(0))
+}
+
+/// Reads one Vitest config with everything it refers to. A method returns `None` when a part that decides discovery
+/// needs evaluation.
+struct VitestReader<'a> {
+    root: &'a Path,
+    /// The directory of the config, where Vitest is started.
+    dir: &'a str,
+    read: Files,
+    /// Setup files and aliases found on the way.
+    rules: VitestRules,
+    /// Did a setting come from anywhere but a literal in the config itself?
+    followed: bool,
+    /// False once a setting besides the includes could not be read.
+    complete: bool,
+}
+
+/// The `test` object of a config whose properties can all be seen.
+fn test_of(value: &Lit) -> Option<Lit> {
+    if !matches!(value, Lit::Object(_)) || value.has_spread() {
+        return None;
+    }
+    match value.get("test") {
+        None => Some(Lit::Object(vec![])),
+        Some(t) if matches!(t, Lit::Object(_)) && !t.has_spread() => Some(t.clone()),
+        Some(_) => None,
+    }
+}
+
+impl VitestReader<'_> {
+    fn read_file(&self, rel: &str) -> Lit {
+        self.read.value(self.root, rel)
+    }
+
+    /// A path setting as a repo-relative path; a plain string is relative to `base`.
+    fn path(&self, v: &Lit, base: &str) -> Option<String> {
+        match v {
+            Lit::Here(p) => normalize(p),
+            Lit::Str(s) if !s.starts_with('/') => normalize(&join(base, s)),
+            _ => None,
+        }
+    }
+
+    /// A glob setting as a repo-relative glob inside the project.
+    fn glob(&self, v: &Lit, base: &str) -> Option<Vec<String>> {
+        // A directory called `(app)` or `[id]` would be read as part of the pattern.
+        if is_glob(base) {
+            return None;
+        }
+        let g = match v {
+            Lit::Here(p) => p.clone(),
+            Lit::Str(s) if !s.starts_with('/') => join(base, s),
+            _ => return None,
+        };
+        let one = |g: String| {
+            // `a/*/../b`: `..` after a wildcard does not name one directory.
+            let wild = g.split('/').skip_while(|p| !is_glob(p)).any(|p| p == "..");
+            let n = normalize(&g).filter(|_| !wild && !g.contains('\\') && usable_glob(&g))?;
+            trimtest_core::adapter::under_root(self.dir, &n).then_some(n)
+        };
+        expand_optional(&g).into_iter().map(one).collect()
+    }
+
+    /// An `include` list. `!pattern` entries only leave files out, so they are not needed.
+    fn includes(&self, v: &Lit, base: &str) -> Option<Vec<String>> {
+        let globs: Option<Vec<Vec<String>>> = items(v).into_iter().filter(|g| !matches!(g, Lit::Str(s) if s.starts_with('!'))).map(|g| self.glob(g, base)).collect();
+        Some(globs?.concat())
+    }
+
+    /// An `exclude` list. What cannot be read only means fewer files are excluded.
+    fn excludes(&self, v: Option<&Lit>, base: &str) -> Vec<String> {
+        v.map(items).unwrap_or_default().into_iter().filter_map(|g| self.glob(g, base)).flatten().collect()
+    }
+
+    /// The root directory of the config Vitest starts with.
+    fn main_root(&self, value: &Lit) -> Option<String> {
+        match value.get("test").and_then(|t| t.get("root")).or_else(|| value.get("root")) {
+            None => Some(self.dir.to_string()),
+            Some(r) => self.path(r, self.dir),
+        }
+    }
+
+    /// The project a config describes, run in `at`.
+    fn project(&mut self, value: &Lit, at: &str) -> Option<VitestProject> {
+        let test = test_of(value)?;
+        let base = match test.get("dir") {
+            None => at.to_string(),
+            // A relative `dir` follows the directory Vitest is started in, not the project's root.
+            Some(Lit::Str(_)) if at != self.dir => return None,
+            Some(d) => self.path(d, at)?,
+        };
+        if !trimtest_core::adapter::under_root(self.dir, &base) {
+            return None;
+        }
+        let include = match test.get("include") {
+            None => None,
+            Some(v) => Some(self.includes(v, &base)?),
+        };
+        let mut p = VitestProject { dir: base.clone(), include, exclude: self.excludes(test.get("exclude"), &base), ..Default::default() };
+        if let Some(check) = test.get("typecheck") {
+            self.complete &= matches!(check, Lit::Object(_)) && !check.has_spread();
+            // Off unless enabled; a value that needs evaluation may be on.
+            if check.get("enabled").is_some_and(|e| *e != Lit::Bool(false)) {
+                p.typecheck = match check.get("include") {
+                    Some(v) => self.includes(v, &base)?,
+                    None => ["test", "spec"].iter().map(|k| join(&base, &format!("**/*.{k}-d.*"))).collect(),
+                };
+                p.typecheck_exclude = self.excludes(check.get("exclude"), &base);
+            }
+        }
+        let loads = self.loads(value, &test, at);
+        self.complete &= loads.is_some();
+        Some(p)
+    }
+
+    /// Collect what a project's tests load besides their own imports. `None` when that cannot be read.
+    fn loads(&mut self, value: &Lit, test: &Lit, at: &str) -> Option<()> {
+        // Source files that hold tests of their own are not found by name.
+        if test.get("includeSource").is_some_and(|v| *v != Lit::Array(vec![])) {
+            return None;
+        }
+        // A browser instance may have its own `include`.
+        if let Some(browser) = test.get("browser") {
+            if !matches!(browser, Lit::Object(_)) || browser.has_spread() {
                 return None;
             }
-            let b = test_block(e);
-            let extends = match e.get("extends") {
-                None => false,
-                Some(Lit::Bool(x)) => *x,
-                Some(_) => return None,
-            };
-            if b.unreadable || (extends && root.unreadable) {
-                return None;
-            }
-            let (mut include, mut exclude) = (b.include, b.exclude);
-            if extends {
-                // Vite merges arrays: an inherited include adds to the project's own.
-                if let Some(inherited) = &root.include {
-                    include.get_or_insert_with(Vec::new).extend(inherited.iter().cloned());
+            for i in browser.get("instances").map(items).unwrap_or_default() {
+                if !matches!(i, Lit::Object(_)) || i.has_spread() || ["include", "exclude", "includeSource", "dir", "root", "setupFiles", "alias"].iter().any(|k| i.get(k).is_some()) {
+                    return None;
                 }
-                exclude.extend(root.exclude.iter().cloned());
             }
-            let base = b.base.or_else(|| if extends { root.base.clone() } else { None });
-            Some(anchored(dir, base.as_deref(), include, exclude))
-        })
-        .collect()
+        }
+        for key in ["setupFiles", "globalSetup", "environment", "runner", "snapshotEnvironment", "snapshotSerializers", "diff"] {
+            for v in test.get(key).map(items).unwrap_or_default() {
+                // An object `diff` holds formatting options.
+                if key == "diff" && matches!(v, Lit::Object(_)) {
+                    continue;
+                }
+                self.rules.setup_files.push(self.path(v, at)?);
+                if let Lit::Str(s) = v {
+                    if !s.starts_with('.') {
+                        self.rules.setup_imports.push(s.clone());
+                    }
+                }
+            }
+        }
+        let resolve = value.get("resolve");
+        let mut alias = Vec::new();
+        if resolve.is_some_and(|r| !matches!(r, Lit::Object(_)) || r.has_spread()) {
+            alias.push((String::new(), vec![UNREADABLE.to_string()]));
+        }
+        for v in resolve.and_then(|r| r.get("alias")).into_iter().chain(test.get("alias")) {
+            for item in items(v) {
+                self.alias(item, at, &mut alias);
+            }
+        }
+        self.rules.aliases.extend(alias);
+        Some(())
+    }
+
+    /// `{ "@": dir }` or `{ find: "@", replacement: dir }`. A target that cannot be read is marked so for the names it covers.
+    fn alias(&self, v: &Lit, at: &str, out: &mut Vec<(String, Vec<String>)>) {
+        let mut push = |find: String, to: &Lit| {
+            // A bare name is another module, not a path.
+            let target = if matches!(to, Lit::Str(s) if !s.starts_with('.')) { None } else { self.path(to, at) };
+            out.push((find, vec![target.unwrap_or_else(|| UNREADABLE.to_string())]));
+        };
+        match (v, v.get("find"), v.get("replacement")) {
+            (Lit::Object(_), Some(Lit::Str(find)), Some(to)) => push(find.clone(), to),
+            (Lit::Object(o), None, None) => o.iter().for_each(|(k, to)| push(if k == "..." { String::new() } else { k.clone() }, to)),
+            _ => push(String::new(), &Lit::Opaque),
+        }
+    }
+
+    /// Every project of the config Vitest starts with.
+    fn projects(&mut self, value: &Lit, workspace: bool) -> Option<Vec<VitestProject>> {
+        let nested = value.get("test").and_then(|t| t.get("projects").or_else(|| t.get("workspace")));
+        let (entries, main) = match (value, nested) {
+            (Lit::Array(a), _) if workspace => (a, Some(self.dir.to_string())),
+            (_, Some(Lit::Array(a))) if !workspace => {
+                // A spread could hide a `root`, which every entry depends on.
+                test_of(value)?;
+                (a, self.main_root(value))
+            }
+            (_, None) if !workspace => {
+                let at = self.main_root(value)?;
+                return Some(vec![self.project(value, &at)?]);
+            }
+            _ => return None,
+        };
+        let main = main?;
+        let mut out = Vec::new();
+        let mut paths = Vec::new();
+        for e in entries {
+            match e {
+                Lit::Object(_) => out.push(self.inline_project(value, e, &main)?),
+                Lit::Str(_) | Lit::Here(_) => paths.push(e),
+                _ => return None,
+            }
+        }
+        if !paths.is_empty() {
+            self.followed = true;
+            if workspace && self.config_beside_sets_root() {
+                return None;
+            }
+            for (rel, is_dir) in self.project_paths(&paths, &main)? {
+                out.push(self.project_at(&rel, is_dir)?);
+            }
+        }
+        Some(out)
+    }
+
+    /// Could the config next to a workspace file move the directory its entries are relative to?
+    fn config_beside_sets_root(&self) -> bool {
+        PROJECT_CONFIGS
+            .iter()
+            .flat_map(|n| PROJECT_CONFIG_EXTS.iter().map(move |e| format!("{n}.{e}")))
+            .any(|n| std::fs::read_to_string(self.root.join(self.dir).join(n)).is_ok_and(|t| t.contains("root")))
+    }
+
+    /// A project written out in the list, on top of the config it extends.
+    fn inline_project(&mut self, main: &Lit, entry: &Lit, main_root: &str) -> Option<VitestProject> {
+        let merged = match entry.get("extends") {
+            None | Some(Lit::Bool(false)) => entry.clone(),
+            // Vite merges arrays: an inherited include adds to the project's own.
+            Some(Lit::Bool(true)) => merge_config(main.clone(), entry.clone()),
+            Some(v @ (Lit::Str(_) | Lit::Here(_))) => {
+                self.followed = true;
+                let file = self.path(v, main_root)?;
+                merge_config(self.read_file(&file), entry.clone())
+            }
+            Some(_) => return None,
+        };
+        let test = test_of(&merged)?;
+        let at = match (test.get("root"), entry.get("root")) {
+            (Some(r), _) => self.path(r, self.dir)?,
+            (None, Some(r)) => self.path(r, main_root)?,
+            (None, None) => main_root.to_string(),
+        };
+        self.project(&merged, &at)
+    }
+
+    /// The project in a directory, or of a config file named directly.
+    fn project_at(&mut self, rel: &str, is_dir: bool) -> Option<VitestProject> {
+        let at = if is_dir { rel } else { parent(rel) }.to_string();
+        if !trimtest_core::adapter::under_root(self.dir, &at) {
+            return None;
+        }
+        let config = if is_dir {
+            let names = PROJECT_CONFIGS.iter().flat_map(|n| PROJECT_CONFIG_EXTS.iter().map(move |e| format!("{n}.{e}")));
+            names.map(|n| join(&at, &n)).find(|c| self.root.join(c).is_file())
+        } else {
+            Some(rel.to_string())
+        };
+        let tsconfig = crate::jsconfig::tsconfig_paths(self.root, &at);
+        self.rules.aliases.extend(tsconfig.aliases);
+        self.rules.aliases.extend(tsconfig.base_url.map(|b| (String::new(), vec![b])));
+        self.rules.aliases.extend(crate::jsconfig::package_imports(self.root, &at));
+        // Without a config of its own a directory has Vitest's defaults: nothing is inherited.
+        let Some(config) = config else { return Some(VitestProject { dir: at, ..Default::default() }) };
+        // `projects` in here is ignored by Vitest, as it lists projects of the config it starts with only.
+        let value = self.read_file(&config);
+        let test = test_of(&value)?;
+        // The file's directory is the root. Another one may win or lose, and a relative one follows the shell.
+        let elsewhere = |r: Option<&Lit>| r.is_some_and(|r| !matches!(r, Lit::Here(p) if normalize(p).as_deref() == Some(&at)));
+        if elsewhere(value.get("root")) || elsewhere(test.get("root")) {
+            return None;
+        }
+        self.project(&value, &at)
+    }
+
+    /// What the strings in a project list name: `(repo-relative path, is a directory)`.
+    fn project_paths(&self, entries: &[&Lit], base: &str) -> Option<std::collections::BTreeSet<(String, bool)>> {
+        let mut out = std::collections::BTreeSet::new();
+        let (mut globs, mut without) = (Vec::new(), Vec::new());
+        for e in entries {
+            let e = match e {
+                Lit::Str(s) => &Lit::Str(s.replace("<rootDir>/", "")),
+                other => *other,
+            };
+            match e {
+                Lit::Str(s) if s.starts_with('!') => without.extend(self.glob(&Lit::Str(s[1..].to_string()), base).unwrap_or_default()),
+                Lit::Str(s) | Lit::Here(s) if is_glob(s) => globs.extend(self.glob(e, base)?),
+                _ => {
+                    let p = self.path(e, base)?;
+                    let kind = std::fs::metadata(self.root.join(&p)).ok()?;
+                    out.insert((p, kind.is_dir()));
+                }
+            }
+        }
+        for g in globs {
+            for (p, is_dir) in self.expand(&g)? {
+                if without.iter().any(|w| trimtest_core::glob::matches_segments(w, &p)) {
+                    continue;
+                }
+                // Vitest refuses to start when a glob matches a file that is not a config.
+                if !is_dir && !is_project_config(file_name(&p)) {
+                    return None;
+                }
+                out.insert((p, is_dir));
+            }
+        }
+        Some(out)
+    }
+
+    /// The files and directories a repo-relative glob matches, as Vitest looks them up. `None` when there are too many
+    /// to look at.
+    fn expand(&self, glob: &str) -> Option<Vec<(String, bool)>> {
+        let fixed: Vec<&str> = glob.split('/').take_while(|p| !is_glob(p)).collect();
+        // Without `**` a glob is as deep as it has slashes.
+        let depth = if glob.contains("**") { 64 } else { glob.matches('/').count() + 1 };
+        let mut pending = vec![(fixed.join("/"), fixed.len())];
+        let (mut out, mut seen) = (Vec::new(), 0);
+        while let Some((d, level)) = pending.pop() {
+            for e in std::fs::read_dir(self.root.join(&d)).into_iter().flatten().flatten() {
+                seen += 1;
+                if seen > 100_000 {
+                    return None;
+                }
+                let name = e.file_name().to_string_lossy().into_owned();
+                if matches!(name.as_str(), "node_modules" | ".git" | ".DS_Store") || name.contains(".timestamp-") {
+                    continue;
+                }
+                // Follows links, as Vitest does.
+                let Ok(kind) = std::fs::metadata(e.path()) else { continue };
+                let p = join(&d, &name);
+                if trimtest_core::glob::matches_segments(glob, &p) {
+                    out.push((p.clone(), kind.is_dir()));
+                }
+                if kind.is_dir() && level + 1 < depth {
+                    pending.push((p, level + 1));
+                }
+            }
+        }
+        Some(out)
+    }
+}
+
+/// `vitest.config.ts`, `vite.config.ts`, `vitest.unit.config.ts`.
+fn is_project_config(name: &str) -> bool {
+    static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    RE.get_or_init(|| regex::Regex::new(r"^vite(?:st)?(?:\.[\w-]+)?\.config\.").unwrap()).is_match(name)
 }
 
 /// Every `test.include` literal still visible in an unreadable config, so that those tests are at least listed.

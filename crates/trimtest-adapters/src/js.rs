@@ -157,7 +157,12 @@ impl Js {
         rd.flatten().any(|e| {
             let n = e.file_name().to_string_lossy().to_string();
             (n.starts_with("vitest.config.") || n.starts_with("vite.config.") || n.starts_with("vitest.workspace.")) && std::fs::read_to_string(e.path()).map(|t| t.contains(needle)).unwrap_or(false)
-        })
+        }) || self.other_configs_mention(abs_root, needle)
+    }
+
+    /// Does a config that this project's Vitest config refers to or imports contain `needle`?
+    fn other_configs_mention(&self, abs_root: &Path, needle: &str) -> bool {
+        self.flavor == Flavor::Vitest && self.peers.vitest.as_ref().is_some_and(|v| v.mentions(abs_root, needle))
     }
 
     /// Does this runner type-check the TypeScript it loads (ts-jest, Vitest `typecheck`)? Then a type error in a file
@@ -174,7 +179,7 @@ impl Js {
             let n = e.file_name().to_string_lossy().to_string();
             (n == "package.json" || n.starts_with("jest.config.") || n.starts_with("vitest.config.") || n.starts_with("vite.config.") || n.starts_with("vitest.workspace."))
                 && std::fs::read_to_string(e.path()).map(|t| t.contains(needle)).unwrap_or(false)
-        })
+        }) || self.other_configs_mention(abs_root, needle)
     }
 
     /// Does Vitest only remove the types of this project's TypeScript? Not when it type-checks, when a plugin sees the
@@ -557,6 +562,9 @@ impl Adapter for Js {
         };
         if is_test {
             imports.extend(self.setup_files.iter().map(|p| format!("setup:{p}")));
+            if let Some(v) = self.peers.vitest.as_ref().filter(|_| self.flavor == Flavor::Vitest) {
+                imports.extend(v.setup_imports.iter().cloned());
+            }
             // Code loaded through a computed path cannot be traced statically: depend on everything.
             // A script or binary started as a child process is not in the import graph either.
             if crate::jsrunners::has_dynamic_load(src) || self.spawns_processes(src) {
@@ -737,6 +745,8 @@ impl Adapter for Js {
             Flavor::Wdio => &["wdio.conf.*", "wdio.*.conf.*", "wdio.*"],
             _ => &[],
         };
+        // Vitest's project list may name configs, and those may import others, that no pattern below matches.
+        let read = self.peers.vitest.iter().filter(|_| self.flavor == Flavor::Vitest).flat_map(|v| v.files.iter()).map(|f| crate::jsrunners::glob_escape(f));
         extra
             .iter()
             .copied()
@@ -767,6 +777,7 @@ impl Adapter for Js {
                 ".swcrc",
             ])
             .map(|s| s.to_string())
+            .chain(read)
             .collect()
     }
     fn run_commands(&self, tests: &[String], all: bool) -> Vec<Command> {
