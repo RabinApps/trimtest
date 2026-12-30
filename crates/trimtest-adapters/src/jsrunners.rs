@@ -32,6 +32,8 @@ pub struct Peers {
     pub wdio_guess: bool,
     /// A bare `node --test` script: Node picks the files itself, by name and place.
     pub node_default: bool,
+    /// Vitest comes with Vite+ and is started with `vp test`; there may be no `vitest` command.
+    pub vite_plus: bool,
     /// What the Vitest config includes (`None` without a config file).
     pub vitest: Option<crate::jsdiscovery::VitestRules>,
     /// The Playwright config of this adapter, or of a directory's unit runners (`None` without one).
@@ -73,7 +75,7 @@ pub fn source_signal(src: &str) -> Option<Flavor> {
             (Flavor::Deno, r(r#"\bDeno\.test\s*\(|['"](?:jsr:)?@std/testing[/'"]|deno\.land/std[^'"]*/testing/"#)),
             (Flavor::Cypress, r(r#"\bcy\.[a-zA-Z]|\bCypress\.[a-zA-Z]|types="cypress""#)),
             (Flavor::Mocha, r(r#"(?:from|require\()\s*['"]mocha['"]"#)),
-            (Flavor::Vitest, r(r#"from\s*['"]vitest['"]|require\(\s*['"]vitest['"]|\bvi\.(?:fn|mock|spyOn)\("#)),
+            (Flavor::Vitest, r(r#"from\s*['"](?:vitest|vite-plus/test)['"]|require\(\s*['"](?:vitest|vite-plus/test)['"]|\bvi\.(?:fn|mock|spyOn)\("#)),
             (Flavor::Jest, r(r#"@jest/globals|\bjest\.(?:fn|mock|spyOn|useFakeTimers|requireActual)\b"#)),
         ]
     });
@@ -545,6 +547,12 @@ fn scan_imports(root: &Path, dir: &str, packages: &BTreeSet<String>) -> (bool, b
         }
     }
     (node, bun)
+}
+
+/// Does a script of this package run its tests with Vite+ (`vp test`)?
+pub fn runs_vite_plus(pkg: &serde_json::Value) -> bool {
+    static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    package_scripts(pkg).iter().any(|s| crate::util::re(&RE, r"(?:^|[\s&;|])vp\s+test\b").is_match(s))
 }
 
 /// The scripts without each `bun test` that runs in another project (`bun test --cwd DIR`, `cd DIR && bun test`).

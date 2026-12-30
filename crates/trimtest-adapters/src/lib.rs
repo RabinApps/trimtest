@@ -553,6 +553,13 @@ pub(crate) fn detect_with(root: &Path, cfg: &trimtest_core::config::Config, ws: 
     };
     let strong_py: Vec<String> = markers.iter().filter(|(_, n)| has(n, &["pyproject.toml", "pytest.ini", "setup.py", "setup.cfg", "tox.ini"])).map(|(d, _)| d.clone()).collect();
 
+    let py_config = ["pyproject.toml", "pytest.ini", "setup.py", "setup.cfg", "tox.ini", "conftest.py", "unittest.cfg", "nose2.cfg"];
+    let py_dirs: Vec<String> = markers.iter().filter(|(_, n)| has(n, &py_config)).map(|(d, _)| d.clone()).collect();
+    let loose_py = python::loose_projects(root, &markers, &py_dirs);
+    for dir in &loose_py {
+        markers.entry(dir.clone()).or_default();
+    }
+
     // `[[project]] kind = "patrol" | "maestro" | "detox" | "android-instrumented"` forces that adapter at `dir`.
     let forced = |kind: &str, dir: &str| cfg.project.iter().any(|p| p.kind == kind && p.dir.trim_matches('/') == dir);
     let mut maestro_roots: std::collections::BTreeSet<String> = Default::default();
@@ -565,7 +572,7 @@ pub(crate) fn detect_with(root: &Path, cfg: &trimtest_core::config::Config, ws: 
         let weak_py = !has(names, &["pyproject.toml", "pytest.ini", "setup.py", "setup.cfg", "tox.ini"]);
         let py_ok = has(names, &["pyproject.toml", "pytest.ini", "setup.py", "setup.cfg", "tox.ini"])
             || (names.iter().any(|n| n == "conftest.py") && weak_py && !strong_py.iter().any(|d| under_root(d, dir) || under_root(dir, d)));
-        let py_ok = py_ok || has(names, &["unittest.cfg", "nose2.cfg"]);
+        let py_ok = py_ok || has(names, &["unittest.cfg", "nose2.cfg"]) || loose_py.contains(dir);
         if py_ok && claim("python", dir) {
             out.push(Box::new({
                 let (pythonpath, doctest) = pytest_config(root, dir, names);
@@ -577,6 +584,11 @@ pub(crate) fn detect_with(root: &Path, cfg: &trimtest_core::config::Config, ws: 
                     extra_roots: cfg.import_roots.iter().cloned().chain(pythonpath).chain(uv_roots.iter().cloned()).collect(),
                     doctest,
                     test_files: python::pytest_test_files(root, dir, &markers),
+                    nested: if loose_py.contains(dir) {
+                        py_dirs.iter().chain(&loose_py).filter(|d| *d != dir && under_root(dir, d)).cloned().collect::<std::collections::BTreeSet<_>>().into_iter().collect()
+                    } else {
+                        vec![]
+                    },
                 }
             }));
         }
@@ -595,7 +607,11 @@ pub(crate) fn detect_with(root: &Path, cfg: &trimtest_core::config::Config, ws: 
             }
             let dep = |ns: &[&str]| deps.iter().any(|d| ns.contains(&d.as_str()));
             let jest = has_pkg && (dep(&["jest", "ts-jest", "babel-jest", "@jest/core"]) || has(names, &["jest.config.*"]));
-            let vitest = has_pkg && (dep(&["vitest"]) || has(names, &["vitest.config.*", "vitest.workspace.*"]));
+            let own_vitest = has_pkg && (dep(&["vitest"]) || has(names, &["vitest.config.*", "vitest.workspace.*"]));
+            // Vite+ brings its own Vitest, which `vp test` runs. The package is also a linter and a bundler, so it
+            // alone does not say that the tests are its own when Jest is there too.
+            let vite_plus = has_pkg && dep(&["vite-plus"]) && !dep(&["vitest"]) && (!jest || jsrunners::runs_vite_plus(&pkg));
+            let vitest = own_vitest || vite_plus;
             let tsconfig = jsconfig::load_tsconfig(root, dir);
             let mut aliases = tsconfig.aliases.clone();
             aliases.extend(jsconfig::package_imports(root, dir));
@@ -649,6 +665,7 @@ pub(crate) fn detect_with(root: &Path, cfg: &trimtest_core::config::Config, ws: 
                     if dir.is_empty() { "." } else { dir.as_str() }
                 );
             }
+            peers.vite_plus = vite_plus;
             peers.vitest = if vitest { jsdiscovery::vitest_rules(root, dir, names) } else { None };
             aliases.extend(peers.vitest.iter().flat_map(|v| v.aliases.iter().cloned()));
             let (deno_aliases, mut exact_imports) = jsrunners::deno_imports(root, dir, names);
@@ -893,6 +910,7 @@ pub(crate) fn detect_with(root: &Path, cfg: &trimtest_core::config::Config, ws: 
                 extra_roots: cfg.import_roots.iter().cloned().chain(uv_roots.iter().cloned()).collect(),
                 doctest: false,
                 test_files: Default::default(),
+                nested: vec![],
             }));
         }
     }
@@ -1003,7 +1021,7 @@ mod arg_safety {
     }
 
     fn py(runner: python::PyRunner) -> python::Python {
-        python::Python { runner, root: String::new(), prefix: vec![], extra_roots: vec![], doctest: false, test_files: Default::default() }
+        python::Python { runner, root: String::new(), prefix: vec![], extra_roots: vec![], doctest: false, test_files: Default::default(), nested: vec![] }
     }
 
     #[test]
