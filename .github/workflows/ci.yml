@@ -164,7 +164,8 @@ jobs:
       - run: node --test packaging/npm/*.test.mjs packaging/homebrew/*.test.mjs
         shell: bash
 
-  # The PyPI wheel builder and the release job's publisher check (packaging/pypi), run only on Linux in releases.
+  # The PyPI wheel builder and the release job's publisher check (packaging/pypi), and the release's final check
+  # (packaging/release).
   pypi-package:
     runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || 'kinhin' }}
     steps:
@@ -178,6 +179,7 @@ jobs:
           uv venv --python 3.12 --seed "$RUNNER_TEMP/venv"
           echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
       - run: python3 -m unittest discover -s packaging/pypi -v
+      - run: python3 -m unittest discover -s packaging/release -v
 
   # The pub.dev package's launcher and builder (packaging/pub).
   pub-package:

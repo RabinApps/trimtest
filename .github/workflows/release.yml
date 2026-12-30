@@ -104,6 +104,25 @@ jobs:
           try { ./install.ps1 } catch { $refused = $true; Write-Host "refused as expected: $($_.Exception.Message)" }
           if (-not $refused) { throw 'install.ps1 accepted a tampered archive' }
           if (Test-Path (Join-Path $env:TRIMTEST_INSTALL_DIR 'trimtest.exe')) { throw 'a tampered install left a binary behind' }
+      # The same wheel pypi-pack makes from this archive, on a system pypi-pack does not have. It is checked here, before
+      # any channel publishes: as a job of its own after `publish`, it waited for a second macOS runner, and when GitHub
+      # had none, PyPI was skipped while every other channel published (0.1.11, 0.1.13).
+      - uses: actions/setup-python@v7
+        if: runner.os == 'Windows' || matrix.target == 'aarch64-apple-darwin'
+        with:
+          python-version: "3.12"
+      - name: The PyPI wheel of this archive installs and runs
+        if: runner.os == 'Windows' || matrix.target == 'aarch64-apple-darwin'
+        shell: bash
+        run: |
+          version=$(cargo metadata --no-deps --format-version 1 | python -c 'import json,sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"]=="trimtest"))')
+          python packaging/pypi/build.py . "$version" wheels --allow-missing
+          python -m venv venv
+          bin=venv/bin
+          [ -d "$bin" ] || bin=venv/Scripts
+          "$bin/python" -m pip install --quiet --no-index --find-links wheels trimtest --pre
+          got=$("$bin/trimtest" --version)
+          test "$got" = "trimtest $version" || { echo "got '$got'"; exit 1; }
       - uses: actions/upload-artifact@v7
         with:
           name: trimtest-${{ matrix.target }}
@@ -221,12 +240,10 @@ jobs:
           publish @trimtest/cli trimtest-cli
 
   # Repacks the release archives as PyPI wheels (packaging/pypi) and installs them the way a user would, on glibc and on
-  # musl. Runs on manual dry runs too.
+  # musl; the `build` job installs the macOS and Windows ones. Runs on manual dry runs too.
   pypi-pack:
     needs: build
     runs-on: ubuntu-latest
-    outputs:
-      version: ${{ steps.wheels.outputs.version }}
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -239,11 +256,9 @@ jobs:
           pattern: trimtest-*
           merge-multiple: true
       - name: Build and check the wheels
-        id: wheels
         run: |
           version=$(cargo metadata --no-deps --format-version 1 | python3 -c 'import json,sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"]=="trimtest"))')
           echo "CRATE_VERSION=$version" >> "$GITHUB_ENV"
-          echo "version=$version" >> "$GITHUB_OUTPUT"
           python3 packaging/pypi/build.py dist "$version" wheels
           pip install twine
           twine check --strict wheels/*.whl
@@ -260,39 +275,11 @@ jobs:
           path: wheels/*.whl
           if-no-files-found: error
 
-  # The Linux wheels are installed above; these install the macOS and Windows ones on their own systems.
-  pypi-install:
-    needs: pypi-pack
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-latest, windows-latest, windows-11-arm]
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/setup-python@v7
-        with:
-          python-version: "3.12"
-      - uses: actions/download-artifact@v4
-        with:
-          name: pypi-wheels
-          path: wheels
-      - name: The wheel installs and runs
-        shell: bash
-        env:
-          CRATE_VERSION: ${{ needs.pypi-pack.outputs.version }}
-        run: |
-          python -m venv venv
-          bin=venv/bin
-          [ -d "$bin" ] || bin=venv/Scripts
-          "$bin/python" -m pip install --quiet --no-index --find-links wheels trimtest --pre
-          got=$("$bin/trimtest" --version)
-          test "$got" = "trimtest $CRATE_VERSION" || { echo "got '$got'"; exit 1; }
-
   # Publishes the wheels for stable tags with PyPI trusted publishing (OIDC), so no token is stored. The project needs a
   # trusted publisher on pypi.org: this repository, release.yml, environment `release` (see packaging/README.md). Until
   # one is added the job only warns.
   pypi:
-    needs: [publish, pypi-pack, pypi-install]
+    needs: [publish, pypi-pack]
     if: startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-')
     runs-on: ubuntu-latest
     environment: release
@@ -472,3 +459,22 @@ jobs:
             Write-Error "wingetcreate failed with exit code $code"
             exit $code
           }
+
+  # The verdict on a release: fails, and opens an issue, unless every channel above published. `always()` because GitHub
+  # skips a job whose dependency was cancelled or skipped, which is the case this is here to report. Every job that
+  # publishes belongs in `needs` (packaging/release/test_complete.py checks that).
+  complete:
+    needs: [publish, npm, pypi, pub, crates, homebrew, winget]
+    if: always() && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v7
+      - name: Every channel published
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          NEEDS: ${{ toJSON(needs) }}
+        run: python3 packaging/release/complete.py "$GITHUB_REF_NAME"
