@@ -156,7 +156,8 @@ Tests that spawn child processes (Rust `Command::new`/`CARGO_BIN_EXE_*`, Python 
 test that can reach such code through its imports depends on every file. `record --coverage` records a test that way
 when its own file starts processes, or when it ran code that does: a function in a library that the test imports but
 never calls does not count. Where the coverage tool cannot tell which functions ran, the whole executed file counts.
-A recording made by an earlier version is not trusted for such a test until `record` measures it again. Node children inherit the V8 coverage environment, so Jest
+The same holds for a JavaScript or TypeScript test that calls a bundler (see
+[Tests that bundle code](/languages/javascript/#tests-that-bundle-code)). A recording made by an earlier version is not trusted for such a test until `record` measures it again. Node children inherit the V8 coverage environment, so Jest
 and Vitest are measured normally.
 
 A SwiftPM file of a package target (test, `.executableTarget` or library) is only run by a process from build output. A test that starts processes

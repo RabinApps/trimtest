@@ -71,6 +71,86 @@ pub fn js_imports(lang: Lang, src: &str) -> Vec<String> {
     out
 }
 
+/// Where `src` first uses something it gets from one of the `packages`, and the name used. An import that nothing
+/// uses does not count, nor does a type or one of the `harmless` exports.
+pub fn js_package_use(src: &str, packages: &[&str], harmless: &[&str]) -> Option<(usize, String)> {
+    // The file name is not known here: TypeScript reads everything but JSX.
+    let tree = [Lang::TypeScript, Lang::Tsx].into_iter().filter_map(|l| parse(l, src)).min_by_key(|t| t.root_node().has_error())?;
+    let (root, bytes) = (tree.root_node(), src.as_bytes());
+    let ours = |n: Option<Node>| n.and_then(|n| string_value(n, bytes)).is_some_and(|m| packages.contains(&m.as_str()));
+    let safe = |n: Option<Node>| n.is_some_and(|n| harmless.contains(&text(n, bytes)));
+    let is_type = |n: Node| (0..n.child_count()).filter_map(|i| n.child(i as _)).any(|c| c.kind() == "type");
+    // Names that stand for one export, and names that stand for the whole package.
+    let (mut one, mut whole): (Vec<&str>, Vec<&str>) = Default::default();
+    let mut used: Vec<(usize, String)> = Vec::new();
+    let place = |n: Node| (n.start_byte(), text(n, bytes).lines().next().unwrap_or("").to_string());
+    walk(root, &mut |n| match n.kind() {
+        "import_statement" if ours(n.child_by_field_name("source")) && !is_type(n) => walk(n, &mut |p| match p.kind() {
+            "import_specifier" if !is_type(p) && !safe(p.child_by_field_name("name")) => {
+                one.extend(p.child_by_field_name("alias").or_else(|| p.child_by_field_name("name")).map(|x| text(x, bytes)));
+            }
+            "identifier" if p.parent().is_some_and(|q| matches!(q.kind(), "import_clause" | "namespace_import")) => whole.push(text(p, bytes)),
+            _ => {}
+        }),
+        // Passed on to whoever imports this file.
+        "export_statement" if ours(n.child_by_field_name("source")) && !is_type(n) => {
+            let mut names = 0;
+            let mut risky = false;
+            walk(n, &mut |p| {
+                if p.kind() == "export_specifier" {
+                    names += 1;
+                    risky |= !is_type(p) && !safe(p.child_by_field_name("name"));
+                }
+            });
+            if risky || names == 0 {
+                used.push(place(n));
+            }
+        }
+        "call_expression" => {
+            let f = n.child_by_field_name("function").map(|f| text(f, bytes)).unwrap_or("");
+            if !JS_CALLS.contains(&f) || f.ends_with("ock") || !ours(n.child_by_field_name("arguments").and_then(|a| a.named_child(0))) {
+                return;
+            }
+            let mut at = n;
+            while let Some(p) = at.parent().filter(|p| matches!(p.kind(), "await_expression" | "parenthesized_expression")) {
+                at = p;
+            }
+            let Some(p) = at.parent() else { return };
+            match (p.kind(), p.child_by_field_name("name")) {
+                ("variable_declarator", Some(name)) if name.kind() == "identifier" => whole.push(text(name, bytes)),
+                ("variable_declarator", Some(name)) => walk(name, &mut |x| match x.kind() {
+                    "shorthand_property_identifier_pattern" if !safe(Some(x)) => one.push(text(x, bytes)),
+                    "pair_pattern" if !safe(x.child_by_field_name("key")) => one.extend(x.child_by_field_name("value").map(|v| text(v, bytes))),
+                    // `{ build = other }`: rare enough to count without following it.
+                    "object_assignment_pattern" | "assignment_pattern" => used.push(place(x)),
+                    "rest_pattern" => one.extend(x.named_child(0).map(|v| text(v, bytes))),
+                    _ => {}
+                }),
+                ("member_expression", _) if safe(p.child_by_field_name("property")) => {}
+                ("expression_statement", _) => {}
+                _ => used.push(place(n)),
+            }
+        }
+        _ => {}
+    });
+    walk(root, &mut |n| {
+        if !matches!(n.kind(), "identifier" | "shorthand_property_identifier") {
+            return;
+        }
+        let Some(p) = n.parent() else { return };
+        let binds = p.kind() == "variable_declarator" && p.child_by_field_name("name").is_some_and(|x| x.id() == n.id());
+        if binds || matches!(p.kind(), "import_specifier" | "import_clause" | "namespace_import" | "pair_pattern" | "rest_pattern" | "type_query" | "nested_type_identifier") {
+            return;
+        }
+        let name = text(n, bytes);
+        let member = p.kind() == "member_expression" && safe(p.child_by_field_name("property"));
+        if one.contains(&name) || (whole.contains(&name) && !member) {
+            used.push(place(n));
+        }
+    });
+    used.into_iter().min()
+}
+
 /// What a file calls to declare its tests: the modules it imports the called functions from (`node:test`,
 /// `@playwright/test`, `./fixtures`), and `Deno` for `Deno.test`. An imported test function that is never called
 /// (`import { mock } from 'node:test'`) does not count, and a comment never does. A module other than `node:test`

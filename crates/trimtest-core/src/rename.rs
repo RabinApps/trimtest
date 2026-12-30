@@ -388,6 +388,7 @@ mod tests {
             whole: Vec::new(),
             unrun: Vec::new(),
             spawn_checked: false,
+            bundles_checked: false,
             unbuilt: false,
             fp: "T".into(),
             files: vec!["lib.py".into(), "t.py".into()],
