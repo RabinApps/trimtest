@@ -60,10 +60,7 @@ pub struct Js {
 
 /// Does this test source use Vitest (imports it, or uses the `vi` global)?
 fn uses_vitest(src: &str) -> bool {
-    src.contains("from 'vitest'")
-        || src.contains("from \"vitest\"")
-        || src.contains("require('vitest')")
-        || src.contains("require(\"vitest\")")
+    ["vitest", "vite-plus/test"].iter().any(|m| [format!("from '{m}'"), format!("from \"{m}\""), format!("require('{m}')"), format!("require(\"{m}\")")].iter().any(|t| src.contains(t)))
         || src.contains("vi.fn(")
         || src.contains("vi.mock(")
         || src.contains("vi.spyOn(")
@@ -847,6 +844,7 @@ impl Adapter for Js {
         let launcher: Vec<String> = if self.prefix.is_empty() { vec!["npx".to_string()] } else { self.prefix.clone() };
         let tool: &[&str] = match self.flavor {
             Flavor::Jest => &["jest"],
+            Flavor::Vitest if self.peers.vite_plus => &["vp", "test", "run"],
             Flavor::Vitest => &["vitest", "run"],
             Flavor::Playwright => &["playwright", "test"],
             _ => unreachable!("new-style runners build their own commands"),

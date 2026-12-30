@@ -29,7 +29,7 @@ Pin it in the project from npm: `npm install --save-dev --save-exact @trimtest/c
 | Mocha, Bun, Deno, Cypress, WebdriverIO | their config's spec globs, else their naming conventions |
 
 Configs are read, never executed. For Vitest, `include` in `coverage`, `deps` or `optimizeDeps` is not a test glob.
-`vitest.config.*` wins over `vite.config.*`.
+`vitest.config.*` wins over `vite.config.*`. In a Vite+ project, tests import `vite-plus/test` and run with `vp test`.
 
 A Vitest config may be built from other files. trimtest follows:
 
