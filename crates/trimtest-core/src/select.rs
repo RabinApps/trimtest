@@ -823,8 +823,9 @@ struct Pass<'a> {
     base: Option<&'a str>,
 }
 
-/// Stage 1: why this adapter must run everything, if it must.
-fn full_run_reason(ch: &Change, a: &dyn Adapter, force_full: &Option<String>, handled: &mut BTreeSet<String>) -> Option<String> {
+/// Stage 1: why this adapter must run everything, if it must. The reason names one file, which goes into `handled`.
+/// `covered` gets every changed file that is a trigger for this adapter: its full run accounts for all of them.
+fn full_run_reason(ch: &Change, a: &dyn Adapter, force_full: &Option<String>, handled: &mut BTreeSet<String>, covered: &mut BTreeSet<String>) -> Option<String> {
     let triggers = a.full_run_triggers();
     let extra = ch.cfg.full_run.extra.clone();
     let mut full_reason = force_full.clone();
@@ -848,9 +849,6 @@ fn full_run_reason(ch: &Change, a: &dyn Adapter, force_full: &Option<String>, ha
         }
     }
     for c in ch.all_changed {
-        if full_reason.is_some() {
-            break;
-        }
         let t_hit = trigger_applies(a.root(), c) && triggers.iter().any(|g| glob::matches_trigger(g, c));
         // Cross-cutting defaults (CI, Docker, env, ...) also fire for a file outside every project (a root `.github/`).
         // A CI folder (`.github/`) governs everything beside it, whether or not a project sits at that level.
@@ -861,9 +859,11 @@ fn full_run_reason(ch: &Change, a: &dyn Adapter, force_full: &Option<String>, ha
                     None => trigger_applies(a.root(), c) || !ch.adapters.iter().any(|x| trigger_applies(x.root(), c)),
                 });
         if t_hit || extra.iter().any(|g| glob::matches_trigger(g, c)) {
-            full_reason = Some(format!("{c} is a full-run trigger"));
-            handled.insert(c.clone());
-            break;
+            covered.insert(c.clone());
+            if full_reason.is_none() {
+                full_reason = Some(format!("{c} is a full-run trigger"));
+                handled.insert(c.clone());
+            }
         }
     }
     // Deleting a tracked source file we cannot trace without a map edge -> be conservative.
@@ -1790,6 +1790,9 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
     let default_branch_run = cfg.run_full_on_default_branch && on_default_branch(&scan.root);
     let mut out = Vec::new();
     let mut handled: BTreeSet<String> = BTreeSet::new();
+    // Changed files that are full-run triggers for a project that runs in full. Kept apart from `handled`, which also
+    // turns the directory fallback off for a file: these only stop being reported as unobserved.
+    let mut covered: BTreeSet<String> = BTreeSet::new();
     let mut unobserved: BTreeSet<String> = BTreeSet::new();
     // Changed files some adapter's test does reach: the others tracking them does not make them unobserved.
     let mut observed: BTreeSet<String> = BTreeSet::new();
@@ -1804,7 +1807,7 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
         let tests = &tests_by_adapter[ai];
         let mut sel = AdapterSelection { adapter: a.name(), full: None, total_tests: tests.len(), selected: Vec::new(), reached: Vec::new() };
 
-        let full = match full_run_reason(&ch, a.as_ref(), &force_full, &mut handled) {
+        let full = match full_run_reason(&ch, a.as_ref(), &force_full, &mut handled, &mut covered) {
             Some(r) => Some(r),
             None if default_branch_run => {
                 handled.extend(all_changed.iter().filter(|c| a.owns(c)).cloned());
@@ -1903,7 +1906,7 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
     unobserved.retain(|c| !observed.contains(c));
     unobserved.extend(e2e_missed);
     for c in &all_changed {
-        if !handled.contains(c) && !is_doc_noise(c) {
+        if !handled.contains(c) && !covered.contains(c) && !is_doc_noise(c) {
             unobserved.insert(c.clone());
         }
     }
