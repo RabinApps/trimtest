@@ -2309,7 +2309,7 @@ mod tests {
             assert!(wide(&before, &[a("1"), f("2", &["A"])]), "the return type is inferred");
             assert!(wide(&before, &[a("1"), plain]), "nothing uses it");
             let user = f("1", &["->", "A"]);
-            assert!(wide(&[user.clone()], &[a("1"), user.clone()]), "code that did not change mentioned it: it hides something");
+            assert!(wide(std::slice::from_ref(&user), &[a("1"), user.clone()]), "code that did not change mentioned it: it hides something");
             assert!(wide(&[a("1"), user.clone()], &[a("2"), user]), "changed: a body that did not may no longer fit");
         }
     }
