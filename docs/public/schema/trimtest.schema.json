@@ -302,5 +302,6 @@
     }
   },
   "title": "trimtest.toml",
-  "type": "object"
+  "type": "object",
+  "$id": "https://trimtest.dev/schema/trimtest.schema.json"
 }
