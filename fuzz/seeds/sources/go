@@ -1,0 +1,13 @@
+gpackage a
+
+import (
+	"fmt"
+	b "c/d"
+)
+
+type T struct{ b.X }
+
+func (t *T) F(x ...int) (y int, err error) {
+	fmt.Println(`r`, 'c', t)
+	return
+}

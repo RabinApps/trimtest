@@ -1,0 +1,12 @@
+on_unobserved="warn"
+ignore=["a/**"]
+[full_run]
+extra=["x*"]
+exclude=["y"]
+[runner]
+python="uv run"
+[[project]]
+dir="a"
+kind="pytest"
+[flaky]
+quarantine=["t[a-z]/**"]

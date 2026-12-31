@@ -1,0 +1,8 @@
+kpackage a
+import b.C as D
+@Test
+class E(val x: Int = 1) : D(), F by g {
+    inline fun <reified T> f(a: T): String = "$a ${x + 1}"
+    companion object { const val Y = """r""" }
+}
+fun String.h() = run { it }
