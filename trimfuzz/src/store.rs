@@ -61,8 +61,8 @@ pub fn id_of(failure: &Failure) -> String {
 }
 
 impl Store {
-    pub fn open(config: &Config, target: &Target) -> Result<Store> {
-        let folder = config.root.join(".trimfuzz").join(&target.name);
+    pub fn open(config: &Config, target: &str) -> Result<Store> {
+        let folder = config.root.join(".trimfuzz").join(target);
         for f in ["corpus", "failures"] {
             fs::create_dir_all(folder.join(f)).with_context(|| format!("cannot make {}", folder.display()))?;
         }
@@ -113,6 +113,14 @@ impl Store {
         }
         all.sort_by(|a, b| a.id.cmp(&b.id));
         Ok(all)
+    }
+
+    /// The given names, or those of all failures when there are none.
+    pub fn names(&self, given: &[String]) -> Result<Vec<String>> {
+        if given.is_empty() {
+            return Ok(self.failures()?.into_iter().map(|f| f.id).collect());
+        }
+        Ok(given.to_vec())
     }
 
     pub fn failing_input(&self, id: &str) -> Result<Vec<u8>> {

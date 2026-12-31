@@ -1,5 +1,7 @@
-//! The fuzzing loop: pick an input, change it, run it, and keep what is new.
+//! Fuzzes a command-line program: pick an input, change it, run it, and keep what is new.
+use super::{Engine, Found, Options, Replayed, Summary};
 use crate::config::{Config, Target};
+use crate::minimize::minimize;
 use crate::mutate::{mutate, Sources};
 use crate::oracle::{Failure, Oracle};
 use crate::rng::Rng;
@@ -7,7 +9,6 @@ use crate::runner::{Outcome, Run, Runner};
 use crate::sandbox::{Base, Copy};
 use crate::store::{hash, id_of, Entry, Recipe, Saved, Store};
 use anyhow::{bail, Context, Result};
-use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{BufWriter, Write};
@@ -27,33 +28,69 @@ const SMALL: usize = 16 * 1024;
 /// How often a failure that did not repeat is tried again, when another input shows it.
 const TRIES: u32 = 3;
 
-pub struct Options {
-    pub time: Duration,
-    pub jobs: usize,
-    pub seed: u64,
+impl Engine for Target {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn check(&self, config: &Config) -> Result<()> {
+        Target::check(self)?;
+        config.limits_of(self).check()
+    }
+
+    fn fuzz(&self, config: &Config, options: &Options, stop: &AtomicBool) -> Result<Summary> {
+        fuzz(config, self, options, stop)
+    }
+
+    fn replay(&self, config: &Config, names: &[String], stop: &AtomicBool) -> Result<Vec<Replayed>> {
+        let store = Store::open(config, &self.name)?;
+        let max = config.limits_of(self).max_input;
+        let again = Again::new(config, self, stop)?;
+        let mut all = Vec::new();
+        for name in store.names(names)? {
+            let input = store.find(self, max, &name)?;
+            let run = again.run(&input)?.context("the system cannot pass this input to the program")?;
+            let failure = again.oracle.judge(&run).map(|f| describe(self, f, &run, input.len(), true));
+            all.push(Replayed { name, failure });
+        }
+        Ok(all)
+    }
+
+    fn minimize(&self, config: &Config, saved: &Saved, time: Duration, stop: &AtomicBool) -> Result<usize> {
+        let store = Store::open(config, &self.name)?;
+        let again = Again::new(config, self, stop)?;
+        let fails = |input: &[u8]| Ok(again.run(input)?.and_then(|r| again.oracle.judge(&r)).as_ref() == Some(&saved.failure));
+        let before = store.failing_input(&saved.id)?;
+        let deadline = Instant::now() + time;
+        if !fails(&before)? {
+            bail!("{} does not fail this way any more", saved.id);
+        }
+        let least = minimize(before, deadline, fails)?;
+        store.save(&Saved { size: least.len(), ..saved.clone() }, &least)?;
+        Ok(least.len())
+    }
 }
 
-#[derive(Debug, Default, Serialize)]
-pub struct Summary {
-    pub target: String,
-    pub runs: u64,
-    /// Inputs that the system could not pass on.
-    pub refused: u64,
-    pub corpus: usize,
-    pub seconds: f64,
-    /// Hangs, and runs over the memory limit, that did not repeat when run alone. The computer was busy.
-    pub unconfirmed: u64,
-    pub failures: Vec<Found>,
+/// Runs single inputs, each in a new folder.
+struct Again<'a> {
+    runner: Runner<'a>,
+    base: Base,
+    oracle: Oracle,
 }
 
-#[derive(Debug, Clone, Serialize)]
-pub struct Found {
-    #[serde(flatten)]
-    pub saved: Saved,
-    /// How many runs of this time failed this way.
-    pub times: u64,
-    /// Not known from an earlier run.
-    pub new: bool,
+impl<'a> Again<'a> {
+    fn new(config: &Config, target: &'a Target, stop: &'a AtomicBool) -> Result<Again<'a>> {
+        Ok(Again { runner: Runner::new(config, target, stop), base: Base::prepare(config, target)?, oracle: Oracle::new(target)? })
+    }
+
+    /// `None` when the system cannot pass the input on.
+    fn run(&self, input: &[u8]) -> Result<Option<Run>> {
+        match self.runner.run(self.base.copy()?.path(), input)? {
+            Outcome::Ran(run) => Ok(Some(run)),
+            Outcome::Refused(_) => Ok(None),
+            Outcome::Stopped => bail!("stopped"),
+        }
+    }
 }
 
 /// One input to change further. Shared, so that a worker can read it without copying it.
@@ -96,8 +133,8 @@ struct Shared<'a> {
     stop: &'a AtomicBool,
 }
 
-pub fn fuzz(config: &Config, target: &Target, options: &Options, stop: &AtomicBool) -> Result<Summary> {
-    let store = Store::open(config, target)?;
+fn fuzz(config: &Config, target: &Target, options: &Options, stop: &AtomicBool) -> Result<Summary> {
+    let store = Store::open(config, &target.name)?;
     let known = store.failures()?.into_iter().map(|f| f.id).collect();
     let shared = Shared {
         target,
@@ -127,7 +164,7 @@ pub fn fuzz(config: &Config, target: &Target, options: &Options, stop: &AtomicBo
 }
 
 /// The example inputs that the config names.
-pub fn seeds(config: &Config, target: &Target) -> Result<Vec<Vec<u8>>> {
+fn seeds(config: &Config, target: &Target) -> Result<Vec<Vec<u8>>> {
     let mut inputs = Vec::new();
     for pattern in &target.seeds {
         let glob = globset::GlobBuilder::new(pattern).literal_separator(true).build()?.compile_matcher();
@@ -336,7 +373,7 @@ impl Shared<'_> {
     }
 }
 
-pub fn describe(target: &Target, failure: Failure, run: &Run, size: usize, repeats: bool) -> Saved {
+fn describe(target: &Target, failure: Failure, run: &Run, size: usize, repeats: bool) -> Saved {
     let id = id_of(&failure);
     let output = if run.stderr.iter().all(u8::is_ascii_whitespace) { &run.stdout } else { &run.stderr };
     let output = String::from_utf8_lossy(output);
