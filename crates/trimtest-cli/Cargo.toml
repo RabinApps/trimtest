@@ -29,6 +29,9 @@ same-file = "1"
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+[target.'cfg(target_env = "musl")'.dependencies]
+mimalloc = { version = "3.7.3", features = ["override"] }
+
 [dev-dependencies]
 tempfile.workspace = true
 
