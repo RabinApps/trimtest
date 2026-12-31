@@ -11,6 +11,8 @@ description: "trimtest release notes: new language and runner support, selection
 - `select` no longer walks the whole project again for each file that reads a changed one. In large repositories where
   hundreds of tests read the same directory, choosing the tests could take more than 10 minutes. `reasons` now names one
   chain per changed file that was read, not one for every file that read it. Which tests are selected does not change.
+- The Linux binaries from npm, PyPI, Homebrew, `install.sh` and the GitHub release read large repositories up to about four times faster. They are static
+  musl builds, and musl's memory allocator slows down when files are read on several threads. They now use mimalloc.
 - TypeScript recordings: a changed function overload counts as a type, which does nothing at run time, instead of as code that
   runs on import. A private object that has methods (`const memo = { run() {} }`) selects only tests that ran code reading it,
   also behind `export *`. On 30 zod commits this skips 62% of the test files instead of 55%.
