@@ -1,7 +1,7 @@
 # trimtest
 
 Run only the tests affected by your code changes. trimtest is an open-source test impact analysis CLI for Python,
-JavaScript/TypeScript, Rust, Go, Java/Kotlin, Swift, Dart, Ruby and more, for local runs and CI. When it cannot
+JavaScript/TypeScript, Rust, Go, Java/Kotlin, Swift, Dart, C/C++, Ruby and more, for local runs and CI. When it cannot
 trace a change, it runs everything.
 
 **Documentation: <https://trimtest.dev>** · [Issues](https://github.com/RabinApps/trimtest/issues) · [Support the project](https://trimtest.dev/project/support/) · for AI agents: [`/llms.txt`](https://trimtest.dev/llms.txt)
