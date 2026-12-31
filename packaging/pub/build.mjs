@@ -52,7 +52,7 @@ write(
   "pubspec.yaml",
   `name: trimtest
 version: ${version}
-description: "Run only the tests affected by a code change: test impact analysis for Dart, Flutter, Python, JS/TS, Rust, Go, JVM, Swift and more."
+description: "Run only the tests affected by a code change: test impact analysis for Dart, Flutter, Python, JS/TS, Rust, Go, JVM, Swift, C/C++ and more."
 homepage: https://trimtest.dev
 documentation: https://trimtest.dev
 repository: https://github.com/RabinApps/trimtest

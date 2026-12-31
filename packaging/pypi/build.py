@@ -30,7 +30,7 @@ PLATFORMS = [
     ("x86_64-pc-windows-msvc", "win_amd64"),
 ]
 
-SUMMARY = "Run only the tests affected by a code change: test impact analysis for Python, JS/TS, Rust, Go, JVM, Swift and more."
+SUMMARY = "Run only the tests affected by a code change: test impact analysis for Python, JS/TS, Rust, Go, JVM, Swift, C/C++ and more."
 
 
 class Refused(Exception):
