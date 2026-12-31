@@ -27,6 +27,10 @@ const JS_CALLS: &[&str] = &[
 /// Module specifiers imported by a JS/TS file (static imports, re-exports,
 /// `require`, dynamic `import()`, and `jest.mock`/`vi.mock` targets).
 pub fn js_imports(lang: Lang, src: &str) -> Vec<String> {
+    crate::remembered(lang, src, |last| &mut last.js_imports, || read_imports(lang, src))
+}
+
+fn read_imports(lang: Lang, src: &str) -> Vec<String> {
     let mut out = Vec::new();
     let Some(tree) = parse(lang, src) else { return vec![ANY_SPEC.to_string()] };
     if tree.root_node().has_error() {
@@ -247,7 +251,7 @@ pub fn js_test_modules(lang: Lang, src: &str) -> Option<BTreeSet<String>> {
 /// calls it, so it is a function unit of its own (`n:T>1`), and the statement keeps everything around it.
 /// Interfaces and type aliases are `Type` units (`type:NAME`): they never run.
 pub fn js_units(lang: Lang, src: &str) -> Option<Vec<RawUnit>> {
-    js_units_with_callbacks(lang, src).map(|(units, _)| units)
+    crate::remembered(lang, src, |last| &mut last.js_units, || js_units_with_callbacks(lang, src).map(|(units, _)| units))
 }
 
 /// The start byte of each callback that is a unit of its own -> the unit's key.

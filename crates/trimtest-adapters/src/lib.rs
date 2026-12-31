@@ -35,6 +35,7 @@ mod xcode;
 mod zig;
 
 use ignore::WalkBuilder;
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::Path;
 use trimtest_core::adapter::{join, normalize, under_root};
@@ -457,9 +458,9 @@ fn go_work_member_dirs(root: &Path, dir: &str, ws: &go::GoWorkspace) -> Vec<Stri
 
 /// Is `dir` (below `outer`) a workspace member of the `kind` project rooted at `outer`?
 /// Kinds without a workspace notion always count as members, so their nested markers stay skipped.
-fn is_member(root: &Path, kind: &str, outer: &str, dir: &str, ws: &go::GoWorkspace) -> bool {
+fn is_member(root: &Path, kind: &str, outer: &str, dir: &str, ws: &go::GoWorkspace, js: &mut jsconfig::Workspaces) -> bool {
     match kind {
-        "jest" | "vitest" | "playwright" | "mocha" | "node-test" | "bun" | "deno" | "cypress" | "wdio" => jsconfig::workspace_packages(root, outer).iter().any(|p| p.dir == dir),
+        "jest" | "vitest" | "playwright" | "mocha" | "node-test" | "bun" | "deno" | "cypress" | "wdio" => js.packages(outer).iter().any(|p| p.dir == dir),
         // With workspace mode off a nested module is outside the outer one's `./...` patterns, so it
         // must run as its own project even when a `replace` also names it.
         "go" => ws.active() && go_local_modules(root, outer, ws).iter().any(|(_, d)| d == dir),
@@ -551,11 +552,13 @@ pub(crate) fn detect_with(root: &Path, cfg: &trimtest_core::config::Config, ws: 
 
     let mut out: Vec<Box<dyn Adapter>> = Vec::new();
     let mut taken: BTreeMap<&'static str, Vec<String>> = BTreeMap::new();
+    let workspaces = RefCell::new(jsconfig::Workspaces::new(root));
+    let mut reach = jsreach::Reach::new(root);
     let mut claim = |kind: &'static str, dir: &str| -> bool {
         let list = taken.entry(kind).or_default();
         // A project nested under a claimed one is skipped only when it is a workspace member of it;
         // a separate project that happens to live below gets its own adapter.
-        if list.iter().any(|r| under_root(r, dir) && (r == dir || is_member(root, kind, r, dir, ws))) {
+        if list.iter().any(|r| under_root(r, dir) && (r == dir || is_member(root, kind, r, dir, ws, &mut workspaces.borrow_mut()))) {
             return false;
         }
         list.push(dir.to_string());
@@ -625,16 +628,16 @@ pub(crate) fn detect_with(root: &Path, cfg: &trimtest_core::config::Config, ws: 
             let tsconfig = jsconfig::load_tsconfig(root, dir);
             let mut aliases = tsconfig.aliases.clone();
             aliases.extend(jsconfig::package_imports(root, dir));
-            let workspace = jsconfig::workspace_packages(root, dir);
+            let workspace = workspaces.borrow_mut().packages(dir);
             // Member packages declare their own `#imports`; treat them as aliases too (over-approximate, never misses).
-            for p in &workspace {
+            for p in workspace.iter() {
                 if p.dir != *dir {
-                    aliases.extend(jsconfig::package_imports(root, &p.dir));
+                    aliases.extend(workspaces.borrow_mut().imports(&p.dir).iter().cloned());
                 }
             }
             let extra_dirs: Vec<String> = workspace.iter().filter(|p| !under_root(dir, &p.dir)).map(|p| p.dir.clone()).collect();
             // Projects without a workspace import each other's files by relative path.
-            let outside = jsreach::outside_files(root, dir, &extra_dirs);
+            let outside = reach.outside_files(dir, &extra_dirs);
             let rc = jsconfig::runner_config(root, dir, names);
             let pw_configs = jsdiscovery::playwright_configs(root, dir, names, &cfg.playwright);
             // Readable configs say exactly which files are Playwright's. Otherwise whole folders are set aside.
@@ -743,7 +746,7 @@ pub(crate) fn detect_with(root: &Path, cfg: &trimtest_core::config::Config, ws: 
                             e2e_dirs: e2e.clone(),
                             aliases: aliases.clone(),
                             base_url: tsconfig.base_url.clone(),
-                            workspace: workspace.clone(),
+                            workspace: workspace.to_vec(),
                             extra_dirs: extra_dirs.clone(),
                             outside: outside.clone(),
                             test_globs: rc.test_globs.clone(),
@@ -1126,7 +1129,7 @@ mod arg_safety {
     fn dotnet_sql_maestro_detox_never_read_a_test_file_as_an_option() {
         use std::collections::BTreeMap;
         let proj = dotnet::Proj { dir: String::new(), refs: vec![], test: true, opaque: false, linked: vec![], usings: vec![] };
-        let dn = dotnet::Dotnet { root: String::new(), abs: "/nonexistent".into(), projects: BTreeMap::from([("-dashx.csproj".to_string(), proj)]), solutions: vec![] };
+        let dn = dotnet::Dotnet { root: String::new(), abs: "/nonexistent".into(), projects: BTreeMap::from([("-dashx.csproj".to_string(), proj)]), solutions: vec![], known: Default::default() };
         assert_safe(&dn.run_commands(&s(&["T.cs"]), false), "dotnet");
         assert_safe(&dn.run_commands(&[], true), "dotnet all");
 
@@ -1183,7 +1186,7 @@ mod arg_safety {
         all.push(Box::new(ruby::Ruby { root: "r".into(), rspec: true, minitest: true, rails: false, has_rakefile: true, prefix: vec![], implicit: vec![] }));
         all.push(Box::new(php::Php { root: "x".into(), abs: d.path().into(), pest: false, framework: false, prefix: vec![], extra_triggers: vec![], rules: Default::default() }));
         all.push(Box::new(elixir::Elixir::from_texts("e", &[("e".into(), "def project, do: [app: :m]".into())])));
-        all.push(Box::new(dotnet::Dotnet { root: "n".into(), abs: d.path().into(), projects: Default::default(), solutions: vec![] }));
+        all.push(Box::new(dotnet::Dotnet { root: "n".into(), abs: d.path().into(), projects: Default::default(), solutions: vec![], known: Default::default() }));
         all.push(Box::new(sql::Sql { root: "q".into(), repo: d.path().into(), prefix: vec![] }));
         all.push(Box::new(maestro::Maestro { root: "m".into() }));
         all.push(Box::new(detox::Detox { root: "t".into(), e2e_dirs: vec!["t/e2e".into()], prefix: vec![], aliases: vec![], test_globs: vec![] }));
