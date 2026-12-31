@@ -169,6 +169,8 @@ pub struct Covered {
     /// Functions (unit keys) of opaque files that certainly did not run. What only they do, such as starting a
     /// process, says nothing about the test; every change to the file still does.
     pub idle: BTreeMap<String, BTreeSet<String>>,
+    /// Opaque files that only a type check reads: were they needed to run the test, the measurement would list them.
+    pub checked: BTreeSet<String>,
     /// The measurement can only add to what the static graph already says (browser coverage cannot see
     /// backend code, markup, styles or config): the test keeps every file it statically depends on.
     pub extends_static: bool,
@@ -222,6 +224,17 @@ pub trait Adapter: Send + Sync {
     /// the adapter knows that nothing type-checks the code or compiles its types into it. `sources` is the project.
     fn types_matter(&self, _sources: &BTreeMap<String, String>) -> bool {
         true
+    }
+    /// Is a type check, separate from running the tests, the only thing that reads the types of this project? Then a
+    /// test whose checks [`Adapter::type_checks`] knows is selected for the code it ran, and any one test that starts
+    /// a check covers what the check alone can notice.
+    fn checks_types_apart(&self, _sources: &BTreeMap<String, String>) -> bool {
+        false
+    }
+    /// The type checks that running `test` starts, by name. Each must cover its whole project whichever of its tests starts it,
+    /// and fail on an error in any file. `None` when that is not certain.
+    fn type_checks(&self, _test: &str) -> Option<Vec<String>> {
+        None
     }
     /// Semantic fingerprint: must not change for formatting/comment-only edits,
     /// and must change for anything that can alter behavior.

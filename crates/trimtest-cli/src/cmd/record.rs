@@ -332,6 +332,7 @@ impl Measurer<'_> {
         }
         let mut covered = parsed.with_context(|| format!("reading coverage for {test}"))?;
         let measured = covered.files.clone();
+        let mut checked: Vec<String> = Vec::new();
         let mut files = covered.files;
         // Opaque files (constants, inline code, test helpers) can't be proven by coverage, so
         // keep the ones the test statically depends on. A measurement that can only add to the
@@ -377,6 +378,7 @@ impl Measurer<'_> {
             }
             let keep_all = covered.extends_static;
             files.extend(seen.into_iter().filter(|f| keep_all || covered.opaque.contains(*f)).map(String::from));
+            checked = files.iter().filter(|f| covered.checked.contains(*f) && !measured.contains(*f)).cloned().collect();
         }
         // What the test's own process loaded, file by file. Beyond a `stop_at` file only `by_function` ones count:
         // the owner cut the others off.
@@ -442,6 +444,7 @@ impl Measurer<'_> {
             exec.clear();
             whole.clear();
             unrun.clear();
+            checked.clear();
         }
         if files.is_empty() {
             eprintln!("  warning: no executed files recorded for {test}; it keeps using the static graph");
@@ -463,6 +466,7 @@ impl Measurer<'_> {
             by_function: by_function.to_vec(),
             whole,
             unrun,
+            checked,
             dur: Some(dur_ms),
         })))
     }

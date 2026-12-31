@@ -308,3 +308,88 @@ fn vite_plus_does_not_take_tests_from_jest_or_vitest() {
     let vitest = names(r#"{"devDependencies":{"vite-plus":"1","vitest":"5"}}"#);
     assert!(vitest.contains("vitest run") && !vitest.contains("vp test"), "{vitest}");
 }
+
+/// Two type-checked tests that load everything through a barrel, each running one of two functions. Shaped after zod.
+fn type_checked(check: &str) -> tempfile::TempDir {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path();
+    let test = |f: &str| format!("import {{ test }} from 'vitest';\nimport {{ {f} }} from './index';\ntest('a', () => {{ {f}(1); }});\n");
+    for (rel, text) in [
+        ("package.json", r#"{"devDependencies":{"vitest":"4"}}"#.to_string()),
+        ("tsconfig.json", "{}".into()),
+        ("vitest.config.ts", format!("export default {{ test: {{ include: ['src/**/*.test.ts'], typecheck: {{ enabled: true, include: ['src/**/*.test.ts']{check} }} }} }};\n")),
+        ("src/index.ts", "export * from './lib';\nexport * from './shapes';\n".into()),
+        ("src/lib.ts", LIB.into()),
+        ("src/shapes.ts", "export interface Shape { a: string }\n".into()),
+        ("src/f.test.ts", test("f")),
+        ("src/g.test.ts", test("g")),
+        ("src/h.test.ts", "import { test } from 'vitest';\nimport { f, g } from './index';\ntest('a', () => { f(1); g(1); });\n".into()),
+    ] {
+        write(p, rel, &text);
+    }
+    commit(p);
+    assert!(tm(p, &["record"]).status.success());
+    let map = p.join(".trimtest/map.json");
+    let mut m: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&map).unwrap()).unwrap();
+    let mut rec = serde_json::Map::new();
+    for (name, ran) in [("f", vec!["f"]), ("g", vec!["g"]), ("h", vec!["f", "g"])] {
+        let t = format!("src/{name}.test.ts");
+        let fp = m["cache"]["vitest"][&t]["fp"].clone();
+        let mut files = vec!["src/index.ts", "src/lib.ts", "src/shapes.ts", &t];
+        if name == "h" {
+            files.push("package.json");
+        }
+        rec.insert(t.clone(), serde_json::json!({ "fp": fp, "files": files, "checked": ["src/shapes.ts"], "exec": { "src/index.ts": [], "src/lib.ts": ran } }));
+    }
+    m["rec"] = serde_json::json!({ "vitest": rec });
+    std::fs::write(map, m.to_string()).unwrap();
+    d
+}
+const LIB: &str = "export type N = number;\nexport function f(x: N): N { return x; }\nexport function g(x: N): N { return x + 1; }\nexport function never(x: N): N { return x; }\n";
+
+/// What `edit` selects, measured against the recording, with the reason of each test.
+fn recorded_after(d: &Path, rel: &str, content: &str) -> Vec<(String, Vec<String>)> {
+    let old = std::fs::read_to_string(d.join(rel)).unwrap();
+    write(d, rel, content);
+    let o = tm(d, &["select", "--json"]);
+    write(d, rel, &old);
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    let mut out: Vec<(String, Vec<String>)> = v["adapters"][0]["selected"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| (s["test"].as_str().unwrap().to_string(), s["reasons"].as_array().unwrap().iter().map(|r| r.as_str().unwrap().to_string()).collect()))
+        .collect();
+    out.sort();
+    out
+}
+
+#[test]
+fn one_test_type_checks_the_project_for_all() {
+    let d = type_checked("");
+    let names = |rel: &str, text: &str| recorded_after(d.path(), rel, text).into_iter().map(|(t, _)| t).collect::<Vec<_>>();
+    let f = ["src/f.test.ts"];
+    // Only the type check can notice these: a type in a file that never runs, one in a file that does, and a function
+    // no test ran, whose inferred types other files may use.
+    assert_eq!(names("src/shapes.ts", "export interface Shape { a: number }\n"), f);
+    assert_eq!(names("src/lib.ts", &LIB.replace("type N = number", "type N = 1 | 2")), f);
+    assert_eq!(names("src/lib.ts", &LIB.replace("never(x: N): N { return x; }", "never(x: N) { return [x]; }")), f);
+    // A test selected for what it ran does the check as well.
+    let g = recorded_after(d.path(), "src/lib.ts", &LIB.replace("x + 1", "x + 2"));
+    assert_eq!(g.iter().map(|(t, _)| t.as_str()).collect::<Vec<_>>(), ["src/g.test.ts", "src/h.test.ts"]);
+    assert_eq!(g[0].1, ["executes src/lib.ts::g (function-level)", "type-checks ., where src/lib.ts changed"]);
+    assert_eq!(g[1].1.len(), 1);
+    // Nothing a check reads changed.
+    assert!(recorded_after(d.path(), "src/lib.ts", &format!("// a comment\n{LIB}")).is_empty());
+}
+
+#[test]
+fn every_test_type_checks_for_itself_when_one_might_not_do_for_all() {
+    let all = ["src/f.test.ts", "src/g.test.ts", "src/h.test.ts"];
+    // Errors outside the tests that run are ignored, the checker is unknown, or a test may be left out of the check.
+    for check in [", ignoreSourceErrors: true", ", checker: './check.js'", ", exclude: [skipped()]"] {
+        let d = type_checked(check);
+        let got: Vec<String> = recorded_after(d.path(), "src/shapes.ts", "export interface Shape { a: number }\n").into_iter().map(|(t, _)| t).collect();
+        assert_eq!(got, all, "{check}");
+    }
+}
