@@ -1,0 +1,124 @@
+---
+// The figures of the post on designing code for selective test runs. Plain HTML and SVG, no script, and every value is
+// printed as text, so nothing depends on colour or hovering.
+const { view } = Astro.props as { view: 'chain' | 'shop' };
+
+// blog-selective-tests/demo/results.json: test files selected, out of 12, for one edit.
+const tests = ['shipping', 'pricing', 'checkout', 'auth', 'email', 'utils', 'invoice', 'cart', 'db', 'inventory', 'search', 'tax'];
+const versions = ['As written', 'Habits 1 and 2', 'Habits 1 to 3'];
+const edits: [string, string[], string[]][] = [
+	['Free shipping threshold', ['shipping', 'pricing', 'checkout'], ['shipping', 'pricing', 'checkout']],
+	['Who may edit', ['auth'], ['auth']],
+	['Receipt text', ['email', 'checkout'], ['email', 'checkout']],
+	['Date format', ['utils', 'email', 'invoice', 'pricing', 'cart', 'search', 'checkout'], ['utils', 'invoice']],
+	['The sum helper', ['utils', 'email', 'invoice', 'pricing', 'cart', 'search', 'checkout'], ['cart', 'pricing', 'checkout']],
+];
+---
+
+{view === 'chain' && (
+	<figure class="fig not-content">
+		<figcaption>
+			<strong>One edit to shipping.ts, two ways to import it</strong>
+			<span>Blue is everything the edit can reach. Five of the twelve tests are drawn.</span>
+		</figcaption>
+		<div class="pair">
+			{[true, false].map((hub) => {
+				const mods = ['shipping', 'pricing', 'auth', 'search', 'cart'];
+				const hit = (m: string) => hub || m === 'shipping' || m === 'pricing';
+				const y = (i: number) => 34 + i * 40;
+				return (
+					<div>
+						<p>{hub ? 'Through index.ts' : 'Directly'}</p>
+						<svg viewBox="0 0 340 226" role="img" aria-label={hub ? 'Every module goes through index.ts, so the edit reaches all five tests.' : 'Tests import their own module, so the edit reaches only the shipping and pricing tests.'}>
+							{mods.map((m, i) => (
+								hub ? (
+									<>
+										<path class:list={['edge', { on: m === 'shipping' }]} d={`M92 ${y(i)} C120 ${y(i)} 112 114 136 114`} />
+										<path class="edge on" d={`M204 114 C228 114 220 ${y(i)} 248 ${y(i)}`} />
+									</>
+								) : (
+									<path class:list={['edge', { on: hit(m) }]} d={`M92 ${y(i)} H248`} />
+								)
+							))}
+							{!hub && <path class="edge on" d={`M48 ${y(0) + 13} V${y(1) - 13}`} />}
+							{hub && <g class="node on"><rect x="136" y="100" width="68" height="28" rx="6" /><text x="170" y="118">index</text></g>}
+							{mods.map((m, i) => (
+								<>
+									<g class:list={['node', { on: m === 'shipping' || (!hub && hit(m)), start: m === 'shipping' }]}><rect x="4" y={y(i) - 13} width="88" height="26" rx="6" /><text x="48" y={y(i) + 4}>{m}</text></g>
+									<g class:list={['node', { on: hit(m) }]}><rect x="248" y={y(i) - 13} width="88" height="26" rx="6" /><text x="292" y={y(i) + 4}>{`${m} test`}</text></g>
+								</>
+							))}
+						</svg>
+					</div>
+				);
+			})}
+		</div>
+	</figure>
+)}
+
+{view === 'shop' && (
+	<figure class="fig not-content">
+		<figcaption>
+			<strong>Test files selected for the same five edits</strong>
+			<span>Each square is one of the 12 test files. Blue ones run. Measured with trimtest 0.1.14, imports only.</span>
+		</figcaption>
+		<div class="shop">
+			<div class="head" aria-hidden="true"><span />{versions.map((v) => <span>{v}</span>)}</div>
+			{edits.map(([name, direct, small]) => (
+				<div class="edit">
+					<b>{name}</b>
+					{[tests, direct, small].map((sel, i) => (
+						<div class="cell">
+							<span class="version">{versions[i]}</span>
+							<span class="squares" aria-hidden="true">{tests.map((t) => <i class:list={{ on: sel.includes(t) }} title={`${t}.test.ts: ${sel.includes(t) ? 'runs' : 'skipped'}`} />)}</span>
+							<span class="count">{sel.length}<span class="sr-only"> of 12 test files</span></span>
+						</div>
+					))}
+				</div>
+			))}
+		</div>
+	</figure>
+)}
+
+<style>
+	.fig { --on: #257de0; --off: #dfe2e7; --ink: var(--sl-color-white); --soft: var(--sl-color-gray-2); margin: 2rem 0; padding: 1.25rem; border: 1px solid var(--sl-color-gray-5); border-radius: 0.5rem; font-size: var(--sl-text-sm); }
+	:global([data-theme='dark']) .fig { --on: #338ced; --off: #33373f; }
+	figcaption { display: grid; gap: 0.2rem; margin-bottom: 1.1rem; }
+	figcaption strong { color: var(--ink); font-size: var(--sl-text-base); }
+	figcaption span { color: var(--soft); }
+	i { display: block; }
+	.count { color: var(--ink); font-variant-numeric: tabular-nums; white-space: nowrap; }
+	.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+	.pair { display: grid; grid-template-columns: 1fr 1fr; gap: 2rem; }
+	.pair p { margin: 0 0 0.25rem; color: var(--ink); font-weight: 600; }
+	svg { display: block; width: 100%; height: auto; }
+	.edge { fill: none; stroke: var(--off); stroke-width: 2; }
+	.edge.on { stroke: var(--on); }
+	.node rect { fill: var(--off); }
+	.node text { fill: var(--sl-color-gray-1); font-size: 12.5px; text-anchor: middle; }
+	.node.on rect { fill: var(--on); }
+	.node.on text { fill: #fff; }
+	.node.start rect { stroke: var(--ink); stroke-width: 2; }
+
+	.shop { display: grid; gap: 0.7rem; }
+	.head, .edit { display: grid; grid-template-columns: 11rem repeat(3, 1fr); gap: 1.25rem; align-items: center; }
+	.head { color: var(--soft); padding-bottom: 0.35rem; border-bottom: 1px solid var(--sl-color-gray-5); }
+	.edit b { color: var(--ink); font-weight: 500; }
+	.cell { display: flex; align-items: center; gap: 0.6rem; }
+	.version { display: none; }
+	.squares { display: grid; grid-template-columns: repeat(12, 11px); gap: 3px; }
+	.squares i { height: 11px; border-radius: 2px; background: var(--off); }
+	.squares i.on { background: var(--on); }
+
+	@media (max-width: 50rem) {
+		.fig { padding: 1rem; }
+		.pair { grid-template-columns: 1fr; gap: 1.25rem; }
+		.head { display: none; }
+		.edit { grid-template-columns: 1fr; gap: 0.3rem; padding-bottom: 0.7rem; border-bottom: 1px solid var(--sl-color-gray-5); }
+		.edit:last-child { border: 0; padding: 0; }
+		.version { display: block; width: 6.8rem; color: var(--soft); }
+		.squares { grid-template-columns: repeat(12, 9px); }
+		.squares i { height: 9px; }
+	}
+</style>

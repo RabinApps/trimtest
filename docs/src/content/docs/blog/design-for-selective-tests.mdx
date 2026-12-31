@@ -1,0 +1,246 @@
+---
+title: "How to design code so a pull request runs only the tests it needs"
+description: "Which tests a change needs is decided by how your code is connected. Four design habits, measured on a small example, and where they do not help."
+template: splash
+lastUpdated: 2026-12-31
+prev: false
+next: false
+---
+
+import SelectiveTestsFigure from '../../../components/SelectiveTestsFigure.astro';
+
+[← Blog](/blog/)
+
+*Written by Alex Rabin · 2026-12-31 · example measured with trimtest 0.1.14*
+
+You change one line in the shipping rules, open a pull request, and wait for the login tests, the search tests and the invoice tests. None
+of them can fail because of your change. They run because nothing in your setup can tell that they are unrelated.
+
+I build [trimtest](/start/quick-start/), a free command-line tool that looks at what you changed and runs only the tests that change can affect. It works with the test runner you
+already have. Building it taught me that the tool is only half of the answer:
+the architecture of your program truly does matter.
+
+Every tool of this kind, `vitest related` and `nx affected` included, asks the same question: **which tests can
+this change reach?** To answer it, it follows the connections in your code, mostly the imports. If everything is connected to everything, the honest answer is "all of
+them", and a tool that only reads imports cannot improve on that.
+
+So the connections are the thing to design. This post shows four habits that keep them short, what each one did in a small example, and what they
+will not fix.
+
+## A small shop where every edit runs every test
+
+I wrote a small TypeScript shop to measure this: 12 source modules, 12 test files, and three common patterns.
+
+- An `index.ts` that re-exports every module, and that every file imports from.
+- A `utils.ts` that holds money, dates, slugs and sums.
+- A test setup file that imports the app to reset the database before each test.
+
+None of these is a bug. The shop works and every test passes, which is why nobody notices. It is also where vibe coding sends you the bill: if you
+accept whatever runs and never look at how it fits together, it is easy to end up with exactly this. Let AI write as much of your code as you like, but somebody still has to care about its shape.
+
+Then I made five one-line edits, each on its own, and asked trimtest which test files it would run:
+
+- **Free shipping threshold:** free from $60 instead of $50.
+- **Who may edit:** authors may edit, editors no longer may.
+- **Receipt text:** one word changes in the email.
+- **Date format:** a two-digit year.
+- **The sum helper:** `a + b` becomes `b + a`.
+
+I repeated the same five edits after cleaning up the code with the habits below.
+
+<SelectiveTestsFigure view="shop" />
+
+As written, every edit runs all 12 test files, so the five edits cost 60 test file runs. After the first three habits, the same five edits
+cost 11. (The fourth has a different purpose, so it is not in the chart.) The behaviour of the shop is the same, and so are the checks in its tests.
+
+I built this example to show the effect, so it is a clean one, and it counts test files, not minutes. Do not expect the same ratio in your project. All four
+versions and the script that measures them are [on GitHub](https://github.com/RabinApps/trimtest/tree/main/examples/selective-tests-shop), so you can repeat this.
+
+## 1. Import the module, not the index
+
+This line looks harmless:
+
+```ts
+import { shippingFor } from "./index";
+```
+
+But `index.ts` re-exports every module in the shop. Many people call that a barrel file. Loading it loads all of them, even though this line asks for one
+function. If any of those modules breaks while loading, this file breaks too. So an edit to any of them can now reach this file and its tests.
+
+Importing from the module itself connects it to that module only:
+
+```ts
+import { shippingFor } from "./shipping";
+```
+
+<SelectiveTestsFigure view="chain" />
+
+The pricing test still runs on the right, and it should: prices include shipping.
+
+Together with the next habit, this was the largest step in the example: from 60 test file runs to 20. An index file is still useful as the public door of a package that other
+packages use. The trouble starts when the code *inside* the package goes through that door too.
+
+## 2. Keep the shared test setup almost empty
+
+A setup file runs before every test, so whatever it imports is connected to every test. In the shop it was one line:
+
+```ts
+// test/setup.ts, loaded before all 12 test files
+import { resetDb } from "../src/index";
+```
+
+Only three test files use the database, so the reset belongs in those three:
+
+```ts
+// test/inventory.test.ts
+import { resetDb } from "../src/db";
+beforeEach(() => resetDb());
+```
+
+Moving it **changed nothing on its own**: with the index still in place, every edit still ran all 12. I also tried the opposite, with everything
+else fixed and the old setup file put back. Again, every edit ran all 12.
+
+I call a file like this a **hub**: nearly everything is connected through it. The index was one hub and the setup file was another, and one leftover hub is enough to undo the rest of the work. If your first cleanup shows no gain, look for the second hub before you give up. In Python, watch
+what you import in a `conftest.py` at the root of a Python project.
+
+## 3. Split files by what changes together
+
+`utils.ts` had four functions that have nothing to do with each other. Changing the date format selected 7 of 12 test files, because the cart, the
+search and the prices all import something from the same file.
+
+With one file each for money, dates, slugs and sums, the date format selects 2 and the sum helper 3.
+
+The aim is not many tiny files. It is that **two things in one file should have the same reasons to change**. `money.ts` with five
+functions about money is fine.
+
+The same idea applies one level up. In Go, the smallest unit trimtest follows through imports is the package, so one large package
+behaves like one large file.
+
+## 4. Separate the decision from the effect
+
+Here is the shop's checkout. It decides whether an order is valid and what it costs, and it also writes to the database and sends an email.
+
+```ts
+export function checkout(to: string, items: number[]) {
+  if (items.length === 0) throw new Error("empty cart");
+  const cents = total(items);
+  reserve("sku");
+  insert("orders", { to, cents });
+  sendReceipt(to, cents);
+  return cents;
+}
+```
+
+Suppose you want to test the rule that an empty cart is refused. You have to import `checkout`, so your test is connected to the database and the email code, which have nothing to do with the rule. Move the decision into a function that only computes:
+
+```ts
+// order.ts: imports pricing, and nothing that has an effect
+export function planOrder(items: number[]) {
+  if (items.length === 0) throw new Error("empty cart");
+  return { cents: total(items) };
+}
+```
+
+`checkout` calls `planOrder` and then does the writing and sending. The rules can now have many small tests that import only `order.ts`, and
+`checkout` needs a few that check the steps are wired together. When I changed the receipt text after this split, trimtest selected the email test and the
+checkout test, and left the new order test out. In a shop this small that saves one test file. It pays off as you add rules, because each new rule test stays
+out of reach of the email code.
+
+This one is also the best reason to do any of this. Code that computes without side effects is easier to test and to read, whether or not you ever skip a test.
+
+## Make hidden connections visible
+
+The habits above remove connections you do not need. The opposite mistake is worse: a connection that exists and that no tool can see. Then
+a test that should run gets skipped.
+
+- **Modules loaded by a computed name**, such as `import(name)` or `importlib.import_module(name)`. A plain list of
+  imports is easier to follow, for people as well.
+- **Things found by string**, such as `getattr(module, "LIMIT")`.
+- **Browser tests** that reach your code through a running server. Nothing in the test file mentions the code, so you have to state the
+  link yourself.
+
+In trimtest you state it in `trimtest.toml`:
+
+```toml
+[map]
+"api/**" = ["web/e2e/**"]
+```
+
+When trimtest notices a load it cannot follow, it runs more tests rather than fewer. It cannot notice everything, and the
+[limits page](/trust/limits/) lists what it misses. That is why you should keep a scheduled run of the full suite.
+
+## Did the skipped tests matter?
+
+In the example I could check. For every edit I also ran all 12 test files, in every version of the shop. Three of the five edits made a test fail, and
+trimtest had selected every test file that failed.
+
+The other two made no test fail at all. One only swaps `a + b` for `b + a`, which changes nothing. The other takes away an editor's right to
+edit, and **no test noticed**, because the shop has no test for editors. Selecting tests well does not help with a test that is missing.
+
+Five edits in a small example prove very little about your project, so keep a scheduled full run and see whether it ever finds something a pull request missed.
+
+## What better code will not fix
+
+Some changes need the whole suite however clean your imports are. A new lockfile can change any dependency, and a changed CI workflow can change
+how every test runs. trimtest runs everything for both. In all four versions of the shop, an edit to the CI workflow runs all 12 test files.
+
+No refactoring changes that, but your habits can:
+
+- **Put dependency updates in their own pull request**, so they do not drag a one-line fix into a full run.
+- **Do the same for CI changes.** If a workflow has nothing to do with tests, you can exclude it with `[full_run] exclude`. Only do that when
+  you are sure.
+
+## You may not have to refactor
+
+Imports show what a test *could* use. Recorded coverage shows what it *did* use. trimtest can run each test file once, remember which functions
+it ran, and select from that.
+
+I recorded the shop exactly as it was first written, with the index, the shared setup and the `utils.ts`. The five edits then selected 3, 1, 2, 2 and 3
+test files. **That is the same result as the whole cleanup**, without touching the code.
+
+Recordings have a price. Each test file has to run once on its own under a coverage tool, which can take a long time in a large suite, and the recordings
+have to be kept up to date and [shared with your CI](/guides/shared-baseline-cache/). They also do not always help: if your tests really run the same core code, a recording says so too. If your
+imports are clean, you need recordings less.
+
+## Where this saves nothing
+
+- **A core that everything really uses.** If every test runs through the same few files, an edit to those files needs every test. That is the right answer, not
+  a design fault.
+- **A suite that takes a few seconds.** Picking the tests takes time as well, and it can cost more than it saves. If your whole suite finishes in ten
+  seconds, run all of it and spend the effort elsewhere.
+
+## Where to start
+
+You do not need to restructure anything to find out where you stand. [Install trimtest](/start/install/), then run this in your
+repository. It runs no tests:
+
+```bash
+trimtest select --base HEAD~1
+trimtest explain --hubs --base HEAD~1
+```
+
+The first command shows which tests your last commit needs. The second names the files that most connections pass through. In the shop as first
+written, it points straight at the problem:
+
+```text
+files most chains pass through:
+  12  src/index.ts
+```
+
+The 12 means that all 12 selected tests were reached through that file.
+
+Then:
+
+1. Run both on a few ordinary commits, not only the last one.
+2. If one file keeps coming up, fix that file first. Look at index files, shared test setup and `utils` before anything else.
+3. Measure again. If nothing changed, there is probably a second hub.
+4. If the hub is there for a good reason, try [recorded coverage](/concepts/tiers/) instead of a refactor.
+5. When it does save time, run the selected tests on pull requests and the full suite on `main` and every night. The
+   [GitHub Actions guide](/guides/github-actions/) has a workflow to copy.
+
+And if it still selects everything after that, leave it out. A tool that runs all your tests with an extra step in front is not helping you.
+
+## Next: the 100 most-starred repositories
+
+A small shop shows how the idea works, not how often it pays off on code that nobody arranged for it. So we ran trimtest on the 100
+most-starred repositories on GitHub. In a follow-up post we will release all the results, including the projects where it saves nothing.
