@@ -112,6 +112,21 @@ fn nesting_of_any_depth_does_not_overflow_the_stack() {
     });
 }
 
+/// Some scanners read to the end of the file for every `/*` or name that may start something, and the parser counts each
+/// of those as one step.
+#[test]
+fn long_runs_of_one_token_are_not_quadratic() {
+    on_a_small_stack(|| {
+        for lang in LANGS {
+            for token in ["/*", " K", "\"", "(", "<", "1= ", "#", "a\n"] {
+                let start = Instant::now();
+                token_stream(lang, &token.repeat(40_000 / token.len()));
+                assert!(start.elapsed() < Duration::from_secs(20), "{lang:?} {token:?} took {:?}", start.elapsed());
+            }
+        }
+    });
+}
+
 /// Looking up a parent or a sibling from the root for every name made this quadratic in the depth of the sum.
 #[test]
 fn long_swift_expressions_take_linear_time() {
