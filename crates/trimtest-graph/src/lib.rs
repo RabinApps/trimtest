@@ -110,6 +110,42 @@ pub fn python_without_prose(src: &str) -> String {
 /// The syntax tree of `src`. `None` when it takes far more work than source code does, or nests deeper than the
 /// recursive walks of this crate can follow. Callers treat that as they treat a file with a syntax error.
 fn parse(lang: Lang, src: &str) -> Option<Tree> {
+    remembered(lang, src, |last| &mut last.tree, || parse_anew(lang, src))
+}
+
+/// What was last read from a file on this thread.
+#[derive(Default)]
+struct LastFile {
+    source: Option<(Lang, String)>,
+    tree: Option<Option<Tree>>,
+    tokens: Option<Option<String>>,
+    js_imports: Option<Vec<String>>,
+    js_units: Option<Option<Vec<RawUnit>>>,
+}
+
+/// The answer of `make` for this source, which must depend on nothing else. A file's fingerprint, imports and units are
+/// asked for one after another, and again for every project that reads the file: over a hundred in a large workspace.
+fn remembered<T: Clone>(lang: Lang, src: &str, slot: fn(&mut LastFile) -> &mut Option<T>, make: impl FnOnce() -> T) -> T {
+    thread_local!(static LAST: std::cell::RefCell<LastFile> = std::cell::RefCell::default());
+    let known = LAST.with_borrow_mut(|last| {
+        if !last.source.as_ref().is_some_and(|(l, s)| *l == lang && s == src) {
+            *last = LastFile { source: Some((lang, src.to_string())), ..Default::default() };
+        }
+        slot(last).clone()
+    });
+    known.unwrap_or_else(|| {
+        // `make` may ask for the tree of this source, so nothing is borrowed here. It may also read another source.
+        let made = make();
+        LAST.with_borrow_mut(|last| {
+            if last.source.as_ref().is_some_and(|(l, s)| *l == lang && s == src) {
+                *slot(last) = Some(made.clone());
+            }
+        });
+        made
+    })
+}
+
+fn parse_anew(lang: Lang, src: &str) -> Option<Tree> {
     let mut parser = Parser::new();
     parser.set_language(&lang.language()).ok()?;
     let tree = parse_bounded(&mut parser, src)?;
@@ -241,6 +277,10 @@ fn leaves(node: Node, src: &[u8], out: &mut String) {
 /// do not change the fingerprint. `None` when the file does not parse cleanly
 /// (the caller must fall back to a raw hash, never to "unchanged").
 pub fn token_stream(lang: Lang, src: &str) -> Option<String> {
+    remembered(lang, src, |last| &mut last.tokens, || read_tokens(lang, src))
+}
+
+fn read_tokens(lang: Lang, src: &str) -> Option<String> {
     let tree = parse(lang, src)?;
     if tree.root_node().has_error() {
         return None;
