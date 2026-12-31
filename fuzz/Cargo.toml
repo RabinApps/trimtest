@@ -1,0 +1,54 @@
+[package]
+name = "trimtest-fuzz"
+version = "0.0.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+# Not a member of the root workspace: it only builds with a nightly compiler.
+[workspace]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+toml = "0.8"
+trimtest-adapters = { path = "../crates/trimtest-adapters" }
+trimtest-core = { path = "../crates/trimtest-core" }
+trimtest-graph = { path = "../crates/trimtest-graph" }
+
+[[bin]]
+name = "sources"
+path = "fuzz_targets/sources.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "config"
+path = "fuzz_targets/config.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "reports"
+path = "fuzz_targets/reports.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "projects"
+path = "fuzz_targets/projects.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "scanners"
+path = "fuzz_targets/scanners.rs"
+test = false
+doc = false
+bench = false

@@ -7,7 +7,8 @@
 on_unobserved = "full"
 
 # Prose, and files that no test reads (the soundness bench, packaging scripts), never force a full run.
-unobserved_exclude = ["**/*.md", "changelog.d/**", "docs/**", "examples/**", "LICENSE", "bench/**", "packaging/**", "trimfuzz/**", "trimtest.toml"]
+unobserved_exclude = ["**/*.md", "changelog.d/**", "docs/**", "examples/**", "LICENSE", "bench/**", "fuzz/**", "packaging/**", "trimfuzz/**", "trimtest.toml"]
 
-# Build output and the soundness bench's clones are not source. trimfuzz is a workspace of its own, with its own CI job.
-ignore = ["target/**", "bench/work/**", "trimfuzz/**"]
+# Build output and the soundness bench's clones are not source. The fuzz targets and trimfuzz are workspaces of their
+# own, which `cargo test` here does not build.
+ignore = ["target/**", "bench/work/**", "fuzz/**", "trimfuzz/**"]

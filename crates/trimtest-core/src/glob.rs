@@ -4,11 +4,16 @@
 //! - A pattern with `/` is anchored at the repo root (`api/src/**`, `.cargo/config.toml`).
 //! - A trailing `/` means "this directory and everything below it, at any depth" (`vendor/`).
 //! - `*` also crosses `/`; `**/` matches zero or more directories (`src/**/x` matches `src/x`).
-use globset::{Glob, GlobBuilder, GlobMatcher};
+use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-fn compile(pattern: &str) -> Result<(GlobMatcher, bool), String> {
+/// A matcher for one glob. `Glob::compile_matcher` panics on a pattern that is too large for a regex; a set reports it.
+fn matcher(glob: &GlobBuilder) -> Result<GlobSet, globset::Error> {
+    GlobSetBuilder::new().add(glob.build()?).build()
+}
+
+fn compile(pattern: &str) -> Result<(GlobSet, bool), String> {
     let (pat, basename) = if let Some(dir) = pattern.strip_suffix('/') {
         (format!("**/{}/**", dir.trim_start_matches("./")), false)
     } else if pattern.contains('/') {
@@ -16,8 +21,12 @@ fn compile(pattern: &str) -> Result<(GlobMatcher, bool), String> {
     } else {
         (pattern.to_string(), true)
     };
-    let g: Glob = GlobBuilder::new(&pat).literal_separator(false).backslash_escape(true).build().map_err(|e| format!("invalid glob `{pattern}`: {e}"))?;
-    Ok((g.compile_matcher(), basename))
+    match matcher(GlobBuilder::new(&pat).literal_separator(false).backslash_escape(true)) {
+        Ok(m) => Ok((m, basename)),
+        // A message about a pattern of 100 KB does not need all of it, twice.
+        Err(e) if pattern.len() > 1000 => Err(format!("invalid glob `{}...`: {}", pattern.chars().take(60).collect::<String>(), e.kind())),
+        Err(e) => Err(format!("invalid glob `{pattern}`: {e}")),
+    }
 }
 
 /// Check a pattern is valid. Config loading calls this so a bad pattern fails loudly; adapters that
@@ -27,9 +36,9 @@ pub fn validate(pattern: &str) -> Result<(), String> {
 }
 
 thread_local! {
-    static CACHE: RefCell<HashMap<String, Option<(GlobMatcher, bool)>>> = RefCell::new(HashMap::new());
-    static NOCASE: RefCell<HashMap<String, Option<(GlobMatcher, bool)>>> = RefCell::new(HashMap::new());
-    static SEGMENTS: RefCell<HashMap<String, Option<GlobMatcher>>> = RefCell::new(HashMap::new());
+    static CACHE: RefCell<HashMap<String, Option<(GlobSet, bool)>>> = RefCell::new(HashMap::new());
+    static NOCASE: RefCell<HashMap<String, Option<(GlobSet, bool)>>> = RefCell::new(HashMap::new());
+    static SEGMENTS: RefCell<HashMap<String, Option<GlobSet>>> = RefCell::new(HashMap::new());
 }
 
 /// Does `path` match `pattern`? A pattern that does not compile matches nothing. That is the safe
@@ -62,8 +71,7 @@ pub fn escape(p: &str) -> String {
 pub fn matches_segments(pattern: &str, path: &str) -> bool {
     SEGMENTS.with(|c| {
         let mut c = c.borrow_mut();
-        let entry =
-            c.entry(pattern.to_string()).or_insert_with(|| GlobBuilder::new(pattern.trim_start_matches("./")).literal_separator(true).backslash_escape(true).build().map(|g| g.compile_matcher()).ok());
+        let entry = c.entry(pattern.to_string()).or_insert_with(|| matcher(GlobBuilder::new(pattern.trim_start_matches("./")).literal_separator(true).backslash_escape(true)).ok());
         entry.as_ref().is_some_and(|m| m.is_match(path))
     })
 }
@@ -72,7 +80,7 @@ pub fn matches_segments(pattern: &str, path: &str) -> bool {
 /// pattern without `/` is not compared with the last path segment only: `web` must not match `jest@apps/web`, and
 /// `xcode@*` must match a name with a `/` in it. A name also matches itself, whatever glob characters it holds.
 pub fn matches_name(pattern: &str, name: &str) -> bool {
-    pattern == name || GlobBuilder::new(pattern).literal_separator(false).backslash_escape(true).build().is_ok_and(|g| g.compile_matcher().is_match(name))
+    pattern == name || matcher(GlobBuilder::new(pattern).literal_separator(false).backslash_escape(true)).is_ok_and(|m| m.is_match(name))
 }
 
 /// Like [`matches`] for patterns whose match means "run more tests" (full-run triggers): a pattern
@@ -94,7 +102,7 @@ pub fn matches_ignoring_case(pattern: &str, path: &str) -> bool {
             } else {
                 (pattern.to_string(), true)
             };
-            GlobBuilder::new(&pat).literal_separator(false).backslash_escape(true).case_insensitive(true).build().ok().map(|g| (g.compile_matcher(), basename))
+            matcher(GlobBuilder::new(&pat).literal_separator(false).backslash_escape(true).case_insensitive(true)).ok().map(|m| (m, basename))
         });
         match entry {
             Some((m, true)) => m.is_match(path.rsplit('/').next().unwrap_or(path)),
@@ -107,6 +115,15 @@ pub fn matches_ignoring_case(pattern: &str, path: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_glob_too_large_to_compile_is_an_error_and_a_trigger_that_always_matches() {
+        let huge = "?".repeat(200_000);
+        let error = validate(&huge).unwrap_err();
+        assert!(error.starts_with("invalid glob `???") && error.len() < 500, "{}", error.len());
+        assert!(!matches(&huge, "a.rs") && !matches_segments(&huge, "a.rs") && !matches_name(&huge, "a.rs"));
+        assert!(matches_trigger(&huge, "a.rs"));
+    }
 
     #[test]
     fn repeated_segment_matches_compile_the_pattern_once() {

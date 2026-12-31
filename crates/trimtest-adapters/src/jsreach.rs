@@ -3,54 +3,112 @@
 use crate::js::{other_imports, tracked, EXTS, OTHER_EXTS};
 use crate::util::ext;
 use ignore::WalkBuilder;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
+use std::rc::Rc;
 use std::sync::OnceLock;
 use trimtest_core::adapter::{join, normalize, parent, under_root};
 use trimtest_graph::{js_imports, Lang};
 
-/// Files outside `dir`, and outside the `known` directories, that the project imports by relative path without a
-/// workspace that says so (`import { Result } from "../../web/src/result.tsx"`), with all that those files import by
-/// relative path. They are part of its graph, as the files of a workspace member are, but only these: the rest of
-/// the other project says nothing about this one. An import with nothing on disk gives every name that it could have
-/// had, because the file may have been deleted.
-pub fn outside_files(root: &Path, dir: &str, known: &[String]) -> BTreeSet<String> {
-    let mut out = BTreeSet::new();
-    // Nothing lies outside a project at the root.
-    if dir.is_empty() {
-        return out;
+/// What [`Reach::outside_files`] has read so far. The projects of a workspace share its members, so reading them again
+/// for each project would take (projects x files) reads.
+pub struct Reach<'a> {
+    root: &'a Path,
+    /// Per directory: the relative imports of its files that lead out of it.
+    leaving: HashMap<String, Rc<Vec<String>>>,
+    /// Per file: the paths that its relative imports name.
+    targets: HashMap<String, Rc<Vec<String>>>,
+    /// Per imported path: the files that it may load.
+    files: HashMap<String, Rc<Vec<String>>>,
+}
+
+impl<'a> Reach<'a> {
+    pub fn new(root: &'a Path) -> Reach<'a> {
+        Reach { root, leaving: HashMap::new(), targets: HashMap::new(), files: HashMap::new() }
     }
-    let inside = |rel: &str| under_root(dir, rel) || known.iter().any(|d| under_root(d, rel));
-    let mut queue: Vec<String> = Vec::new();
-    for place in known.iter().map(String::as_str).chain([dir]) {
-        let walker = WalkBuilder::new(root.join(place)).hidden(false).require_git(false).follow_links(true).filter_entry(|e| !trimtest_core::select::skip_entry(e)).build();
-        for e in walker.flatten().filter(|e| e.file_type().is_some_and(|t| t.is_file())) {
-            queue.extend(trimtest_core::adapter::to_key(root, e.path()).filter(|rel| tracked(rel)));
+
+    /// Files outside `dir`, and outside the `known` directories, that the project imports by relative path without a
+    /// workspace that says so (`import { Result } from "../../web/src/result.tsx"`), with all that those files import by
+    /// relative path. They are part of its graph, as the files of a workspace member are, but only these: the rest of
+    /// the other project says nothing about this one. An import with nothing on disk gives every name that it could have
+    /// had, because the file may have been deleted.
+    pub fn outside_files(&mut self, dir: &str, known: &[String]) -> BTreeSet<String> {
+        let mut out = BTreeSet::new();
+        // Nothing lies outside a project at the root.
+        if dir.is_empty() {
+            return out;
         }
-    }
-    while let Some(rel) = queue.pop() {
-        if ext(&rel) == "json" {
-            continue;
-        }
-        let Ok(src) = std::fs::read_to_string(root.join(&rel)) else { continue };
-        let leaves = |spec: &str| normalize(&join(parent(&rel), spec)).filter(|p| spec.starts_with('.') && !inside(p));
-        // Few files import from outside their project, and parsing is the slow part.
-        if !relative_strings(&src).any(|spec| leaves(spec).is_some()) {
-            continue;
-        }
-        let imports = match Lang::from_path(&rel) {
-            Some(l) => js_imports(l, &src),
-            None => other_imports(&rel, &src),
-        };
-        for target in imports.iter().filter_map(|s| leaves(s.split('?').next().unwrap_or(s))) {
-            for file in files_of(root, &target) {
+        let places: HashSet<&str> = known.iter().map(String::as_str).chain([dir]).collect();
+        let inside = |rel: &str| places.contains("") || std::iter::successors(Some(rel), |p| Some(parent(p)).filter(|d| !d.is_empty())).any(|p| places.contains(p));
+        // An import that stays in its own directory is inside, whatever the project.
+        let mut queue: Vec<String> = places.iter().flat_map(|place| self.leaving(place).to_vec()).filter(|t| !inside(t)).collect();
+        while let Some(target) = queue.pop() {
+            for file in self.files_of(&target).iter() {
                 if out.insert(file.clone()) {
-                    queue.push(file);
+                    queue.extend(self.targets(file).iter().filter(|t| !inside(t)).cloned());
                 }
             }
         }
+        out
     }
-    out
+
+    fn leaving(&mut self, place: &str) -> Rc<Vec<String>> {
+        if let Some(found) = self.leaving.get(place) {
+            return found.clone();
+        }
+        let walker = WalkBuilder::new(self.root.join(place)).hidden(false).require_git(false).follow_links(true).filter_entry(|e| !trimtest_core::select::skip_entry(e)).build();
+        let files = walker.flatten().filter(|e| e.file_type().is_some_and(|t| t.is_file()));
+        let files: Vec<String> = files.filter_map(|e| trimtest_core::adapter::to_key(self.root, e.path())).filter(|rel| tracked(rel)).collect();
+        let leaves = |t: &str| !under_root(place, t);
+        let mut out = BTreeSet::new();
+        // A file of a nested place has been read with that one.
+        let (old, new): (Vec<String>, Vec<String>) = files.into_iter().partition(|rel| self.targets.contains_key(rel));
+        for rel in old {
+            out.extend(self.targets[&rel].iter().filter(|t| leaves(t)).cloned());
+        }
+        let root = self.root;
+        let read = trimtest_core::select::in_parallel(&new, |rel| relative_imports(root, rel, leaves));
+        for (rel, targets) in new.into_iter().zip(read) {
+            if let Some(targets) = targets {
+                out.extend(targets.iter().filter(|t| leaves(t)).cloned());
+                self.targets.insert(rel, Rc::new(targets));
+            }
+        }
+        let out = Rc::new(out.into_iter().collect::<Vec<_>>());
+        self.leaving.insert(place.to_string(), out.clone());
+        out
+    }
+
+    fn targets(&mut self, rel: &str) -> Rc<Vec<String>> {
+        let root = self.root;
+        self.targets.entry(rel.to_string()).or_insert_with(|| Rc::new(relative_imports(root, rel, |_| true).unwrap_or_default())).clone()
+    }
+
+    fn files_of(&mut self, path: &str) -> Rc<Vec<String>> {
+        self.files.entry(path.to_string()).or_insert_with(|| Rc::new(files_of(self.root, path))).clone()
+    }
+}
+
+/// The paths that the relative imports of `rel` name, or `None` when it names paths but none that is `wanted`: few files
+/// import from outside their project, and parsing is the slow part.
+fn relative_imports(root: &Path, rel: &str, wanted: impl Fn(&str) -> bool) -> Option<Vec<String>> {
+    if ext(rel) == "json" {
+        return Some(vec![]);
+    }
+    let Ok(src) = std::fs::read_to_string(root.join(rel)) else { return Some(vec![]) };
+    let path = |spec: &str| normalize(&join(parent(rel), spec)).filter(|_| spec.starts_with('.'));
+    let named: Vec<String> = relative_strings(&src).filter_map(path).collect();
+    if named.is_empty() {
+        return Some(named);
+    }
+    if !named.iter().any(|p| wanted(p)) {
+        return None;
+    }
+    let imports = match Lang::from_path(rel) {
+        Some(l) => js_imports(l, &src),
+        None => other_imports(rel, &src),
+    };
+    Some(imports.iter().filter_map(|s| path(s.split('?').next().unwrap_or(s))).collect())
 }
 
 fn relative_strings(src: &str) -> impl Iterator<Item = &str> {
@@ -153,7 +211,20 @@ mod tests {
     }
 
     fn outside(files: &[(&str, &str)], dir: &str) -> Vec<String> {
-        outside_files(tree(files).path(), dir, &[]).into_iter().collect()
+        Reach::new(tree(files).path()).outside_files(dir, &[]).into_iter().collect()
+    }
+
+    #[test]
+    fn what_one_project_read_does_not_change_the_answer_for_the_next() {
+        let files = [("a/x.ts", "import '../b/y';"), ("b/y.ts", "import '../c/z';\nimport './n/in';"), ("b/n/in.ts", "import '../y';"), ("c/z.ts", "export {}")];
+        let t = tree(&files);
+        let mut shared = Reach::new(t.path());
+        for dir in ["a", "b/n", "b", "c", "a"] {
+            for known in [vec![], vec!["b".to_string()], vec!["c".to_string(), "b/n".to_string()]] {
+                assert_eq!(shared.outside_files(dir, &known), Reach::new(t.path()).outside_files(dir, &known), "{dir} {known:?}");
+            }
+        }
+        assert!(shared.outside_files("a", &[]).contains("c/z.ts"));
     }
 
     #[test]

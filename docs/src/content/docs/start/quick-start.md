@@ -6,6 +6,11 @@ head:
     content: "Quick start: run only affected tests with trimtest"
 ---
 
+**Don't have trimtest yet?** [Install it first](/start/install/), then come back here. `trimtest --version` tells you whether it is
+installed.
+
+In your repository:
+
 ```bash
 cd your-repo
 trimtest init                  # writes a commented trimtest.toml and adds .trimtest/ to .gitignore

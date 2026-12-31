@@ -1,0 +1,2 @@
+ximport { A } from './a';
+export const V = ({ x }: { x: string }) => <A b={x} {...x}><>t {x}</></A>;

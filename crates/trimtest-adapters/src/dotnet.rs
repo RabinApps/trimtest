@@ -13,9 +13,9 @@
 use crate::util::re;
 use crate::util::*;
 use regex::Regex;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock, RwLock};
 use trimtest_core::adapter::{join, normalize, parent, strip_root, under_root};
 use trimtest_core::{hash_str, Adapter, Command, CoverageRun, Covered, Extracted, Index};
 
@@ -179,6 +179,8 @@ pub struct Dotnet {
     pub projects: BTreeMap<String, Proj>,
     /// Solution files directly in the root (repo-relative).
     pub solutions: Vec<String>,
+    /// [`Dotnet::projects_of`] answers so far: resolving asks for the same files over and over.
+    pub known: RwLock<HashMap<String, Arc<Vec<String>>>>,
 }
 
 impl Dotnet {
@@ -265,7 +267,7 @@ impl Dotnet {
                 (r.clone(), p)
             })
             .collect();
-        Dotnet { root: root.to_string(), abs: PathBuf::new(), projects, solutions: vec![] }
+        Dotnet { root: root.to_string(), abs: PathBuf::new(), projects, solutions: vec![], known: Default::default() }
     }
 
     /// Is `rel` build output (`bin/`, `obj/`) of a project?
@@ -279,7 +281,16 @@ impl Dotnet {
     }
 
     /// Every project a file is compiled into: its own plus those that link it in.
-    fn projects_of(&self, rel: &str) -> Vec<&str> {
+    fn projects_of(&self, rel: &str) -> Arc<Vec<String>> {
+        if let Some(found) = self.known.read().unwrap().get(rel) {
+            return found.clone();
+        }
+        let found = Arc::new(self.find_projects_of(rel).into_iter().map(String::from).collect::<Vec<_>>());
+        self.known.write().unwrap().insert(rel.to_string(), found.clone());
+        found
+    }
+
+    fn find_projects_of(&self, rel: &str) -> Vec<&str> {
         let mut v: Vec<&str> = self.project_of(rel).into_iter().collect();
         for (k, p) in &self.projects {
             if p.linked.iter().any(|g| trimtest_core::glob::matches(g, rel)) && !v.contains(&k.as_str()) {
@@ -502,13 +513,13 @@ impl Adapter for Dotnet {
             "@refs" => self.ref_hubs(from, idx, true),
             "@proj" if ext(from) == "csproj" => vec![],
             "@proj" => self.ref_hubs(from, idx, false),
-            "@linked" => proj.map(|_| self.projects_of(from).iter().filter(|k| Some(**k) != proj).flat_map(|k| self.files_of(k, idx)).collect()).unwrap_or_default(),
+            "@linked" => proj.map(|_| self.projects_of(from).iter().filter(|k| Some(k.as_str()) != proj).flat_map(|k| self.files_of(k, idx)).collect()).unwrap_or_default(),
             "@global" | "@res" => {
                 let key = if spec == "@global" { "global" } else { "res" };
                 let mut out: Vec<String> = idx.provided(key).into_iter().filter(|f| self.same_project(from, f)).collect();
                 if spec == "@global" {
                     // `<Using Include>` items in the project file apply to every file of the project.
-                    for k in self.projects_of(from) {
+                    for k in self.projects_of(from).iter() {
                         for n in &self.projects[k].usings {
                             out.extend(idx.provided(&format!("ns:{n}")));
                         }

@@ -1,0 +1,2 @@
+{ // c
+ "compilerOptions": { "paths": { "@/*": ["./src/*"], }, /* d */ "baseUrl": ".", }, "extends": "./b.json", }

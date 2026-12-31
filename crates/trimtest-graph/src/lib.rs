@@ -2,7 +2,8 @@
 
 #![forbid(unsafe_code)]
 
-use tree_sitter::{Language, Node, Parser, Tree};
+use std::{cell::Cell, ops::ControlFlow};
+use tree_sitter::{Language, Node, ParseOptions, ParseState, Parser, Point, Tree};
 
 mod dart;
 mod go;
@@ -13,6 +14,7 @@ mod kotlin;
 mod python;
 mod rust;
 mod swift;
+mod swift_at;
 mod swift_scope;
 #[cfg(test)]
 mod tests;
@@ -105,18 +107,127 @@ pub fn python_without_prose(src: &str) -> String {
     String::from_utf8(bytes).unwrap_or_else(|_| src.to_string())
 }
 
+/// The syntax tree of `src`. `None` when it takes far more work than source code does, or nests deeper than the
+/// recursive walks of this crate can follow. Callers treat that as they treat a file with a syntax error.
 fn parse(lang: Lang, src: &str) -> Option<Tree> {
+    remembered(lang, src, |last| &mut last.tree, || parse_anew(lang, src))
+}
+
+/// What was last read from a file on this thread.
+#[derive(Default)]
+struct LastFile {
+    source: Option<(Lang, String)>,
+    tree: Option<Option<Tree>>,
+    tokens: Option<Option<String>>,
+    js_imports: Option<Vec<String>>,
+    js_units: Option<Option<Vec<RawUnit>>>,
+}
+
+/// The answer of `make` for this source, which must depend on nothing else. A file's fingerprint, imports and units are
+/// asked for one after another, and again for every project that reads the file: over a hundred in a large workspace.
+fn remembered<T: Clone>(lang: Lang, src: &str, slot: fn(&mut LastFile) -> &mut Option<T>, make: impl FnOnce() -> T) -> T {
+    thread_local!(static LAST: std::cell::RefCell<LastFile> = std::cell::RefCell::default());
+    let known = LAST.with_borrow_mut(|last| {
+        if !last.source.as_ref().is_some_and(|(l, s)| *l == lang && s == src) {
+            *last = LastFile { source: Some((lang, src.to_string())), ..Default::default() };
+        }
+        slot(last).clone()
+    });
+    known.unwrap_or_else(|| {
+        // `make` may ask for the tree of this source, so nothing is borrowed here. It may also read another source.
+        let made = make();
+        LAST.with_borrow_mut(|last| {
+            if last.source.as_ref().is_some_and(|(l, s)| *l == lang && s == src) {
+                *slot(last) = Some(made.clone());
+            }
+        });
+        made
+    })
+}
+
+fn parse_anew(lang: Lang, src: &str) -> Option<Tree> {
     let mut parser = Parser::new();
     parser.set_language(&lang.language()).ok()?;
-    let tree = parser.parse(src, None)?;
+    let tree = parse_bounded(&mut parser, src)?;
     if matches!(lang, Lang::TypeScript | Lang::Tsx) && tree.root_node().has_error() {
         // Only a reading without any error replaces the first one: every other mistake must stay visible.
         let joined = join_variance(src);
-        if let Some(t) = parser.parse(&joined, None).filter(|t| !t.root_node().has_error()) {
+        if let Some(t) = parse_bounded(&mut parser, &joined).filter(|t| !t.root_node().has_error()) {
             return Some(t);
         }
     }
     Some(tree)
+}
+
+/// The deepest tree that is read. Every walk here recurses once per level, and the main thread has 1 MB of stack on
+/// Windows. The deepest of 15,000 real files was a generated Go table with 967 levels; hand-written code stays below 200.
+const MAX_DEPTH: usize = 1000;
+
+/// The parser gets its text in pieces of this many bytes.
+const PIECE: usize = 4096;
+
+/// How much work a parser may do on a file of `len` bytes: how often it reports progress (once per 100 steps), and how
+/// many pieces of text it asks for. The second one catches scanners that read to the end of the file for every token,
+/// which is one step to the parser. Counting work instead of time gives the same answer on every machine, so a
+/// fingerprint does not depend on how busy the runner is. Of 15,000 real files none needed more than 27 reports or 33
+/// pieces per 1000 bytes; error recovery in the Kotlin grammar can take millions on a few hundred bytes.
+struct WorkLimit {
+    reports: usize,
+    pieces: usize,
+}
+
+impl WorkLimit {
+    fn of(len: usize) -> WorkLimit {
+        WorkLimit { reports: 1000 + len / 10, pieces: 1000 + len / 20 }
+    }
+}
+
+fn parse_bounded(parser: &mut Parser, src: &str) -> Option<Tree> {
+    let bytes = src.as_bytes();
+    let limit = WorkLimit::of(bytes.len());
+    let pieces = Cell::new(0);
+    let mut reports = 0;
+    let mut progress = |_: &ParseState| {
+        reports += 1;
+        if reports > limit.reports || pieces.get() > limit.pieces {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        }
+    };
+    let mut read = |at: usize, _: Point| {
+        pieces.set(pieces.get() + 1);
+        // Past the limit the text ends here, which also stops a scanner in the middle of a token.
+        let end = if pieces.get() > limit.pieces { at } else { bytes.len().min(at + PIECE) };
+        bytes.get(at..end).unwrap_or_default()
+    };
+    let tree = parser.parse_with_options(&mut read, None, Some(ParseOptions::new().progress_callback(&mut progress)));
+    if tree.is_none() {
+        // A parser that was stopped would go on with this text at its next call.
+        parser.reset();
+    }
+    // A tree of text that was cut off is not the tree of the file.
+    tree.filter(|t| pieces.get() <= limit.pieces && !deeper_than(t, MAX_DEPTH))
+}
+
+fn deeper_than(tree: &Tree, max: usize) -> bool {
+    let mut cursor = tree.walk();
+    let mut depth = 0;
+    loop {
+        if cursor.goto_first_child() {
+            depth += 1;
+            if depth > max {
+                return true;
+            }
+            continue;
+        }
+        while !cursor.goto_next_sibling() {
+            if !cursor.goto_parent() {
+                return false;
+            }
+            depth -= 1;
+        }
+    }
 }
 
 /// The TypeScript grammar does not know the variance markers of type parameters (`<out T, in out U>`). Glue each to
@@ -166,6 +277,10 @@ fn leaves(node: Node, src: &[u8], out: &mut String) {
 /// do not change the fingerprint. `None` when the file does not parse cleanly
 /// (the caller must fall back to a raw hash, never to "unchanged").
 pub fn token_stream(lang: Lang, src: &str) -> Option<String> {
+    remembered(lang, src, |last| &mut last.tokens, || read_tokens(lang, src))
+}
+
+fn read_tokens(lang: Lang, src: &str) -> Option<String> {
     let tree = parse(lang, src)?;
     if tree.root_node().has_error() {
         return None;

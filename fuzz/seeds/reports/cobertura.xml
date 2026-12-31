@@ -1,0 +1,1 @@
+<?xml version="1.0"?><coverage><sources><source>/r</source></sources><packages><package name="a"><classes><class name="A" filename="a/A.cs"><methods><method name="M"><lines><line number="3" hits="1"/></lines></method></methods><lines><line number="3" hits="1"/></lines></class></classes></package></packages></coverage>

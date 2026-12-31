@@ -1,0 +1,8 @@
+dimport 'a.dart' as a;
+part 'b.dart';
+class C<T> extends a.D with M {
+  final int x = 1;
+  C.named(this.y) : super();
+  int get z => x + 1;
+  Future<void> f({int? b}) async { await g('$b ${x + 1}'); }
+}

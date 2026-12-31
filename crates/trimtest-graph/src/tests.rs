@@ -1023,3 +1023,17 @@ fn a_package_is_used_only_where_one_of_its_exports_is() {
         assert_eq!(used(src), None, "{src}");
     }
 }
+
+#[test]
+fn a_remembered_answer_is_never_given_for_another_source_or_language() {
+    let (a, b) = ("import x from './a';", "import y from './b';");
+    for _ in 0..2 {
+        assert_eq!(crate::js_imports(crate::Lang::JavaScript, a), ["./a"]);
+        assert_eq!(crate::js_imports(crate::Lang::JavaScript, b), ["./b"]);
+        assert_ne!(crate::token_stream(crate::Lang::JavaScript, a), crate::token_stream(crate::Lang::JavaScript, b));
+    }
+    let typed = "const x: number = 1;";
+    assert_eq!(crate::token_stream(crate::Lang::JavaScript, typed), None);
+    assert!(crate::token_stream(crate::Lang::TypeScript, typed).is_some());
+    assert_eq!(crate::token_stream(crate::Lang::JavaScript, typed), None);
+}
