@@ -1,0 +1,52 @@
+# Fuzzes trimtest itself: it records a small project, changes one source file, and asks which tests to run.
+#   cargo build --release -p trimtest                   (in the root of the repository)
+#   cd trimfuzz && cargo run --release -- --config dogfood/trimfuzz.toml fuzz
+[limits]
+timeout = 5
+
+[[target]]
+name = "kotlin"
+command = ["../../target/release/trimtest", "select"]
+input = "file"
+folder = "kotlin"
+file = "src/main/kotlin/A.kt"
+seeds = ["kotlin/src/main/kotlin/A.kt"]
+setup = [["../../target/release/trimtest", "record"]]
+
+# Small inputs give far more runs, which is what it takes to hit slow error recovery in a parser.
+[[target]]
+name = "kotlin-small"
+command = ["../../target/release/trimtest", "select"]
+input = "file"
+folder = "kotlin"
+file = "src/main/kotlin/A.kt"
+seeds = ["kotlin/src/main/kotlin/A.kt"]
+setup = [["../../target/release/trimtest", "record"]]
+limits = { max_input = 2000 }
+
+[[target]]
+name = "js"
+command = ["../../target/release/trimtest", "select"]
+input = "file"
+folder = "js"
+file = "big.js"
+seeds = ["js/big.js"]
+setup = [["../../target/release/trimtest", "record"]]
+
+[[target]]
+name = "swift"
+command = ["../../target/release/trimtest", "select"]
+input = "file"
+folder = "swift"
+file = "Sources/A/a.swift"
+seeds = ["swift/Sources/A/a.swift"]
+setup = [["../../target/release/trimtest", "record"]]
+
+[[target]]
+name = "config"
+command = ["../../target/release/trimtest", "check"]
+input = "file"
+folder = "js"
+file = "trimtest.toml"
+seeds = ["seeds/trimtest.toml"]
+dictionary = ["ignore", "on_unobserved", "full", "warn", "[[project]]", "[map]", "exclude_projects"]
