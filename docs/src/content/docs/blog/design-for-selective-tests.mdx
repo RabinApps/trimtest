@@ -2,7 +2,7 @@
 title: "How to design code so a pull request runs only the tests it needs"
 description: "Which tests a change needs is decided by how your code is connected. Four design habits, measured on a small example, and where they do not help."
 template: splash
-lastUpdated: 2026-12-30
+lastUpdated: 2026-12-31
 prev: false
 next: false
 ---
@@ -11,7 +11,7 @@ import SelectiveTestsFigure from '../../../components/SelectiveTestsFigure.astro
 
 [← Blog](/blog/)
 
-*Written by Alex Rabin · 2026-12-30 · example measured with trimtest 0.1.14*
+*Written by Alex Rabin · 2026-12-31 · example measured with trimtest 0.1.14*
 
 You change one line in the shipping rules, open a pull request, and wait for the login tests, the search tests and the invoice tests. None
 of them can fail because of your change. They run because nothing in your setup can tell that they are unrelated.
@@ -242,5 +242,5 @@ And if it still selects everything after that, leave it out. A tool that runs al
 
 ## Next: the 100 most-starred repositories
 
-A small shop shows how the idea works, not how often it pays off on code that nobody arranged for it. So we are running trimtest on the 100
+A small shop shows how the idea works, not how often it pays off on code that nobody arranged for it. So we ran trimtest on the 100
 most-starred repositories on GitHub. In a follow-up post we will release all the results, including the projects where it saves nothing.
