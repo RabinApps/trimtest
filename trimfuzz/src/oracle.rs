@@ -148,7 +148,7 @@ fn file_name(path: &str) -> &str {
 }
 
 /// A line without its numbers and quoted parts, which often come from the input.
-fn steady(line: &str) -> String {
+pub fn steady(line: &str) -> String {
     VARIES.replace_all(line.trim(), "_").chars().take(200).collect()
 }
 

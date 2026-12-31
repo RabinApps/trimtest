@@ -1,4 +1,5 @@
 //! `trimfuzz.toml`: the programs that may be fuzzed, and their limits. Nothing runs that is not listed here.
+use crate::engines::android::Android;
 use crate::engines::Engine;
 use anyhow::{bail, Context, Result};
 use serde::Deserialize;
@@ -18,6 +19,8 @@ struct Raw {
     limits: Limits,
     #[serde(default, rename = "target")]
     targets: Vec<Target>,
+    #[serde(default)]
+    android: Vec<Android>,
 }
 
 /// Whether programs may use the network. This computer itself (loopback) can always be reached.
@@ -111,6 +114,7 @@ pub struct Config {
     pub network: Network,
     limits: Limits,
     pub targets: Vec<Target>,
+    pub android: Vec<Android>,
 }
 
 impl Config {
@@ -123,7 +127,7 @@ impl Config {
 
     pub fn parse(text: &str, root: PathBuf) -> Result<Config> {
         let raw: Raw = toml::from_str(text)?;
-        let config = Config { root, network: raw.network, limits: raw.limits, targets: raw.targets };
+        let config = Config { root, network: raw.network, limits: raw.limits, targets: raw.targets, android: raw.android };
         let engines = config.engines();
         for (i, e) in engines.iter().enumerate() {
             check_name(e.name()).and_then(|()| e.check(&config)).with_context(|| format!("target `{}`", e.name()))?;
@@ -136,7 +140,9 @@ impl Config {
 
     /// Every target, of every kind.
     pub fn engines(&self) -> Vec<&dyn Engine> {
-        self.targets.iter().map(|t| t as &dyn Engine).collect()
+        let mut engines: Vec<&dyn Engine> = self.targets.iter().map(|t| t as &dyn Engine).collect();
+        engines.extend(self.android.iter().map(|a| a as &dyn Engine));
+        engines
     }
 
     pub fn limits_of(&self, target: &Target) -> Limits {
