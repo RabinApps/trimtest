@@ -16,6 +16,11 @@ pub struct Extracted {
     pub reads: Vec<String>,
 }
 
+/// Prefix of the import that links an end-to-end test to a script of the server it talks to. A change there reaches the
+/// test, but a server that starts processes does not make the test depend on every file: the dev server of nearly
+/// every project does, and a file nothing links to the test is reported anyway.
+pub const SERVER_SPEC: &str = "server:";
+
 /// Reserved import spec: "this file loads code through a computed path (`require(x)`, `importlib.import_module(x)`,
 /// `Class.forName(x)`, `plugin.Open(x)`), so it may use any file". `select::scan` makes the file depend on
 /// every non-test file the adapter owns (the [`ANY_SOURCE_SPEC`] edge), on top of whatever the adapter's own `resolve`
@@ -181,6 +186,8 @@ pub struct Covered {
     pub unnamed: BTreeSet<String>,
     /// Something ran that coverage cannot trace to files: the test depends on every project file.
     pub unmapped: bool,
+    /// Part of the run was not measured (a WebKit page): `files` only adds, it never shows that a file was not used.
+    pub partial: bool,
 }
 
 /// A measured execution of one test unit: run the steps, then `parse` yields the
@@ -370,6 +377,11 @@ pub trait Adapter: Send + Sync {
     /// of its files they use. Patrol tests import the app and run inside it.
     fn opens_running_app(&self) -> bool {
         self.is_e2e() && !self.name().starts_with("patrol")
+    }
+    /// The config that says these end-to-end tests open an app of their own (a `webServer`, a `baseURL`), if one does.
+    /// `check` and `detect` use it to point out that nothing links the tests to the app.
+    fn opened_app(&self) -> Option<String> {
+        None
     }
     /// Is this file part of the tests (a test file, or a helper only tests use)?
     fn test_side(&self, _rel: &str) -> bool {

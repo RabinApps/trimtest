@@ -586,12 +586,15 @@ pub fn scan(root: &Path, adapters: &[Box<dyn Adapter>], cfg: &Config, old: Optio
         // Files with a computed load: they import every non-test file but themselves (a test that is edited is
         // selected anyway). One marker edge says so; an edge to each file would make the graph quadratic.
         let mut any_source: Vec<&str> = Vec::new();
+        // Links that only a server makes (see `SERVER_SPEC`).
+        let mut served: BTreeSet<(String, String)> = BTreeSet::new();
         for (from, entry) in &entries {
             let mut edges: BTreeSet<String> = BTreeSet::new();
-            for spec in &entry.ex.imports {
+            let (servers, imports): (Vec<&String>, Vec<&String>) = entry.ex.imports.iter().partition(|s| s.starts_with(crate::adapter::SERVER_SPEC));
+            for (spec, server) in imports.into_iter().map(|s| (s, false)).chain(servers.into_iter().map(|s| (s, true))) {
                 for target in a.resolve(from, spec, &idx) {
-                    if target != *from && idx.has(&target) {
-                        edges.insert(target);
+                    if target != *from && idx.has(&target) && edges.insert(target.clone()) && server {
+                        served.insert((from.clone(), target));
                     }
                 }
             }
@@ -607,7 +610,7 @@ pub fn scan(root: &Path, adapters: &[Box<dyn Adapter>], cfg: &Config, old: Optio
         // recording tier does (see `Adapter::spawns_processes`); a test that only imports a spawner is covered.
         let mut importers: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
         for (from, edges) in &base {
-            for to in edges {
+            for to in edges.iter().filter(|to| !served.contains(&(from.clone(), to.to_string()))) {
                 importers.entry(to.as_str()).or_default().push(from.as_str());
             }
         }
@@ -1808,7 +1811,7 @@ impl<'a> Pass<'a> {
             return false;
         }
         // A valid recording says what a spec used, so it settles that spec.
-        if self.a.opens_running_app() && skipped.any(|t| self.valid_rec(t).is_none()) {
+        if self.a.opens_running_app() && skipped.any(|t| self.valid_rec(t).is_none_or(|e| e.partial)) {
             return true;
         }
         // A test that depends on every file (it starts processes, say) is no evidence about this one.
@@ -2387,6 +2390,7 @@ mod tests {
             files: vec!["m.py".into()],
             exec: BTreeMap::from([("m.py".to_string(), exec.iter().map(|s| s.to_string()).collect())]),
             tool: String::new(),
+            partial: false,
             dur: None,
         }
     }
@@ -3143,7 +3147,10 @@ mod tests {
         assert_eq!((sel.unobserved, sel.partly_reached), (vec!["lib.py".to_string()], vec!["lib.py".to_string()]));
 
         let entry = RecEntry { fp: map.cache["playwright"]["e2e_b.py"].fp.clone(), files: vec!["e2e_b.py".into()], ..rec(&[]) };
-        map.rec.entry("playwright".into()).or_default().insert("e2e_b.py".into(), entry);
+        let partial = RecEntry { partial: true, ..entry.clone() };
+        map.rec.entry("playwright".into()).or_default().insert("e2e_b.py".into(), partial);
+        assert_eq!(run(&map).unobserved, ["lib.py"], "a recording without the WebKit pages does not show that");
+        map.rec.get_mut("playwright").unwrap().insert("e2e_b.py".into(), entry);
         assert!(run(&map).unobserved.is_empty(), "the recording of e2e_b shows that it does not use lib.py");
     }
 
@@ -3246,6 +3253,7 @@ mod tests {
                 whole: Vec::new(),
                 unrun: Vec::new(),
                 checked: Vec::new(),
+                partial: false,
                 dur: None,
             },
         );
@@ -3297,6 +3305,7 @@ mod tests {
                 whole: Vec::new(),
                 unrun: Vec::new(),
                 checked: Vec::new(),
+                partial: false,
                 dur: None,
             },
         );

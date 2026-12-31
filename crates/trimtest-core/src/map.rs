@@ -76,6 +76,10 @@ pub struct RecEntry {
     /// Files of `files` that the test did not run: only a type check reads them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub checked: Vec<String>,
+    /// Part of the run was not measured (a WebKit page). `files` can select the test but cannot rule out that it uses
+    /// another file.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub partial: bool,
     /// Wall time, in milliseconds, of the isolated run that measured this test. Only `--shard`
     /// balancing reads it; selection never does. Absent in recordings made before it existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]

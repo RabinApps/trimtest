@@ -115,3 +115,45 @@ fn a_changed_unit_test_is_not_reported() {
     assert!(v["adapters"].as_array().unwrap().iter().any(|a| a["adapter"] == "vitest" && a["selected"][0]["test"] == "src/a.test.js"), "{v}");
     assert_eq!(v["unobserved"], serde_json::json!([]), "{v}");
 }
+
+/// `webServer.command` names the server, so a change to it or to what it imports reaches every spec of the config. The
+/// server starts a process, which does not make the specs depend on every file.
+#[test]
+fn a_change_to_the_server_the_config_starts_selects_every_spec() {
+    let server = "import http from 'node:http';\nimport { port } from './lib/port.js';\nimport { exec } from 'node:child_process';\nexec('true');\nhttp.createServer(() => {}).listen(port);\n";
+    let d = app(&[("server.js", server), ("lib/port.js", "export const port = 8099;\n"), ("tests/other.spec.js", BUTTON), ("tests/tool.spec.js", TOOL)]);
+    for (file, src) in [("server.js", format!("{server}export const x = 1;\n")), ("lib/port.js", "export const port = 8098;\n".into())] {
+        write(d.path(), file, &src);
+        assert_eq!(paths(&d, &[]), ["tests/button.spec.js", "tests/other.spec.js", "tests/tool.spec.js"], "{file}");
+        assert_eq!(json(&d)["unobserved"], serde_json::json!([]), "{file}");
+        git(d.path(), &["checkout", "-q", "."]);
+    }
+    write(d.path(), APP, "export const label = () => 'Close';\n");
+    assert_eq!(paths(&d, &[]), ["tests/tool.spec.js"]);
+}
+
+fn said(d: &TempDir, command: &str) -> String {
+    let o = Command::new(env!("CARGO_BIN_EXE_trimtest")).arg("--root").arg(d.path()).arg(command).output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    String::from_utf8(o.stderr).unwrap()
+}
+
+#[test]
+fn check_and_detect_say_that_nothing_links_the_specs_to_the_app() {
+    let d = app(&[("tests/admin/a.spec.js", BUTTON)]);
+    for command in ["check", "detect"] {
+        let text = said(&d, command);
+        assert!(text.contains("playwright.config.js") && text.contains("[map]\n  \"public/**\" = [\"tests/**\"]\n"), "{command}: {text}");
+    }
+    // Two configs over one app: the printed block is one table that loads as it is.
+    write(d.path(), "playwright.smoke.config.js", "export default { testDir: 'smoke', use: { baseURL: 'http://localhost:1' } };\n");
+    write(d.path(), "smoke/s.spec.js", BUTTON);
+    let text = said(&d, "check");
+    assert!(text.contains("\"public/**\" = [\"smoke/**\", \"tests/**\"]"), "{text}");
+    write(d.path(), "trimtest.toml", &text[text.find("[map]").unwrap()..]);
+    assert!(!said(&d, "check").contains("note:"), "a rule links them");
+    std::fs::remove_file(d.path().join("playwright.smoke.config.js")).unwrap();
+    write(d.path(), "trimtest.toml", "");
+    write(d.path(), "playwright.config.js", "export default { testDir: 'tests' };\n");
+    assert!(!said(&d, "check").contains("note:"), "nothing says that these specs open an app");
+}

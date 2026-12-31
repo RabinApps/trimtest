@@ -77,6 +77,7 @@ mod tests {
             whole: vec![],
             unrun: vec![],
             checked: Vec::new(),
+            partial: false,
             dur,
         }
     }

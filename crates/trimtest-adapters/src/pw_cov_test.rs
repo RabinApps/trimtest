@@ -136,3 +136,17 @@ fn a_minified_script_and_one_the_page_left_report_no_function_names() {
     let got: Vec<_> = out.pages[0].scripts.iter().map(|s| (s.url.trim_start_matches("http://x/"), s.funcs.as_ref().map(|f| f.ran.len()))).collect();
     assert_eq!(got, [("left.js", None), ("frame.js", None), ("mapped.js", Some(0)), ("min.js", None)]);
 }
+
+/// A page of another engine has no CDP session. It is marked, and the Chromium page beside it is still measured.
+#[test]
+fn a_page_that_is_not_chromium_does_not_lose_the_others() {
+    if !have_node() {
+        return;
+    }
+    let pw = "const pw = require(require.resolve('playwright-core', {paths:[require('path').dirname(require.resolve('playwright/package.json',{paths:[process.cwd()]}))]}));";
+    let d = tempfile::tempdir().unwrap();
+    let driver = "const b = await pw.chromium.launch(); const c = b._c; const m = await c.newPage(); const w = { ...page('about:blank'), context: () => ({ newCDPSession: async () => { throw new Error('CDP session is only available in Chromium'); } }) }; c.pages().push(w); c.h.page(w); await new Promise(r => setTimeout(r, 50)); await m.close(); await b.close();";
+    assert_eq!(run(d.path(), &format!("{pw} {driver}")), ["unsupported"]);
+    let out = crate::cov::playwright_output(&d.path().join("cov")).unwrap();
+    assert!(out.unsupported && !out.incomplete && out.pages.len() == 1, "{out:?}");
+}
