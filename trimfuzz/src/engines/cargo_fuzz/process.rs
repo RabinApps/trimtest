@@ -15,6 +15,7 @@ use trimtest_core::proc::Group;
 /// The time to start, to read the stored inputs and to describe a failure, on top of the time to fuzz.
 const SLACK: Duration = Duration::from_secs(20);
 /// The time that a target gets to save its input when we end it.
+#[cfg(unix)]
 const LAST_WORDS: Duration = Duration::from_secs(10);
 
 pub struct Fuzzer<'a> {
