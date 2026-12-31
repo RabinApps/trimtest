@@ -8,6 +8,7 @@
     "gen:cli": "node scripts/gen-cli.mjs",
     "prebuild": "node scripts/sync.mjs",
     "build": "astro build",
+    "build:preview": "npm run build && node scripts/noindex.mjs",
     "preview": "astro preview",
     "check:links": "node scripts/check-links.mjs",
     "test": "node --test src/lib/*.test.mjs",
