@@ -183,10 +183,18 @@ impl Js {
     /// source (Vue compiles `defineProps<Props>()` from the type), or when decorators keep type
     /// metadata. The option for that does nothing in a project without decorators.
     fn only_strips_types(&self, sources: &BTreeMap<String, String>) -> bool {
-        let Some(root) = self.abs.ancestors().nth(self.root.split('/').filter(|d| !d.is_empty()).count()) else { return false };
+        self.repo_root().is_some_and(|root| !self.typechecks(root)) && self.runs_without_types(sources)
+    }
+
+    fn repo_root(&self) -> Option<&Path> {
+        self.abs.ancestors().nth(self.root.split('/').filter(|d| !d.is_empty()).count())
+    }
+
+    /// The same for the code that runs, whether or not a type check runs beside it.
+    fn runs_without_types(&self, sources: &BTreeMap<String, String>) -> bool {
+        let Some(root) = self.repo_root() else { return false };
         self.flavor == Flavor::Vitest
             && self.peers.vitest.as_ref().is_none_or(|v| v.unreadable.is_none())
-            && !self.typechecks(root)
             && !self.config_mentions(root, "plugins")
             && !crate::jsconfig::bundler_config_delegates(root, &self.root)
             && !((self.config_mentions(root, "emitDecoratorMetadata") || crate::jsconfig::tsconfig_may_mention(root, "emitDecoratorMetadata"))
@@ -627,6 +635,12 @@ impl Adapter for Js {
     fn types_matter(&self, sources: &BTreeMap<String, String>) -> bool {
         !self.only_strips_types(sources)
     }
+    fn checks_types_apart(&self, sources: &BTreeMap<String, String>) -> bool {
+        self.repo_root().is_some_and(|root| self.typechecks(root)) && self.runs_without_types(sources)
+    }
+    fn type_checks(&self, test: &str) -> Option<Vec<String>> {
+        self.peers.vitest.as_ref().filter(|_| self.flavor == Flavor::Vitest)?.type_checks(test)
+    }
     fn reads_only_when_run(&self, rel: &str) -> bool {
         let name = rel.rsplit('/').next().unwrap_or(rel);
         let list = (name.starts_with("tsconfig") || name.starts_with("jsconfig")) && name.ends_with(".json");
@@ -936,6 +950,9 @@ impl Adapter for Js {
                 let is_ts = |rel: &str| matches!(rel.rsplit_once('.').map(|(_, x)| x), Some("ts" | "tsx" | "mts" | "cts"));
                 let kind: &'static str = if typechecks { "v8-check" } else { "v8" };
                 cov.opaque = (*crate::cov::untraceable_files(&root, kind, CODE, &|rel, _| typechecks && is_ts(rel))).clone();
+                if typechecks && flavor == Flavor::Vitest {
+                    cov.checked = cov.opaque.iter().filter(|f| is_ts(f)).cloned().collect();
+                }
                 Ok(cov)
             }),
         })
@@ -1631,6 +1648,28 @@ mod tests {
         assert!(jest.opaque.contains("src/types.ts"), "{:?}", jest.opaque);
         let plain = v8_recording(Flavor::Jest, &[("package.json", "{}"), ("src/a.js", "exports.f = () => 1;\n"), ts], &["src/a.js"]);
         assert!(!plain.opaque.contains("src/types.ts"), "{:?}", plain.opaque);
+        // Vitest checks types in a process of its own, ts-jest as it loads each file.
+        assert!(jest.checked.is_empty() && plain.checked.is_empty());
+        let config = ("vitest.config.ts", "export default { test: { typecheck: { enabled: true } } };\n");
+        let vitest = v8_recording(Flavor::Vitest, &[config, ("src/a.ts", "export const f = () => 1;\n"), ("src/data.json", "{}"), ts], &["src/a.ts"]);
+        assert!(vitest.checked.contains("src/types.ts") && !vitest.checked.contains("src/data.json"), "{:?}", vitest.checked);
+        assert!(vitest.opaque.contains("src/data.json"));
+    }
+
+    #[test]
+    fn a_type_check_is_apart_only_when_nothing_else_reads_the_types() {
+        let apart = |flavor: Flavor, text: &str| {
+            let d = tempfile::tempdir().unwrap();
+            std::fs::write(d.path().join("vitest.config.ts"), text).unwrap();
+            let mut a = runner(flavor, "", all_peers(&[flavor]));
+            a.abs = d.path().to_path_buf();
+            a.checks_types_apart(&BTreeMap::new())
+        };
+        let check = "export default { test: { typecheck: { enabled: true } } };\n";
+        assert!(apart(Flavor::Vitest, check));
+        assert!(!apart(Flavor::Jest, check));
+        assert!(!apart(Flavor::Vitest, "export default { plugins: [vue()], test: { typecheck: { enabled: true } } };\n"));
+        assert!(!apart(Flavor::Vitest, "export default { test: {} };\n"), "no check at all");
     }
 
     /// The functions V8 lists for one load of a module, as (depth, name, called).

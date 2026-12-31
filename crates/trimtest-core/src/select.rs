@@ -1583,11 +1583,16 @@ impl<'a> Pass<'a> {
         let rev = &self.rev;
         let types_matter = a.types_matter(&self.ch.scan.sources);
         let old_cache = self.ch.recorded.and_then(|m| m.cache.get(&a.name()));
+        let apart = a.checks_types_apart(&self.ch.scan.sources);
         for (t, e) in r {
             if self.valid_rec(t).is_none() {
                 continue;
             }
-            for f in self.ch.all_changed.iter().filter(|c| e.files.contains(c)) {
+            // What only the type check can notice is left to `type_checks`: this test counts for the code it ran.
+            let apart = apart && a.type_checks(t).is_some();
+            let types_matter = types_matter && !apart;
+            let ran = |f: &str| e.files.iter().any(|x| x == f) && !(apart && e.checked.iter().any(|x| x == f));
+            for f in self.ch.all_changed.iter().filter(|c| ran(c)) {
                 let new_units = graph.get(f.as_str()).and_then(|g| g.units.as_ref());
                 let old_units = old_cache.and_then(|c| c.get(f.as_str())).and_then(|c| c.units.as_ref());
                 let mut unit_key = String::new();
@@ -1595,9 +1600,9 @@ impl<'a> Pass<'a> {
                     // The recording knows that this file was used, not which of its functions ran.
                     _ if e.whole.contains(f) => Some(format!("executes {f} (recorded)")),
                     (Some(n), Some(o), Some(exec)) => {
-                        let mut importers: Vec<&str> = rev.all(f).into_iter().filter(|g| e.files.iter().any(|x| x == g)).collect();
+                        let mut importers: Vec<&str> = rev.all(f).into_iter().filter(|g| ran(g)).collect();
                         let built_only = a.runs_only_when_built(f);
-                        importers.extend(self.broad.iter().filter(|(_, full)| **full || !built_only).map(|(g, _)| *g).filter(|g| *g != f.as_str() && e.files.iter().any(|x| x == g)));
+                        importers.extend(self.broad.iter().filter(|(_, full)| **full || !built_only).map(|(g, _)| *g).filter(|g| *g != f.as_str() && ran(g)));
                         unit_decision(f, o, n, exec, e, &importers, old_cache, types_matter).map(|(r, k)| {
                             unit_key = k;
                             r
@@ -1625,9 +1630,9 @@ impl<'a> Pass<'a> {
                         if changed_stmt {
                             Some(format!("executes {f} (recorded)"))
                         } else {
-                            let mut importers: Vec<&str> = rev.all(f).into_iter().filter(|g| e.files.iter().any(|x| x == g)).collect();
+                            let mut importers: Vec<&str> = rev.all(f).into_iter().filter(|g| ran(g)).collect();
                             let built_only = a.runs_only_when_built(f);
-                            importers.extend(self.broad.iter().filter(|(_, full)| **full || !built_only).map(|(g, _)| *g).filter(|g| *g != f.as_str() && e.files.iter().any(|x| x == g)));
+                            importers.extend(self.broad.iter().filter(|(_, full)| **full || !built_only).map(|(g, _)| *g).filter(|g| *g != f.as_str() && ran(g)));
                             unit_decision(f, o, n, &[], e, &importers, old_cache, types_matter).map(|(r, k)| {
                                 unit_key = k;
                                 r
@@ -1643,6 +1648,34 @@ impl<'a> Pass<'a> {
                     break;
                 }
             }
+        }
+    }
+
+    /// Stage 8b, after everything that picks tests. A type check covers its whole project whichever test starts it:
+    /// for each one that reads a changed file, make sure a test that starts it runs. Tests selected already are
+    /// preferred; otherwise the recorded one that uses the fewest files.
+    fn type_checks(&self, chosen: &mut Chosen) {
+        let (Some(r), a) = (self.rec, self.a) else { return };
+        if !a.checks_types_apart(&self.ch.scan.sources) {
+            return;
+        }
+        // check -> the changed file and the test that would start it
+        let mut needed: BTreeMap<String, (&String, &RecEntry, &String)> = BTreeMap::new();
+        for (t, e) in r.iter().filter(|(t, _)| self.valid_rec(t).is_some()) {
+            let Some(f) = self.ch.all_changed.iter().find(|c| e.files.contains(c)) else { continue };
+            for check in a.type_checks(t).into_iter().flatten() {
+                let best = needed.entry(check).or_insert((t, e, f));
+                if e.files.len() < best.1.files.len() {
+                    *best = (t, e, f);
+                }
+            }
+        }
+        for (check, (candidate, _, changed)) in needed {
+            let starts = |t: &&String| a.type_checks(t).is_some_and(|c| c.contains(&check));
+            let t = chosen.picked.keys().find(starts).unwrap_or(candidate).clone();
+            // Not a recorded reason: its own recording does not say what the check read, so a pass is not reused.
+            chosen.add(&t, format!("type-checks {check}, where {changed} changed"), 2, "rule");
+            chosen.note(&t, changed, None);
         }
     }
 
@@ -1962,6 +1995,8 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
                 chosen.add(t, UNSKIPPABLE_REASON.to_string(), 0, "rule");
             }
         }
+
+        pass.type_checks(&mut chosen);
 
         renames.annotate(&a.name(), &mut chosen.picked);
         out[at].reached = local_observed.iter().cloned().collect();
@@ -2298,6 +2333,7 @@ mod tests {
             by_function: Vec::new(),
             whole: Vec::new(),
             unrun: Vec::new(),
+            checked: Vec::new(),
             spawn_checked: false,
             bundles_checked: false,
             unbuilt: false,
@@ -3133,6 +3169,7 @@ mod tests {
                 by_function: Vec::new(),
                 whole: Vec::new(),
                 unrun: Vec::new(),
+                checked: Vec::new(),
                 dur: None,
             },
         );
@@ -3183,6 +3220,7 @@ mod tests {
                 by_function: Vec::new(),
                 whole: Vec::new(),
                 unrun: Vec::new(),
+                checked: Vec::new(),
                 dur: None,
             },
         );

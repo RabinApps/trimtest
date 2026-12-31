@@ -182,6 +182,7 @@ mod tests {
             by_function: vec![],
             whole: vec![],
             unrun: vec![],
+            checked: Vec::new(),
             dur: None,
         }
     }

@@ -73,6 +73,9 @@ pub struct RecEntry {
     /// does not make the test depend on what it matches.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unrun: Vec<String>,
+    /// Files of `files` that the test did not run: only a type check reads them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub checked: Vec<String>,
     /// Wall time, in milliseconds, of the isolated run that measured this test. Only `--shard`
     /// balancing reads it; selection never does. Absent in recordings made before it existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
