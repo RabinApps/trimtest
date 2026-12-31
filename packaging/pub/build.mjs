@@ -52,7 +52,7 @@ write(
   "pubspec.yaml",
   `name: trimtest
 version: ${version}
-description: "Run only the tests affected by a code change: test impact analysis for Dart, Flutter, Python, JS/TS, Rust, Go, JVM, Swift and more."
+description: "Run only the tests affected by a code change: test impact analysis for Dart, Flutter, Python, JS/TS, Rust, Go, JVM, Swift, C/C++ and more."
 homepage: https://trimtest.dev
 documentation: https://trimtest.dev
 repository: https://github.com/RabinApps/trimtest
@@ -91,7 +91,8 @@ const archives = {
 ${hashes.map(([target, hash]) => `  '${target}': '${hash}',\n`).join("")}};
 `,
 );
-write("CHANGELOG.md", `## ${version}\n\nSee <https://github.com/RabinApps/trimtest/releases/tag/v${version}>.\n`);
+// All releases: pub.dev shows only the newest package's changelog. Its links to docs pages are relative to the docs site.
+write("CHANGELOG.md", readFileSync(path.join(repo, "CHANGELOG.md"), "utf8").replaceAll("](/", "](https://trimtest.dev/"));
 write("README.md", readFileSync(path.join(here, "README.md")));
 write("bin/trimtest.dart", readFileSync(path.join(here, "launcher.dart")));
 // The example pub.dev shows on the package page: it runs the command the package installs.

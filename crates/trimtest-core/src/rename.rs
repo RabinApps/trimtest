@@ -396,6 +396,7 @@ mod tests {
             files: vec!["lib.py".into(), "t.py".into()],
             exec: BTreeMap::from([("lib.py".to_string(), vec!["f".to_string()])]),
             tool: String::new(),
+            partial: false,
             dur: None,
         };
         let map = Map {

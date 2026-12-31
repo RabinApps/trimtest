@@ -1,5 +1,57 @@
 # Changelog
 
+## 0.1.15 - 2026-12-31
+
+- C and C++ projects built with CMake are supported (experimental): trimtest reads from a configured build directory what each CTest program is built from, builds only the selected programs and runs their tests. Without a configured build directory every test runs. `[cmake] build_dir` names the directory.
+- trimtest is much faster on large repositories. It reads and parses each file once, on all cores, instead of once for
+  every project that uses it. JavaScript workspaces with many packages and .NET solutions with many projects, where it
+  could take more than 15 minutes, gain most. What it selects does not change.
+- trimtest no longer stops with an error on a Rust file that has a string with a line starting with "use". Such a line
+  could also hide the real `use` after it, so that a change missed a test; it no longer does.
+- Python tests in a project without `pyproject.toml`, `conftest.py` or another config file are now found, when they use
+  unittest or import pytest. They run from the directory that holds their `tests` directory. To leave such a project
+  out, name it in `exclude_projects`.
+- Tests of Vite+ projects (`vite-plus/test`) are now found, and run with `vp test`.
+- Go recordings: a test depends on every project file only when it ran code that starts a process. A file that merely
+  imports `os/exec` or names it in a comment, one that was loaded without running any of its functions, the other tests
+  of the same package and the test files of other packages no longer count.
+- C and C++ projects built with Meson are supported: `trimtest` finds the tests in `meson.build`, follows their sources,
+  linked libraries and `#include` lines, and runs the affected ones with `meson test`. Static tier only.
+- A project whose script only starts Bun in a nested package (`bun test --cwd tests/smoke/bun`), or that merely
+  contains a nested package with `bun:test` or `node:test` files, no longer counts and runs the tests of every nested
+  package a second time.
+- JavaScript and TypeScript: a constant that a file keeps to itself no longer selects the tests of everything that
+  imports the file through `export *`. It must hold a plain value (a literal, a function, or an array, object, `Set` or
+  `Map` of those); one that is computed by other code still counts for every importer.
+- Where Vitest or ts-jest checks types, the same holds for a private constant, type or interface that is added or removed
+  together with the functions that use it, when they use it only in their bodies and their return types are written out.
+- `trimtest record --coverage --jobs N` measures up to N test files at once, for Jest, Vitest, Mocha, `node:test`,
+  pytest and Go. The default stays one at a time.
+- A source file that a grammar cannot finish reading no longer hangs trimtest. Some small Kotlin files with a syntax error
+  did. Such a file is now treated like any other file that cannot be read, which selects more tests.
+- Very deeply nested code and very long expressions no longer crash trimtest with a stack overflow.
+- Swift files with long expressions or large tables are read faster.
+- A `%` directly before a non-ASCII character in a script or source-map address no longer stops a recording.
+- Large broken Swift and Kotlin files (unclosed comments, long runs of one word) no longer keep trimtest busy for
+  minutes. They are treated like any other file that cannot be read.
+- A glob in `trimtest.toml` that is too large to compile is reported as invalid instead of crashing trimtest.
+- Vitest recordings with `typecheck` on: a test is now selected for the code it ran. What only the type checker can
+  notice, such as a changed type, selects one type-checked test for each affected Vitest project instead of every test,
+  because Vitest checks the whole project whichever test starts it. Record again to get the full effect.
+- Playwright and other end-to-end suites: a changed app file that one spec reaches is still reported as `unobserved` when
+  another spec was not selected and may use it, so `--strict` runs the suite. Before, one spec that started a process or
+  imported a helper from the app hid the warning for all the others. A `[map]` rule or a recording settles it. The JSON
+  output lists these files in `partly_reached` too.
+- `check` and `detect` point out Playwright configs whose specs open an app that nothing links them to, with a `[map]` block
+  to start from.
+- Playwright: every spec depends on the script that `webServer.command` starts and on what it imports, when the command names
+  one plainly (`node server.js`, or a `package.json` script that leads to one).
+- Playwright recordings: a spec that also runs in WebKit or Firefox keeps what its Chromium pages ran. Before, the whole
+  recording was dropped.
+- Playwright recordings: the scripts of web workers are recorded, so a page with one no longer makes the spec depend on every
+  file. Shared workers now do; before, they were missed.
+- Packages: the changelog on pub.dev lists every release, not only the newest one.
+
 ## 0.1.14 - 2026-12-30
 
 - A changed `conftest.py` that selected the tests in its directory was also listed under "changed files no test is known to reach", so a passing `run` exited 3, and `--strict` or `on_unobserved = "full"` ran the whole suite. It now counts as reached, and so does a changed file that only a `conftest.py` imports, a package `__init__.py`, and the equivalents in other languages (a file `.rspec` requires, Pest's `Pest.php`). Which tests are selected without `--strict` does not change. A `conftest.py` with no test below it is still reported.

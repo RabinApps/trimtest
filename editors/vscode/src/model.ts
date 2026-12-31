@@ -64,7 +64,7 @@ export function statusText(sel: Selection): Status {
 export function warnings(sel: Selection): string[] {
   const out: string[] = [];
   if (sel.unobserved.length > 0) {
-    out.push(`No test is known to reach: ${sel.unobserved.join(', ')}`);
+    out.push(`Not known which tests use: ${sel.unobserved.join(', ')}`);
   }
   for (const a of sel.adapters) {
     if (a.full !== null) out.push(`${a.adapter} runs everything: ${a.full}`);

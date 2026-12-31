@@ -839,7 +839,7 @@ mod budget_tests {
     fn run_notests(tolerate: bool) -> bool {
         let a = NoTests { tolerate };
         let adapters: Vec<Box<dyn Adapter>> = vec![];
-        let sel = Selection { baseline: "t".into(), changed: vec![], unobserved: vec![], adapters: vec![] };
+        let sel = Selection { baseline: "t".into(), changed: vec![], unobserved: vec![], partly_reached: vec![], adapters: vec![] };
         let flaky = FlakyOpts::default();
         let dir = std::env::temp_dir();
         let o =
@@ -864,6 +864,7 @@ mod budget_tests {
             baseline: "b".into(),
             changed: vec![],
             unobserved: vec![],
+            partly_reached: vec![],
             adapters: adapters.into_iter().map(|(a, selected)| AdapterSelection { adapter: a.into(), full: None, total_tests: selected.len(), selected, reached: Vec::new() }).collect(),
         }
     }

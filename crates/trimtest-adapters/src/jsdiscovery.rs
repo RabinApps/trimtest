@@ -586,12 +586,21 @@ pub struct PwRules {
     pub abs: String,
     /// What tells this config apart from the directory's others.
     pub label: String,
+    /// The app the specs open.
+    pub app: crate::jswebserver::App,
 }
 
 // `abs` is left out: this is part of the discovery key, which must not depend on where the checkout lives.
 impl std::fmt::Debug for PwRules {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("PwRules").field("config", &self.config).field("default", &self.default).field("projects", &self.projects).field("readable", &self.readable).field("label", &self.label).finish()
+        f.debug_struct("PwRules")
+            .field("config", &self.config)
+            .field("default", &self.default)
+            .field("projects", &self.projects)
+            .field("readable", &self.readable)
+            .field("label", &self.label)
+            .field("app", &self.app)
+            .finish()
     }
 }
 
@@ -704,7 +713,7 @@ fn playwright_rules(root: &Path, dir: &str, name: &str, default: bool, declared:
         }
     };
     let abs = root.to_string_lossy().replace('\\', "/").trim_end_matches('/').to_string();
-    let mut rules = PwRules { config: name.to_string(), default, projects, readable, abs, label: short_label(name) };
+    let mut rules = PwRules { config: name.to_string(), default, projects, readable, abs, label: short_label(name), app: crate::jswebserver::app(root, dir, &value) };
     if !rules.readable && declared.declared() {
         // The owner states what the config resolves to. Globs that cannot be used would narrow wrongly, so
         // they keep the config unreadable instead.
