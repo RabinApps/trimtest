@@ -5,6 +5,8 @@ mod cmake;
 mod cov;
 #[cfg(test)]
 mod pw_cov_test;
+#[cfg(all(test, unix))]
+mod vitest_check_test;
 pub use cov::IncompleteCoverage;
 mod dart;
 mod detox;
