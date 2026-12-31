@@ -308,7 +308,7 @@ struct State {
     summary: Summary,
     found: HashMap<String, Found>,
     tries: HashMap<String, u32>,
-    starts: u32,
+    restarts: u32,
     /// Code edges in the program, those that the first inputs reached, and all that were reached.
     edges: u64,
     edges_at_first: Option<u64>,
@@ -349,6 +349,7 @@ impl Session<'_> {
                 return Ok(());
             }
             let Some(failure) = self.target.judge(self.root, &ended)? else { return Ok(()) };
+            self.state().restarts += 1;
             let Some(input) = &ended.input else {
                 if ended.why == Why::Itself {
                     bail!("the fuzz target failed before it was given an input:\n{}", ended.heard.report);
@@ -368,7 +369,6 @@ impl Session<'_> {
 
     fn count(&self, ended: &Ended) {
         let (mut state, heard) = (self.state(), &ended.heard);
-        state.starts += 1;
         state.summary.runs += heard.runs;
         state.edges = heard.edges;
         state.edges_at_first = state.edges_at_first.or(heard.edges_at_first);
@@ -434,8 +434,8 @@ impl Session<'_> {
             Some(first) => notes.push(format!("reached {} of the {} code edges built into it, dependencies included, {first} of them with the first inputs", state.edges_reached, state.edges)),
             None => notes.push("it did not get through the inputs it started with, so it made no new ones".into()),
         }
-        if state.starts > 1 {
-            notes.push(format!("started {} times, because libFuzzer ends at each failure", state.starts));
+        if state.restarts > 0 {
+            notes.push(format!("started again {} times, because libFuzzer ends at each failure", state.restarts));
         }
         if state.lost > 0 {
             notes.push(format!("{} times it went over a limit and the input could not be saved", state.lost));

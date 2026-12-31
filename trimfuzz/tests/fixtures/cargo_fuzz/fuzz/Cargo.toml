@@ -92,3 +92,10 @@ path = "targets/sleeps.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "deaf"
+path = "targets/deaf.rs"
+test = false
+doc = false
+bench = false

@@ -110,15 +110,17 @@ fn run(cli: Cli) -> Result<bool> {
         Cmd::Replay { target, .. } | Cmd::Minimize { target, .. } => std::slice::from_ref(target),
         Cmd::Discover { .. } | Cmd::Report { .. } => unreachable!("handled above"),
     };
-    let engines: Vec<&dyn Engine> = if names.is_empty() { config.engines() } else { names.iter().map(|n| config.engines_called(n)).collect::<Result<Vec<_>>>()?.concat() };
+    let mut engines: Vec<&dyn Engine> = if names.is_empty() { config.engines() } else { names.iter().map(|n| config.engines_called(n)).collect::<Result<Vec<_>>>()?.concat() };
     if let (Cmd::Replay { target, .. } | Cmd::Minimize { target, .. }, 2..) = (&cli.command, engines.len()) {
         bail!("`{target}` stands for several targets. Name one of them: {}", engines.iter().map(|e| e.name()).collect::<Vec<_>>().join(", "));
     }
     if engines.is_empty() {
         bail!("the config has no targets. `trimfuzz discover` proposes some");
     }
-    for e in &engines {
-        e.prepare(&config).with_context(|| format!("target `{}`", e.name()))?;
+    let mut broken = Broken::default();
+    engines.retain(|e| broken.passes(*e, e.prepare(&config)).is_some());
+    if engines.is_empty() {
+        return broken.end();
     }
     // Before the signal handler, which starts a thread.
     if config.network == Network::None && !cli.allow_network {
@@ -129,7 +131,7 @@ fn run(cli: Cli) -> Result<bool> {
         Cmd::Fuzz { time, jobs, seed, json, .. } => {
             let half = std::thread::available_parallelism().map_or(1, |n| n.get().div_ceil(2));
             let clock = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64);
-            fuzz_all(&config, &engines, &Options { time: Duration::from_secs(time), jobs: jobs.unwrap_or(half), seed: seed.unwrap_or(clock) }, json)
+            fuzz_all(&config, &engines, &Options { time: Duration::from_secs(time), jobs: jobs.unwrap_or(half), seed: seed.unwrap_or(clock) }, json, broken)
         }
         Cmd::Replay { input, .. } => replay(&config, engines[0], input.as_slice()),
         Cmd::Minimize { failure, time, .. } => shrink(&config, engines[0], &failure, Duration::from_secs(time)),
@@ -137,14 +139,14 @@ fn run(cli: Cli) -> Result<bool> {
     }
 }
 
-fn fuzz_all(config: &Config, engines: &[&dyn Engine], options: &Options, json: bool) -> Result<bool> {
+fn fuzz_all(config: &Config, engines: &[&dyn Engine], options: &Options, json: bool, mut broken: Broken) -> Result<bool> {
     let mut all = Vec::new();
     for engine in engines {
         if STOP.load(Ordering::SeqCst) {
             break;
         }
         eprintln!("{}: fuzzing for {} s, seed {}", engine.name(), options.time.as_secs(), options.seed);
-        let summary = engine.fuzz(config, options, &STOP).with_context(|| format!("target `{}`", engine.name()))?;
+        let Some(summary) = broken.passes(*engine, engine.fuzz(config, options, &STOP)) else { continue };
         if !json {
             print_summary(&summary);
         }
@@ -153,7 +155,32 @@ fn fuzz_all(config: &Config, engines: &[&dyn Engine], options: &Options, json: b
     if json {
         println!("{}", serde_json::to_string_pretty(&all)?);
     }
+    broken.end()?;
     Ok(all.iter().all(|s| s.failures.is_empty()))
+}
+
+/// Targets that could not be built or run. One of them must not keep the others from being fuzzed, nor be forgotten.
+#[derive(Default)]
+struct Broken(Vec<String>);
+
+impl Broken {
+    /// Says at once what went wrong.
+    fn passes<T>(&mut self, engine: &dyn Engine, result: Result<T>) -> Option<T> {
+        let error = match result {
+            Ok(value) => return Some(value),
+            Err(e) => e,
+        };
+        eprintln!("trimfuzz: target `{}`: {error:#}", engine.name());
+        self.0.push(engine.name().into());
+        None
+    }
+
+    fn end(self) -> Result<bool> {
+        if !self.0.is_empty() {
+            bail!("could not run {}", self.0.join(", "));
+        }
+        Ok(true)
+    }
 }
 
 fn print_summary(s: &Summary) {

@@ -93,3 +93,21 @@ pub fn sleeps(_: &[u8]) {
     std::fs::write(concat!(env!("CARGO_MANIFEST_DIR"), "/../pid"), format!("{}\n", std::process::id())).unwrap();
     std::thread::sleep(std::time::Duration::from_secs(1000));
 }
+
+/// Never ends, and does not hear the alarm that libFuzzer sets for this.
+pub fn deaf(data: &[u8]) {
+    extern "C" {
+        fn alarm(seconds: u32) -> u32;
+        fn signal(number: i32, handler: usize) -> usize;
+    }
+    const SIGALRM: i32 = 14;
+    const IGNORE: usize = 1;
+    if data.starts_with(b"zz") {
+        // SAFETY: neither call takes a pointer: 1 is the value that means "ignore".
+        unsafe {
+            signal(SIGALRM, IGNORE);
+            alarm(0);
+        }
+        hang(data);
+    }
+}

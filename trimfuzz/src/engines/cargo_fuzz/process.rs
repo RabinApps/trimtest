@@ -54,16 +54,23 @@ impl Fuzzer<'_> {
             args.push(flag("-dict=", path));
         }
         args.push(corpus.into());
-        self.run(args, time)
+        // It looks at the clock only after each five inputs, and can run each of them twice to look for memory leaks.
+        self.run(args, time + 10 * self.timeout())
     }
 
     /// Runs one input, in a process of its own.
     pub fn run_one(&self, input: &[u8]) -> Result<Ended> {
         let file = tempfile::NamedTempFile::new()?;
         std::fs::write(file.path(), input)?;
-        self.run(vec![file.path().into()], Duration::ZERO)
+        self.run(vec![file.path().into()], 3 * self.timeout())
     }
 
+    /// libFuzzer takes only whole seconds.
+    fn timeout(&self) -> Duration {
+        Duration::from_secs(self.limits.timeout.ceil() as u64)
+    }
+
+    /// `time` is how long it may take at most, without the [`SLACK`].
     fn run(&self, args: Vec<OsString>, time: Duration) -> Result<Ended> {
         // Its own folder, also for temporary files: a target that is ended half way leaves them behind.
         let folder = tempfile::Builder::new().prefix("trimfuzz-").tempdir().context("cannot make a temporary folder")?;
@@ -77,8 +84,7 @@ impl Fuzzer<'_> {
         command.env("ASAN_OPTIONS", with("ASAN_OPTIONS", "detect_odr_violation=0:allow_addr2line=1:symbolize=1"));
         // The sanitizer prints the stack already.
         command.env("RUST_BACKTRACE", "0");
-        let timeout = self.limits.timeout.ceil();
-        command.args([format!("-timeout={timeout}"), format!("-rss_limit_mb={}", self.limits.memory_mb), "-print_final_stats=1".into()]);
+        command.args([format!("-timeout={}", self.timeout().as_secs()), format!("-rss_limit_mb={}", self.limits.memory_mb), "-print_final_stats=1".into()]);
         // libFuzzer joins this and the file name as they are.
         command.arg(flag("-artifact_prefix=", &failed.join(""))).args(args);
         let started = Instant::now();
@@ -86,9 +92,7 @@ impl Fuzzer<'_> {
         drop(command);
         let heard = Arc::new(Mutex::new(Heard::default()));
         let done = listen(group.take_stderr().context("no output to read")?, heard.clone());
-        // libFuzzer looks at the time of an input only every `timeout / 2 + 1` seconds.
-        let longest = time + Duration::from_secs_f64(1.5 * timeout) + SLACK;
-        let why = self.watch(&mut group, &heard, longest)?;
+        let why = self.watch(&mut group, &heard, time + SLACK)?;
         let took = started.elapsed();
         let status = group.wait()?;
         kill_rest(group.id());

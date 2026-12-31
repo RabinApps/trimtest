@@ -1,7 +1,7 @@
 //! trimfuzz must find the bugs planted in tests/fixtures/cargo_fuzz, through nothing but a trimfuzz.toml.
 use serde_json::Value;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Command, Output};
 use std::sync::OnceLock;
 
 const CONFIG: &str = "[limits]\ntimeout = 2\nmemory_mb = 700\nmax_input = 2000\n[[cargo_fuzz]]\nname = \"planted\"\nfolder = \"fuzz\"\nseeds = [\"seeds/{target}/*\"]\n";
@@ -162,6 +162,25 @@ fn finds_a_hang() {
     t.shrinks_to(failure, b"zz");
 }
 
+/// libFuzzer's own time limit cannot work here, so this shows that trimfuzz has one too, and that the input is not lost.
+#[cfg(unix)]
+#[test]
+fn ends_a_target_whose_own_time_limit_does_not_work() {
+    let Some(t) = Target::new("deaf") else { return };
+    std::fs::write(t.root.join("deaf.toml"), CONFIG.replace("timeout = 2", "timeout = 1")).unwrap();
+    let mut out = t.run(&["--config", "deaf.toml", "fuzz", &t.name, "--time", "5", "--jobs", "1"]);
+    for _ in 0..3 {
+        if out.status.code() == Some(1) {
+            break;
+        }
+        out = t.run(&["--config", "deaf.toml", "fuzz", &t.name, "--time", "20", "--jobs", "1"]);
+    }
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out));
+    let failure = &t.saved()[0];
+    assert_eq!((&failure["kind"], &failure["repeats"]), (&"hang".into(), &true.into()));
+    assert!(t.input(failure).starts_with(b"zz"));
+}
+
 #[test]
 fn finds_runaway_memory() {
     let Some(t) = Target::new("memory") else { return };
@@ -227,7 +246,7 @@ fn reads_what_the_project_kept_without_changing_it() {
 #[test]
 fn a_signal_stops_the_run_and_the_target() {
     let Some(t) = Target::new("sleeps") else { return };
-    let child = command(t.root, &["fuzz", &t.name, "--time", "300", "--jobs", "1"]).stdout(Stdio::piped()).spawn().unwrap();
+    let child = command(t.root, &["fuzz", &t.name, "--time", "300", "--jobs", "1"]).stdout(std::process::Stdio::piped()).spawn().unwrap();
     let pid = t.root.join("pid");
     let _ = std::fs::remove_file(&pid);
     // It writes its process id as soon as it runs. Building it takes a while.
@@ -260,6 +279,22 @@ fn a_table_stands_for_all_its_targets() {
     let several = command(dir.path(), &["replay", "fuzz"]).output().unwrap();
     assert_eq!(several.status.code(), Some(2));
     assert!(text(&several).contains("Name one of them") && text(&several).contains("fuzz-panics"), "{}", text(&several));
+}
+
+#[test]
+fn a_target_that_does_not_build_is_an_error_and_the_others_still_run() {
+    let Some(root) = project() else { return };
+    // A table of its own, so that this broken crate does not disturb the other tests.
+    let source = root.join("broken/targets/hang.rs");
+    copy(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/cargo_fuzz/fuzz"), &root.join("broken"));
+    std::fs::write(source, "this is not Rust").unwrap();
+    std::fs::write(root.join("broken.toml"), "[[cargo_fuzz]]\nname = \"broken\"\nfolder = \"broken\"\ntargets = [\"hang\", \"always\"]\n").unwrap();
+    let out = command(root, &["--config", "broken.toml", "fuzz", "--time", "2", "--json"]).output().unwrap();
+    assert_eq!(out.status.code(), Some(2), "{}", text(&out));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("could not build `hang`"), "{}", text(&out));
+    let summary: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{}", text(&out)));
+    assert_eq!(summary.as_array().unwrap().len(), 1, "{summary:#}");
+    assert_eq!(summary[0]["target"], "broken-always");
 }
 
 #[test]
