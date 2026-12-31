@@ -308,9 +308,10 @@ fn a_signal_stops_everything() {
         let out = Command::new("ps").args(["axeww", "-o", "pid=,stat=,command="]).output().unwrap();
         String::from_utf8_lossy(&out.stdout).lines().filter(|l| l.contains(temp.to_str().unwrap()) && !l.contains(" Z")).map(String::from).collect::<Vec<_>>()
     };
-    // trimfuzz, the server, Bombadil and the browser.
+    // Bombadil starts when the server answers. Until then trimfuzz has nothing to show, and Ctrl-C ends it with an error.
+    let walks = |all: &[String]| all.iter().any(|l| l.split_whitespace().nth(2).is_some_and(|program| program.contains("bombadil")));
     let started = std::time::Instant::now();
-    while running().len() <= 3 {
+    while !walks(&running()) {
         assert!(started.elapsed().as_secs() < 50, "{:?}", running());
         std::thread::sleep(std::time::Duration::from_millis(200));
     }
