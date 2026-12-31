@@ -16,6 +16,7 @@ on:
 # A newer commit on a branch or pull request cancels the runs still going for the older one. main, develop and tags
 # are never cancelled, so a release or a deploy always finishes. github.ref is refs/pull/N/merge for a pull request,
 # so each one (fork or not) gets its own group; github.head_ref is only a branch name and would collide across forks.
+# cancel-closed-pr.yml joins a pull request's group when it closes, so keep its group name the same as this one.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.ref != 'refs/heads/develop' && !startsWith(github.ref, 'refs/tags/') }}
@@ -277,20 +278,23 @@ jobs:
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
 
-  # Windows: clippy, the whole suite with the recorded tier and real runners (coverage.py, V8, llvm-cov, Maven,
-  # Gradle), and the installer.
-  test-windows:
+  # Windows: the whole suite with the recorded tier and real runners (coverage.py, V8, llvm-cov, Maven, Gradle), split
+  # over three machines. `windows-installer` has the rest, and `test-windows` is the required check for all of them.
+  windows-tests:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     runs-on: windows-latest
-    timeout-minutes: 60
+    timeout-minutes: 30
     steps:
       - run: git config --system core.longpaths true
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
-          components: clippy, llvm-tools-preview
-      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+          components: llvm-tools-preview
       - uses: taiki-e/install-action@cargo-llvm-cov
       - uses: actions/setup-python@v7
         with:
@@ -323,15 +327,26 @@ jobs:
         # tests), Jest, Maven and Gradle. A missing one fails its test instead of skipping it.
         env:
           TRIMTEST_REQUIRE_TOOLS: cargo-llvm-cov,python,node,jest,maven,gradle
+          SHARD: ${{ matrix.shard }}
         run: |
           failed=""
-          if ! cargo test --workspace --locked --lib; then
+          if [ "$SHARD" = 1 ] && ! cargo test --workspace --locked --lib; then
             echo "::error::unit tests failed"
             failed="$failed unit"
           fi
           cargo test -p trimtest --locked --no-run
+          # The slowest binaries are placed by hand so the shards take about as long as each other. Every other one,
+          # and any new one, is dealt out in turn, so each binary runs in exactly one shard.
+          n=0
           for f in crates/trimtest-cli/tests/*.rs; do
             t=$(basename "$f" .rs)
+            case "$t" in
+              phase10|sql) shard=1 ;;
+              kotlin_kotest|swift_wide_change|vitest_projects) shard=2 ;;
+              e2e|dotnet_elixir|phase9|dart_hub_over_selection) shard=3 ;;
+              *) shard=$((3 - n % 3)); n=$((n + 1)) ;;
+            esac
+            [ "$shard" = "$SHARD" ] || continue
             echo "::group::$t"
             if ! timeout 420 cargo test -p trimtest --locked --test "$t" -- --test-threads=1 --nocapture; then
               echo "::error::integration test binary '$t' failed or timed out"
@@ -340,6 +355,20 @@ jobs:
             echo "::endgroup::"
           done
           test -z "$failed" || { echo "failed:$failed"; exit 1; }
+
+  # Windows: clippy and the installer.
+  windows-installer:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - run: git config --system core.longpaths true
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       # The installer, end to end against a zip built here: it installs a working binary and refuses a
       # tampered archive. (A file: base URL stands in for the GitHub release.)
       - name: install.ps1 installs from a release-shaped zip and rejects a tampered one
@@ -366,6 +395,20 @@ jobs:
           try { ./install.ps1 } catch { $refused = $true; Write-Host "refused as expected: $($_.Exception.Message)" }
           if (-not $refused) { throw 'install.ps1 accepted a tampered archive' }
           if (Test-Path "$env:TRIMTEST_INSTALL_DIR/trimtest.exe") { throw 'a tampered install left a binary behind' }
+
+  # The required check for Windows: green only when every shard and the installer passed. `always()`, because a
+  # skipped required check counts as passed: after a failure or a cancelled run this job must run and fail.
+  test-windows:
+    needs: [changes, windows-tests, windows-installer]
+    if: ${{ always() && needs.changes.outputs.code != 'false' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          TESTS: ${{ needs.windows-tests.result }}
+          INSTALLER: ${{ needs.windows-installer.result }}
+        run: |
+          echo "tests: $TESTS, installer: $INSTALLER"
+          [ "$TESTS" = success ] && [ "$INSTALLER" = success ]
 
   # One job per extra toolchain, so a failing install or test names the toolchain and cannot hide behind the
   # others. Each runs only the tests that need its tool,
