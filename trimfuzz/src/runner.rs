@@ -151,7 +151,7 @@ impl<'a> Runner<'a> {
 }
 
 /// Ends what is left of a process group whose leader has just ended. On Windows such a process stays.
-fn kill_rest(leader: u32) {
+pub fn kill_rest(leader: u32) {
     #[cfg(unix)]
     // SAFETY: only sends a signal. With nothing left in the group it does nothing.
     unsafe {
@@ -217,11 +217,11 @@ fn drain<R: Read + Send + 'static>(stream: Option<R>) -> Receiver<Vec<u8>> {
 }
 
 /// How often memory is measured. A program can go over its limit for this long.
-const MEMORY_EVERY: Duration = Duration::from_millis(if cfg!(target_os = "macos") { 250 } else { 50 });
+pub const MEMORY_EVERY: Duration = Duration::from_millis(if cfg!(target_os = "macos") { 250 } else { 50 });
 
 /// Memory in use, in bytes, by a process and all it started. 0 when it cannot be read, as when it has just ended.
 #[cfg(target_os = "linux")]
-fn memory_of(pid: u32) -> u64 {
+pub fn memory_of(pid: u32) -> u64 {
     // SAFETY: only asks for a number.
     let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) }.max(1) as u64;
     let (mut total, mut pids) = (0, vec![pid]);
@@ -239,7 +239,7 @@ fn memory_of(pid: u32) -> u64 {
 
 /// The process group, which leaves out a child that started a group of its own.
 #[cfg(all(unix, not(target_os = "linux")))]
-fn memory_of(pid: u32) -> u64 {
+pub fn memory_of(pid: u32) -> u64 {
     let out = Command::new("ps").args(["-axo", "pgid=,rss="]).output().map(|o| o.stdout).unwrap_or_default();
     let kilobytes: u64 = String::from_utf8_lossy(&out)
         .lines()
@@ -253,7 +253,7 @@ fn memory_of(pid: u32) -> u64 {
 
 /// The program itself, without what it started.
 #[cfg(windows)]
-fn memory_of(pid: u32) -> u64 {
+pub fn memory_of(pid: u32) -> u64 {
     use windows_sys::Win32::Foundation::CloseHandle;
     use windows_sys::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
     use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};

@@ -12,7 +12,7 @@ use anyhow::{bail, Context, Result};
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{BufWriter, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 use std::time::{Duration, Instant};
@@ -167,25 +167,35 @@ fn fuzz(config: &Config, target: &Target, options: &Options, stop: &AtomicBool) 
 fn seeds(config: &Config, target: &Target) -> Result<Vec<Vec<u8>>> {
     let mut inputs = Vec::new();
     for pattern in &target.seeds {
-        let glob = globset::GlobBuilder::new(pattern).literal_separator(true).build()?.compile_matcher();
-        let mut paths = Vec::new();
-        // Only what is below the part without wildcards, so that `seeds/*` does not read the whole repository.
-        let fixed: std::path::PathBuf = Path::new(pattern).components().take_while(|c| !c.as_os_str().to_string_lossy().contains(['*', '?', '[', '{'])).collect();
-        for entry in ignore::WalkBuilder::new(config.root.join(fixed)).standard_filters(false).build() {
-            let path = entry.with_context(|| format!("seeds {pattern:?}"))?.into_path();
-            if path.is_file() && path.strip_prefix(&config.root).is_ok_and(|p| glob.is_match(p)) {
-                paths.push(path);
-            }
-        }
+        let paths = matching(&config.root, pattern)?;
         if paths.is_empty() {
             bail!("no file matches seeds {pattern:?}");
         }
-        paths.sort();
         for p in paths {
             inputs.push(std::fs::read(&p).with_context(|| format!("cannot read {}", p.display()))?);
         }
     }
     Ok(inputs)
+}
+
+/// The files that a glob names, relative to `root` and sorted.
+pub fn matching(root: &Path, pattern: &str) -> Result<Vec<PathBuf>> {
+    let glob = globset::GlobBuilder::new(pattern).literal_separator(true).build()?.compile_matcher();
+    // Only what is below the part without wildcards, so that `seeds/*` does not read the whole repository.
+    let fixed: PathBuf = Path::new(pattern).components().take_while(|c| !c.as_os_str().to_string_lossy().contains(['*', '?', '[', '{'])).collect();
+    let start = root.join(fixed);
+    if !start.exists() {
+        return Ok(Vec::new());
+    }
+    let mut paths = Vec::new();
+    for entry in ignore::WalkBuilder::new(start).standard_filters(false).build() {
+        let path = entry.with_context(|| format!("seeds {pattern:?}"))?.into_path();
+        if path.is_file() && path.strip_prefix(root).is_ok_and(|p| glob.is_match(p)) {
+            paths.push(path);
+        }
+    }
+    paths.sort();
+    Ok(paths)
 }
 
 impl Shared<'_> {

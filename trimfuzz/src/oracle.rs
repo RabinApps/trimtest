@@ -116,7 +116,7 @@ impl Oracle {
     }
 }
 
-fn uncaught(err: &str) -> Option<String> {
+pub fn uncaught(err: &str) -> Option<String> {
     // The line number stays: two panics in one file are two failures.
     if let Some(c) = RUST_PANIC.captures(err) {
         return Some(format!("panicked at {}", without_home(&c[1])));
@@ -136,7 +136,7 @@ fn uncaught(err: &str) -> Option<String> {
 }
 
 /// The place in a dependency or in Rust itself, without the folder that differs between computers.
-fn without_home(place: &str) -> &str {
+pub fn without_home(place: &str) -> &str {
     let place = place.rsplit_once(".cargo").map_or(place, |(_, p)| p);
     let deps = |marker: &str| place.split_once(marker).and_then(|(_, p)| p.split_once(['/', '\\'])).map(|(_, p)| p);
     deps("registry/src/").or_else(|| deps("registry\\src\\")).or_else(|| deps("/rustc/")).unwrap_or(place)
@@ -148,7 +148,7 @@ fn file_name(path: &str) -> &str {
 }
 
 /// A line without its numbers and quoted parts, which often come from the input.
-fn steady(line: &str) -> String {
+pub fn steady(line: &str) -> String {
     VARIES.replace_all(line.trim(), "_").chars().take(200).collect()
 }
 

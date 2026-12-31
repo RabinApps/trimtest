@@ -7,6 +7,7 @@ use std::path::Path;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
+pub mod cargo_fuzz;
 pub mod command;
 
 pub struct Options {
@@ -53,6 +54,11 @@ pub struct Replayed {
 pub trait Engine {
     fn name(&self) -> &str;
 
+    /// A name that stands for this target and others, when one table of the config gives several.
+    fn group(&self) -> Option<&str> {
+        None
+    }
+
     /// Refuses a target that cannot work. Called when the config is read, so it must not run or start anything.
     fn check(&self, config: &Config) -> Result<()>;
 
@@ -76,7 +82,7 @@ pub trait Engine {
 
 /// Looks through a project for targets of one kind, without running anything. Gives config for them, or nothing.
 type Discover = fn(&Path) -> Result<String>;
-const DISCOVER: &[Discover] = &[];
+const DISCOVER: &[Discover] = &[cargo_fuzz::discover];
 
 /// Config for everything that the engines find in a project, to be read and changed by a person before anything runs.
 pub fn discover(root: &Path) -> Result<String> {

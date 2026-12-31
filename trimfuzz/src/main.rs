@@ -110,7 +110,10 @@ fn run(cli: Cli) -> Result<bool> {
         Cmd::Replay { target, .. } | Cmd::Minimize { target, .. } => std::slice::from_ref(target),
         Cmd::Discover { .. } | Cmd::Report { .. } => unreachable!("handled above"),
     };
-    let engines: Vec<&dyn Engine> = if names.is_empty() { config.engines() } else { names.iter().map(|n| config.engine(n)).collect::<Result<_>>()? };
+    let engines: Vec<&dyn Engine> = if names.is_empty() { config.engines() } else { names.iter().map(|n| config.engines_called(n)).collect::<Result<Vec<_>>>()?.concat() };
+    if let (Cmd::Replay { target, .. } | Cmd::Minimize { target, .. }, 2..) = (&cli.command, engines.len()) {
+        bail!("`{target}` stands for several targets. Name one of them: {}", engines.iter().map(|e| e.name()).collect::<Vec<_>>().join(", "));
+    }
     if engines.is_empty() {
         bail!("the config has no targets. `trimfuzz discover` proposes some");
     }

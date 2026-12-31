@@ -1,0 +1,94 @@
+# Fuzz targets with one known bug each, for tests/cargo_fuzz.rs. The folder is not called `fuzz_targets`, as in some real projects.
+[package]
+name = "planted-fuzz"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+
+[dependencies]
+libfuzzer-sys = "=0.4.13"
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "clean"
+path = "targets/clean.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "panics"
+path = "targets/panics.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "bounds"
+path = "targets/bounds.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "overflow"
+path = "targets/overflow.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "hang"
+path = "targets/hang.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "memory"
+path = "targets/memory.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "always"
+path = "targets/always.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "aborts"
+path = "targets/aborts.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "state"
+path = "targets/state.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "seeded"
+path = "targets/seeded.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sleeps"
+path = "targets/sleeps.rs"
+test = false
+doc = false
+bench = false
