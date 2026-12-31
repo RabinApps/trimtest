@@ -45,8 +45,10 @@ function countWords(text) {
 }
 
 async function showVersion() {
+  // Looked up first: the visitor may have left this page when the answer comes.
+  const clock = main.querySelector("#clock");
   const answer = await fetch("/version.json");
-  main.querySelector("#clock").textContent = answer.ok ? (await answer.json()).version : "unknown";
+  clock.textContent = answer.ok ? (await answer.json()).version : "unknown";
 }
 
 function show() {
