@@ -1,4 +1,4 @@
-use crate::adapter::{under_root, Adapter, Index, Unit, UnitKind};
+use crate::adapter::{under_root, Adapter, Extracted, Index, Unit, UnitKind};
 use crate::config::Config;
 use crate::glob;
 use crate::hash_bytes;
@@ -423,6 +423,56 @@ fn discovery_hash(a: &dyn Adapter) -> String {
     }
 }
 
+/// What an adapter reads from one file: its path, fingerprint, imports and units.
+type FileRead = (String, String, Extracted, Option<Vec<Unit>>);
+
+/// The fingerprint of a file, and its text when an adapter reads it.
+fn read_file(abs: &Path, rel: &str, owner: Option<&dyn Adapter>) -> (String, Option<String>) {
+    match std::fs::metadata(abs).map(|m| m.len()) {
+        Err(_) => (unreadable_fp(), None),
+        // Too large to parse: hash the real bytes so an edit (a big lockfile) is still seen.
+        Ok(n) if n > MAX_PARSE_BYTES => (hash_file_streaming(abs).unwrap_or_else(|_| unreadable_fp()), None),
+        Ok(_) => match std::fs::read(abs) {
+            Err(_) => (unreadable_fp(), None),
+            // Line endings are not content: a CRLF checkout (core.autocrlf on Windows) must select
+            // exactly what an LF checkout does, so text is normalised before it is hashed or parsed.
+            Ok(bytes) => match (owner, std::str::from_utf8(&bytes)) {
+                (Some(a), Ok(text)) => {
+                    let text = crate::adapter::normalize_eol(text);
+                    (a.fingerprint(rel, &text), Some(text.into_owned()))
+                }
+                // Not UTF-8: keep it in the graph (lossy text) but fingerprint the exact bytes.
+                (Some(_), Err(_)) => (hash_bytes(&bytes), Some(String::from_utf8_lossy(&bytes).into_owned())),
+                (None, Ok(text)) => (hash_bytes(crate::adapter::normalize_eol(text).as_bytes()), None),
+                (None, Err(_)) => (hash_bytes(&bytes), None),
+            },
+        },
+    }
+}
+
+/// `f` of every item, in the order of the items, on all cores: parsing is most of a scan.
+pub fn in_parallel<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(items.len().div_ceil(64));
+    if threads <= 1 {
+        return items.iter().map(f).collect();
+    }
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let work = || {
+        let mut out = Vec::new();
+        loop {
+            let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let Some(item) = items.get(i) else { return out };
+            out.push((i, f(item)));
+        }
+    };
+    let mut done: Vec<(usize, R)> = std::thread::scope(|s| {
+        let workers: Vec<_> = (0..threads).map(|_| s.spawn(work)).collect();
+        workers.into_iter().flat_map(|w| w.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic))).collect()
+    });
+    done.sort_by_key(|(i, _)| *i);
+    done.into_iter().map(|(_, r)| r).collect()
+}
+
 pub fn scan(root: &Path, adapters: &[Box<dyn Adapter>], cfg: &Config, old: Option<&Map>) -> Result<Scan> {
     let mut snap = BTreeMap::new();
     let mut sources = BTreeMap::new();
@@ -459,33 +509,39 @@ pub fn scan(root: &Path, adapters: &[Box<dyn Adapter>], cfg: &Config, old: Optio
         eprintln!("trimtest: warning: {} path(s) could not be read and are not tracked, e.g. {}", skipped.len(), skipped.iter().take(3).cloned().collect::<Vec<_>>().join("; "));
     }
 
-    for rel in &paths {
-        let abs = root.join(rel);
-        let owner = adapters.iter().find(|a| a.owns(rel));
-        let (fp, src) = match std::fs::metadata(&abs).map(|m| m.len()) {
-            Err(_) => (unreadable_fp(), None),
-            // Too large to parse: hash the real bytes so an edit (a big lockfile) is still seen.
-            Ok(n) if n > MAX_PARSE_BYTES => (hash_file_streaming(&abs).unwrap_or_else(|_| unreadable_fp()), None),
-            Ok(_) => match std::fs::read(&abs) {
-                Err(_) => (unreadable_fp(), None),
-                // Line endings are not content: a CRLF checkout (core.autocrlf on Windows) must select
-                // exactly what an LF checkout does, so text is normalised before it is hashed or parsed.
-                Ok(bytes) => match (owner, std::str::from_utf8(&bytes)) {
-                    (Some(a), Ok(text)) => {
-                        let text = crate::adapter::normalize_eol(text);
-                        (a.fingerprint(rel, &text), Some(text.into_owned()))
-                    }
-                    // Not UTF-8: keep it in the graph (lossy text) but fingerprint the exact bytes.
-                    (Some(_), Err(_)) => (hash_bytes(&bytes), Some(String::from_utf8_lossy(&bytes).into_owned())),
-                    (None, Ok(text)) => (hash_bytes(crate::adapter::normalize_eol(text).as_bytes()), None),
-                    (None, Err(_)) => (hash_bytes(&bytes), None),
-                },
-            },
-        };
+    // Cached extractions are only trusted when the same trimtest version wrote them.
+    let old = old.filter(|m| m.tool == crate::map::TOOL_VERSION);
+    let old_caches: Vec<Option<&BTreeMap<String, CacheEntry>>> =
+        adapters.iter().map(|a| old.filter(|m| m.discovery.get(&a.name()).cloned().unwrap_or_default() == discovery_hash(a.as_ref())).and_then(|m| m.cache.get(&a.name()))).collect();
+    // Everything that needs a file's syntax tree happens in one go, for all adapters, so that it is parsed once.
+    let files = in_parallel(&paths, |rel| {
+        let owners: Vec<usize> = (0..adapters.len()).filter(|i| adapters[*i].owns(rel)).collect();
+        let (fp, src) = read_file(&root.join(rel), rel, owners.first().map(|i| adapters[*i].as_ref()));
+        let read: Vec<(usize, FileRead)> = src
+            .iter()
+            .flat_map(|src| owners.iter().map(move |i| (*i, src)))
+            .map(|(i, src)| {
+                let a = &adapters[i];
+                let fp = a.fingerprint(rel, src);
+                let (ex, units) = match old_caches[i].and_then(|c| c.get(rel)) {
+                    Some(hit) if hit.fp == fp && hit.units.is_some() => (hit.ex.clone(), hit.units.clone()),
+                    Some(hit) if hit.fp == fp => (hit.ex.clone(), a.units(rel, src)),
+                    _ => (a.extract(rel, src), a.units(rel, src)),
+                };
+                (i, (rel.clone(), fp, ex, units))
+            })
+            .collect();
+        (fp, src, read)
+    });
+    let mut read_by: Vec<Vec<FileRead>> = adapters.iter().map(|_| Vec::new()).collect();
+    for (rel, (fp, src, read)) in paths.iter().zip(files) {
         if let Some(text) = src {
             sources.insert(rel.clone(), text);
         }
         snap.insert(rel.clone(), fp);
+        for (i, file) in read {
+            read_by[i].push(file);
+        }
     }
 
     // `ignore`-matched files never enter the graph; only their content fingerprints are kept so a
@@ -510,22 +566,12 @@ pub fn scan(root: &Path, adapters: &[Box<dyn Adapter>], cfg: &Config, old: Optio
         }
     }
 
-    // Cached extractions are only trusted when the same trimtest version wrote them.
-    let old = old.filter(|m| m.tool == crate::map::TOOL_VERSION);
     let mut graphs = Vec::new();
-    for a in adapters {
-        let old_cache = old.filter(|m| m.discovery.get(&a.name()).cloned().unwrap_or_default() == discovery_hash(a.as_ref())).and_then(|m| m.cache.get(&a.name()));
+    for (a, read) in adapters.iter().zip(read_by) {
         let mut entries: BTreeMap<String, CacheEntry> = BTreeMap::new();
         let mut idx = Index::default();
-        for rel in paths.iter().filter(|p| a.owns(p)) {
-            let Some(src) = sources.get(rel) else { continue };
-            let fp = a.fingerprint(rel, src);
-            let (ex, units) = match old_cache.and_then(|c| c.get(rel)) {
-                Some(hit) if hit.fp == fp && hit.units.is_some() => (hit.ex.clone(), hit.units.clone()),
-                Some(hit) if hit.fp == fp => (hit.ex.clone(), a.units(rel, src)),
-                _ => (a.extract(rel, src), a.units(rel, src)),
-            };
-            let mut ex = ex;
+        for (rel, fp, mut ex, units) in read {
+            let rel = &rel;
             if !ex.is_test && cfg.tests.iter().any(|g| glob::matches(g, rel)) {
                 ex.is_test = true;
             }
@@ -565,8 +611,9 @@ pub fn scan(root: &Path, adapters: &[Box<dyn Adapter>], cfg: &Config, old: Optio
                 importers.entry(to.as_str()).or_default().push(from.as_str());
             }
         }
-        let with_importers = |matches: &dyn Fn(&String, &str) -> bool, through: &dyn Fn(&str) -> bool| {
-            let mut out: BTreeSet<String> = froms.iter().filter(|f| sources.get(*f).is_some_and(|src| matches(f, src))).cloned().collect();
+        let with_importers = |matches: &(dyn Fn(&String, &str) -> bool + Sync), through: &dyn Fn(&str) -> bool| {
+            let matching = in_parallel(&froms, |f| sources.get(f).is_some_and(|src| matches(f, src)));
+            let mut out: BTreeSet<String> = froms.iter().zip(matching).filter(|(_, m)| *m).map(|(f, _)| f.clone()).collect();
             let mut queue: Vec<String> = out.iter().cloned().collect();
             // The files with a computed load import every non-test file: they join once, at the first one.
             let mut any_joined = false;
@@ -3331,5 +3378,18 @@ mod tests {
         let b = Baseline::Git { changed: vec!["helper.py".into()], deleted: vec![], ancestors: vec![], label: "t".into(), merge_base: "HEAD".into() };
         let sel = select(&sc, &adapters, &cfg, &b, &[], None, Tier::Static).unwrap();
         assert!(sel.adapters[0].full.is_none() && sel.adapters[0].selected.is_empty(), "{:?}", sel.adapters[0]);
+    }
+}
+
+#[cfg(test)]
+mod parallel_tests {
+    use super::in_parallel;
+
+    #[test]
+    fn in_parallel_keeps_the_order_and_passes_a_panic_on() {
+        let items: Vec<usize> = (0..1000).collect();
+        assert_eq!(in_parallel(&items, |i| i * 2), items.iter().map(|i| i * 2).collect::<Vec<_>>());
+        assert!(in_parallel(&[] as &[usize], |i| *i).is_empty());
+        assert!(std::panic::catch_unwind(|| in_parallel(&items, |i| assert!(*i != 700))).is_err());
     }
 }

@@ -157,12 +157,11 @@ fn percent_decode(s: &str) -> String {
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
     while i < b.len() {
-        if b[i] == b'%' && i + 2 < b.len() {
-            if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
-                out.push(v);
-                i += 3;
-                continue;
-            }
+        // `get`, not an index: the two bytes after `%` can end inside a character.
+        if let Some(v) = s.get(i + 1..i + 3).filter(|_| b[i] == b'%').and_then(|hex| u8::from_str_radix(hex, 16).ok()) {
+            out.push(v);
+            i += 3;
+            continue;
         }
         out.push(b[i]);
         i += 1;
@@ -1278,6 +1277,16 @@ mod tests {
 
     fn set(items: &[&str]) -> BTreeSet<String> {
         items.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn a_percent_sign_before_any_character_is_kept() {
+        assert_eq!(percent_decode("a%20b%C3%A9"), "a b\u{e9}");
+        for raw in ["100%\u{e9}", "%a\u{e9}", "%\u{2028}", "%1\u{1f600}", "%", "%4", "50%zz"] {
+            assert_eq!(percent_decode(raw), raw);
+        }
+        assert_eq!(percent_decode("%41"), "A", "an escape at the very end");
+        assert_eq!(decode_data_uri("data:application/json,%7B%7D").as_deref(), Some("{}"));
     }
 
     #[test]

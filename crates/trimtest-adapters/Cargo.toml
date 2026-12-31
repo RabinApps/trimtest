@@ -24,3 +24,7 @@ toml.workspace = true
 [dev-dependencies]
 tempfile.workspace = true
 globset.workspace = true
+
+# `cargo fuzz` sets it (see `fuzz/`).
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(fuzzing)'] }
