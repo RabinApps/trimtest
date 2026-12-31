@@ -493,8 +493,12 @@ mod tests {
 
     /// Resolve the imports of `test` against the Go adapter `detect` builds for `root`, indexing `files`.
     fn resolved_from(root: &std::path::Path, test: &str, files: &[&str]) -> Vec<String> {
+        resolved_in("go", root, test, files)
+    }
+
+    fn resolved_in(project: &str, root: &std::path::Path, test: &str, files: &[&str]) -> Vec<String> {
         let adapters = crate::detect(root, &trimtest_core::config::Config::default());
-        let go = adapters.iter().find(|a| a.name() == "go").expect("a root go adapter");
+        let go = adapters.iter().find(|a| a.name() == project).expect("the go adapter");
         let idx = Index { files: files.iter().map(|f| f.to_string()).collect(), ..Default::default() };
         let src = std::fs::read_to_string(root.join(test)).unwrap();
         let mut out = Vec::new();
@@ -559,6 +563,19 @@ mod tests {
         write(d.path(), "bytes/bytes_test.go", "package bytes_test\n\nimport \"strings\"\n");
         let got = resolved_from(d.path(), "bytes/bytes_test.go", &["strings/builder.go", "bytes/bytes_test.go"]);
         assert!(got.contains(&"strings/builder.go".to_string()), "the import was not followed: {got:?}");
+    }
+
+    #[test]
+    fn go_commands_import_the_standard_library_next_to_them() {
+        let d = tempfile::tempdir().unwrap();
+        write(d.path(), "src/go.mod", "module std\n\ngo 1.22\n");
+        write(d.path(), "src/strings/builder.go", "package strings\n");
+        write(d.path(), "src/cmd/go.mod", "module cmd\n\ngo 1.22\n");
+        write(d.path(), "src/cmd/internal/obj/obj.go", "package obj\n");
+        write(d.path(), "src/cmd/vet/vet_test.go", "package main\n\nimport (\n\t\"cmd/internal/obj\"\n\t\"strings\"\n)\n");
+        let files = ["src/strings/builder.go", "src/cmd/internal/obj/obj.go", "src/cmd/vet/vet_test.go"];
+        let got = resolved_in("go@src/cmd", d.path(), "src/cmd/vet/vet_test.go", &files);
+        assert!(files[..2].iter().all(|f| got.contains(&f.to_string())), "an import was not followed: {got:?}");
     }
 
     #[test]
