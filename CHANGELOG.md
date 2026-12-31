@@ -50,6 +50,7 @@
   recording was dropped.
 - Playwright recordings: the scripts of web workers are recorded, so a page with one no longer makes the spec depend on every
   file. Shared workers now do; before, they were missed.
+- Packages: the changelog on pub.dev lists every release, not only the newest one.
 
 ## 0.1.14 - 2026-12-30
 
