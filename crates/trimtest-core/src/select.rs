@@ -6,7 +6,7 @@ use crate::map::{CacheEntry, Map, RecEntry};
 use anyhow::{bail, Result};
 use ignore::WalkBuilder;
 use serde::Serialize;
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::Path;
 use std::process::Command as Proc;
 
@@ -1105,18 +1105,21 @@ pub fn is_stopped(stop: &[String], path: &str) -> bool {
 }
 
 /// Add to `seen` every file that imports one in `queue`, directly or through others, noting how it got there.
-/// The importers of a file `open` rejects are not followed.
-fn walk_importers<'a>(rev: &Rev<'a>, open: &dyn Fn(&str) -> bool, queue: &mut VecDeque<&'a str>, seen: &mut BTreeSet<&'a str>, parent: &mut HashMap<&'a str, &'a str>) {
+/// The importers of a file `open` rejects are not followed. What an earlier walk has `done` is left out.
+fn walk_importers<'a>(rev: &Rev<'a>, open: &dyn Fn(&str) -> bool, done: &BTreeSet<&str>, queue: &mut VecDeque<&'a str>, seen: &mut BTreeSet<&'a str>, parent: &mut HashMap<&'a str, &'a str>) {
     // The files behind a computed-load marker import every file it covers. Once met they are all in `seen`, so they
     // are not listed again: that keeps the walk linear.
     let mut fresh = (true, true);
+    // Where projects share many files, most edges lead to a file that has been met. A path is stored once per graph, so
+    // its address tells that without comparing text. A path met at two addresses is only looked up twice.
+    let mut met: HashSet<*const u8> = HashSet::new();
     while let Some(n) = queue.pop_front() {
         if !open(n) {
             continue;
         }
         let covers = rev.any.covers(n);
         rev.each(n, (fresh.0 && covers.0, fresh.1 && covers.1), |imp| {
-            if seen.insert(imp) {
+            if met.insert(imp.as_ptr()) && !done.contains(imp) && seen.insert(imp) {
                 parent.insert(imp, n);
                 queue.push_back(imp);
             }
@@ -1137,7 +1140,7 @@ fn read_by_tests(a: &dyn Adapter, graph: &BTreeMap<String, CacheEntry>, all_chan
             continue;
         }
         let mut seen: BTreeSet<&str> = queue.iter().copied().collect();
-        walk_importers(rev.get_or_insert_with(|| Rev::new(graph, None)), &|_| true, &mut queue, &mut seen, &mut HashMap::new());
+        walk_importers(rev.get_or_insert_with(|| Rev::new(graph, None)), &|_| true, &BTreeSet::new(), &mut queue, &mut seen, &mut HashMap::new());
         if seen.iter().any(|f| graph.get(*f).is_some_and(|e| e.ex.is_test)) {
             reached.push(c.clone());
         }
@@ -1384,7 +1387,21 @@ impl<'a> Pass<'a> {
         let open = |f: &str| !is_stopped(stop, f) || graph.get(f).is_some_and(|e| e.ex.is_test);
         let mut orphan_deleted: Option<String> = None;
         let by_unit_all = self.reach_by_units(&seeds);
+        // Hundreds of files can read one changed file, and each can reach most of the project. The seeds that read the same
+        // file follow each other, so what one of them reached is not walked again for the next. A recording is judged
+        // for each reader on its own, so with recordings every reader is walked in full.
+        let mut done: BTreeSet<&str> = BTreeSet::new();
+        let mut done_for: Option<&str> = None;
         for (seed, via) in &seeds {
+            if done_for != via.as_deref() {
+                done.clear();
+                done_for = via.as_deref();
+            }
+            if let Some(v) = via.as_ref().filter(|_| open(seed) && done.contains(seed.as_str())) {
+                chosen.add(seed, format!("reads {v}"), 1, "static");
+                chosen.note(seed, v, None);
+                continue;
+            }
             if via.is_none() {
                 handled.insert(seed.clone());
             }
@@ -1403,7 +1420,7 @@ impl<'a> Pass<'a> {
             if let Some(files) = &by_unit {
                 named_by_a_test = self.names_unrecorded_test(seed);
                 let (mut file_seen, mut file_queue) = (seen.clone(), queue.clone());
-                walk_importers(rev, &open, &mut file_queue, &mut file_seen, &mut HashMap::new());
+                walk_importers(rev, &open, &BTreeSet::new(), &mut file_queue, &mut file_seen, &mut HashMap::new());
                 linked_by_file = file_seen.iter().any(|r| graph.get(*r).is_some_and(|e| e.ex.is_test));
                 for (f, from) in files.iter() {
                     if let (Some((f, _)), Some((from, _))) = (graph.get_key_value(f), graph.get_key_value(from)) {
@@ -1413,13 +1430,13 @@ impl<'a> Pass<'a> {
                     }
                 }
             } else {
-                walk_importers(rev, &open, &mut queue, &mut seen, &mut parent);
+                walk_importers(rev, &open, &done, &mut queue, &mut seen, &mut parent);
             }
             let linked = linked_by_file || seen.iter().any(|r| graph.get(*r).is_some_and(|e| e.ex.is_test));
             // A broad test imports every file, so each seed reaches it in one step.
             let built_only = a.runs_only_when_built(seed);
             for (&b, &full) in &self.broad {
-                if (full || !built_only) && b != seed.as_str() && seen.insert(b) {
+                if (full || !built_only) && b != seed.as_str() && !done.contains(b) && seen.insert(b) {
                     parent.insert(b, seed.as_str());
                     queue.push_back(b);
                 }
@@ -1435,7 +1452,7 @@ impl<'a> Pass<'a> {
                 }
             }
             if by_unit.is_none() {
-                walk_importers(rev, &open, &mut queue, &mut seen, &mut parent);
+                walk_importers(rev, &open, &done, &mut queue, &mut seen, &mut parent);
             }
             // A change no declaration a test uses can see still belongs to a file a test names: nothing to run, but
             // not untraced.
@@ -1512,7 +1529,7 @@ impl<'a> Pass<'a> {
             // A stopped file is not an orphan because its importers were not followed: `[map]` covers it, or it is unobserved.
             let only_stopped = || {
                 let (mut all, mut q) = (BTreeSet::from([seed.as_str()]), VecDeque::from([seed.as_str()]));
-                walk_importers(rev, &|_| true, &mut q, &mut all, &mut HashMap::new());
+                walk_importers(rev, &|_| true, &BTreeSet::new(), &mut q, &mut all, &mut HashMap::new());
                 !open(seed) && all.iter().any(|f| graph.get(*f).is_some_and(|e| e.ex.is_test))
             };
             if via.is_none() && !reached_test && deleted.contains(seed) && !tests.contains(&seed) && !self.ch.cfg.unobserved_exclude.iter().any(|g| glob::matches(g, seed)) && !only_stopped() {
@@ -1542,6 +1559,10 @@ impl<'a> Pass<'a> {
             // read by the seed is left as it was: `handled` above decides that one.
             if scoped && via.is_none() {
                 observed.insert(seed.clone());
+            }
+            // A file only run from build output reaches fewer broad tests than the next reader may.
+            if via.is_some() && self.rec.is_none() && !built_only {
+                done.extend(seen);
             }
         }
         orphan_deleted

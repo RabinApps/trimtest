@@ -26,7 +26,8 @@ impl Adapter for Mock {
     }
     fn extract(&self, rel: &str, src: &str) -> Extracted {
         let imports = src.lines().filter_map(|l| l.strip_prefix("import ")).map(|s| s.trim().to_string()).collect();
-        Extracted { imports, provides: vec![], is_test: rel.starts_with("test_"), reads: vec![] }
+        let reads = src.lines().filter_map(|l| l.strip_prefix("reads ")).map(String::from).collect();
+        Extracted { imports, provides: vec![], is_test: rel.starts_with("test_"), reads }
     }
     fn resolve(&self, _from: &str, spec: &str, idx: &Index) -> Vec<String> {
         let f = format!("{spec}.py");
@@ -113,6 +114,30 @@ proptest! {
         let mut want = dependents(&g, &mods);
         want.extend(tests.iter().map(|j| format!("test_{j}.py")));
         prop_assert!(want.is_subset(&got), "missing {:?}", want.difference(&got).collect::<Vec<_>>());
+    }
+
+    /// Files that read a changed file reach exactly the tests they reach on their own, however their paths overlap.
+    #[test]
+    fn readers_of_a_changed_file_select_their_dependents(g in graph(), readers in proptest::collection::btree_set((0usize..12, 0usize..2), 0..8)) {
+        let d = tempfile::tempdir().unwrap();
+        write(d.path(), &g);
+        let (nm, nt) = (g.mod_imports.len(), g.test_imports.len());
+        let name = |x: usize| if x < nm { format!("m{x}.py") } else { format!("test_{}.py", x - nm) };
+        let readers: BTreeSet<(usize, usize)> = readers.into_iter().map(|(x, data)| (x % (nm + nt), data)).collect();
+        for data in 0..2 {
+            std::fs::write(d.path().join(format!("d{data}.txt")), "data").unwrap();
+        }
+        for (x, data) in &readers {
+            let file = d.path().join(name(*x));
+            let body = std::fs::read_to_string(&file).unwrap();
+            std::fs::write(&file, format!("reads d{data}.txt\n{body}")).unwrap();
+        }
+        let adapters: Vec<Box<dyn Adapter>> = vec![Box::new(Mock)];
+        let s = scan(d.path(), &adapters, &Config::default(), None).unwrap();
+        let mut want = dependents(&g, &readers.iter().map(|(x, _)| *x).filter(|x| *x < nm).collect());
+        want.extend(readers.iter().filter(|(x, _)| *x >= nm).map(|(x, _)| name(*x)));
+        let (got, _) = picked(&s, &["d0.txt".to_string(), "d1.txt".to_string()], &[]);
+        prop_assert_eq!(got, want);
     }
 
     /// Monotonicity: changed set A subset of B implies selected(A) subset of selected(B).
