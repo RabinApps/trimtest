@@ -141,12 +141,12 @@ pub enum OnUnobserved {
 
 /// The `[[project]] kind` values the adapters recognise.
 pub const PROJECT_KINDS: &[&str] =
-    &["python", "js", "rust", "go", "dart", "jvm", "swift", "zig", "ruby", "php", "dotnet", "elixir", "sql", "cmake", "patrol", "maestro", "detox", "android-instrumented"];
+    &["python", "js", "rust", "go", "dart", "jvm", "swift", "zig", "meson", "ruby", "php", "dotnet", "elixir", "sql", "cmake", "patrol", "maestro", "detox", "android-instrumented"];
 
 /// `[[project]]`: force an adapter of `kind` at `dir`.
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct Project {
-    /// `python`, `js`, `rust`, `go`, `dart`, `jvm`, `swift`, `zig`, `ruby`, `php`, `dotnet`, `elixir`, `sql` or `cmake` (plus `patrol`, `maestro`, `detox`, `android-instrumented`).
+    /// `python`, `js`, `rust`, `go`, `dart`, `jvm`, `swift`, `zig`, `meson`, `ruby`, `php`, `dotnet`, `elixir`, `sql` or `cmake` (plus `patrol`, `maestro`, `detox`, `android-instrumented`).
     pub kind: String,
     pub dir: String,
 }

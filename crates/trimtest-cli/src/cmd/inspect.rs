@@ -53,10 +53,11 @@ pub(crate) fn check(root: &Path) -> Result<()> {
             "xcode",
             "xcodebuild",
             "swift",
+            "meson",
         ]
         .contains(&k.as_str())
         {
-            eprintln!("trimtest: warning: [runner] key `{k}` is not used (python, js, jest, vitest, playwright, mocha, node-test, bun, deno, cypress, wdio, ruby, rspec, minitest, php, phpunit, pest, sql, pg_prove, psql, xcode, xcodebuild, swift); value `{v}` ignored");
+            eprintln!("trimtest: warning: [runner] key `{k}` is not used (python, js, jest, vitest, playwright, mocha, node-test, bun, deno, cypress, wdio, ruby, rspec, minitest, php, phpunit, pest, sql, pg_prove, psql, xcode, xcodebuild, swift, meson); value `{v}` ignored");
         }
     }
     Ok(())

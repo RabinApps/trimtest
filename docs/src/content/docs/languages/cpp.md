@@ -1,5 +1,5 @@
 ---
-title: C and C++
+title: C and C++ with CMake
 description: How trimtest selects CTest tests in C and C++ projects built with CMake, and what it needs from the build directory.
 head:
   - tag: title
@@ -10,7 +10,8 @@ trimtest selects the tests of C and C++ projects that are built with CMake and r
 GoogleTest, Catch2, doctest, plain programs and scripts. Selection uses the static graph only (no recorded tier). The
 [safety rules](/concepts/safety-rules/) apply: what it cannot trace runs more tests, never fewer.
 
-Support is experimental. Bazel, GN, Visual Studio projects without CMake, Makefiles and Meson are not covered by this.
+Support is experimental. Projects built with Meson have [their own page](/languages/meson/). Bazel, GN, plain Makefiles and Visual
+Studio projects without CMake are not covered.
 
 ## Configure first
 
