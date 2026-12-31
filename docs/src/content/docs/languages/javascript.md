@@ -138,7 +138,8 @@ is the files its pages and its worker executed plus everything the spec statical
   `[map]` rules keep selecting the spec exactly as before. A loaded HTML document is recorded as a file the spec used.
 - A first-party script that cannot be traced to a repository file (a bundle with no source map, a `blob:` or
   `data:` script) makes the spec depend on every file of the project, and so do shared and service workers the
-  page started. The scripts that web workers load are recorded, each as a whole file.
+  page started. The scripts that web workers load are recorded, each as a whole file. A worker that ends before
+  trimtest could listen to it makes the spec depend on every file too.
 - When a spec also runs in Firefox or WebKit (the coverage API is Chromium-only), what its Chromium pages ran is recorded.
   Such a recording only adds: it does not show that the spec uses no other file, and `by_function` does not apply to it.
 - A spec is left on the static graph when none of its pages is Chromium, when it calls `page.coverage.startJSCoverage` itself, or when collecting

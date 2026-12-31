@@ -56,6 +56,10 @@ pub struct RecEntry {
     /// rule the test out once it does (see [`crate::adapter::ANY_UNBUILT_SPEC`]).
     #[serde(default)]
     pub unbuilt: bool,
+    /// Did the run execute code that starts processes or bundles files, so that `files` holds every project file?
+    /// `None` in recordings made before this was kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub every_file: Option<bool>,
     /// Coverage tool version the recording was made with (empty = not recorded).
     #[serde(default)]
     pub tool: String,
@@ -103,6 +107,10 @@ pub struct Map {
     pub commit: String,
     /// repo-relative path -> fingerprint (semantic where an adapter owns the file, raw otherwise).
     pub snap: BTreeMap<String, String>,
+    /// Files whose fingerprint leaves something out (comments, layout): path -> hash of the whole text. Only a test that
+    /// hands the files to another program is selected by it.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub text: BTreeMap<String, String>,
     /// Files git tracks that the recorded run rewrote: `snap` has them as they were before it, this as they were after
     /// it (`None`: gone). Neither state counts as a change.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]

@@ -141,6 +141,8 @@ pub(crate) fn record(root: &Path, o: RecordOpts, level: Level) -> Result<()> {
 /// and what was measured: with only the rewritten content in it, putting the files back would look like a change (#133).
 /// A run that rewrites them every time must not look like one either, so the state after it counts as well.
 fn keep_rewritten_files(root: &Path, before: &Map, map: &mut Map) {
+    // Rewritten in comments or layout only: neither text is the one to compare with.
+    map.text.retain(|f, h| before.text.get(f).is_none_or(|b| b == h));
     let differs: Vec<&String> = before.snap.iter().filter(|(f, fp)| map.snap.get(*f) != Some(*fp)).map(|(f, _)| f).collect();
     if differs.is_empty() {
         return;
@@ -435,9 +437,9 @@ impl Measurer<'_> {
             }
             a.spawns_processes(&code)
         };
-        if sc.sources.get(test).is_some_and(|src| a.spawns_processes(&a.runnable_source(src)))
-            || files.iter().any(|f| !stopped(f) && covered.loaded.as_ref().is_none_or(|l| l.contains(f)) && spawns(f))
-        {
+        let every_file = sc.sources.get(test).is_some_and(|src| a.spawns_processes(&a.runnable_source(src)))
+            || files.iter().any(|f| !stopped(f) && covered.loaded.as_ref().is_none_or(|l| l.contains(f)) && spawns(f));
+        if every_file {
             println!("  {test} starts other processes or bundles code; recording it as depending on every project file");
             // As in the static tier: what is only run from build output needs a test that looks for it.
             files.extend(graph.keys().filter(|f| !unbuilt || !a.runs_only_when_built(f)).cloned());
@@ -457,6 +459,7 @@ impl Measurer<'_> {
         Ok(Measured::Recorded(Box::new(RecEntry {
             spawn_checked: true,
             bundles_checked: true,
+            every_file: Some(every_file),
             unbuilt,
             fp: entry.fp.clone(),
             files: files.into_iter().collect(),

@@ -1,10 +1,10 @@
 # trimtest
 
 Run only the tests affected by your code changes: test impact analysis for Dart and Flutter, pytest, Jest, Vitest,
-Playwright, Mocha, cargo test, go test, Gradle, Maven, SwiftPM, Zig, RSpec, PHPUnit, dotnet test, mix test and more.
-When it cannot trace a change, it runs everything. A changed file that no test is known to reach is different: by
-default it is listed in a warning and selects no tests. Set `on_unobserved = "full"` in `trimtest.toml`, or pass
-`--strict`, to run everything for it.
+Playwright, Mocha, cargo test, go test, Gradle, Maven, SwiftPM, CTest, Meson, Zig, RSpec, PHPUnit, dotnet test,
+mix test and more. When it cannot trace a change, it runs everything. A changed file that no test is known to reach
+is different: by default it is listed in a warning and selects no tests. Set `on_unobserved = "full"` in
+`trimtest.toml`, or pass `--strict`, to run everything for it.
 
 Pin it in a Dart or Flutter project:
 

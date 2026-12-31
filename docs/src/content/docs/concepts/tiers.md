@@ -80,6 +80,10 @@ Measuring one test file at a time is slow for a large suite. `--jobs 4` measures
 Mocha, `node:test`, pytest and Go. Use it only when your tests can run at the same time: two that need the same port,
 database or file would fail, or wait for each other.
 
+With Vitest's `typecheck` on, Vitest runs `tsc` over the whole project for every test file. While recording, trimtest lets it
+run once per project and skips it after that, because the types decide nothing about what a test executes. If that check fails, the
+next test runs it too, so type errors still show up as failed tests. On Windows the checker runs for every test.
+
 Re-recording keeps every recording whose test file and executed files are unchanged and re-measures the rest
 (`--remeasure` forces everything). `record` baselines the tree *after* the run, so files tests create, like
 `Cargo.lock`, are not seen as changes.

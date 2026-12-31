@@ -16,8 +16,14 @@ pub enum Kind {
     Uncaught,
     Hang,
     Memory,
+    /// An HTTP answer that says the server failed, no answer at all, or a page that points to something that is not there.
+    Http,
     /// An exit code or an output that the config calls a failure.
     Rule,
+    /// An answer that is not what the spec of the API promises.
+    Spec,
+    /// Someone can read or change what belongs to another user.
+    Access,
 }
 
 impl Kind {
@@ -28,7 +34,10 @@ impl Kind {
             Kind::Uncaught => "uncaught",
             Kind::Hang => "hang",
             Kind::Memory => "memory",
+            Kind::Http => "http",
             Kind::Rule => "rule",
+            Kind::Spec => "spec",
+            Kind::Access => "access",
         }
     }
 }
@@ -116,7 +125,8 @@ impl Oracle {
     }
 }
 
-fn uncaught(err: &str) -> Option<String> {
+/// Where a program's output says that it ended with an error nobody handled.
+pub fn uncaught(err: &str) -> Option<String> {
     // The line number stays: two panics in one file are two failures.
     if let Some(c) = RUST_PANIC.captures(err) {
         return Some(format!("panicked at {}", without_home(&c[1])));
@@ -136,7 +146,7 @@ fn uncaught(err: &str) -> Option<String> {
 }
 
 /// The place in a dependency or in Rust itself, without the folder that differs between computers.
-fn without_home(place: &str) -> &str {
+pub fn without_home(place: &str) -> &str {
     let place = place.rsplit_once(".cargo").map_or(place, |(_, p)| p);
     let deps = |marker: &str| place.split_once(marker).and_then(|(_, p)| p.split_once(['/', '\\'])).map(|(_, p)| p);
     deps("registry/src/").or_else(|| deps("registry\\src\\")).or_else(|| deps("/rustc/")).unwrap_or(place)
@@ -148,11 +158,11 @@ fn file_name(path: &str) -> &str {
 }
 
 /// A line without its numbers and quoted parts, which often come from the input.
-fn steady(line: &str) -> String {
+pub fn steady(line: &str) -> String {
     VARIES.replace_all(line.trim(), "_").chars().take(200).collect()
 }
 
-fn last_line(text: &str) -> &str {
+pub fn last_line(text: &str) -> &str {
     text.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or_default()
 }
 

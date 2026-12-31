@@ -73,7 +73,16 @@ fn expand(graph: &mut BTreeMap<String, CacheEntry>) {
 fn expanded_scan(sc: &Scan) -> Scan {
     let mut graphs = sc.graphs.clone();
     graphs.iter_mut().for_each(expand);
-    Scan { root: sc.root.clone(), snap: sc.snap.clone(), graphs, sources: sc.sources.clone(), commit: sc.commit.clone(), ignored: sc.ignored.clone(), ignored_truncated: sc.ignored_truncated }
+    Scan {
+        root: sc.root.clone(),
+        snap: sc.snap.clone(),
+        text: sc.text.clone(),
+        graphs,
+        sources: sc.sources.clone(),
+        commit: sc.commit.clone(),
+        ignored: sc.ignored.clone(),
+        ignored_truncated: sc.ignored_truncated,
+    }
 }
 
 fn expanded_map(m: &Map) -> Map {
@@ -203,6 +212,7 @@ fn the_marker_keys_results_as_explicit_edges_did() {
             exec: BTreeMap::new(),
             spawn_checked: true,
             bundles_checked: true,
+            every_file: None,
             unbuilt: false,
             tool: String::new(),
             stop_at: vec![],
@@ -213,8 +223,8 @@ fn the_marker_keys_results_as_explicit_edges_did() {
             partial: false,
             dur: None,
         };
-        let key = crate::result_cache::unit_key(&sc.snap, &sc.graphs[0], test, &rec, "", "env");
-        let explicit = crate::result_cache::unit_key(&expanded.snap, &expanded.graphs[0], test, &rec, "", "env");
+        let key = crate::result_cache::unit_key(&sc.snap, &sc.text, &sc.graphs[0], test, &rec, "", "env");
+        let explicit = crate::result_cache::unit_key(&expanded.snap, &expanded.text, &expanded.graphs[0], test, &rec, "", "env");
         assert!(key.is_some(), "{test}");
         assert_eq!(key, explicit, "{test}");
     }

@@ -20,6 +20,9 @@ ctrlc = { version = "3", features = ["termination"] }
 globset = "0.4"
 ignore = "0.4"
 regex = "1"
+regex-syntax = "0.8"
+# `bundled` brings SQLite itself, so that every computer tests with the same version of it.
+rusqlite = { version = "0.44", default-features = false, features = ["bundled", "hooks", "limits"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tempfile = "3"

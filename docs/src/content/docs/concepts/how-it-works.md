@@ -13,7 +13,10 @@ head:
    `--base <ref>` compares against git instead and needs no map.
 3. **`trimtest run`** selects, then invokes each project's native runner with a filter.
 
-Because the fingerprint ignores comments and formatting, reformatting a file or editing a comment selects nothing.
+Because the fingerprint ignores comments and formatting, reformatting a file or editing a comment selects nothing,
+with one exception: a test that starts other processes or bundles code. Those programs can read comments (a bundler warns
+about a misplaced `@__PURE__`), so such a test runs, with the reason `starts other processes or bundles code`.
+With `--base`, git's list of changed files is used, and it includes files where only a comment changed.
 
 ## What counts as a reason
 

@@ -1,0 +1,5 @@
+# For a real emulator, which the tests here do not have. Build the app first with `sh app/build.sh`. on-emulator.sh does the rest, and CI runs it.
+[[android]]
+name = "planted"
+package = "com.acme.planted"
+apk = "app/out/planted.apk"
