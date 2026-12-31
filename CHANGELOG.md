@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.1.16 - 2026-12-31
+
+- A change to comments or layout only now selects the tests that start other processes or bundle code, because those programs
+  can read comments: a bundler warns about a misplaced `@__PURE__`, and a test can fail on that. Other tests are still not
+  selected. Record again to turn it on. Found by bringing back a bug that zod had fixed.
+- `select` no longer walks the whole project again for each file that reads a changed one. In large repositories where
+  hundreds of tests read the same directory, choosing the tests could take more than 10 minutes. `reasons` now names one
+  chain per changed file that was read, not one for every file that read it. Which tests are selected does not change.
+- TypeScript recordings: a changed function overload counts as a type, which does nothing at run time, instead of as code that
+  runs on import. A private object that has methods (`const memo = { run() {} }`) selects only tests that ran code reading it,
+  also behind `export *`. On 30 zod commits this skips 62% of the test files instead of 55%.
+- `record --coverage` with Vitest's `typecheck` on runs the type checker once per project instead of once per test file. The
+  recording holds the same data; zod takes about 6 minutes instead of 12.5 with `--jobs 4`. Not on Windows yet.
+- Playwright recordings: a web worker that ended right after it started could be left out of the recording, with the
+  scripts it loaded, so an edit to one of them skipped the spec. Such a spec now depends on every file.
+
 ## 0.1.15 - 2026-12-31
 
 - C and C++ projects built with CMake are supported (experimental): trimtest reads from a configured build directory what each CTest program is built from, builds only the selected programs and runs their tests. Without a configured build directory every test runs. `[cmake] build_dir` names the directory.
