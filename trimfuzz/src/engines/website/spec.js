@@ -103,7 +103,11 @@ function replay() {
   return ["Wait"];
 }
 
-const avoided = (action) => action.Click && SETTINGS.avoid.some((f) => same(f, action.Click.fingerprint));
+const unwanted = SETTINGS.avoidText.map((pattern) => new RegExp(pattern, "i"));
+const avoided = ({ Click: click }) =>
+  click &&
+  (SETTINGS.avoid.some((f) => same(f, click.fingerprint)) ||
+    unwanted.some((r) => r.test(click.fingerprint.accessibleName ?? "") || r.test(click.fingerprint.textContent ?? "")));
 const explore = weighted([
   [1000, defaultActions.filter((action) => !avoided(action))],
   // Bombadil stops with an error when there is nothing to do.

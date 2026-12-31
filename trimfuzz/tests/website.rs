@@ -187,6 +187,14 @@ fn finds_a_page_that_never_comes_and_a_server_that_ends() {
 }
 
 #[test]
+fn does_not_click_what_the_project_avoids() {
+    if ready() {
+        let summary = Site::new("rendered", "server-crash", "avoid = [\"^print\"]").finds_nothing();
+        assert!(notes(&summary).contains("/report") && !notes(&summary).contains("/report/print"), "{summary:#}");
+    }
+}
+
+#[test]
 fn a_replay_says_when_it_cannot_tell() {
     if !ready() {
         return;

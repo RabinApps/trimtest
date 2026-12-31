@@ -60,6 +60,9 @@ pub struct Website {
     /// Text on a page that means a failure, as regular expressions.
     #[serde(default)]
     pub fail_text: Vec<String>,
+    /// Elements that must not be clicked, as regular expressions for their text, without regard to case.
+    #[serde(default)]
+    pub avoid: Vec<String>,
     pub limits: Option<LimitOverrides>,
 }
 
@@ -82,8 +85,10 @@ impl Engine for Website {
         if let Some(h) = self.allow_hosts.iter().find(|h| h.is_empty() || h.contains(|c: char| !c.is_ascii_alphanumeric() && !".-*".contains(c))) {
             bail!("`allow_hosts` holds {h:?}, which is not the name of a host");
         }
-        for r in &self.fail_text {
-            regex::Regex::new(r).with_context(|| format!("`fail_text` {r:?}"))?;
+        for (key, patterns) in [("fail_text", &self.fail_text), ("avoid", &self.avoid)] {
+            for r in patterns {
+                regex::Regex::new(r).with_context(|| format!("`{key}` {r:?}"))?;
+            }
         }
         self.limits(config).check()
     }
@@ -207,6 +212,7 @@ impl<'a> Session<'a> {
             storage: signed_in.storage,
             rules: site.rules.as_ref().map(|r| config.root.join(r)),
             fail_text: &site.fail_text,
+            avoid_text: &site.avoid,
             timeout: Duration::from_secs_f64(limits.timeout),
             memory: limits.memory_mb.saturating_mul(1024 * 1024),
             actions_per_second: limits.runs_per_second,
@@ -471,6 +477,8 @@ impl SignedIn {
 #[derive(Default)]
 struct Reach {
     pages: BTreeSet<String>,
+    /// Where the sessions began, which is somewhere else once the browser is signed out.
+    starts: BTreeMap<String, usize>,
     actions: BTreeMap<String, u64>,
     left_out: u64,
     sessions: usize,
@@ -480,6 +488,11 @@ impl Reach {
     fn add(&mut self, judged: &Judged) {
         self.sessions += 1;
         self.left_out += judged.verdict.left_out;
+        // By the first real action, a page that sends the browser elsewhere has mostly done so.
+        let acts = |s: &&bombadil::Step| s.action.as_ref().is_some_and(|a| *a != "Wait");
+        if let Some(first) = judged.walk.steps.iter().find(acts) {
+            *self.starts.entry(path_of(&first.page.url)).or_default() += 1;
+        }
         for step in &judged.walk.steps {
             // The part after `#` is the page in some single-page apps.
             let route = step.page.url.split_once("#/").map_or(String::new(), |(_, r)| format!("#/{}", path_of(r)));
@@ -505,6 +518,10 @@ impl Reach {
         if self.pages.len() == 1 {
             notes.push("WARNING: it never got past the first page. That is right only for a site with a single page".into());
         }
+        if self.starts.len() > 1 {
+            let starts = self.starts.iter().map(|(page, times)| format!("{page} ({times})")).collect::<Vec<_>>().join(", ");
+            notes.push(format!("WARNING: not all sessions began on the same page: {starts}. If one of them signed out, those after it saw less. `avoid` can keep it from clicking there"));
+        }
         if self.left_out > 0 {
             notes.push(format!("{} errors left out, because blocking other hosts can cause them", self.left_out));
         }
@@ -516,7 +533,7 @@ struct Fuzzing {
     store: Store,
     known: BTreeMap<String, Saved>,
     found: BTreeMap<String, Found>,
-    /// Elements that hang or crash the page. Clicking them again would only end the next session too.
+    /// Elements that hang or crash the page, or eat the memory. Clicking them again would only end the next session too.
     avoid: Vec<Value>,
     reach: Reach,
     /// How often in a row Bombadil has failed.
@@ -584,7 +601,7 @@ impl Fuzzing {
     }
 
     fn failed(&mut self, session: &mut Session, finding: &Finding, actions: &[Action], id: String) -> Result<()> {
-        if matches!(finding.failure.kind, Kind::Hang | Kind::Crash) {
+        if matches!(finding.failure.kind, Kind::Hang | Kind::Crash | Kind::Memory) {
             self.avoid.extend(actions.last().map(|a| a["Click"]["fingerprint"].clone()).filter(|f| !f.is_null()));
         }
         if let Some(saved) = self.known.get(&id) {
@@ -618,5 +635,18 @@ impl Fuzzing {
         }
         let notes = if self.reach.sessions > 0 { self.reach.notes() } else { vec!["stopped before the first session ended".into()] };
         Ok(Summary { corpus: self.reach.sessions, seconds: took.as_secs_f64(), notes, failures: self.found.into_values().collect(), ..self.summary })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn warns_when_later_sessions_began_somewhere_else() {
+        let mut reach = Reach { starts: [("/account".to_string(), 1)].into(), ..Reach::default() };
+        assert!(!reach.notes().join("\n").contains("began"));
+        reach.starts.insert("/login".into(), 5);
+        assert!(reach.notes().join("\n").contains("not all sessions began on the same page: /account (1), /login (5)"));
     }
 }

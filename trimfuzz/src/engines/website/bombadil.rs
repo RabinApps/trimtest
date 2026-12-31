@@ -215,6 +215,7 @@ pub struct Browser<'a> {
     pub storage: Value,
     pub rules: Option<PathBuf>,
     pub fail_text: &'a [String],
+    pub avoid_text: &'a [String],
     pub timeout: Duration,
     pub memory: u64,
     pub actions_per_second: u32,
@@ -263,7 +264,7 @@ impl Browser<'_> {
         };
         // Bombadil makes about 60 steps in a second at most.
         let pause = if self.actions_per_second < 100 { 1000.0 / f64::from(self.actions_per_second) } else { 0.0 };
-        let settings = json!({ "storage": self.storage, "failText": self.fail_text, "pause": pause, "replay": replay, "patience": if pace == Pace::Hurried { 300 } else { 1500 }, "careful": pace == Pace::Careful, "settle": 1000, "avoid": avoid });
+        let settings = json!({ "storage": self.storage, "failText": self.fail_text, "pause": pause, "replay": replay, "patience": if pace == Pace::Hurried { 300 } else { 1500 }, "careful": pace == Pace::Careful, "settle": 1000, "avoid": avoid, "avoidText": self.avoid_text });
         let rules = match &self.rules {
             Some(path) => format!("export * from {};\n", json!(path.to_str().context("the path of `rules` is not valid text")?)),
             None => String::new(),
