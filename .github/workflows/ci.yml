@@ -9,8 +9,10 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
 
-# Every job runs on GitHub's own runners. This repository is public, so a pull request from a fork can run any code
-# here: keep these jobs off self-hosted runners.
+# Linux and Windows jobs run on GitHub's own runners. macOS jobs run on the self-hosted `kinhin-xcode` Macs. This
+# repository is public, so a pull request from a fork must never run on those (it could execute arbitrary code there):
+# its macOS jobs use GitHub's Macs.
+# Also set "Require approval for all outside collaborators" under Settings -> Actions.
 # A newer commit on a branch or pull request cancels the runs still going for the older one. main, develop and tags
 # are never cancelled, so a release or a deploy always finishes. github.ref is refs/pull/N/merge for a pull request,
 # so each one (fork or not) gets its own group; github.head_ref is only a branch name and would collide across forks.
@@ -144,7 +146,7 @@ jobs:
       matrix:
         # A draft runs the Linux leg only.
         os: ${{ fromJSON(github.event_name == 'pull_request' && github.event.pull_request.draft && '["linux"]' || '["linux","macos","windows"]') }}
-    runs-on: ${{ matrix.os == 'linux' && 'ubuntu-latest' || matrix.os == 'macos' && 'macos-latest' || 'windows-latest' }}
+    runs-on: ${{ matrix.os == 'linux' && 'ubuntu-latest' || matrix.os == 'windows' && 'windows-latest' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'macos-latest' || 'kinhin-xcode' }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -174,7 +176,8 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
+    # The macOS leg runs on a kinhin Mac, except for fork pull requests.
+    runs-on: ${{ matrix.os == 'macos-latest' && !(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'kinhin-xcode' || matrix.os }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -191,7 +194,7 @@ jobs:
       matrix:
         # A draft runs the Linux leg only.
         os: ${{ fromJSON(github.event_name == 'pull_request' && github.event.pull_request.draft && '["linux"]' || '["linux","macos","windows"]') }}
-    runs-on: ${{ matrix.os == 'linux' && 'ubuntu-latest' || matrix.os == 'macos' && 'macos-latest' || 'windows-latest' }}
+    runs-on: ${{ matrix.os == 'linux' && 'ubuntu-latest' || matrix.os == 'windows' && 'windows-latest' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'macos-latest' || 'kinhin-xcode' }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
@@ -257,10 +260,13 @@ jobs:
   test-macos:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
-    runs-on: macos-latest
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'macos-latest' || 'kinhin-xcode' }}
+    env:
+      RUSTUP_HOME: /tmp/rustup-${{ github.job }}-${{ github.run_id }}
+      CARGO_HOME: /tmp/cargo-${{ github.job }}-${{ github.run_id }}
     steps:
       - uses: actions/checkout@v7
-      # The runner image has Maven and Gradle, so the JVM tests run here; see the JDK note in the `trimtest` job.
+      # GitHub's image has Maven and Gradle, so the JVM tests can run here; see the JDK note in the `trimtest` job.
       - uses: actions/setup-java@v6
         with:
           distribution: temurin
