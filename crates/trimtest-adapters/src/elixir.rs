@@ -602,7 +602,15 @@ impl Adapter for Elixir {
         }
     }
     fn path_dependencies(&self, repo: &Path) -> Vec<String> {
-        pathdeps::closure(self.apps.iter().map(|a| a.dir.clone()).chain([self.root.clone()]), |d| pathdeps::mix(repo, d))
+        let mut dirs = pathdeps::closure(self.apps.iter().map(|a| a.dir.clone()).chain([self.root.clone()]), |d| pathdeps::mix(repo, d));
+        // Elixir's own repository keeps `elixir`, `ex_unit`, `mix` and the rest side by side. They run on one another and
+        // no `mix.exs` says so.
+        let beside = parent(&self.root);
+        let language = std::fs::read_to_string(repo.join(beside).join("elixir/mix.exs")).unwrap_or_default();
+        if !self.root.is_empty() && language.contains("app: :elixir,") {
+            dirs.push(beside.to_string());
+        }
+        dirs
     }
     fn full_run_triggers(&self) -> Vec<String> {
         [

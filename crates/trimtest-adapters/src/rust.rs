@@ -58,6 +58,9 @@ const RUST_STYLE: Style = Style {
     keep_comment: |c| c.starts_with("///") || c.starts_with("//!") || c.starts_with("/**") || c.starts_with("/*!"),
 };
 
+/// The crates every other one uses without naming them: their prelude, and the macros and operators built on them.
+const STD_CRATES: &[&str] = &["core", "alloc", "std"];
+
 pub struct Rust {
     pub root: String,
     /// crate dir (repo-relative) -> manifest facts
@@ -350,6 +353,10 @@ pub fn expand_use(tree: &str) -> Vec<String> {
 }
 
 impl Rust {
+    /// Is this the workspace of the standard library itself? An ordinary project can have a crate called `core`.
+    fn holds_std(&self) -> bool {
+        STD_CRATES.iter().all(|n| self.crates.values().any(|c| c.name == *n))
+    }
     fn crate_of(&self, rel: &str) -> Option<(&String, &CrateInfo)> {
         self.crates.iter().filter(|(d, _)| under_root(d, rel)).max_by_key(|(d, _)| d.len())
     }
@@ -533,6 +540,9 @@ impl Adapter for Rust {
         static USE: OnceLock<Regex> = OnceLock::new();
         static CRATE: OnceLock<Regex> = OnceLock::new();
         let mut imports = Vec::new();
+        if self.holds_std() {
+            imports.push("std".to_string());
+        }
         for c in re(&MOD, r"(?m)^[ \t]*(?:pub(?:\([^)]*\))?[ \t]+)?mod[ \t]+(\w+)[ \t]*;").captures_iter(src) {
             imports.push(format!("mod:{}", &c[1]));
         }
@@ -620,6 +630,15 @@ impl Adapter for Rust {
         }
         if let Some(p) = spec.strip_prefix("path:") {
             return normalize(&join(parent(from), p)).filter(|p| idx.has(p)).into_iter().collect();
+        }
+        if spec == "std" {
+            return self
+                .crates
+                .iter()
+                .filter(|(_, c)| STD_CRATES.contains(&c.name.as_str()))
+                .map(|(d, c)| join(d, c.lib_path.as_deref().unwrap_or("src/lib.rs")))
+                .filter(|p| idx.has(p) && p != from)
+                .collect();
         }
         let Some(path) = spec.strip_prefix("use:") else { return vec![] };
         let parts: Vec<String> = path.split("::").map(String::from).collect();
