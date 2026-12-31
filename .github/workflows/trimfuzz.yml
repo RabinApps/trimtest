@@ -44,8 +44,65 @@ jobs:
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - run: cargo fmt --check
       - run: cargo clippy --all-targets --locked -- -D warnings
-      # Two at a time: the tests measure time, and a runner has few processors.
+      # Two at a time: the tests measure time, and a runner has few processors. An engine whose tool is missing here is
+      # skipped: the `engines` job has them.
       - run: cargo test --locked -- --test-threads 2
+
+  # Each engine with the tool that it needs, which a runner has or the steps below install.
+  engines:
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [cargo_fuzz, api, sql, website]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      TRIMFUZZ_REQUIRE_TOOLS: "1"
+      ENGINE: ${{ matrix.engine }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: trimfuzz
+          key: ${{ matrix.engine }}
+      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - if: matrix.engine == 'cargo_fuzz'
+        run: rustup toolchain install nightly --profile minimal
+      - if: matrix.engine == 'cargo_fuzz'
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-fuzz@0.13.2
+      - if: matrix.engine == 'api'
+        uses: astral-sh/setup-uv@v10.4.2
+      - if: matrix.engine == 'sql'
+        run: sudo apt-get update && sudo apt-get install -y postgresql
+      - run: cargo test --locked --test "$ENGINE" -- --test-threads 2
+
+  # The only test of the Android engine on Android itself: an emulator, and an app that crashes behind a button.
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: trimfuzz
+      - run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - run: cargo build --locked
+      - run: sh tests/fixtures/android/app/build.sh
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          working-directory: trimfuzz
+          script: sh tests/fixtures/android/on-emulator.sh
 
   msrv:
     runs-on: ubuntu-latest
@@ -64,7 +121,7 @@ jobs:
           tool: cargo-deny
       - run: cargo deny --config ../deny.toml check
 
-  # By hand for now. It becomes a nightly job once the parser bugs it already finds are fixed.
+  # By hand for now: one large JavaScript file still takes trimtest longer than the limit.
   fuzz-trimtest:
     if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest

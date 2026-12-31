@@ -110,3 +110,38 @@ fn an_older_recording_does_not_rule_out_a_test_that_bundles() {
     std::fs::write(&path, map.to_string()).unwrap();
     assert_eq!(selected(p, &[]), ["packages/core/src/index.test.ts"]);
 }
+
+/// zod 2720b8a5: Rollup warned about a comment that names `@__PURE__`, and only the test that bundles saw it.
+#[test]
+fn a_comment_only_change_selects_the_tests_that_bundle() {
+    let d = repo(&[]);
+    let p = d.path();
+    let size = "packages/size/size.test.ts";
+    assert!(tm(p, &["record"]).status.success());
+    assert!(selected(p, &[]).is_empty());
+    let index = "packages/core/src/index.ts";
+    write(p, index, "// a `@__PURE__` call\nexport const a = 1;\n");
+    assert_eq!(selected(p, &[]), [size]);
+    let o = tm(p, &["select"]);
+    let said = String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr);
+    assert!(said.contains("1 changed file(s)") && said.contains("which can read the comments of packages/core/src/index.ts"), "{said}");
+
+    // A recording knows whether the bundler ran.
+    let path = p.join(".trimtest/map.json");
+    let mut map: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let fp = map["cache"]["vitest"][size]["fp"].clone();
+    for (every, files, want) in [(true, vec![index, size], vec![size]), (false, vec![index, size], vec![])] {
+        map["rec"] = serde_json::json!({ "vitest": { size: { "fp": fp, "files": files, "spawn_checked": true, "bundles_checked": true, "every_file": every } } });
+        std::fs::write(&path, map.to_string()).unwrap();
+        assert_eq!(selected(p, &[]), want, "every_file: {every}");
+    }
+
+    // The old text again, and a map from before the texts were kept: nothing to compare with.
+    write(p, index, "export const a = 1;\n");
+    assert!(selected(p, &[]).is_empty());
+    map.as_object_mut().unwrap().remove("text");
+    map["rec"] = serde_json::json!({});
+    std::fs::write(&path, map.to_string()).unwrap();
+    write(p, index, "// again\nexport const a = 1;\n");
+    assert!(selected(p, &[]).is_empty());
+}

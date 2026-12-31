@@ -215,6 +215,15 @@ fn what_ran_before_a_page_navigates_is_not_lost() {
     assert_eq!(after_edit(p, "public/stays.js", "return 2", "return 3"), Vec::<String>::new());
 }
 
+/// Playwright does not route the requests of nested workers, so the specs serve the files themselves.
+fn write_server(p: &Path) {
+    write(
+        p,
+        "e2e/serve.ts",
+        "import http from 'node:http';\nimport { readFile } from 'node:fs/promises';\nexport const serve = () => new Promise<{ url: string; stop: () => void }>((ready) => {\n  const s = http.createServer(async (q, r) => {\n    try {\n      const b = await readFile('public' + q.url);\n      r.writeHead(200, { 'content-type': q.url!.endsWith('html') ? 'text/html' : 'text/javascript' }).end(b);\n    } catch { r.writeHead(404).end(); }\n  }).listen(0, () => ready({ url: `http://localhost:${(s.address() as any).port}`, stop: () => s.close() }));\n});\n",
+    );
+}
+
 /// Issue 192: the scripts of web workers are measured, so a page with one does not depend on every file. Shared workers
 /// and workers made from a blob are not traceable: those specs still do.
 #[test]
@@ -224,12 +233,7 @@ fn a_page_with_web_workers_depends_on_the_scripts_they_load() {
     for spec in ["api", "browser", "data", "evaluate", "minor"] {
         std::fs::remove_file(p.join(format!("e2e/{spec}.spec.ts"))).unwrap();
     }
-    // Playwright does not route the requests of nested workers, so the spec serves the files itself.
-    write(
-        p,
-        "e2e/serve.ts",
-        "import http from 'node:http';\nimport { readFile } from 'node:fs/promises';\nexport const serve = () => new Promise<{ url: string; stop: () => void }>((ready) => {\n  const s = http.createServer(async (q, r) => {\n    try {\n      const b = await readFile('public' + q.url);\n      r.writeHead(200, { 'content-type': q.url!.endsWith('html') ? 'text/html' : 'text/javascript' }).end(b);\n    } catch { r.writeHead(404).end(); }\n  }).listen(0, () => ready({ url: `http://localhost:${(s.address() as any).port}`, stop: () => s.close() }));\n});\n",
-    );
+    write_server(p);
     let page = |start: &str| format!("<!doctype html><title>x</title><script>\nconst got = (e) => {{ document.title = e.data; }};\n{start}\n</script>\n");
     let pages = [
         ("module", "new Worker('/mod.js', { type: 'module' }).onmessage = got;", "'mod'"),
@@ -245,7 +249,7 @@ fn a_page_with_web_workers_depends_on_the_scripts_they_load() {
     }
     write(p, "public/mod.js", "import { x } from './dep.js';\npostMessage(x);\n");
     write(p, "public/dep.js", "export const x = 'mod';\n");
-    write(p, "public/classic.js", "importScripts('/lib.js');\npostMessage(lib);\nclose();\n");
+    write(p, "public/classic.js", "importScripts('/lib.js');\npostMessage(lib);\n");
     write(p, "public/lib.js", "var lib = 'lib';\n");
     write(p, "public/outer.js", "new Worker('/inner.js').onmessage = (e) => postMessage(e.data);\n");
     write(p, "public/inner.js", "postMessage('inner');\n");
@@ -266,4 +270,26 @@ fn a_page_with_web_workers_depends_on_the_scripts_they_load() {
     assert_eq!(after_edit(p, "public/lib.js", "'lib'", "'l'"), wide(&["classic"]));
     assert_eq!(after_edit(p, "public/outer.js", "e.data", "e"), wide(&["nested"]));
     assert_eq!(after_edit(p, "public/inner.js", "'inner'", "'i'"), wide(&["nested"]));
+}
+
+/// A worker can end before what it reports arrives. The spec then depends on every file: a script is never left out.
+#[test]
+fn a_web_worker_that_ends_at_once_hides_no_script() {
+    const WORKERS: usize = 60;
+    let Some(d) = repo("") else { return };
+    let p = d.path();
+    write_server(p);
+    for i in 0..WORKERS {
+        write(p, &format!("public/w{i}.js"), &format!("import {{ x }} from './dep{i}.js';\npostMessage(x);\nclose();\n"));
+        write(p, &format!("public/dep{i}.js"), "export const x = 1;\n");
+    }
+    let start = format!("let n = 0;\nfor (let i = 0; i < {WORKERS}; i++) new Worker(`/w${{i}}.js`, {{ type: 'module' }}).onmessage = () => {{ if (++n === {WORKERS}) document.title = 'all'; }};");
+    write(p, "public/brief.html", &format!("<!doctype html><title>x</title><script>\n{start}\n</script>\n"));
+    let body = "  const app = await serve();\n  await page.goto(app.url + '/brief.html');\n  await expect(page).toHaveTitle('all');\n  await page.goto('about:blank');\n  app.stop();";
+    write(p, "e2e/brief.spec.ts", &spec("import { serve } from './serve';", "page", body));
+    git(p, &["add", "-A"]);
+    git(p, &["commit", "-qm", "brief workers"]);
+    let (_, log) = record(p);
+    let missed: Vec<usize> = (0..WORKERS).filter(|i| !after_edit(p, &format!("public/dep{i}.js"), "1", "2").contains(&"brief".to_string())).collect();
+    assert_eq!(missed, Vec::<usize>::new(), "{log}");
 }

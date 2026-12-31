@@ -403,6 +403,8 @@ fn hash_file_streaming(path: &Path) -> std::io::Result<String> {
 pub struct Scan {
     pub root: std::path::PathBuf,
     pub snap: BTreeMap<String, String>,
+    /// Files whose fingerprint in `snap` leaves something out (comments, layout): path -> hash of the whole text.
+    pub text: BTreeMap<String, String>,
     /// adapter index -> path -> extraction cache entry (edges resolved against the current tree).
     pub graphs: Vec<BTreeMap<String, CacheEntry>>,
     /// Sources of files owned by at least one adapter.
@@ -514,6 +516,7 @@ pub fn scan(root: &Path, adapters: &[Box<dyn Adapter>], cfg: &Config, old: Optio
     let old_caches: Vec<Option<&BTreeMap<String, CacheEntry>>> =
         adapters.iter().map(|a| old.filter(|m| m.discovery.get(&a.name()).cloned().unwrap_or_default() == discovery_hash(a.as_ref())).and_then(|m| m.cache.get(&a.name()))).collect();
     // Everything that needs a file's syntax tree happens in one go, for all adapters, so that it is parsed once.
+    let mut texts = BTreeMap::new();
     let files = in_parallel(&paths, |rel| {
         let owners: Vec<usize> = (0..adapters.len()).filter(|i| adapters[*i].owns(rel)).collect();
         let (fp, src) = read_file(&root.join(rel), rel, owners.first().map(|i| adapters[*i].as_ref()));
@@ -531,10 +534,14 @@ pub fn scan(root: &Path, adapters: &[Box<dyn Adapter>], cfg: &Config, old: Optio
                 (i, (rel.clone(), fp, ex, units))
             })
             .collect();
-        (fp, src, read)
+        let text = src.as_ref().map(|src| hash_bytes(src.as_bytes())).filter(|h| *h != fp);
+        (fp, src, text, read)
     });
     let mut read_by: Vec<Vec<FileRead>> = adapters.iter().map(|_| Vec::new()).collect();
-    for (rel, (fp, src, read)) in paths.iter().zip(files) {
+    for (rel, (fp, src, text, read)) in paths.iter().zip(files) {
+        if let Some(text) = text {
+            texts.insert(rel.clone(), text);
+        }
         if let Some(text) = src {
             sources.insert(rel.clone(), text);
         }
@@ -651,7 +658,7 @@ pub fn scan(root: &Path, adapters: &[Box<dyn Adapter>], cfg: &Config, old: Optio
         graphs.push(entries);
     }
 
-    Ok(Scan { root: root.to_path_buf(), snap, graphs, sources, commit: git_head(root), ignored, ignored_truncated })
+    Ok(Scan { root: root.to_path_buf(), snap, text: texts, graphs, sources, commit: git_head(root), ignored, ignored_truncated })
 }
 
 impl Scan {
@@ -668,6 +675,7 @@ impl Scan {
             created: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0),
             commit: self.commit.clone(),
             snap: self.snap.clone(),
+            text: self.text.clone(),
             cache,
             rec: BTreeMap::new(),
             ignored: self.ignored.clone(),
@@ -1679,6 +1687,37 @@ impl<'a> Pass<'a> {
         }
     }
 
+    /// Stage 8a. A fingerprint leaves out comments and layout, which cannot matter to code that runs. A test that hands
+    /// the files to another program can still notice them: a bundler warns about a misplaced `@__PURE__`, a linter
+    /// reads its own directives. `retouched` files changed in nothing else; returns a file for each test selected.
+    fn whole_text(&self, chosen: &mut Chosen, retouched: &[String]) -> BTreeSet<String> {
+        let (a, graph) = (self.a, self.graph);
+        let mut seen = BTreeSet::new();
+        let files: Vec<&String> = retouched.iter().filter(|f| graph.contains_key(*f)).collect();
+        if files.is_empty() {
+            return seen;
+        }
+        for t in self.tests {
+            let marked = |spec: &str| graph[*t].edges.iter().any(|e| e == spec);
+            let every = marked(crate::adapter::ANY_SPEC);
+            let unbuilt = marked(crate::adapter::ANY_UNBUILT_SPEC) && !every;
+            let rec = self.valid_rec(t);
+            // What the test ran says more than what it could reach, if the recording kept it.
+            let hands_over = rec.and_then(|e| e.every_file).unwrap_or(every || unbuilt);
+            if !hands_over {
+                continue;
+            }
+            // One file is reason enough: reformatting a project touches thousands.
+            if let Some(f) = files.iter().find(|f| rec.map_or(!unbuilt || !a.runs_only_when_built(f), |e| e.files.contains(f))) {
+                // Not a recorded reason: a pass from before the edit must not be reused.
+                chosen.add(t, format!("starts other processes or bundles code, which can read the comments of {f}"), 2, "rule");
+                chosen.note(t, f, None);
+                seen.insert((*f).clone());
+            }
+        }
+        seen
+    }
+
     /// Stage 8b, after everything that picks tests. A type check covers its whole project whichever test starts it:
     /// for each one that reads a changed file, make sure a test that starts it runs. Tests selected already are
     /// preferred; otherwise the recorded one that uses the fewest files.
@@ -1883,6 +1922,8 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
     let mut untraced: Vec<String> = Vec::new();
     let mut too_many_ignored = false;
     let mut ancestors: Vec<String> = Vec::new();
+    // Files that differ from the map in comments or layout only. Git counts every edit as a change already.
+    let mut retouched: Vec<String> = Vec::new();
     let (changed, deleted, old_map, label): (Vec<String>, Vec<String>, Option<&Map>, String) = match baseline {
         Baseline::Map(m) => {
             let mut changed = Vec::new();
@@ -1890,6 +1931,8 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
             for (p, fp) in &scan.snap {
                 if !m.has_state(p, Some(fp)) {
                     changed.push(p.clone());
+                } else if !m.rewritten.contains_key(p) && m.text.get(p).is_some_and(|old| scan.text.get(p).is_some_and(|new| new != old)) {
+                    retouched.push(p.clone());
                 }
             }
             for p in m.snap.keys() {
@@ -2034,6 +2077,7 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
     let mentioned_all = mentioned.clone();
     handled.append(&mut mentioned);
     let mut e2e_missed: BTreeSet<String> = BTreeSet::new();
+    let mut seen_whole: BTreeSet<String> = BTreeSet::new();
     for (at, pass, mut chosen, mut local_observed) in pending {
         let found = pass.directory_fallback(&mut chosen, &linked);
         handled.extend(found.iter().cloned());
@@ -2054,6 +2098,8 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
             }
         }
 
+        let seen = pass.whole_text(&mut chosen, &retouched);
+        seen_whole.extend(seen);
         pass.type_checks(&mut chosen);
 
         // Another adapter's unit test reaching a file says nothing about an end-to-end suite, and neither does one spec
@@ -2101,6 +2147,8 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
 
     let mut all_changed = all_changed;
     all_changed.extend(untraced);
+    // The others reach no test, like any edit of a comment.
+    all_changed.extend(seen_whole);
 
     let unobserved: Vec<String> = unobserved.into_iter().collect();
     let reaches = |c: &String| out.iter().any(|a| a.selected.iter().any(|t| t.files.contains(c)));
@@ -2406,6 +2454,7 @@ mod tests {
             checked: Vec::new(),
             spawn_checked: false,
             bundles_checked: false,
+            every_file: None,
             unbuilt: false,
             fp: "x".into(),
             files: vec!["m.py".into()],
@@ -2693,7 +2742,16 @@ mod tests {
         std::fs::write(p.join("gen/g.py"), "1").unwrap();
         let mut cfg = cfg_default();
         cfg.ignore = vec!["gen/".to_string()];
-        let sc = Scan { root: p.to_path_buf(), snap: BTreeMap::new(), graphs: vec![], sources: BTreeMap::new(), commit: String::new(), ignored: BTreeMap::new(), ignored_truncated: false };
+        let sc = Scan {
+            root: p.to_path_buf(),
+            snap: BTreeMap::new(),
+            text: BTreeMap::new(),
+            graphs: vec![],
+            sources: BTreeMap::new(),
+            commit: String::new(),
+            ignored: BTreeMap::new(),
+            ignored_truncated: false,
+        };
         let base = Baseline::Git {
             changed: vec!["node_modules/x/i.js".into(), "gen/g.py".into(), ".trimtest/map.json".into()],
             deleted: vec![],
@@ -2716,7 +2774,16 @@ mod tests {
         let mut cfg = cfg_default();
         cfg.ignore = vec!["gen/".to_string()];
         cfg.unobserved_exclude = vec!["gen/**".to_string()];
-        let sc = Scan { root: p.to_path_buf(), snap: BTreeMap::new(), graphs: vec![], sources: BTreeMap::new(), commit: String::new(), ignored: BTreeMap::new(), ignored_truncated: false };
+        let sc = Scan {
+            root: p.to_path_buf(),
+            snap: BTreeMap::new(),
+            text: BTreeMap::new(),
+            graphs: vec![],
+            sources: BTreeMap::new(),
+            commit: String::new(),
+            ignored: BTreeMap::new(),
+            ignored_truncated: false,
+        };
         let base = Baseline::Git {
             changed: vec!["node_modules/x/i.js".into(), "gen/g.py".into(), ".trimtest/map.json".into()],
             deleted: vec![],
@@ -2738,7 +2805,16 @@ mod tests {
         let p = d.path();
         let mut cfg = cfg_default();
         cfg.unobserved_exclude = vec!["skills/**".to_string()];
-        let sc = Scan { root: p.to_path_buf(), snap: BTreeMap::new(), graphs: vec![], sources: BTreeMap::new(), commit: String::new(), ignored: BTreeMap::new(), ignored_truncated: false };
+        let sc = Scan {
+            root: p.to_path_buf(),
+            snap: BTreeMap::new(),
+            text: BTreeMap::new(),
+            graphs: vec![],
+            sources: BTreeMap::new(),
+            commit: String::new(),
+            ignored: BTreeMap::new(),
+            ignored_truncated: false,
+        };
         let base = Baseline::Git { changed: vec!["skills/SKILL.md".into(), "notes/x.txt".into()], deleted: vec![], ancestors: vec![], label: "git x".into(), merge_base: "x".into() };
         let sel = select(&sc, &[], &cfg, &base, &[], None, Tier::Auto).unwrap();
         assert!(sel.unobserved.is_empty(), "{:?}", sel.unobserved);
@@ -2872,6 +2948,7 @@ mod tests {
         assert!(is_doc_noise("docs/GUIDE.MD"));
         assert!(!is_doc_noise("CONTRIBUTING.py"), "a documentation name with a code extension is not documentation");
         let sc = Scan {
+            text: BTreeMap::new(),
             root: std::path::PathBuf::from("."),
             snap: BTreeMap::from([("src/logo.png".into(), "1".into()), ("README.md".into(), "1".into())]),
             graphs: vec![],
@@ -3267,6 +3344,7 @@ mod tests {
                 exec: BTreeMap::new(),
                 spawn_checked: true,
                 bundles_checked: true,
+                every_file: None,
                 unbuilt: false,
                 tool: String::new(),
                 stop_at: Vec::new(),
@@ -3319,6 +3397,7 @@ mod tests {
                 exec: BTreeMap::new(),
                 spawn_checked: true,
                 bundles_checked: true,
+                every_file: None,
                 unbuilt: false,
                 tool: String::new(),
                 stop_at: Vec::new(),
@@ -3345,6 +3424,7 @@ mod tests {
         // The source of a test names a path inside the directory, not the directory itself.
         let test_entry = CacheEntry { fp: "test_a.py".to_string(), ex: Extracted { imports: vec![], provides: vec![], is_test: true, reads: vec![] }, edges: vec![], units: None };
         let sc = Scan {
+            text: BTreeMap::new(),
             root: std::path::PathBuf::from("."),
             snap: BTreeMap::from([("transcripts/a.json".to_string(), "{}".to_string()), ("transcripts/b.json".to_string(), "{}".to_string())]),
             graphs: vec![BTreeMap::from([("test_a.py".to_string(), test_entry)])],
