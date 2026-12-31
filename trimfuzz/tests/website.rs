@@ -224,10 +224,10 @@ fn a_browser_that_starts_slowly_once_does_not_use_up_the_time() {
     let site = Site::new("static", "", "");
     let at = |name: &str| site.0.path().join(name).display().to_string();
     let browser = trimfuzz::engines::website::browser().unwrap();
-    let slow = format!("#!/bin/sh\nif [ ! -e '{0}' ]; then touch '{0}'; sleep 6; fi\nexec '{1}' \"$@\"\n", at("started"), browser.display());
+    let slow = format!("#!/bin/sh\nif [ ! -e '{0}' ]; then touch '{0}'; sleep 15; fi\nexec '{1}' \"$@\"\n", at("started"), browser.display());
     std::fs::write(at("chrome"), slow).unwrap();
     std::fs::set_permissions(at("chrome"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-    let out = site.command(&["fuzz", "--time", "4"]).env("CHROME", at("chrome")).output().unwrap();
+    let out = site.command(&["fuzz", "--time", "10"]).env("CHROME", at("chrome")).output().unwrap();
     assert_eq!(out.status.code(), Some(0), "{}", text(&out));
     assert!(site.0.path().join("started").exists());
 }

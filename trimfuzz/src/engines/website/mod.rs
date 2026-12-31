@@ -104,17 +104,14 @@ impl Engine for Website {
         let mut session = Session::open(self, config, stop)?;
         let known: BTreeMap<String, Saved> = store.failures()?.into_iter().map(|f| (f.id.clone(), f)).collect();
         let mut run = Fuzzing { store, known, found: BTreeMap::new(), avoid: Vec::new(), reach: Reach::default(), broken: 0, summary: Summary { target: self.name.clone(), ..Summary::default() } };
-        let mut started = Instant::now();
+        session.open_once()?;
+        let started = Instant::now();
         while !stop.load(Ordering::SeqCst) {
             let left = options.time.saturating_sub(started.elapsed());
             if left < Duration::from_secs(1) {
                 break;
             }
             run.walk(&mut session, left.min(WALK))?;
-            // Starting the browser counts as time for Bombadil, and the first start on a computer can take all of it.
-            if run.reach.sessions == 1 && !run.reach.acted() {
-                started = Instant::now();
-            }
         }
         run.finish(started.elapsed())
     }
@@ -302,6 +299,12 @@ impl<'a> Session<'a> {
         }
         let answers = answers(&self.site.url, &self.address, self.browser.timeout);
         Ok((!answers).then(|| Failure { kind: Kind::Hang, signature: "the server stopped answering".into() }))
+    }
+
+    /// Opens the first page and does nothing there. The start of the browser counts as time for Bombadil, and the first
+    /// one on a computer can take longer than a whole run. What is wrong with the page is for the sessions to find.
+    fn open_once(&mut self) -> Result<()> {
+        self.walk(&Plan::Replay { actions: &[], pace: Pace::Hurried, time: Duration::from_secs(60) }).map(|_| ())
     }
 
     fn replay(&mut self, actions: &[Action], pace: Pace) -> Result<Judged> {
