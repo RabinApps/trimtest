@@ -192,7 +192,13 @@ pub(crate) fn uncertainty(adapters: &[Box<dyn Adapter>], sel: &Selection) -> Vec
         }
     }
     if !sel.unobserved.is_empty() && !sel.adapters.iter().all(|a| a.full.is_some()) {
-        out.push(format!("{} changed file(s) are not known to affect any test: {}", sel.unobserved.len(), sel.unobserved.join(", ")));
+        let (partly, unreached): (Vec<String>, Vec<String>) = sel.unobserved.iter().cloned().partition(|u| sel.partly_reached.contains(u));
+        if !unreached.is_empty() {
+            out.push(format!("{} changed file(s) are not known to affect any test: {}", unreached.len(), unreached.join(", ")));
+        }
+        if !partly.is_empty() {
+            out.push(format!("{} changed file(s) may affect end-to-end tests that were not selected: {}", partly.len(), partly.join(", ")));
+        }
     }
     out
 }
@@ -233,6 +239,7 @@ mod tests {
             baseline: "HEAD~1".into(),
             changed: vec!["a.swift".into()],
             unobserved: vec![],
+            partly_reached: vec![],
             adapters: vec![AdapterSelection { adapter: adapter.into(), full: full.map(Into::into), total_tests: total, selected: picks, reached: Vec::new() }],
         }
     }

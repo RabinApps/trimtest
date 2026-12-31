@@ -91,6 +91,7 @@ pub(crate) fn other_imports(rel: &str, src: &str) -> Vec<String> {
 
 /// Synthetic import: this test loads code through a computed path and depends on every project file.
 const ANY: &str = trimtest_core::adapter::ANY_SPEC;
+use trimtest_core::adapter::SERVER_SPEC;
 
 fn is_test_candidate(rel: &str, flavor: Flavor) -> bool {
     let n = file_name(rel);
@@ -284,15 +285,17 @@ impl Js {
             steps,
             parse: Box::new(move || {
                 let out = crate::cov::playwright_output(&d2)?;
-                // Not measured (no page, not Chromium, page lost): the spec keeps its static graph.
-                if (out.pages.is_empty() && out.node.is_none()) || out.unsupported || out.incomplete {
+                // Not measured (no page, not Chromium, page lost): the spec keeps its static graph. When only some pages
+                // were not Chromium, the others still say which files the spec uses, though not that it uses no more.
+                let partial = out.unsupported;
+                if (out.pages.is_empty() && (out.node.is_none() || partial)) || out.incomplete {
                     return Ok(Covered::default());
                 }
                 let seen = crate::cov::browser_files(&root, &project, &out.pages);
                 if seen.unmapped {
                     eprintln!("  {spec}: could not trace {} to a repository file (use a dev server or build with source maps)", seen.untraced.join(", "));
                 }
-                let mut cov = Covered { extends_static: true, unmapped: seen.unmapped || out.worker, files: seen.files, funcs: seen.funcs, unnamed: seen.unnamed, ..Default::default() };
+                let mut cov = Covered { extends_static: true, partial, unmapped: seen.unmapped || out.worker, files: seen.files, funcs: seen.funcs, unnamed: seen.unnamed, ..Default::default() };
                 cov.files.insert(spec.clone());
                 if let Some(node) = out.node {
                     let mut own: BTreeMap<String, FuncNames> = BTreeMap::new();
@@ -315,6 +318,10 @@ impl Js {
                     for names in cov.funcs.values_mut() {
                         names.ran.extend(names.all.intersection(&passed).cloned().collect::<Vec<_>>());
                     }
+                }
+                if partial {
+                    // The functions another engine ran are not known, so whole files count.
+                    cov.funcs.clear();
                 }
                 Ok(cov)
             }),
@@ -567,6 +574,10 @@ impl Adapter for Js {
     fn root(&self) -> &str {
         &self.root
     }
+    fn opened_app(&self) -> Option<String> {
+        let pw = self.peers.playwright.as_ref().filter(|p| self.flavor == Flavor::Playwright && p.app.opened)?;
+        Some(join(&self.root, &pw.config))
+    }
     fn owns(&self, rel: &str) -> bool {
         tracked(rel) && (under_root(&self.root, rel) || self.extra_dirs.iter().any(|d| under_root(d, rel)) || self.outside.contains(rel))
     }
@@ -620,6 +631,9 @@ impl Adapter for Js {
             }
         };
         if is_test {
+            if let Some(pw) = self.peers.playwright.as_ref().filter(|_| self.flavor == Flavor::Playwright) {
+                imports.extend(pw.app.entries.iter().map(|p| format!("{SERVER_SPEC}{p}")));
+            }
             imports.extend(self.setup_files.iter().map(|p| format!("setup:{p}")));
             if let Some(v) = self.peers.vitest.as_ref().filter(|_| self.flavor == Flavor::Vitest) {
                 imports.extend(v.setup_imports.iter().cloned());
@@ -731,7 +745,7 @@ impl Adapter for Js {
             // `select::scan` adds every non-test file for this spec; there is nothing adapter-specific to add.
             return Vec::new();
         }
-        if let Some(p) = spec.strip_prefix("setup:") {
+        if let Some(p) = spec.strip_prefix("setup:").or_else(|| spec.strip_prefix(SERVER_SPEC)) {
             Self::try_path(p, idx, &mut out);
             out.sort();
             out.dedup();
@@ -1145,11 +1159,14 @@ mod tests {
         let page: &[(&str, &[&str])] = &[("http://localhost:5173/", &["http://localhost:5173/used.js"])];
         // Never opened a page.
         assert!(record(&d, scratch.path(), &[], &[]).files.is_empty());
-        // A non-Chromium project, a page that was still open at exit.
-        for mark in ["unsupported", "incomplete"] {
+        // Only non-Chromium pages, a page that was still open at exit.
+        for (page, mark) in [(&[][..], "unsupported"), (page, "incomplete")] {
             let cov = record(&d, scratch.path(), page, &[mark]);
             assert!(cov.files.is_empty(), "{mark}: {:?}", cov.files);
         }
+        // Chromium and WebKit pages: what Chromium ran counts, and the recording says that it is not all.
+        let cov = record(&d, scratch.path(), page, &["unsupported"]);
+        assert!(cov.partial && cov.files.contains("web/public/used.js") && cov.funcs.is_empty());
         // A web worker the page measurement did not see: the spec may depend on anything.
         let cov = record(&d, scratch.path(), page, &["worker"]);
         assert!(cov.unmapped);

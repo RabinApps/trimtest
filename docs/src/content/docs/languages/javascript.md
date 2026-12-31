@@ -106,6 +106,19 @@ in [`trimtest.toml`](/reference/config/):
 "api/**" = ["web/e2e/**"]
 ```
 
+`trimtest check` and `trimtest detect` point out a config with a `webServer` or a `baseURL` whose specs have neither a rule
+nor a recording, and print a `[map]` block to start from.
+
+When `webServer.command` plainly names a script (`node server.js`, `tsx api/main.ts`, or a `package.json` script that
+leads to one), every spec of the config depends on that script and what it imports. Files the server only reads (`public/`)
+still need a rule or a recording, and so does a command behind a `cd`, a workspace flag or a tool such as `next dev`.
+
+Each spec speaks only for itself. When a spec reaches a changed app file (it imports a helper from it, or it starts a
+process and so depends on every file), trimtest still reports the file as [unobserved](/concepts/safety-rules/#unobserved-changes)
+if another spec was not selected and may use it. A `[map]` rule for the file or a valid recording of that spec settles
+it. Specs, and helpers in a test folder that holds specs (`tests`, `e2e`, `web-e2e`, `cypress`, ...), are not app files
+and are never reported this way.
+
 ### Recorded tier (Chromium)
 
 `record --coverage` runs each spec file alone (`--workers=1`) with a small trimtest hook loaded into the
@@ -124,10 +137,11 @@ is the files its pages and its worker executed plus everything the spec statical
 - Backend and SSR code, CSS, HTML and environment or `webServer` config are invisible to both. Static edges and your
   `[map]` rules keep selecting the spec exactly as before. A loaded HTML document is recorded as a file the spec used.
 - A first-party script that cannot be traced to a repository file (a bundle with no source map, a `blob:` or
-  `data:` script) makes the spec depend on every file of the project, and so do web or service workers the
-  page started (their scripts are not part of the page's measurement).
-- A spec is left on the static graph when any of its projects is not Chromium (the
-  coverage API is Chromium-only), when it calls `page.coverage.startJSCoverage` itself, or when collecting
+  `data:` script) makes the spec depend on every file of the project, and so do shared and service workers the
+  page started. The scripts that web workers load are recorded, each as a whole file.
+- When a spec also runs in Firefox or WebKit (the coverage API is Chromium-only), what its Chromium pages ran is recorded.
+  Such a recording only adds: it does not show that the spec uses no other file, and `by_function` does not apply to it.
+- A spec is left on the static graph when none of its pages is Chromium, when it calls `page.coverage.startJSCoverage` itself, or when collecting
   fails, including a popup the app closes by itself (`window.close()`) before the spec ends.
 
 Source maps are only as good as your dev server or build: use the dev server (Vite, webpack, Next) or build with

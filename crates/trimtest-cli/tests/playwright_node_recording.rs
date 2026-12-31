@@ -214,3 +214,56 @@ fn what_ran_before_a_page_navigates_is_not_lost() {
     assert_eq!(after_edit(p, "public/stays.js", "return 1", "return 3"), ["stay"]);
     assert_eq!(after_edit(p, "public/stays.js", "return 2", "return 3"), Vec::<String>::new());
 }
+
+/// Issue 192: the scripts of web workers are measured, so a page with one does not depend on every file. Shared workers
+/// and workers made from a blob are not traceable: those specs still do.
+#[test]
+fn a_page_with_web_workers_depends_on_the_scripts_they_load() {
+    let Some(d) = repo("") else { return };
+    let p = d.path();
+    for spec in ["api", "browser", "data", "evaluate", "minor"] {
+        std::fs::remove_file(p.join(format!("e2e/{spec}.spec.ts"))).unwrap();
+    }
+    // Playwright does not route the requests of nested workers, so the spec serves the files itself.
+    write(
+        p,
+        "e2e/serve.ts",
+        "import http from 'node:http';\nimport { readFile } from 'node:fs/promises';\nexport const serve = () => new Promise<{ url: string; stop: () => void }>((ready) => {\n  const s = http.createServer(async (q, r) => {\n    try {\n      const b = await readFile('public' + q.url);\n      r.writeHead(200, { 'content-type': q.url!.endsWith('html') ? 'text/html' : 'text/javascript' }).end(b);\n    } catch { r.writeHead(404).end(); }\n  }).listen(0, () => ready({ url: `http://localhost:${(s.address() as any).port}`, stop: () => s.close() }));\n});\n",
+    );
+    let page = |start: &str| format!("<!doctype html><title>x</title><script>\nconst got = (e) => {{ document.title = e.data; }};\n{start}\n</script>\n");
+    let pages = [
+        ("module", "new Worker('/mod.js', { type: 'module' }).onmessage = got;", "'mod'"),
+        ("classic", "new Worker('/classic.js').onmessage = got;", "'lib'"),
+        ("nested", "new Worker('/outer.js').onmessage = got;", "'inner'"),
+        ("blob", "new Worker(URL.createObjectURL(new Blob(['postMessage(\"blob\")']))).onmessage = got;", "'blob'"),
+        ("shared", "new SharedWorker('/shared.js').port.onmessage = got;", "'shared'"),
+    ];
+    for (name, start, title) in pages {
+        write(p, &format!("public/{name}.html"), &page(start));
+        let body = format!("  const app = await serve();\n  await page.goto(app.url + '/{name}.html');\n  await expect(page).toHaveTitle({title});\n  await page.goto('about:blank');\n  app.stop();");
+        write(p, &format!("e2e/{name}.spec.ts"), &spec("import { serve } from './serve';", "page", &body));
+    }
+    write(p, "public/mod.js", "import { x } from './dep.js';\npostMessage(x);\n");
+    write(p, "public/dep.js", "export const x = 'mod';\n");
+    write(p, "public/classic.js", "importScripts('/lib.js');\npostMessage(lib);\nclose();\n");
+    write(p, "public/lib.js", "var lib = 'lib';\n");
+    write(p, "public/outer.js", "new Worker('/inner.js').onmessage = (e) => postMessage(e.data);\n");
+    write(p, "public/inner.js", "postMessage('inner');\n");
+    write(p, "public/shared.js", "onconnect = (e) => e.ports[0].postMessage('shared');\n");
+    write(p, "public/unused.js", "export const y = 1;\n");
+    git(p, &["add", "-A"]);
+    git(p, &["commit", "-qm", "workers"]);
+    let (_, log) = record(p);
+    // `blob` and `shared` run code that cannot be traced: they depend on everything.
+    let wide = |narrow: &[&str]| -> Vec<String> {
+        let mut v: Vec<String> = narrow.iter().chain(&["blob", "shared"]).map(|s| s.to_string()).collect();
+        v.sort();
+        v
+    };
+    assert_eq!(after_edit(p, "public/unused.js", "1", "2"), wide(&[]), "{log}");
+    assert_eq!(after_edit(p, "public/mod.js", "(x)", "(x + 1)"), wide(&["module"]));
+    assert_eq!(after_edit(p, "public/dep.js", "'mod'", "'m'"), wide(&["module"]));
+    assert_eq!(after_edit(p, "public/lib.js", "'lib'", "'l'"), wide(&["classic"]));
+    assert_eq!(after_edit(p, "public/outer.js", "e.data", "e"), wide(&["nested"]));
+    assert_eq!(after_edit(p, "public/inner.js", "'inner'", "'i'"), wide(&["nested"]));
+}

@@ -70,7 +70,7 @@ order selected tests, but that is ordering, not detection.
   markup a server renders, environment variables and `webServer` config are invisible to it, so a Playwright
   recording never replaces the static graph or `[map]` (it only adds files); route those through `[map]`.
   With `[playwright] by_function`, a matching file that a server runs needs a `[map]` rule for the same reason.
-  Web workers and service workers started by the page are not measured either, so such a spec depends on every
+  Shared workers and service workers started by the page are not measured either, so such a spec depends on every
   project file. Scripts from a CDN or another origin are treated as third-party code and ignored.
 - Computed loads in a test (`require(x)`, `import('./' + x)`, `` import(`./${x}`) ``, `jest.requireActual(x)`, `vi.mock(x)`,
   `require.context`; Python `importlib.import_module(x)`, `__import__(x)`, `runpy`, `exec(x)`, `pkgutil.iter_modules`;

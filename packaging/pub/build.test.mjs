@@ -44,8 +44,20 @@ test("writes the package with the version and the checksum of each archive", () 
   assert.match(generated, /const version = '1\.2\.3';/);
   assert.ok(generated.includes(`'x86_64-pc-windows-msvc': '${sha("archive")}'`), generated);
   assert.doesNotMatch(generated, /apple-darwin/);
-  assert.match(read(dir, "CHANGELOG.md"), /^## 1\.2\.3$/m);
   for (const file of ["bin/trimtest.dart", "README.md", "LICENSE"]) assert.ok(existsSync(path.join(dir, "out", file)), file);
+});
+
+// pub.dev shows only the changelog of the newest package, so one that lists a single release hides all the earlier ones.
+test("ships the changelog of every release, with links that work outside the docs site", () => {
+  const dir = release();
+  assert.equal(run(dir, "--allow-missing").status, 0);
+  const shipped = read(dir, "CHANGELOG.md");
+  const source = readFileSync(path.join(path.dirname(build), "..", "..", "CHANGELOG.md"), "utf8");
+  assert.match(shipped, /^## 0\.1\.0 /m);
+  assert.equal(shipped.replaceAll("](https://trimtest.dev/", "](/"), source.replaceAll("](https://trimtest.dev/", "](/"));
+  assert.doesNotMatch(shipped, /\]\(\//);
+  // pub.dev refuses a package whose changelog is over 256 KiB.
+  assert.ok(Buffer.byteLength(shipped) < 256 * 1024, `${Buffer.byteLength(shipped)} bytes`);
 });
 
 // pub.dev shows the example on the package page and scores a package without one down.

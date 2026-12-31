@@ -19,6 +19,7 @@ mod jsconfig;
 mod jsdiscovery;
 mod jsreach;
 mod jsrunners;
+mod jswebserver;
 mod jvm;
 mod maestro;
 mod meson;

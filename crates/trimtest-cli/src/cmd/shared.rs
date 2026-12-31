@@ -40,6 +40,7 @@ pub(crate) fn narrow(adapters: Vec<Box<dyn Adapter>>, mut sel: Selection, scope:
         let covered =
             |c: &str| adapters.iter().zip(&keep).zip(&sel.adapters).any(|((a, k), s)| *k && s.full.is_some() && (a.owns(c) || s.reached.iter().any(|r| r == c) || runs_for(a.as_ref(), s, c)));
         sel.unobserved.retain(|c| !(outside(c) || covered(c)));
+        sel.partly_reached.retain(|c| sel.unobserved.contains(c));
         let mut it = keep.iter();
         adapters.retain(|_| *it.next().unwrap());
         let mut it = keep.iter();
@@ -172,13 +173,16 @@ pub(crate) fn compute(root: &Path, base: Option<String>, full: bool, tier: Tier,
     // Strict mode: a changed file nobody is known to reach is uncertainty, so run everything.
     let (mut sel, mut base_id) = (sel, base_id);
     if (scope.strict || cfg.on_unobserved == trimtest_core::config::OnUnobserved::Full) && !sel.unobserved.is_empty() && sel.adapters.iter().any(|a| a.full.is_none()) {
-        eprintln!("trimtest: strict: {} changed file(s) are not known to affect any test (e.g. {}); running everything", sel.unobserved.len(), sel.unobserved[0]);
+        // Say that no test is known to be affected only when that holds for every file.
+        let cause = if sel.partly_reached.is_empty() { "not known to affect any test" } else { "not known to affect only the selected tests" };
+        eprintln!("trimtest: strict: {} changed file(s) are {cause} (e.g. {}); running everything", sel.unobserved.len(), sel.unobserved[0]);
         let named = sel.unobserved.iter().take(3).cloned().collect::<Vec<_>>().join(", ");
         let more = sel.unobserved.len().saturating_sub(3);
         let more = if more > 0 { format!(" and {more} more") } else { String::new() };
-        let mut all = full_selection(&sc, &adapters, &format!("strict: not known to affect any test: {named}{more}"));
+        let mut all = full_selection(&sc, &adapters, &format!("strict: {cause}: {named}{more}"));
         all.changed = sel.changed.clone();
         all.unobserved = sel.unobserved.clone();
+        all.partly_reached = sel.partly_reached.clone();
         // An adapter already running in full keeps its own reason.
         for (new, old) in all.adapters.iter_mut().zip(sel.adapters) {
             if old.full.is_some() {
@@ -302,9 +306,19 @@ pub(crate) fn print_selection(sel: &Selection, untracked: &BTreeSet<String>, lev
         }
     }
     if !sel.unobserved.is_empty() && level != Level::Quiet {
-        println!("\nchanged files no test is known to reach:");
-        for u in &sel.unobserved {
-            println!("  {u}");
+        let (partly, unreached): (Vec<&String>, Vec<&String>) = sel.unobserved.iter().partition(|u| sel.partly_reached.contains(u));
+        if !unreached.is_empty() {
+            println!("\nchanged files no test is known to reach:");
+            for u in unreached {
+                println!("  {u}");
+            }
+        }
+        if !partly.is_empty() {
+            println!("\nchanged files that end-to-end tests that were not selected may use:");
+            for u in partly {
+                println!("  {u}");
+            }
+            println!("(nothing links those tests to the app they open; say which use it with a [map] rule in trimtest.toml)");
         }
         let stray = sel.unobserved.iter().filter(|u| untracked.contains(*u)).count();
         if stray > 0 {

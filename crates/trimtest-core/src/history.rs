@@ -217,6 +217,7 @@ mod tests {
             baseline: "map".into(),
             changed: Vec::new(),
             unobserved: Vec::new(),
+            partly_reached: vec![],
             adapters: vec![AdapterSelection {
                 adapter: "pytest".into(),
                 full: None,
