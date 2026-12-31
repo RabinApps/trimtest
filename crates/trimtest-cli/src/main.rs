@@ -11,6 +11,12 @@ use cmd::run::RunCmdOpts;
 use cmd::select::SelectOpts;
 use cmd::verify::VerifyOpts;
 
+// The Linux releases are musl builds, and musl's own allocator is slow when several threads allocate, as they do to read files. The
+// `override` feature in Cargo.toml gives the C parsers this one too.
+#[cfg(target_env = "musl")]
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 #[derive(Parser)]
 #[command(name = "trimtest", version, about = "Run only the tests a change can reach, across languages.")]
 struct Cli {
