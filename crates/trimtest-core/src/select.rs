@@ -586,12 +586,15 @@ pub fn scan(root: &Path, adapters: &[Box<dyn Adapter>], cfg: &Config, old: Optio
         // Files with a computed load: they import every non-test file but themselves (a test that is edited is
         // selected anyway). One marker edge says so; an edge to each file would make the graph quadratic.
         let mut any_source: Vec<&str> = Vec::new();
+        // Links that only a server makes (see `SERVER_SPEC`).
+        let mut served: BTreeSet<(String, String)> = BTreeSet::new();
         for (from, entry) in &entries {
             let mut edges: BTreeSet<String> = BTreeSet::new();
-            for spec in &entry.ex.imports {
+            let (servers, imports): (Vec<&String>, Vec<&String>) = entry.ex.imports.iter().partition(|s| s.starts_with(crate::adapter::SERVER_SPEC));
+            for (spec, server) in imports.into_iter().map(|s| (s, false)).chain(servers.into_iter().map(|s| (s, true))) {
                 for target in a.resolve(from, spec, &idx) {
-                    if target != *from && idx.has(&target) {
-                        edges.insert(target);
+                    if target != *from && idx.has(&target) && edges.insert(target.clone()) && server {
+                        served.insert((from.clone(), target));
                     }
                 }
             }
@@ -607,7 +610,7 @@ pub fn scan(root: &Path, adapters: &[Box<dyn Adapter>], cfg: &Config, old: Optio
         // recording tier does (see `Adapter::spawns_processes`); a test that only imports a spawner is covered.
         let mut importers: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
         for (from, edges) in &base {
-            for to in edges {
+            for to in edges.iter().filter(|to| !served.contains(&(from.clone(), to.to_string()))) {
                 importers.entry(to.as_str()).or_default().push(from.as_str());
             }
         }
@@ -721,8 +724,12 @@ pub struct AdapterSelection {
 pub struct Selection {
     pub baseline: String,
     pub changed: Vec<String>,
-    /// Changed files that no test is known to reach.
+    /// Changed files that no test is known to reach, and those in `partly_reached`.
     pub unobserved: Vec<String>,
+    /// The part of `unobserved` that some selected test does reach, while other tests may use it unseen (specs that
+    /// open the running app, see `Pass::e2e_gap`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub partly_reached: Vec<String>,
     pub adapters: Vec<AdapterSelection>,
 }
 
@@ -1793,6 +1800,42 @@ impl<'a> Pass<'a> {
         }
     }
 
+    /// For an end-to-end adapter: may a test that was not selected use the changed file `c`, although another one
+    /// reaches it? A spec opens the running app, and no import says which of its files it uses.
+    fn e2e_gap(&self, chosen: &Chosen, c: &str) -> bool {
+        let is_test = |f: &str| self.graph.get(f).is_some_and(|e| e.ex.is_test);
+        // A test of any project (a unit test beside the code) is no part of the app.
+        let any_test = self.ch.scan.graphs.iter().any(|g| g.get(c).is_some_and(|e| e.ex.is_test));
+        let mut skipped = self.tests.iter().filter(|t| !chosen.picked.contains_key(t.as_str())).peekable();
+        if skipped.peek().is_none() || any_test || self.in_test_dir(c) || self.is_mapped(c) {
+            return false;
+        }
+        // A valid recording says what a spec used, so it settles that spec.
+        if self.a.opens_running_app() && skipped.any(|t| self.valid_rec(t).is_none_or(|e| e.partial)) {
+            return true;
+        }
+        // A test that depends on every file (it starts processes, say) is no evidence about this one.
+        let stop = stop_globs(self.ch.cfg, &self.a.name());
+        let (mut seen, mut queue) = (BTreeSet::from([c]), VecDeque::from([c]));
+        walk_importers(&self.rev, &|f| !is_stopped(stop, f) || is_test(f), &mut queue, &mut seen, &mut HashMap::new());
+        !self.rec_hit.contains(c) && !seen.iter().any(|f| is_test(f) && self.valid_rec(f).is_none())
+    }
+
+    /// Is `c` below a test folder (`tests`, `e2e`, `web-e2e`, ...) that holds tests of this adapter? The app does not
+    /// serve such a file, so only its importers use it. Judged by name: specs also sit beside app code.
+    fn in_test_dir(&self, c: &str) -> bool {
+        dir_prefixes(c).iter().any(|d| {
+            let name = d.rsplit('/').next().unwrap_or(d).to_ascii_lowercase();
+            let named = matches!(name.as_str(), "test" | "__tests__" | "spec" | "cypress" | "playwright" | "detox") || ["tests", "e2e", "specs"].iter().any(|s| name.ends_with(s));
+            named && self.tests.iter().any(|t| under_root(d, t))
+        })
+    }
+
+    /// Does a `[map]` rule link `c` to a test of this adapter?
+    fn is_mapped(&self, c: &str) -> bool {
+        self.ch.cfg.map.iter().any(|(pat, targets)| glob::matches(pat, c) && self.tests.iter().any(|t| targets.iter().any(|g| glob::matches(g, t))))
+    }
+
     /// Stage 6b. Directory ownership: tests that live in a directory containing the file. A
     /// fallback, so it runs after every adapter and only for files nothing handled or mentioned.
     /// It is a guess, so not for files the config says are not test input (`unobserved_exclude`).
@@ -1977,12 +2020,6 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
         local_observed.extend(mentioned_all.iter().cloned());
         observed.extend(found);
         let a = pass.a;
-        // Another adapter's unit test reaching a file says nothing about an end-to-end suite: a changed file this
-        // adapter owns and none of its own tests reached stays unobserved, so strict mode runs the suite.
-        if a.is_e2e() {
-            e2e_missed.extend(all_changed.iter().filter(|c| a.owns(c) && !a.borrows(c) && !local_observed.contains(*c) && !is_doc_noise(c)).cloned());
-        }
-
         // 7. Failed last time.
         for f in failed {
             if pass.graph.contains_key(f) {
@@ -1997,6 +2034,14 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
         }
 
         pass.type_checks(&mut chosen);
+
+        // Another adapter's unit test reaching a file says nothing about an end-to-end suite, and neither does one spec
+        // about the others: a changed file this adapter owns stays unobserved unless its own tests settle who uses it,
+        // so strict mode runs the suite.
+        if a.is_e2e() {
+            let owned = all_changed.iter().filter(|c| a.owns(c) && !a.borrows(c) && !is_doc_noise(c));
+            e2e_missed.extend(owned.filter(|c| !local_observed.contains(*c) || pass.e2e_gap(&chosen, c)).cloned());
+        }
 
         renames.annotate(&a.name(), &mut chosen.picked);
         out[at].reached = local_observed.iter().cloned().collect();
@@ -2013,7 +2058,7 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
     }
 
     unobserved.retain(|c| !observed.contains(c) && !traced_in_full.contains(c));
-    unobserved.extend(e2e_missed);
+    unobserved.extend(e2e_missed.iter().cloned());
     for c in &all_changed {
         if !handled.contains(c) && !covered.contains(c) && !traced_in_full.contains(c) && !is_doc_noise(c) {
             unobserved.insert(c.clone());
@@ -2036,7 +2081,11 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
     let mut all_changed = all_changed;
     all_changed.extend(untraced);
 
-    Ok(Selection { baseline: label, changed: all_changed, unobserved: unobserved.into_iter().collect(), adapters: out })
+    let unobserved: Vec<String> = unobserved.into_iter().collect();
+    let reaches = |c: &String| out.iter().any(|a| a.selected.iter().any(|t| t.files.contains(c)));
+    let partly_reached = unobserved.iter().filter(|c| e2e_missed.contains(*c) && reaches(c)).cloned().collect();
+
+    Ok(Selection { baseline: label, changed: all_changed, unobserved, partly_reached, adapters: out })
 }
 
 /// Reason on every test a `run_full_on_default_branch` full run selects.
@@ -2200,7 +2249,7 @@ pub fn full_selection(scan: &Scan, adapters: &[Box<dyn Adapter>], reason: &str) 
             AdapterSelection { adapter: a.name(), full: Some(reason.to_string()), total_tests: selected.len(), selected, reached: Vec::new() }
         })
         .collect();
-    Selection { baseline: "none".into(), changed: vec![], unobserved: vec![], adapters: out }
+    Selection { baseline: "none".into(), changed: vec![], unobserved: vec![], partly_reached: vec![], adapters: out }
 }
 
 /// A type check reads code that never runs. Can it notice, in another file or in code that did not change, that unit `k`
@@ -2341,6 +2390,7 @@ mod tests {
             files: vec!["m.py".into()],
             exec: BTreeMap::from([("m.py".to_string(), exec.iter().map(|s| s.to_string()).collect())]),
             tool: String::new(),
+            partial: false,
             dur: None,
         }
     }
@@ -3040,7 +3090,7 @@ mod tests {
         }
         fn extract(&self, rel: &str, src: &str) -> Extracted {
             let mut e = Reader.extract(rel, src);
-            e.is_test = rel.starts_with("e2e_");
+            e.is_test = rel.rsplit('/').next().unwrap().starts_with("e2e_");
             e
         }
         fn resolve(&self, from: &str, spec: &str, idx: &Index) -> Vec<String> {
@@ -3069,6 +3119,39 @@ mod tests {
         let sel = select(&sc, &adapters, &cfg_default(), &b, &[], None, Tier::Static).unwrap();
         assert_eq!(sel.adapters[0].selected.len(), 1, "the unit test is still selected");
         assert_eq!(sel.unobserved, vec!["lib.py".to_string()], "{:?}", sel.unobserved);
+    }
+
+    /// One spec importing a file says nothing about a spec that opens the app, unless a recording of that spec says
+    /// what it used. Test folders are told by name, so app code beside a spec still counts as app code.
+    #[test]
+    fn a_spec_that_reaches_a_file_speaks_only_for_itself() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path();
+        std::fs::create_dir_all(p.join("web-e2e")).unwrap();
+        std::fs::write(p.join("lib.py"), "X = 1\n").unwrap();
+        std::fs::write(p.join("web-e2e/page.py"), "X = 1\n").unwrap();
+        std::fs::write(p.join("e2e_a.py"), "import lib\nimport web-e2e/page\n").unwrap();
+        std::fs::write(p.join("e2e_b.py"), "X = 2\n").unwrap();
+        std::fs::write(p.join("web-e2e/e2e_c.py"), "import lib\n").unwrap();
+        let adapters: Vec<Box<dyn Adapter>> = vec![Box::new(E2eReader)];
+        let mut map = scan(p, &adapters, &cfg_default(), None).unwrap().to_map(&adapters);
+        std::fs::write(p.join("lib.py"), "X = 2\n").unwrap();
+        std::fs::write(p.join("web-e2e/page.py"), "X = 2\n").unwrap();
+        let run = |map: &Map| {
+            let sc = scan(p, &adapters, &cfg_default(), Some(map)).unwrap();
+            select(&sc, &adapters, &cfg_default(), &Baseline::Map(map), &[], Some(map), Tier::Auto).unwrap()
+        };
+        let sel = run(&map);
+        let picked: Vec<&str> = sel.adapters[0].selected.iter().map(|t| t.test.as_str()).collect();
+        assert_eq!(picked, ["e2e_a.py", "web-e2e/e2e_c.py"]);
+        assert_eq!((sel.unobserved, sel.partly_reached), (vec!["lib.py".to_string()], vec!["lib.py".to_string()]));
+
+        let entry = RecEntry { fp: map.cache["playwright"]["e2e_b.py"].fp.clone(), files: vec!["e2e_b.py".into()], ..rec(&[]) };
+        let partial = RecEntry { partial: true, ..entry.clone() };
+        map.rec.entry("playwright".into()).or_default().insert("e2e_b.py".into(), partial);
+        assert_eq!(run(&map).unobserved, ["lib.py"], "a recording without the WebKit pages does not show that");
+        map.rec.get_mut("playwright").unwrap().insert("e2e_b.py".into(), entry);
+        assert!(run(&map).unobserved.is_empty(), "the recording of e2e_b shows that it does not use lib.py");
     }
 
     /// A `[map]` rule whose target globs match no test selected nothing, so the file is not handled.
@@ -3170,6 +3253,7 @@ mod tests {
                 whole: Vec::new(),
                 unrun: Vec::new(),
                 checked: Vec::new(),
+                partial: false,
                 dur: None,
             },
         );
@@ -3221,6 +3305,7 @@ mod tests {
                 whole: Vec::new(),
                 unrun: Vec::new(),
                 checked: Vec::new(),
+                partial: false,
                 dur: None,
             },
         );

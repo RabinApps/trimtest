@@ -42,6 +42,9 @@ nothing by itself, so it can under-select: `select --json` reports it as `uncert
 exits `3` when nothing else is selected, and a passing `run` exits `3` too, so a CI job does not go green on a change it
 could not trace. The selected tests still run. `run --dry-run` exits `0` in that case, because nothing runs, so there is
 no pass to doubt.
+A file that end-to-end tests drive through a running app (Playwright, Cypress, Detox, ...) is also `unobserved` when some
+tests reach it but others were not selected and may use it:
+[nothing links those to the app](/languages/javascript/#playwright).
 A narrowed run (`--project`, `--shard`) covers only part of the tree. An untraced change that a selected project runs
 in full is covered by that run. With `--project`, a change that a project you did not select reaches (through its
 tests, a `[map]` rule, or a file its tests name) or owns is out of the run's scope and is not reported; any other

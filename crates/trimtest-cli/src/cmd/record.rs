@@ -467,6 +467,7 @@ impl Measurer<'_> {
             whole,
             unrun,
             checked,
+            partial: covered.partial,
             dur: Some(dur_ms),
         })))
     }
