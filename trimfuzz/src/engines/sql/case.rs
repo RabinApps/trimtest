@@ -511,10 +511,13 @@ impl<'a> Case<'a> {
         let t = &self.schema.tables[row.table];
         let Some(place) = self.find(&row) else { return Ok(()) };
         let mut draft = Draft { table: row.table, cells: row.cells, pinned: vec![false; t.columns.len()], needs: Vec::new() };
+        let key = t.key().map_or(&[][..], |k| &k.columns);
         let mut set = Vec::new();
         for _ in 0..1 + self.rng.below(3) {
             let c = self.rng.below(t.columns.len());
-            if t.columns[c].computed || t.columns[c].counted || set.contains(&c) {
+            // Projects seldom change a key.
+            let rare = key.contains(&c) && self.rng.below(8) > 0;
+            if t.columns[c].computed || t.columns[c].counted || rare || set.contains(&c) {
                 continue;
             }
             if let Some(f) = t.foreign.iter().find(|f| f.columns.contains(&c)) {
@@ -534,7 +537,12 @@ impl<'a> Case<'a> {
         }
         let list: Vec<String> = set.iter().map(|c| format!("{} = {}", t.columns[*c].name, self.render(t, *c, &draft.cells[*c]))).collect();
         if self.step(format!("UPDATE {} SET {} WHERE {place}", t.name, list.join(", ")))?.is_ok() {
-            self.here[at].cells = draft.cells;
+            if set.iter().any(|c| key.contains(c)) {
+                // Each later change would need this one to find the row, and a failure could not be made shorter.
+                self.here.swap_remove(at);
+            } else {
+                self.here[at].cells = draft.cells;
+            }
         }
         Ok(())
     }

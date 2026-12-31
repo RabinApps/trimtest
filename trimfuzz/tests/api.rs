@@ -12,8 +12,8 @@ const SECRETS: [(&str, &str); 2] = [("ANNE_TOKEN", "anne-7c1f0e55"), ("BOB_TOKEN
 const FROM_SPEC: &str = "spec_url = \"/openapi.json\"";
 /// Each planted bug, and the one failure that it must give.
 const BUGS: [(&str, &str, &str); 8] = [
-    ("empty-title", "server", "error at server.py:"),
-    ("after-delete", "server", "error at server.py:"),
+    ("empty-title", "http", "error at server.py:"),
+    ("after-delete", "http", "error at server.py:"),
     ("null-pages", "spec", "answer breaks /components/schemas/Note/properties/pages"),
     ("native-crash", "crash", "the server ended during GET /search"),
     ("endless", "hang", "GET /total was not answered in time"),
@@ -96,7 +96,7 @@ impl Project {
         let mut failures = Vec::new();
         for seed in ["1", "2", "3", "4", "5", "6"] {
             self.fuzz(seed, "20");
-            let report = self.run(&["report", "--json"]);
+            let report = self.run(&["report", "--format", "json"]);
             failures = serde_json::from_slice::<Vec<Value>>(&report.stdout).unwrap();
             if failures.len() >= bugs.len() {
                 break;
@@ -175,7 +175,7 @@ fn recorded_values_lead_further_into_an_api_with_a_spec() {
     if !ready() {
         return;
     }
-    let bug = [("team-code", "server", "error at server.py:")];
+    let bug = [("team-code", "http", "error at server.py:")];
     let with_traffic = format!("{FROM_SPEC}\nhar = [\"traffic.har\"]\nexclude = [\"GET /total\"]");
     let p = Project::new(&names(&bug), &with_traffic);
     p.finds(&bug);

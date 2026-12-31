@@ -6,7 +6,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use trimfuzz::config::{Config, Network, FILE_NAME};
 use trimfuzz::engines::{self, Engine, Options, Summary};
-use trimfuzz::store::{Saved, Store};
+use trimfuzz::report::{self, Format};
+use trimfuzz::store::Store;
 use trimfuzz::{discover, network};
 
 /// Find crashes, hangs and runaway memory in your own programs by sending them varied and broken input.
@@ -66,9 +67,8 @@ enum Cmd {
     },
     /// List the saved failures
     Report {
-        /// Print them as JSON
-        #[arg(long)]
-        json: bool,
+        #[arg(long, value_enum, default_value = "text")]
+        format: Format,
     },
 }
 
@@ -106,8 +106,13 @@ fn run(cli: Cli) -> Result<bool> {
     if cli.allow_network {
         config.network = Network::Allow;
     }
-    if let Cmd::Report { json } = cli.command {
-        return report(&config, json).map(|_| true);
+    if let Cmd::Report { format } = cli.command {
+        let mut all = Vec::new();
+        for engine in config.engines() {
+            all.extend(Store::open(&config, engine.name())?.failures()?);
+        }
+        print!("{}", report::render(&all, format, &cli.config.to_string_lossy(), &std::fs::read_to_string(&cli.config)?));
+        return Ok(true);
     }
     let names: &[String] = match &cli.command {
         Cmd::Fuzz { targets, .. } => targets,
@@ -197,27 +202,8 @@ fn print_summary(s: &Summary) {
     }
     s.notes.iter().for_each(|n| println!("  {n}"));
     for f in &s.failures {
-        print_failure(&f.saved, &format!("{}, {} times", if f.new { "new" } else { "known" }, f.times));
+        print!("{}", report::line(&f.saved, &format!("{}, {} times", if f.new { "new" } else { "known" }, f.times)));
     }
-}
-
-fn print_failure(f: &Saved, note: &str) {
-    println!("  {} ({note}{}): {}", f.id, if f.repeats { "" } else { ", did not repeat" }, f.failure.signature);
-    println!("    {} bytes, {} ms. Run it again: {}", f.size, f.ms, f.replay);
-}
-
-fn report(config: &Config, json: bool) -> Result<()> {
-    let mut all = Vec::new();
-    for engine in config.engines() {
-        all.extend(Store::open(config, engine.name())?.failures()?);
-    }
-    if json {
-        println!("{}", serde_json::to_string_pretty(&all)?);
-    } else {
-        println!("{} saved failures", all.len());
-        all.iter().for_each(|f| print_failure(f, &f.target));
-    }
-    Ok(())
 }
 
 fn replay(config: &Config, engine: &dyn Engine, names: &[String]) -> Result<bool> {

@@ -11,6 +11,7 @@ pub mod minimize;
 pub mod mutate;
 pub mod network;
 pub mod oracle;
+pub mod report;
 pub mod rng;
 pub mod runner;
 pub mod sandbox;

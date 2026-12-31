@@ -1,9 +1,9 @@
 //! `trimfuzz.toml`: the programs that may be fuzzed, and their limits. Nothing runs that is not listed here.
+use crate::engines::android::Android;
+use crate::engines::api::Api;
 use crate::engines::cargo_fuzz::{self, FuzzTarget};
 use crate::engines::sql::Sql;
-use crate::engines::api::Api;
 use crate::engines::website::Website;
-use crate::engines::android::Android;
 use crate::engines::Engine;
 use anyhow::{bail, Context, Result};
 use serde::Deserialize;
@@ -25,11 +25,13 @@ struct Raw {
     targets: Vec<Target>,
     #[serde(default)]
     cargo_fuzz: Vec<cargo_fuzz::Table>,
+    #[serde(default)]
     sql: Vec<Sql>,
     #[serde(default, rename = "api")]
     apis: Vec<Api>,
     #[serde(default, rename = "website")]
     websites: Vec<Website>,
+    #[serde(default)]
     android: Vec<Android>,
 }
 
@@ -142,11 +144,7 @@ impl Config {
     pub fn parse(text: &str, root: PathBuf) -> Result<Config> {
         let raw: Raw = toml::from_str(text)?;
         let cargo_fuzz = cargo_fuzz::expand(raw.cargo_fuzz, &root)?;
-        let config = Config { root, network: raw.network, limits: raw.limits, targets: raw.targets, cargo_fuzz };
-        let config = Config { root, network: raw.network, limits: raw.limits, targets: raw.targets, sql: raw.sql };
-        let config = Config { root, network: raw.network, limits: raw.limits, targets: raw.targets, apis: raw.apis };
-        let config = Config { root, network: raw.network, limits: raw.limits, targets: raw.targets, websites: raw.websites };
-        let config = Config { root, network: raw.network, limits: raw.limits, targets: raw.targets, android: raw.android };
+        let config = Config { root, network: raw.network, limits: raw.limits, targets: raw.targets, cargo_fuzz, sql: raw.sql, apis: raw.apis, websites: raw.websites, android: raw.android };
         let engines = config.engines();
         for (i, e) in engines.iter().enumerate() {
             check_name(e.name()).and_then(|()| e.check(&config)).with_context(|| format!("target `{}`", e.name()))?;
@@ -162,15 +160,10 @@ impl Config {
 
     /// Every target, of every kind.
     pub fn engines(&self) -> Vec<&dyn Engine> {
-        let commands = self.targets.iter().map(|t| t as &dyn Engine);
-        commands.chain(self.cargo_fuzz.iter().map(|t| t as &dyn Engine)).collect()
-        let apis = self.apis.iter().map(|a| a as &dyn Engine);
-        self.targets.iter().map(|t| t as &dyn Engine).chain(apis).collect()
-        let targets = self.targets.iter().map(|t| t as &dyn Engine);
-        targets.chain(self.websites.iter().map(|w| w as &dyn Engine)).collect()
-        let mut engines: Vec<&dyn Engine> = self.targets.iter().map(|t| t as &dyn Engine).collect();
-        engines.extend(self.android.iter().map(|a| a as &dyn Engine));
-        engines
+        fn all<E: Engine>(targets: &[E]) -> impl Iterator<Item = &dyn Engine> {
+            targets.iter().map(|t| t as &dyn Engine)
+        }
+        all(&self.targets).chain(all(&self.cargo_fuzz)).chain(all(&self.apis)).chain(all(&self.sql)).chain(all(&self.websites)).chain(all(&self.android)).collect()
     }
 
     pub fn limits_of(&self, target: &Target) -> Limits {
@@ -178,22 +171,6 @@ impl Config {
     }
 
     /// The general limits, with those of one target instead where it names them.
-    pub fn limits_with(&self, own: Option<&LimitOverrides>) -> Limits {
-        let (l, o) = (&self.limits, own.cloned().unwrap_or_default());
-        let targets = self.targets.iter().map(|t| t as &dyn Engine);
-        targets.chain(self.sql.iter().map(|s| s as &dyn Engine)).collect()
-    }
-
-    pub fn limits_of(&self, target: &Target) -> Limits {
-        self.limits_with(&target.limits)
-    }
-
-    pub fn limits_with(&self, overrides: &Option<LimitOverrides>) -> Limits {
-        let (l, o) = (&self.limits, overrides.clone().unwrap_or_default());
-    /// The general limits, with those that a target changes.
-    pub fn limits_with(&self, overrides: Option<&LimitOverrides>) -> Limits {
-        let (l, o) = (&self.limits, overrides.cloned().unwrap_or_default());
-    /// The general limits, with a target's own ones in their place.
     pub fn limits_with(&self, own: Option<&LimitOverrides>) -> Limits {
         let (l, o) = (&self.limits, own.cloned().unwrap_or_default());
         Limits {

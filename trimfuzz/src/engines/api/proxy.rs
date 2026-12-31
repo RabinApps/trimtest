@@ -293,7 +293,7 @@ impl Reported {
     pub fn failure(&self, operation: &str, status: u16) -> Option<Failure> {
         // GraphQL answers its errors with 200.
         if self.code == "ST113" {
-            return Some(Failure { kind: Kind::Server, signature: format!("{operation} answered with a GraphQL error") });
+            return Some(Failure { kind: Kind::Http, signature: format!("{operation} answered with a GraphQL error") });
         }
         if status >= 500 || self.code == "ST101" {
             return None;

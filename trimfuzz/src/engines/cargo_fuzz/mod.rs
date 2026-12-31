@@ -7,9 +7,9 @@ mod report;
 
 pub use discover::discover;
 
-use super::command::matching;
 use super::{Engine, Found, Options, Replayed, Summary};
 use crate::config::{Config, LimitOverrides, Limits};
+use crate::files::matching_if_any;
 use crate::minimize::minimize;
 use crate::oracle::{Failure, Kind};
 use crate::store::{hash, id_of, Saved, Store};
@@ -243,7 +243,7 @@ impl FuzzTarget {
     fn first_inputs(&self, config: &Config, store: &Store, notes: &mut Vec<String>) -> Result<()> {
         let mut paths = Vec::new();
         for pattern in &self.table.seeds {
-            let found = matching(&config.root, &pattern.replace(TARGET, &self.bin))?;
+            let found = matching_if_any(&config.root, &pattern.replace(TARGET, &self.bin))?;
             if found.is_empty() && !pattern.contains(TARGET) {
                 bail!("no file matches seeds {pattern:?}");
             }

@@ -97,7 +97,7 @@ impl Target {
     }
 
     fn saved(&self) -> Vec<Value> {
-        let report: Value = serde_json::from_slice(&self.run(&["report", "--json"]).stdout).unwrap();
+        let report: Value = serde_json::from_slice(&self.run(&["report", "--format", "json"]).stdout).unwrap();
         report.as_array().unwrap().iter().filter(|f| f["target"] == self.name.as_str()).cloned().collect()
     }
 

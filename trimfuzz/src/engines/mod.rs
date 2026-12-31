@@ -7,9 +7,9 @@ use std::path::Path;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
-pub mod cargo_fuzz;
-pub mod api;
 pub mod android;
+pub mod api;
+pub mod cargo_fuzz;
 pub mod command;
 pub mod sql;
 pub mod website;
@@ -86,11 +86,7 @@ pub trait Engine {
 
 /// Looks through a project for targets of one kind, without running anything. Gives config for them, or nothing.
 type Discover = fn(&Path) -> Result<String>;
-const DISCOVER: &[Discover] = &[cargo_fuzz::discover];
-const DISCOVER: &[Discover] = &[sql::discover];
-const DISCOVER: &[Discover] = &[api::discover::discover];
-const DISCOVER: &[Discover] = &[website::discover];
-const DISCOVER: &[Discover] = &[android::discover::discover];
+const DISCOVER: &[Discover] = &[cargo_fuzz::discover, api::discover::discover, sql::discover, website::discover, android::discover::discover];
 
 /// Config for everything that the engines find in a project, to be read and changed by a person before anything runs.
 pub fn discover(root: &Path) -> Result<String> {

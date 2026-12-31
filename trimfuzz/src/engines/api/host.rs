@@ -195,9 +195,9 @@ impl<'a> Host<'a> {
         // The same line of code is the same bug, whichever operation reaches it.
         let at = |otherwise: String| self.place(&seen.said).map_or(otherwise, |p| format!("error at {p}"));
         match &seen.answer {
-            Answer::Got(r) if r.status >= 500 => fail(Kind::Server, at(format!("{operation} answered {}", r.status))),
+            Answer::Got(r) if r.status >= 500 => fail(Kind::Http, at(format!("{operation} answered {}", r.status))),
             Answer::Got(_) | Answer::WasGone => None,
-            Answer::Nothing => fail(Kind::Server, at(format!("{operation} got no answer, only a closed connection"))),
+            Answer::Nothing => fail(Kind::Http, at(format!("{operation} got no answer, only a closed connection"))),
             Answer::Late => fail(Kind::Hang, format!("{operation} was not answered in time")),
             Answer::TooMuchMemory => fail(Kind::Memory, format!("the server used too much memory during {operation}")),
             Answer::Ended => fail(Kind::Crash, at(format!("the server ended during {operation}"))),

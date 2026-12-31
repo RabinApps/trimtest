@@ -149,7 +149,7 @@ impl Engine for Sql {
 
 impl Sql {
     fn limits(&self, config: &Config) -> Limits {
-        config.limits_with(&self.limits)
+        config.limits_with(self.limits.as_ref())
     }
 
     fn access(&self) -> Option<Access> {
@@ -216,7 +216,7 @@ fn first_of(errors: Vec<String>) -> Option<String> {
 fn files(root: &Path, patterns: &[String]) -> Result<Vec<PathBuf>> {
     let mut all: Vec<PathBuf> = Vec::new();
     for pattern in patterns {
-        let mut found = super::command::matching(root, pattern)?;
+        let mut found = crate::files::matching(root, pattern)?;
         found.sort_by_cached_key(|p| natural(&p.to_string_lossy()));
         all.extend(found.into_iter().filter(|p| !all.contains(p)).collect::<Vec<_>>());
     }

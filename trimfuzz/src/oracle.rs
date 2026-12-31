@@ -16,13 +16,10 @@ pub enum Kind {
     Uncaught,
     Hang,
     Memory,
-    /// An HTTP answer that says the server failed, or that a page points to something that is not there.
+    /// An HTTP answer that says the server failed, no answer at all, or a page that points to something that is not there.
     Http,
     /// An exit code or an output that the config calls a failure.
     Rule,
-    /// Someone could reach data of someone else.
-    /// A server's own error: a status of 500 or more, or a connection closed without an answer.
-    Server,
     /// An answer that is not what the spec of the API promises.
     Spec,
     /// Someone can read or change what belongs to another user.
@@ -39,7 +36,6 @@ impl Kind {
             Kind::Memory => "memory",
             Kind::Http => "http",
             Kind::Rule => "rule",
-            Kind::Server => "server",
             Kind::Spec => "spec",
             Kind::Access => "access",
         }
@@ -163,7 +159,6 @@ fn file_name(path: &str) -> &str {
 
 /// A line without its numbers and quoted parts, which often come from the input.
 pub fn steady(line: &str) -> String {
-pub(crate) fn steady(line: &str) -> String {
     VARIES.replace_all(line.trim(), "_").chars().take(200).collect()
 }
 
