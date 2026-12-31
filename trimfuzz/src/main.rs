@@ -101,7 +101,11 @@ fn run(cli: Cli) -> Result<bool> {
         print!("{}", discover::propose(command, &help));
         return Ok(true);
     }
-    let config = Config::load(&cli.config)?;
+    let mut config = Config::load(&cli.config)?;
+    // An engine may have to know: what it fuzzes can have a network of its own.
+    if cli.allow_network {
+        config.network = Network::Allow;
+    }
     if let Cmd::Report { json } = cli.command {
         return report(&config, json).map(|_| true);
     }
@@ -123,7 +127,7 @@ fn run(cli: Cli) -> Result<bool> {
         return broken.end();
     }
     // Before the signal handler, which starts a thread.
-    if config.network == Network::None && !cli.allow_network {
+    if config.network == Network::None {
         network::cut_off()?;
     }
     ctrlc::set_handler(|| STOP.store(true, Ordering::SeqCst))?;

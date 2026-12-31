@@ -146,6 +146,13 @@ impl Store {
         bail!("`{name}` is neither a failure nor an input in the log")
     }
 
+    /// An input that is kept in the corpus as it was sent, by the start of its hash.
+    pub fn kept(&self, name: &str) -> Result<Vec<u8>> {
+        let path = self.corpus()?.into_iter().find(|p| name.len() >= 8 && p.file_name().is_some_and(|f| f.to_string_lossy().starts_with(name)));
+        let path = path.with_context(|| format!("`{name}` is neither a failure nor at least 8 characters of an input's hash in the log"))?;
+        fs::read(&path).with_context(|| format!("cannot read {}", path.display()))
+    }
+
     fn rebuild(&self, target: &Target, max_len: usize, entry: &Entry) -> Result<Vec<u8>> {
         let kept = |name: &str| fs::read(self.folder.join("corpus").join(name)).with_context(|| format!("input {name} is no longer in the corpus"));
         let input = match &entry.recipe {

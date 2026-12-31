@@ -1,0 +1,5 @@
+# For a real emulator, which the tests here do not have. Build the app first: `sh app/build.sh`.
+[[android]]
+name = "planted"
+package = "com.acme.planted"
+apk = "app/out/planted.apk"

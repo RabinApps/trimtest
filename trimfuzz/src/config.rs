@@ -3,6 +3,7 @@ use crate::engines::cargo_fuzz::{self, FuzzTarget};
 use crate::engines::sql::Sql;
 use crate::engines::api::Api;
 use crate::engines::website::Website;
+use crate::engines::android::Android;
 use crate::engines::Engine;
 use anyhow::{bail, Context, Result};
 use serde::Deserialize;
@@ -29,6 +30,7 @@ struct Raw {
     apis: Vec<Api>,
     #[serde(default, rename = "website")]
     websites: Vec<Website>,
+    android: Vec<Android>,
 }
 
 /// Whether programs may use the network. This computer itself (loopback) can always be reached.
@@ -126,6 +128,7 @@ pub struct Config {
     pub sql: Vec<Sql>,
     pub apis: Vec<Api>,
     pub websites: Vec<Website>,
+    pub android: Vec<Android>,
 }
 
 impl Config {
@@ -143,6 +146,7 @@ impl Config {
         let config = Config { root, network: raw.network, limits: raw.limits, targets: raw.targets, sql: raw.sql };
         let config = Config { root, network: raw.network, limits: raw.limits, targets: raw.targets, apis: raw.apis };
         let config = Config { root, network: raw.network, limits: raw.limits, targets: raw.targets, websites: raw.websites };
+        let config = Config { root, network: raw.network, limits: raw.limits, targets: raw.targets, android: raw.android };
         let engines = config.engines();
         for (i, e) in engines.iter().enumerate() {
             check_name(e.name()).and_then(|()| e.check(&config)).with_context(|| format!("target `{}`", e.name()))?;
@@ -164,6 +168,9 @@ impl Config {
         self.targets.iter().map(|t| t as &dyn Engine).chain(apis).collect()
         let targets = self.targets.iter().map(|t| t as &dyn Engine);
         targets.chain(self.websites.iter().map(|w| w as &dyn Engine)).collect()
+        let mut engines: Vec<&dyn Engine> = self.targets.iter().map(|t| t as &dyn Engine).collect();
+        engines.extend(self.android.iter().map(|a| a as &dyn Engine));
+        engines
     }
 
     pub fn limits_of(&self, target: &Target) -> Limits {
