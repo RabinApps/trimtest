@@ -5,6 +5,8 @@
 //! doubt (`else` branches, tuple and enum-case patterns).
 
 use super::*;
+use crate::swift::{swift_bare_name, swift_introduces, swift_name};
+use crate::swift_at::{children, At};
 use std::collections::BTreeSet;
 
 /// What a declaration does with the names it spells.
@@ -21,7 +23,7 @@ pub(crate) struct Uses {
 /// The uses in `node`. `skip` leaves nodes to other units.
 pub(crate) fn uses(node: Node, src: &[u8], skip: &dyn Fn(Node) -> bool) -> Uses {
     let mut w = Scopes { src, skip, scopes: Vec::new(), out: Uses::default() };
-    w.visit(node);
+    w.visit(&At::start(node));
     w.out
 }
 
@@ -33,7 +35,7 @@ struct Scopes<'a> {
 }
 
 /// Does a type spelled here only state what something is? Stating a type runs none of its initializers.
-fn states_a_type(n: Node) -> bool {
+fn states_a_type(n: &At) -> bool {
     let mut p = n.parent();
     while let Some(k) = p {
         match k.kind() {
@@ -57,23 +59,22 @@ fn states_a_type(n: Node) -> bool {
 }
 
 /// Is this the `X` of `X.member`? `X.init`, `X.self` and `X.Type` may still make an `X`.
-fn only_names_a_member(n: Node, src: &[u8]) -> bool {
+fn only_names_a_member(n: &At, src: &[u8]) -> bool {
     let end = match n.parent() {
         Some(p) if p.kind() == "navigation_suffix" => p.parent(),
-        _ => Some(n),
+        _ => Some(*n),
     };
     let next = end.and_then(|e| e.next_named_sibling()).filter(|s| s.kind() == "navigation_suffix");
     next.and_then(|s| s.named_child(0)).is_some_and(|m| !matches!(text(m, src), "init" | "self" | "Type"))
 }
 
-fn children(n: Node) -> Vec<Node> {
-    let mut c = n.walk();
-    n.children(&mut c).collect()
-}
-
 impl Scopes<'_> {
     fn text(&self, n: Node) -> String {
-        super::swift::swift_name(n, self.src).unwrap_or_else(|| text(n, self.src).to_string())
+        if matches!(n.kind(), "simple_identifier" | "type_identifier") {
+            swift_bare_name(n, self.src)
+        } else {
+            text(n, self.src).to_string()
+        }
     }
 
     fn bind(&mut self, names: Vec<String>) {
@@ -109,34 +110,37 @@ impl Scopes<'_> {
     }
 
     /// `let x` directly before: `if let x = y`, `case .a(let x)`. The shorthand `if let x {` uses `x` and is not one.
-    fn is_binding(n: Node) -> bool {
+    fn is_binding(n: &At) -> bool {
         n.kind() == "simple_identifier"
             && n.prev_sibling().is_some_and(|p| p.kind() == "value_binding_pattern")
-            && (n.next_sibling().is_some_and(|s| matches!(s.kind(), "=" | "type_annotation" | ":")) || n.parent().is_some_and(|p| p.kind() == "pattern" && p.child_count() == 2))
+            && (n.next_sibling().is_some_and(|s| matches!(s.kind(), "=" | "type_annotation" | ":")) || n.parent().is_some_and(|p| p.kind() == "pattern" && p.node.child_count() == 2))
     }
 
     fn bindings(&self, n: Node) -> Vec<String> {
         let (mut out, mut stack) = (Vec::new(), vec![n]);
         while let Some(k) = stack.pop() {
-            if Self::is_binding(k) {
-                out.push(self.text(k));
-            }
-            if matches!(k.kind(), "pattern" | "switch_pattern") || k.id() == n.id() {
-                stack.extend(children(k));
+            let (around, kids) = (At::start(k), children(k));
+            for (i, kid) in kids.iter().enumerate() {
+                if Self::is_binding(&around.child(&kids, i)) {
+                    out.push(self.text(*kid));
+                }
+                if matches!(kid.kind(), "pattern" | "switch_pattern") {
+                    stack.push(*kid);
+                }
             }
         }
         out
     }
 
     /// The type `.init` constructs where the declaration states it: `var x: T = .init()`, `func f(x: T = .init())`.
-    fn stated_type(&self, init: Node) -> Option<String> {
+    fn stated_type(&self, init: &At) -> Option<String> {
         let mut n = init.parent().filter(|p| p.kind() == "prefix_expression")?;
         if let Some(p) = n.parent().filter(|p| p.kind() == "call_expression") {
             n = p;
         }
         let around = n.parent()?;
         let of = match around.kind() {
-            "property_declaration" => children(around).into_iter().filter(|k| k.kind() == "type_annotation").collect::<Vec<_>>(),
+            "property_declaration" => children(around.node).into_iter().filter(|k| k.kind() == "type_annotation").collect::<Vec<_>>(),
             "function_declaration" | "init_declaration" => n.prev_sibling().filter(|e| e.kind() == "=").and_then(|e| e.prev_sibling()).filter(|p| p.kind() == "parameter").into_iter().collect(),
             _ => return None,
         };
@@ -145,9 +149,9 @@ impl Scopes<'_> {
         children(stated).into_iter().rfind(|k| k.kind() == "type_identifier").map(|k| self.text(k))
     }
 
-    fn leaf(&mut self, n: Node) {
+    fn leaf(&mut self, n: &At) {
         if n.kind() == "type_identifier" {
-            let name = self.text(n);
+            let name = self.text(n.node);
             if !states_a_type(n) {
                 self.out.makes.insert(name.clone());
             }
@@ -156,7 +160,7 @@ impl Scopes<'_> {
         if n.kind() == "type_identifier" || Self::is_binding(n) {
             return;
         }
-        let Some(name) = super::swift::swift_name(n, self.src) else { return };
+        let Some(name) = swift_name(n.node, n.prev_sibling(), self.src) else { return };
         let parent = n.parent();
         let after_dot = n.prev_sibling().is_some_and(|p| p.kind() == ".") || parent.is_some_and(|p| matches!(p.kind(), "navigation_suffix" | "prefix_expression" | "key_path_expression"));
         if name == "init" {
@@ -176,22 +180,25 @@ impl Scopes<'_> {
         }
     }
 
-    fn visit_all(&mut self, n: Node) {
-        children(n).into_iter().for_each(|k| self.visit(k));
+    fn visit_all(&mut self, n: &At) {
+        let kids = children(n.node);
+        for i in 0..kids.len() {
+            self.visit(&n.child(&kids, i));
+        }
     }
 
-    fn visit(&mut self, n: Node) {
-        if is_ignorable_comment(n, self.src) || (self.skip)(n) || super::swift::swift_introduces(n) || n.kind() == "value_argument_label" {
+    fn visit(&mut self, n: &At) {
+        if is_ignorable_comment(n.node, self.src) || (self.skip)(n.node) || swift_introduces(n) || n.kind() == "value_argument_label" {
             return;
         }
         match n.kind() {
-            _ if n.child_count() == 0 || super::swift::swift_name(n, self.src).is_some() => self.leaf(n),
+            _ if n.node.child_count() == 0 || swift_name(n.node, n.prev_sibling(), self.src).is_some() => self.leaf(n),
             "function_declaration" | "init_declaration" | "subscript_declaration" => {
-                let names = self.parameters(n, "parameter");
+                let names = self.parameters(n.node, "parameter");
                 self.scoped(names, |w| w.visit_all(n));
             }
             "lambda_literal" => {
-                let list = children(n).into_iter().find(|k| k.kind() == "lambda_function_type").and_then(|t| children(t).into_iter().find(|k| k.kind() == "lambda_function_type_parameters"));
+                let list = children(n.node).into_iter().find(|k| k.kind() == "lambda_function_type").and_then(|t| children(t).into_iter().find(|k| k.kind() == "lambda_function_type_parameters"));
                 let names = list.map(|l| self.parameters(l, "lambda_parameter")).unwrap_or_default();
                 self.scoped(names, |w| w.visit_all(n));
             }
@@ -202,15 +209,16 @@ impl Scopes<'_> {
                 self.scopes = outer;
             }
             "statements" => self.scoped(Vec::new(), |w| {
-                for k in children(n) {
-                    w.visit(k);
+                let kids = children(n.node);
+                for (i, k) in kids.iter().enumerate() {
+                    w.visit(&n.child(&kids, i));
                     match k.kind() {
                         "property_declaration" => {
-                            let names = children(k).into_iter().filter(|p| p.kind() == "pattern").filter_map(|p| w.plain_pattern(p)).flatten().collect();
+                            let names = children(*k).into_iter().filter(|p| p.kind() == "pattern").filter_map(|p| w.plain_pattern(p)).flatten().collect();
                             w.bind(names);
                         }
                         "guard_statement" => {
-                            let names = w.bindings(k);
+                            let names = w.bindings(*k);
                             w.bind(names);
                         }
                         _ => {}
@@ -219,24 +227,27 @@ impl Scopes<'_> {
             }),
             "if_statement" | "while_statement" | "switch_entry" | "catch_block" => {
                 // What the condition binds holds for the first block only, not for `else`.
-                let names = self.bindings(n);
+                let names = self.bindings(n.node);
                 let mut first = true;
-                for k in children(n) {
+                let kids = children(n.node);
+                for i in 0..kids.len() {
+                    let k = n.child(&kids, i);
                     if k.kind() == "statements" && std::mem::take(&mut first) {
-                        self.scoped(names.clone(), |w| w.visit(k));
+                        self.scoped(names.clone(), |w| w.visit(&k));
                     } else {
-                        self.visit(k);
+                        self.visit(&k);
                     }
                 }
             }
             "for_statement" => {
-                let kids = children(n);
+                let kids = children(n.node);
                 let names = kids.iter().find(|k| k.kind() == "pattern").and_then(|p| self.plain_pattern(*p));
-                for k in kids {
+                for i in 0..kids.len() {
+                    let k = n.child(&kids, i);
                     match (&names, k.kind()) {
                         (Some(_), "pattern") => {}
-                        (Some(names), "statements" | "where_clause") => self.scoped(names.clone(), |w| w.visit(k)),
-                        _ => self.visit(k),
+                        (Some(names), "statements" | "where_clause") => self.scoped(names.clone(), |w| w.visit(&k)),
+                        _ => self.visit(&k),
                     }
                 }
             }
