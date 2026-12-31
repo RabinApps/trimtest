@@ -1,0 +1,1 @@
+- Packages: the changelog on pub.dev lists every release, not only the newest one.
