@@ -217,6 +217,7 @@ impl Renames {
         }
         m.rewritten = std::mem::take(&mut m.rewritten).into_iter().map(|(p, fp)| (all.get(p.as_str()).map(|s| s.to_string()).unwrap_or(p), fp)).collect();
         m.snap = std::mem::take(&mut m.snap).into_iter().map(|(p, fp)| (all.get(p.as_str()).map(|s| s.to_string()).unwrap_or(p), fp)).collect();
+        m.text = std::mem::take(&mut m.text).into_iter().map(|(p, h)| (all.get(p.as_str()).map(|s| s.to_string()).unwrap_or(p), h)).collect();
         Some(m)
     }
 
@@ -391,6 +392,7 @@ mod tests {
             checked: Vec::new(),
             spawn_checked: false,
             bundles_checked: false,
+            every_file: None,
             unbuilt: false,
             fp: "T".into(),
             files: vec!["lib.py".into(), "t.py".into()],
@@ -400,6 +402,7 @@ mod tests {
             dur: None,
         };
         let map = Map {
+            text: Default::default(),
             rewritten: Default::default(),
             discovery: Default::default(),
             version: crate::map::MAP_VERSION,

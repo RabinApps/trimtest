@@ -109,7 +109,7 @@ impl Results {
 /// `rec` must be the recording of `test`; the function refuses recordings that are stale (the test file changed
 /// since), made by another coverage tool version (`cur_tool`), that did not check for spawned processes, or that
 /// may have missed build-output files or did not measure the whole run.
-pub fn unit_key(snap: &BTreeMap<String, String>, graph: &BTreeMap<String, CacheEntry>, test: &str, rec: &RecEntry, cur_tool: &str, env: &str) -> Option<String> {
+pub fn unit_key(snap: &BTreeMap<String, String>, text: &BTreeMap<String, String>, graph: &BTreeMap<String, CacheEntry>, test: &str, rec: &RecEntry, cur_tool: &str, env: &str) -> Option<String> {
     let entry = graph.get(test)?;
     if snap.get(test)? != &entry.fp || rec.fp != entry.fp {
         return None;
@@ -142,6 +142,7 @@ pub fn unit_key(snap: &BTreeMap<String, String>, graph: &BTreeMap<String, CacheE
             }
         }
     }
+    let everything = everything || rec.every_file == Some(true);
     if everything {
         closure = snap.keys().cloned().collect();
     }
@@ -155,6 +156,11 @@ pub fn unit_key(snap: &BTreeMap<String, String>, graph: &BTreeMap<String, CacheE
         parts.push_str(p);
         parts.push('\0');
         parts.push_str(fp);
+        // The other programs a spawning unit starts can read comments too.
+        if let Some(whole) = text.get(p).filter(|_| everything) {
+            parts.push('\0');
+            parts.push_str(whole);
+        }
         parts.push('\n');
     }
     Some(hash_str(&format!("trimtest-result-v{VERSION}\n{env}\n{parts}")))
@@ -176,6 +182,7 @@ mod tests {
             exec: Default::default(),
             spawn_checked: true,
             bundles_checked: true,
+            every_file: None,
             unbuilt: false,
             tool: "t1".into(),
             stop_at: vec![],
@@ -203,7 +210,7 @@ mod tests {
     }
 
     fn key(snap: &BTreeMap<String, String>, graph: &BTreeMap<String, CacheEntry>, r: &RecEntry) -> Option<String> {
-        unit_key(snap, graph, "test/a.py", r, "t1", "env")
+        unit_key(snap, &BTreeMap::new(), graph, "test/a.py", r, "t1", "env")
     }
 
     #[test]
@@ -238,11 +245,11 @@ mod tests {
         let good = rec("T", &["src/a.py", "test/a.py"]);
         assert!(key(&snap, &graph, &good).is_some());
         assert_eq!(key(&snap, &graph, &rec("stale", &["test/a.py"])), None, "test file changed since recording");
-        assert_eq!(unit_key(&snap, &graph, "test/a.py", &good, "t2", "env"), None, "coverage tool changed");
+        assert_eq!(unit_key(&snap, &BTreeMap::new(), &graph, "test/a.py", &good, "t2", "env"), None, "coverage tool changed");
         assert_eq!(key(&snap, &graph, &RecEntry { spawn_checked: false, ..good.clone() }), None);
         assert_eq!(key(&snap, &graph, &RecEntry { unbuilt: true, ..good.clone() }), None);
         assert_eq!(key(&snap, &graph, &RecEntry { partial: true, ..good.clone() }), None);
-        assert_eq!(unit_key(&snap, &graph, "test/none.py", &good, "t1", "env"), None, "no such unit");
+        assert_eq!(unit_key(&snap, &BTreeMap::new(), &graph, "test/none.py", &good, "t1", "env"), None, "no such unit");
         snap.insert("src/b.py".into(), "unreadable:123".into());
         assert_eq!(key(&snap, &graph, &good), None, "a fingerprint that cannot be computed is never trusted");
     }
@@ -261,7 +268,7 @@ mod tests {
     fn env_changes_the_key() {
         let (snap, graph) = world();
         let r = rec("T", &["src/a.py", "test/a.py"]);
-        assert_ne!(unit_key(&snap, &graph, "test/a.py", &r, "t1", "cmd --a"), unit_key(&snap, &graph, "test/a.py", &r, "t1", "cmd --b"));
+        assert_ne!(unit_key(&snap, &BTreeMap::new(), &graph, "test/a.py", &r, "t1", "cmd --a"), unit_key(&snap, &BTreeMap::new(), &graph, "test/a.py", &r, "t1", "cmd --b"));
     }
 
     #[test]
