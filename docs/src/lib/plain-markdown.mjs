@@ -11,7 +11,7 @@ export function plainMarkdown(body) {
       continue;
     }
     if (marker) fence = marker;
-    else if (/^import\s.*\sfrom\s+['"][^'"]+['"];?\s*$/.test(line) || /^\s*(<\/?Tabs\b[^>]*>|<\/TabItem>|<(TraceFlow|SelectionPipeline)\b[^>]*\/>)\s*$/.test(line)) continue;
+    else if (/^import\s.*\sfrom\s+['"][^'"]+['"];?\s*$/.test(line) || /^\s*(<\/?Tabs\b[^>]*>|<\/TabItem>|<(TraceFlow|SelectionPipeline|SelectiveTestsFigure)\b[^>]*\/>)\s*$/.test(line)) continue;
     const label = !marker && line.match(/^\s*<TabItem\s[^>]*?label="([^"]*)"[^>]*>\s*$/)?.[1];
     const text = label ? `### ${label}` : line;
     // Removed lines must not leave runs of blank ones behind.

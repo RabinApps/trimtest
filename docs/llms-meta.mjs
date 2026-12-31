@@ -23,6 +23,6 @@ export const sections = [
   ['Reference', ['reference/cli', 'reference/config', 'reference/exit-codes', 'reference/json-output', 'reference/support-matrix']],
   ['Compare', ['compare/test-impact-analysis', 'compare/pytest', 'compare/jest-vitest', 'compare/monorepo-tools', 'compare/launchable', 'compare/develocity', 'compare/datadog-tia']],
   ['Trust', ['trust/soundness', 'trust/limits', 'trust/benchmarks', 'trust/changelog']],
-  ['Blog', ['blog', 'blog/first-release']],
+  ['Blog', ['blog', 'blog/design-for-selective-tests', 'blog/first-release']],
   ['Project', ['project/support']],
 ];
