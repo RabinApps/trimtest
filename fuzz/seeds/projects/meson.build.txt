@@ -1,0 +1,11 @@
+project('p', 'c', version: '1.0')
+inc = include_directories('include')
+srcs = ['a.c', f'@inc@.c'] + files('b.c')
+foreach name, deps : {'one': [], 'two': ['x.c']}
+  if get_option('tests') and not meson.is_cross_build()
+    test(name, executable(name, srcs + deps, include_directories: inc), args: ['--x', '@0@'.format(name)])
+  elif 1 + 2 * 3 >= 7 ? true : false
+    continue
+  endif
+endforeach
+subdir('more')

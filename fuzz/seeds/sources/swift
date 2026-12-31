@@ -1,0 +1,10 @@
+simport A
+#if os(macOS)
+@objc final class C: D, E {
+    let x: Int = .init(1)
+    var y: Int { x + 1 }
+    init?(_ a: Int) { guard let b = a.c else { return nil } }
+    func f(by n: Int) -> String { "\(n) \(y)" }
+}
+#endif
+extension C.G where T == Int { static func == (a: G, b: G) -> Bool { true } }

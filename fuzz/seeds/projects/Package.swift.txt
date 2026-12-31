@@ -1,0 +1,3 @@
+// swift-tools-version:5.9
+import PackageDescription
+let package = Package(name: "A", products: [.library(name: "A", targets: ["A"])], targets: [.target(name: "A", dependencies: ["B", .product(name: "C", package: "c")], path: "Sources/A"), .testTarget(name: "ATests", dependencies: ["A"])])

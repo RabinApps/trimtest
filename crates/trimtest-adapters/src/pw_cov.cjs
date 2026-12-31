@@ -57,6 +57,72 @@ async function fetchMap(smu, scriptUrl) {
   }
 }
 
+// Reports the scripts that the web workers of a page load, nested ones included, through the page's own CDP session.
+// Which functions they ran is not read: a worker can end at any time and takes its counts with it. The scripts are known
+// as they load, because every worker waits until this listens to it.
+async function watchWorkers(cdp, onScript) {
+  const attach = { autoAttach: true, waitForDebuggerOnStart: true, flatten: false };
+  const live = new Map(); // CDP session id -> the session of a worker, or of a frame in another process
+  const state = { seen: 0, failed: false, shared: false };
+  let id = 0;
+  const ended = (sessionId) => {
+    const s = live.get(sessionId);
+    live.delete(sessionId);
+    if (s) for (const p of s.pending.values()) p.reject(new Error('the worker ended'));
+  };
+  // `parent` sends a command to the session that reported this one.
+  const attached = (parent, { sessionId, targetInfo }) => {
+    const pending = new Map();
+    const send = (method, params) => new Promise((resolve, reject) => {
+      const message = JSON.stringify({ id: ++id, method, params: params || {} });
+      pending.set(id, { resolve, reject });
+      parent('Target.sendMessageToTarget', { sessionId, message }).catch(reject);
+    });
+    const worker = targetInfo.type === 'worker';
+    live.set(sessionId, { send, pending, worker });
+    if (worker) {
+      state.seen++;
+      onScript({ url: targetInfo.url });
+    }
+    // A frame only has to be let go.
+    const ready = worker ? Promise.all([send('Debugger.enable'), send('Target.setAutoAttach', attach)]) : Promise.resolve();
+    const failed = () => { if (live.has(sessionId)) state.failed = true; };
+    ready.catch(failed).then(() => send('Runtime.runIfWaitingForDebugger')).catch(failed);
+  };
+  const received = ({ sessionId, message }) => {
+    const s = live.get(sessionId);
+    if (!s) return;
+    const m = JSON.parse(message);
+    if (m.method === 'Debugger.scriptParsed' && s.worker) onScript(m.params);
+    if (m.method === 'Debugger.paused') s.send('Debugger.resume').catch(() => {});
+    if (m.method === 'Target.attachedToTarget') attached(s.send, m.params);
+    if (m.method === 'Target.receivedMessageFromTarget') received(m.params);
+    if (m.method === 'Target.detachedFromTarget') ended(m.params.sessionId);
+    const p = m.id && s.pending.get(m.id);
+    if (!p) return;
+    s.pending.delete(m.id);
+    if (m.error) p.reject(new Error(m.error.message));
+    else p.resolve(m.result);
+  };
+  cdp.on('Target.attachedToTarget', (e) => attached((method, params) => cdp.send(method, params), e));
+  cdp.on('Target.receivedMessageFromTarget', received);
+  cdp.on('Target.detachedFromTarget', (e) => ended(e.sessionId));
+  // A shared worker belongs to no page, so it cannot be listened to in time.
+  cdp.on('Target.targetCreated', ({ targetInfo }) => { if (targetInfo.type === 'shared_worker') state.shared = true; });
+  await cdp.send('Target.setDiscoverTargets', { discover: true });
+  await cdp.send('Target.setAutoAttach', attach);
+  // Were the scripts of all `count` workers of the page seen?
+  return async (count) => {
+    // An answer from a worker means that everything it reported before has arrived.
+    const answers = [...live].filter(([, s]) => s.worker).map(([sessionId, s]) => s.send('Debugger.setSkipAllPauses', { skip: true }).catch(() => { if (live.has(sessionId)) state.failed = true; }));
+    let timer;
+    const late = new Promise((resolve) => { timer = setTimeout(() => { state.failed = true; resolve(); }, 2000); });
+    await Promise.race([Promise.all(answers), late]);
+    clearTimeout(timer);
+    return !state.failed && !state.shared && state.seen >= count;
+  };
+}
+
 // Reads what one page runs. V8 forgets what a document ran once the page leaves it, a reload included, and by the time
 // a navigation can be noticed its counts are out of reach. The scripts a document loaded are known as they load, so the
 // ones it takes with it count as run in full.
@@ -96,6 +162,13 @@ async function measure(page) {
   await cdp.send('Profiler.startPreciseCoverage', { callCount: true, detailed: true });
   await cdp.send('Debugger.enable');
   await cdp.send('Debugger.setSkipAllPauses', { skip: true });
+  // Without this (another browser version, say), a page with a worker depends on every file.
+  let allWorkers = async (count) => count === 0;
+  try {
+    allWorkers = await watchWorkers(cdp, (s) => {
+      if (s.url && !s.url.startsWith('__playwright')) entry(s.url, s.sourceMapURL || undefined, false);
+    });
+  } catch (_) {}
 
   // Reading the counts resets them, so a test that reads coverage itself and this would each see a part.
   const own = page.coverage && page.coverage.startJSCoverage;
@@ -105,7 +178,7 @@ async function measure(page) {
       return own.apply(this, a);
     };
   }
-  return async () => {
+  return async (workers) => {
     if (shared) throw new Error('the test reads coverage itself');
     const { result } = await cdp.send('Profiler.takePreciseCoverage');
     for (const r of result) {
@@ -114,6 +187,7 @@ async function measure(page) {
       const e = entry(s.url, s.smu, s.readable);
       for (const [name, called] of names(r.functions)) e.functions.set(name, called || e.functions.get(name) || false);
     }
+    if (!(await allWorkers(workers))) write('mark', { mark: 'worker' });
     await cdp.detach().catch(() => {});
     return ran;
   };
@@ -121,7 +195,7 @@ async function measure(page) {
 
 async function start(page) {
   if (started.has(page)) return started.get(page).p;
-  const st = { urls: new Set(), done: false, p: null };
+  const st = { urls: new Set(), workers: 0, done: false, p: null };
   started.set(page, st);
   st.p = (async () => {
     try {
@@ -130,7 +204,7 @@ async function start(page) {
           if (f === page.mainFrame()) st.urls.add(f.url());
         } catch (_) {}
       });
-      page.on('worker', () => write('mark', { mark: 'worker' }));
+      page.on('worker', () => { st.workers++; });
       st.read = await measure(page);
       st.on = true;
       const close = page.close;
@@ -156,7 +230,7 @@ async function finish(page) {
   try {
     try { st.urls.add(page.url()); } catch (_) {}
     const scripts = [];
-    for (const [url, e] of await st.read()) {
+    for (const [url, e] of await st.read(st.workers)) {
       const functions = e.readable ? [...e.functions] : undefined;
       scripts.push({ url, sourceMappingURL: e.smu, sourceMapText: await fetchMap(e.smu, url), functions });
     }

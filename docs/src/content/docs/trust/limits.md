@@ -70,7 +70,7 @@ order selected tests, but that is ordering, not detection.
   markup a server renders, environment variables and `webServer` config are invisible to it, so a Playwright
   recording never replaces the static graph or `[map]` (it only adds files); route those through `[map]`.
   With `[playwright] by_function`, a matching file that a server runs needs a `[map]` rule for the same reason.
-  Web workers and service workers started by the page are not measured either, so such a spec depends on every
+  Shared workers and service workers started by the page are not measured either, so such a spec depends on every
   project file. Scripts from a CDN or another origin are treated as third-party code and ignored.
 - Computed loads in a test (`require(x)`, `import('./' + x)`, `` import(`./${x}`) ``, `jest.requireActual(x)`, `vi.mock(x)`,
   `require.context`; Python `importlib.import_module(x)`, `__import__(x)`, `runpy`, `exec(x)`, `pkgutil.iter_modules`;
@@ -78,7 +78,7 @@ order selected tests, but that is ordering, not detection.
   depends on every non-test file of its project and is selected for any change there. Only test files and only
   non-literal arguments count: `require('./a')` and `import_module('pkg.a')` stay precise. Loads in non-test code
   (a plugin loader in the library itself) are still not traced by name; recording (`--coverage`) sees them.
-- Frameworks without a recording (Elixir, Zig, SQL, Cypress, WebdriverIO, Patrol, Maestro, Detox,
+- Frameworks without a recording (Elixir, Zig, SQL, C and C++, Cypress, WebdriverIO, Patrol, Maestro, Detox,
   Android instrumented; and Ruby, PHP, .NET, Bun and Deno until `record --coverage` has run, or where it
   [steps aside](/concepts/tiers/)) are never trimmed below their static graph. Their config, lock files and native projects run
   everything, and dynamic loading (computed `require`/`import`, reflection, `eval`, Rails autoload, framework apps)
@@ -87,6 +87,9 @@ order selected tests, but that is ordering, not detection.
   simulator is found; that is a warning, not proof nothing can run (Patrol can fall back to Chrome). Detox follows
   relative imports only. App code that no Maestro flow or Detox test imports is "unobserved": link it with `[map]` or
   set `on_unobserved = "full"`.
+- C and C++: the unit is a test program, so a project with one big test program always runs all of it. A file that a test
+  opens at run time is only known when its name is in the code, the test's arguments or its CMake properties. See
+  [C and C++](/languages/cpp/#what-it-cannot-see).
 - Zig: a module imported by a bare name (a named module from `build.zig`) is not a file and is not followed; only a
   `build.zig` or `build.zig.zon` change forces a full run, so an edit to code reached only that way can select no test.
 - Reported by an internal review, not reproduced with a failing test yet, so treat them as possible gaps:

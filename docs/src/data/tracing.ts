@@ -34,8 +34,10 @@ export const tracing: Tracing[] = [
   { id: 'ruby', name: 'Ruby', runners: 'RSpec, Minitest', traced: 'static graph', measured: "Ruby's own Coverage module (loaded files)", level: 'file' },
   { id: 'php', name: 'PHP', runners: 'PHPUnit, Pest', traced: 'static graph', measured: 'log of files each PHP process loaded', level: 'file' },
   { id: 'dotnet', name: '.NET', runners: 'xUnit, NUnit, MSTest', traced: 'static graph', measured: 'coverlet collector (Cobertura)', level: 'file' },
+  { id: 'meson', name: 'C and C++ (Meson)', runners: 'meson test', traced: 'sources and libraries in meson.build, #include lines', measured: null, note: 'No recorded tier: the static graph decides.', level: 'none' },
   { id: 'zig', name: 'Zig', runners: 'zig test', traced: 'static graph, conservative around named modules', measured: null, note: 'No recorded tier: the static graph decides.', level: 'none' },
   { id: 'elixir', name: 'Elixir', runners: 'ExUnit', traced: 'static graph', measured: null, note: 'No recorded tier: the static graph decides.', level: 'none' },
   { id: 'sql', name: 'SQL / PostgreSQL', runners: 'pgTAP, psql scripts', traced: 'static graph', measured: null, note: 'No recorded tier: the static graph decides.', level: 'none' },
+  { id: 'cpp', name: 'C and C++ (CMake)', runners: 'CTest', traced: 'what CMake links into each test program, plus #include', measured: null, note: 'No recorded tier: the static graph decides.', level: 'none' },
   { id: 'device', name: 'Device and E2E runners', runners: 'Flutter Patrol, Maestro, Detox, Android instrumented', traced: 'static graph', measured: null, note: 'Not recorded: they need a device.', level: 'none' },
 ];

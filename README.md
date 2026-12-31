@@ -32,8 +32,10 @@ language-agnostic core and one adapter per ecosystem. See how it compares with
 | PHP | PHPUnit, Pest | static graph and a file-level recorded tier, see [other languages](https://trimtest.dev/languages/others/) | Beta (PHPUnit, one repo); Pest Experimental |
 | .NET | xUnit, NUnit, MSTest | static graph and a file-level recorded tier (coverlet), see [other languages](https://trimtest.dev/languages/others/) | Beta (xUnit, one repo); NUnit, MSTest Experimental |
 | Elixir | ExUnit | static graph, see [other languages](https://trimtest.dev/languages/others/) | Beta (one repo) |
+| C, C++ (Meson) | `meson test` | sources in `meson.build`, `#include`, linked libraries | Beta |
 | Zig | `zig build test` | `@import("x.zig")`, inline `test` blocks | Experimental |
 | SQL / PostgreSQL | pgTAP (`pg_prove`), plain `psql` scripts | object names (`create table users` and `users`), `\i`/`\ir` includes | Experimental |
+| C, C++ (CMake) | CMake with CTest | what CMake links into each test program, `#include`, see [C and C++](https://trimtest.dev/languages/cpp/) | Experimental |
 | Mobile E2E | Maestro, Android instrumented | static map | Experimental (need a device) |
 
 Maturity mirrors the [support matrix](https://trimtest.dev/reference/support-matrix/), which defines the levels and is the
@@ -73,7 +75,7 @@ cargo install --git https://github.com/RabinApps/trimtest trimtest
 cargo install --path crates/trimtest-cli
 ```
 
-In CI, pin the script and the binary: `curl -fsSL https://raw.githubusercontent.com/RabinApps/trimtest/v0.1.14/install.sh | TRIMTEST_VERSION=v0.1.14 sh`
+In CI, pin the script and the binary: `curl -fsSL https://raw.githubusercontent.com/RabinApps/trimtest/v0.1.15/install.sh | TRIMTEST_VERSION=v0.1.15 sh`
 
 Linux, macOS and Windows (see the [Windows guide](https://trimtest.dev/guides/windows/)). trimtest drives your project's own runner and
 coverage tools and installs none of them: see [what each language needs](https://trimtest.dev/start/install/#requirements-per-language).

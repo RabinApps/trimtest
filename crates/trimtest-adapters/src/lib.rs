@@ -1,5 +1,7 @@
 //! Per-ecosystem adapters and project detection.
 mod android_instr;
+mod cfamily;
+mod cmake;
 mod cov;
 #[cfg(test)]
 mod pw_cov_test;
@@ -8,14 +10,19 @@ mod dart;
 mod detox;
 mod dotnet;
 mod elixir;
+#[cfg(fuzzing)]
+#[doc(hidden)]
+pub mod fuzzing;
 mod go;
 mod js;
 mod jsconfig;
 mod jsdiscovery;
 mod jsreach;
 mod jsrunners;
+mod jswebserver;
 mod jvm;
 mod maestro;
+mod meson;
 mod mobile;
 mod pbxproj;
 mod php;
@@ -29,6 +36,7 @@ mod xcode;
 mod zig;
 
 use ignore::WalkBuilder;
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::Path;
 use trimtest_core::adapter::{join, normalize, under_root};
@@ -451,9 +459,9 @@ fn go_work_member_dirs(root: &Path, dir: &str, ws: &go::GoWorkspace) -> Vec<Stri
 
 /// Is `dir` (below `outer`) a workspace member of the `kind` project rooted at `outer`?
 /// Kinds without a workspace notion always count as members, so their nested markers stay skipped.
-fn is_member(root: &Path, kind: &str, outer: &str, dir: &str, ws: &go::GoWorkspace) -> bool {
+fn is_member(root: &Path, kind: &str, outer: &str, dir: &str, ws: &go::GoWorkspace, js: &mut jsconfig::Workspaces) -> bool {
     match kind {
-        "jest" | "vitest" | "playwright" | "mocha" | "node-test" | "bun" | "deno" | "cypress" | "wdio" => jsconfig::workspace_packages(root, outer).iter().any(|p| p.dir == dir),
+        "jest" | "vitest" | "playwright" | "mocha" | "node-test" | "bun" | "deno" | "cypress" | "wdio" => js.packages(outer).iter().any(|p| p.dir == dir),
         // With workspace mode off a nested module is outside the outer one's `./...` patterns, so it
         // must run as its own project even when a `replace` also names it.
         "go" => ws.active() && go_local_modules(root, outer, ws).iter().any(|(_, d)| d == dir),
@@ -462,6 +470,8 @@ fn is_member(root: &Path, kind: &str, outer: &str, dir: &str, ws: &go::GoWorkspa
             let t = read(root, outer, "pyproject.toml");
             t.contains("tool.uv.workspace") || t.contains("tool.hatch.envs") || t.contains("tool.pdm") || t.contains("tool.poetry.packages")
         }
+        // Meson enters its own directories, which have no `project()`; a nested project is built by itself.
+        "meson" => false,
         _ => true,
     }
 }
@@ -517,6 +527,7 @@ pub(crate) fn detect_with(root: &Path, cfg: &trimtest_core::config::Config, ws: 
             "jvm" => "pom.xml",
             "swift" => "Package.swift",
             "zig" => "build.zig",
+            "meson" => "meson.build",
             "patrol" => "pubspec.yaml",
             "maestro" => ".trimtest-maestro",
             "detox" => "package.json",
@@ -526,8 +537,9 @@ pub(crate) fn detect_with(root: &Path, cfg: &trimtest_core::config::Config, ws: 
             "ruby" => "Gemfile",
             "php" => "composer.json",
             "sql" => sql::MARKER,
+            "cmake" => "CMakeLists.txt",
             other => {
-                eprintln!("trimtest: warning: [[project]] kind `{other}` is not recognised (python, js, rust, go, dart, jvm, swift, zig, patrol, maestro, detox, android-instrumented, dotnet, elixir, ruby, php, sql)");
+                eprintln!("trimtest: warning: [[project]] kind `{other}` is not recognised (python, js, rust, go, dart, jvm, swift, zig, meson, patrol, maestro, detox, android-instrumented, dotnet, elixir, ruby, php, sql, cmake)");
                 continue;
             }
         };
@@ -541,11 +553,13 @@ pub(crate) fn detect_with(root: &Path, cfg: &trimtest_core::config::Config, ws: 
 
     let mut out: Vec<Box<dyn Adapter>> = Vec::new();
     let mut taken: BTreeMap<&'static str, Vec<String>> = BTreeMap::new();
+    let workspaces = RefCell::new(jsconfig::Workspaces::new(root));
+    let mut reach = jsreach::Reach::new(root);
     let mut claim = |kind: &'static str, dir: &str| -> bool {
         let list = taken.entry(kind).or_default();
         // A project nested under a claimed one is skipped only when it is a workspace member of it;
         // a separate project that happens to live below gets its own adapter.
-        if list.iter().any(|r| under_root(r, dir) && (r == dir || is_member(root, kind, r, dir, ws))) {
+        if list.iter().any(|r| under_root(r, dir) && (r == dir || is_member(root, kind, r, dir, ws, &mut workspaces.borrow_mut()))) {
             return false;
         }
         list.push(dir.to_string());
@@ -553,10 +567,18 @@ pub(crate) fn detect_with(root: &Path, cfg: &trimtest_core::config::Config, ws: 
     };
     let strong_py: Vec<String> = markers.iter().filter(|(_, n)| has(n, &["pyproject.toml", "pytest.ini", "setup.py", "setup.cfg", "tox.ini"])).map(|(d, _)| d.clone()).collect();
 
+    let py_config = ["pyproject.toml", "pytest.ini", "setup.py", "setup.cfg", "tox.ini", "conftest.py", "unittest.cfg", "nose2.cfg"];
+    let py_dirs: Vec<String> = markers.iter().filter(|(_, n)| has(n, &py_config)).map(|(d, _)| d.clone()).collect();
+    let loose_py = python::loose_projects(root, &markers, &py_dirs);
+    for dir in &loose_py {
+        markers.entry(dir.clone()).or_default();
+    }
+
     // `[[project]] kind = "patrol" | "maestro" | "detox" | "android-instrumented"` forces that adapter at `dir`.
     let forced = |kind: &str, dir: &str| cfg.project.iter().any(|p| p.kind == kind && p.dir.trim_matches('/') == dir);
     let mut maestro_roots: std::collections::BTreeSet<String> = Default::default();
 
+    let packages: std::collections::BTreeSet<String> = markers.iter().filter(|(_, names)| names.iter().any(|n| n == "package.json")).map(|(d, _)| d.clone()).collect();
     let uv_roots = uv_workspace_roots(root, &markers);
     for (dir, names) in &markers {
         // Python
@@ -564,7 +586,7 @@ pub(crate) fn detect_with(root: &Path, cfg: &trimtest_core::config::Config, ws: 
         let weak_py = !has(names, &["pyproject.toml", "pytest.ini", "setup.py", "setup.cfg", "tox.ini"]);
         let py_ok = has(names, &["pyproject.toml", "pytest.ini", "setup.py", "setup.cfg", "tox.ini"])
             || (names.iter().any(|n| n == "conftest.py") && weak_py && !strong_py.iter().any(|d| under_root(d, dir) || under_root(dir, d)));
-        let py_ok = py_ok || has(names, &["unittest.cfg", "nose2.cfg"]);
+        let py_ok = py_ok || has(names, &["unittest.cfg", "nose2.cfg"]) || loose_py.contains(dir);
         if py_ok && claim("python", dir) {
             out.push(Box::new({
                 let (pythonpath, doctest) = pytest_config(root, dir, names);
@@ -576,6 +598,11 @@ pub(crate) fn detect_with(root: &Path, cfg: &trimtest_core::config::Config, ws: 
                     extra_roots: cfg.import_roots.iter().cloned().chain(pythonpath).chain(uv_roots.iter().cloned()).collect(),
                     doctest,
                     test_files: python::pytest_test_files(root, dir, &markers),
+                    nested: if loose_py.contains(dir) {
+                        py_dirs.iter().chain(&loose_py).filter(|d| *d != dir && under_root(dir, d)).cloned().collect::<std::collections::BTreeSet<_>>().into_iter().collect()
+                    } else {
+                        vec![]
+                    },
                 }
             }));
         }
@@ -594,20 +621,24 @@ pub(crate) fn detect_with(root: &Path, cfg: &trimtest_core::config::Config, ws: 
             }
             let dep = |ns: &[&str]| deps.iter().any(|d| ns.contains(&d.as_str()));
             let jest = has_pkg && (dep(&["jest", "ts-jest", "babel-jest", "@jest/core"]) || has(names, &["jest.config.*"]));
-            let vitest = has_pkg && (dep(&["vitest"]) || has(names, &["vitest.config.*", "vitest.workspace.*"]));
+            let own_vitest = has_pkg && (dep(&["vitest"]) || has(names, &["vitest.config.*", "vitest.workspace.*"]));
+            // Vite+ brings its own Vitest, which `vp test` runs. The package is also a linter and a bundler, so it
+            // alone does not say that the tests are its own when Jest is there too.
+            let vite_plus = has_pkg && dep(&["vite-plus"]) && !dep(&["vitest"]) && (!jest || jsrunners::runs_vite_plus(&pkg));
+            let vitest = own_vitest || vite_plus;
             let tsconfig = jsconfig::load_tsconfig(root, dir);
             let mut aliases = tsconfig.aliases.clone();
             aliases.extend(jsconfig::package_imports(root, dir));
-            let workspace = jsconfig::workspace_packages(root, dir);
+            let workspace = workspaces.borrow_mut().packages(dir);
             // Member packages declare their own `#imports`; treat them as aliases too (over-approximate, never misses).
-            for p in &workspace {
+            for p in workspace.iter() {
                 if p.dir != *dir {
-                    aliases.extend(jsconfig::package_imports(root, &p.dir));
+                    aliases.extend(workspaces.borrow_mut().imports(&p.dir).iter().cloned());
                 }
             }
             let extra_dirs: Vec<String> = workspace.iter().filter(|p| !under_root(dir, &p.dir)).map(|p| p.dir.clone()).collect();
             // Projects without a workspace import each other's files by relative path.
-            let outside = jsreach::outside_files(root, dir, &extra_dirs);
+            let outside = reach.outside_files(dir, &extra_dirs);
             let rc = jsconfig::runner_config(root, dir, names);
             let pw_configs = jsdiscovery::playwright_configs(root, dir, names, &cfg.playwright);
             // Readable configs say exactly which files are Playwright's. Otherwise whole folders are set aside.
@@ -641,13 +672,14 @@ pub(crate) fn detect_with(root: &Path, cfg: &trimtest_core::config::Config, ws: 
                 e2e.extend(detox::e2e_dirs(dir, &detox_config_text(root, dir, names, &pkg)));
             }
             // Mocha, node:test, Bun, Deno, Cypress, WebdriverIO: detected from config, scripts and sources.
-            let mut peers = jsrunners::detect(root, dir, names, &pkg, &deps, has_pkg);
+            let mut peers = jsrunners::detect(root, dir, names, &pkg, &deps, has_pkg, &packages);
             if peers.wdio_guess {
                 eprintln!(
                     "trimtest: warning: no literal `specs` in the WebdriverIO config under `{}`; assuming test/specs/, e2e/ and *.e2e.* (declare it as a string array, or add [tests] globs)",
                     if dir.is_empty() { "." } else { dir.as_str() }
                 );
             }
+            peers.vite_plus = vite_plus;
             peers.vitest = if vitest { jsdiscovery::vitest_rules(root, dir, names) } else { None };
             aliases.extend(peers.vitest.iter().flat_map(|v| v.aliases.iter().cloned()));
             let (deno_aliases, mut exact_imports) = jsrunners::deno_imports(root, dir, names);
@@ -715,7 +747,7 @@ pub(crate) fn detect_with(root: &Path, cfg: &trimtest_core::config::Config, ws: 
                             e2e_dirs: e2e.clone(),
                             aliases: aliases.clone(),
                             base_url: tsconfig.base_url.clone(),
-                            workspace: workspace.clone(),
+                            workspace: workspace.to_vec(),
                             extra_dirs: extra_dirs.clone(),
                             outside: outside.clone(),
                             test_globs: rc.test_globs.clone(),
@@ -839,6 +871,21 @@ pub(crate) fn detect_with(root: &Path, cfg: &trimtest_core::config::Config, ws: 
         if names.iter().any(|n| n == "build.zig") && claim("zig", dir) {
             out.push(Box::new(zig::Zig { root: dir.clone() }));
         }
+        // Meson (C, C++)
+        if names.iter().any(|n| n == "meson.build") {
+            // A dependency copied into the repository is not a suite of this project.
+            let copied = dir.split('/').any(|c| matches!(c, "subprojects" | "vendor" | "third_party" | "third-party"));
+            if (meson::is_project(&read(root, dir, "meson.build")) && !copied || forced("meson", dir)) && claim("meson", dir) {
+                let mut launcher = runner_prefix(cfg, &["meson"], root, dir, &[]);
+                if launcher.is_empty() {
+                    launcher = vec!["meson".into()];
+                }
+                let project = meson::Meson::load(root, dir, launcher);
+                if project.has_tests() || forced("meson", dir) {
+                    out.push(Box::new(project));
+                }
+            }
+        }
         // Maestro: flows live in `.maestro/` beside the app; each such folder is its own project.
         let maestro_root = if names.iter().any(|n| n == ".trimtest-maestro") { Some(dir.clone()) } else { maestro_root_of(dir) };
         if let Some(r) = maestro_root {
@@ -892,6 +939,7 @@ pub(crate) fn detect_with(root: &Path, cfg: &trimtest_core::config::Config, ws: 
                 extra_roots: cfg.import_roots.iter().cloned().chain(uv_roots.iter().cloned()).collect(),
                 doctest: false,
                 test_files: Default::default(),
+                nested: vec![],
             }));
         }
     }
@@ -899,6 +947,12 @@ pub(crate) fn detect_with(root: &Path, cfg: &trimtest_core::config::Config, ws: 
     for dir in dotnet::roots(&markers, &|rel| std::fs::read_to_string(root.join(rel)).unwrap_or_default()) {
         if claim("dotnet", &dir) {
             out.push(Box::new(dotnet::Dotnet::load(root, &dir, &markers)));
+        }
+    }
+    // C and C++ with CMake and CTest.
+    for dir in cmake::roots(root, &markers, &|d| forced("cmake", d)) {
+        if claim("cmake", &dir) {
+            out.push(Box::new(cmake::Cmake::load(root, &dir, cfg.cmake.build_dir.as_deref())));
         }
     }
     // SQL (pgTAP, psql scripts): detected last, so a plain script folder only counts when no other project shares its root.
@@ -1002,7 +1056,7 @@ mod arg_safety {
     }
 
     fn py(runner: python::PyRunner) -> python::Python {
-        python::Python { runner, root: String::new(), prefix: vec![], extra_roots: vec![], doctest: false, test_files: Default::default() }
+        python::Python { runner, root: String::new(), prefix: vec![], extra_roots: vec![], doctest: false, test_files: Default::default(), nested: vec![] }
     }
 
     #[test]
@@ -1076,7 +1130,7 @@ mod arg_safety {
     fn dotnet_sql_maestro_detox_never_read_a_test_file_as_an_option() {
         use std::collections::BTreeMap;
         let proj = dotnet::Proj { dir: String::new(), refs: vec![], test: true, opaque: false, linked: vec![], usings: vec![] };
-        let dn = dotnet::Dotnet { root: String::new(), abs: "/nonexistent".into(), projects: BTreeMap::from([("-dashx.csproj".to_string(), proj)]), solutions: vec![] };
+        let dn = dotnet::Dotnet { root: String::new(), abs: "/nonexistent".into(), projects: BTreeMap::from([("-dashx.csproj".to_string(), proj)]), solutions: vec![], known: Default::default() };
         assert_safe(&dn.run_commands(&s(&["T.cs"]), false), "dotnet");
         assert_safe(&dn.run_commands(&[], true), "dotnet all");
 
@@ -1133,7 +1187,7 @@ mod arg_safety {
         all.push(Box::new(ruby::Ruby { root: "r".into(), rspec: true, minitest: true, rails: false, has_rakefile: true, prefix: vec![], implicit: vec![] }));
         all.push(Box::new(php::Php { root: "x".into(), abs: d.path().into(), pest: false, framework: false, prefix: vec![], extra_triggers: vec![], rules: Default::default() }));
         all.push(Box::new(elixir::Elixir::from_texts("e", &[("e".into(), "def project, do: [app: :m]".into())])));
-        all.push(Box::new(dotnet::Dotnet { root: "n".into(), abs: d.path().into(), projects: Default::default(), solutions: vec![] }));
+        all.push(Box::new(dotnet::Dotnet { root: "n".into(), abs: d.path().into(), projects: Default::default(), solutions: vec![], known: Default::default() }));
         all.push(Box::new(sql::Sql { root: "q".into(), repo: d.path().into(), prefix: vec![] }));
         all.push(Box::new(maestro::Maestro { root: "m".into() }));
         all.push(Box::new(detox::Detox { root: "t".into(), e2e_dirs: vec!["t/e2e".into()], prefix: vec![], aliases: vec![], test_globs: vec![] }));

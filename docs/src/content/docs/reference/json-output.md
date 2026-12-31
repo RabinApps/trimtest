@@ -37,7 +37,8 @@ trimtest select --json
 |---|---|
 | `baseline` | what the change was measured against: `map <id>` for a recorded baseline, or the git ref with `--base` |
 | `changed` | files that changed since the baseline |
-| `unobserved` | changed files no test is known to reach |
+| `unobserved` | changed files no test is known to reach, and those in `partly_reached` |
+| `partly_reached` | the `unobserved` files that some test reaches while an end-to-end test that was not selected may use them too; left out when empty |
 | `adapters[].adapter` | the runner adapter, such as `pytest`, `vitest`, `cargo`, `maven` |
 | `adapters[].full` | `null`, or the reason the whole project was selected |
 | `adapters[].total_tests` | how many tests the project tracks |

@@ -208,6 +208,7 @@ impl Renames {
                         e.files = files.into_iter().collect();
                         e.whole = e.whole.iter().map(|f| map(f)).collect();
                         e.unrun = e.unrun.iter().map(|f| map(f)).collect();
+                        e.checked = e.checked.iter().map(|f| map(f)).collect();
                         e.exec = std::mem::take(&mut e.exec).into_iter().map(|(f, k)| (map(&f), k)).collect();
                         (map(&t), e)
                     })
@@ -387,6 +388,7 @@ mod tests {
             by_function: Vec::new(),
             whole: Vec::new(),
             unrun: Vec::new(),
+            checked: Vec::new(),
             spawn_checked: false,
             bundles_checked: false,
             unbuilt: false,
@@ -394,6 +396,7 @@ mod tests {
             files: vec!["lib.py".into(), "t.py".into()],
             exec: BTreeMap::from([("lib.py".to_string(), vec!["f".to_string()])]),
             tool: String::new(),
+            partial: false,
             dur: None,
         };
         let map = Map {

@@ -60,10 +60,7 @@ pub struct Js {
 
 /// Does this test source use Vitest (imports it, or uses the `vi` global)?
 fn uses_vitest(src: &str) -> bool {
-    src.contains("from 'vitest'")
-        || src.contains("from \"vitest\"")
-        || src.contains("require('vitest')")
-        || src.contains("require(\"vitest\")")
+    ["vitest", "vite-plus/test"].iter().any(|m| [format!("from '{m}'"), format!("from \"{m}\""), format!("require('{m}')"), format!("require(\"{m}\")")].iter().any(|t| src.contains(t)))
         || src.contains("vi.fn(")
         || src.contains("vi.mock(")
         || src.contains("vi.spyOn(")
@@ -94,6 +91,7 @@ pub(crate) fn other_imports(rel: &str, src: &str) -> Vec<String> {
 
 /// Synthetic import: this test loads code through a computed path and depends on every project file.
 const ANY: &str = trimtest_core::adapter::ANY_SPEC;
+use trimtest_core::adapter::SERVER_SPEC;
 
 fn is_test_candidate(rel: &str, flavor: Flavor) -> bool {
     let n = file_name(rel);
@@ -186,10 +184,18 @@ impl Js {
     /// source (Vue compiles `defineProps<Props>()` from the type), or when decorators keep type
     /// metadata. The option for that does nothing in a project without decorators.
     fn only_strips_types(&self, sources: &BTreeMap<String, String>) -> bool {
-        let Some(root) = self.abs.ancestors().nth(self.root.split('/').filter(|d| !d.is_empty()).count()) else { return false };
+        self.repo_root().is_some_and(|root| !self.typechecks(root)) && self.runs_without_types(sources)
+    }
+
+    fn repo_root(&self) -> Option<&Path> {
+        self.abs.ancestors().nth(self.root.split('/').filter(|d| !d.is_empty()).count())
+    }
+
+    /// The same for the code that runs, whether or not a type check runs beside it.
+    fn runs_without_types(&self, sources: &BTreeMap<String, String>) -> bool {
+        let Some(root) = self.repo_root() else { return false };
         self.flavor == Flavor::Vitest
             && self.peers.vitest.as_ref().is_none_or(|v| v.unreadable.is_none())
-            && !self.typechecks(root)
             && !self.config_mentions(root, "plugins")
             && !crate::jsconfig::bundler_config_delegates(root, &self.root)
             && !((self.config_mentions(root, "emitDecoratorMetadata") || crate::jsconfig::tsconfig_may_mention(root, "emitDecoratorMetadata"))
@@ -279,15 +285,17 @@ impl Js {
             steps,
             parse: Box::new(move || {
                 let out = crate::cov::playwright_output(&d2)?;
-                // Not measured (no page, not Chromium, page lost): the spec keeps its static graph.
-                if (out.pages.is_empty() && out.node.is_none()) || out.unsupported || out.incomplete {
+                // Not measured (no page, not Chromium, page lost): the spec keeps its static graph. When only some pages
+                // were not Chromium, the others still say which files the spec uses, though not that it uses no more.
+                let partial = out.unsupported;
+                if (out.pages.is_empty() && (out.node.is_none() || partial)) || out.incomplete {
                     return Ok(Covered::default());
                 }
                 let seen = crate::cov::browser_files(&root, &project, &out.pages);
                 if seen.unmapped {
                     eprintln!("  {spec}: could not trace {} to a repository file (use a dev server or build with source maps)", seen.untraced.join(", "));
                 }
-                let mut cov = Covered { extends_static: true, unmapped: seen.unmapped || out.worker, files: seen.files, funcs: seen.funcs, unnamed: seen.unnamed, ..Default::default() };
+                let mut cov = Covered { extends_static: true, partial, unmapped: seen.unmapped || out.worker, files: seen.files, funcs: seen.funcs, unnamed: seen.unnamed, ..Default::default() };
                 cov.files.insert(spec.clone());
                 if let Some(node) = out.node {
                     let mut own: BTreeMap<String, FuncNames> = BTreeMap::new();
@@ -310,6 +318,10 @@ impl Js {
                     for names in cov.funcs.values_mut() {
                         names.ran.extend(names.all.intersection(&passed).cloned().collect::<Vec<_>>());
                     }
+                }
+                if partial {
+                    // The functions another engine ran are not known, so whole files count.
+                    cov.funcs.clear();
                 }
                 Ok(cov)
             }),
@@ -562,6 +574,10 @@ impl Adapter for Js {
     fn root(&self) -> &str {
         &self.root
     }
+    fn opened_app(&self) -> Option<String> {
+        let pw = self.peers.playwright.as_ref().filter(|p| self.flavor == Flavor::Playwright && p.app.opened)?;
+        Some(join(&self.root, &pw.config))
+    }
     fn owns(&self, rel: &str) -> bool {
         tracked(rel) && (under_root(&self.root, rel) || self.extra_dirs.iter().any(|d| under_root(d, rel)) || self.outside.contains(rel))
     }
@@ -615,6 +631,9 @@ impl Adapter for Js {
             }
         };
         if is_test {
+            if let Some(pw) = self.peers.playwright.as_ref().filter(|_| self.flavor == Flavor::Playwright) {
+                imports.extend(pw.app.entries.iter().map(|p| format!("{SERVER_SPEC}{p}")));
+            }
             imports.extend(self.setup_files.iter().map(|p| format!("setup:{p}")));
             if let Some(v) = self.peers.vitest.as_ref().filter(|_| self.flavor == Flavor::Vitest) {
                 imports.extend(v.setup_imports.iter().cloned());
@@ -629,6 +648,12 @@ impl Adapter for Js {
     }
     fn types_matter(&self, sources: &BTreeMap<String, String>) -> bool {
         !self.only_strips_types(sources)
+    }
+    fn checks_types_apart(&self, sources: &BTreeMap<String, String>) -> bool {
+        self.repo_root().is_some_and(|root| self.typechecks(root)) && self.runs_without_types(sources)
+    }
+    fn type_checks(&self, test: &str) -> Option<Vec<String>> {
+        self.peers.vitest.as_ref().filter(|_| self.flavor == Flavor::Vitest)?.type_checks(test)
     }
     fn reads_only_when_run(&self, rel: &str) -> bool {
         let name = rel.rsplit('/').next().unwrap_or(rel);
@@ -720,7 +745,7 @@ impl Adapter for Js {
             // `select::scan` adds every non-test file for this spec; there is nothing adapter-specific to add.
             return Vec::new();
         }
-        if let Some(p) = spec.strip_prefix("setup:") {
+        if let Some(p) = spec.strip_prefix("setup:").or_else(|| spec.strip_prefix(SERVER_SPEC)) {
             Self::try_path(p, idx, &mut out);
             out.sort();
             out.dedup();
@@ -847,6 +872,7 @@ impl Adapter for Js {
         let launcher: Vec<String> = if self.prefix.is_empty() { vec!["npx".to_string()] } else { self.prefix.clone() };
         let tool: &[&str] = match self.flavor {
             Flavor::Jest => &["jest"],
+            Flavor::Vitest if self.peers.vite_plus => &["vp", "test", "run"],
             Flavor::Vitest => &["vitest", "run"],
             Flavor::Playwright => &["playwright", "test"],
             _ => unreachable!("new-style runners build their own commands"),
@@ -871,6 +897,9 @@ impl Adapter for Js {
             }
         }
         vec![Command { cwd: self.root.clone(), argv }]
+    }
+    fn measures_side_by_side(&self) -> bool {
+        matches!(self.flavor, Flavor::Jest | Flavor::Vitest | Flavor::Mocha | Flavor::NodeTest)
     }
     fn coverage(&self, test: &str, abs_root: &Path, scratch: &Path) -> Option<CoverageRun> {
         // Bun and Deno report lcov, not V8 coverage; Cypress and WebdriverIO have no recording here.
@@ -935,6 +964,9 @@ impl Adapter for Js {
                 let is_ts = |rel: &str| matches!(rel.rsplit_once('.').map(|(_, x)| x), Some("ts" | "tsx" | "mts" | "cts"));
                 let kind: &'static str = if typechecks { "v8-check" } else { "v8" };
                 cov.opaque = (*crate::cov::untraceable_files(&root, kind, CODE, &|rel, _| typechecks && is_ts(rel))).clone();
+                if typechecks && flavor == Flavor::Vitest {
+                    cov.checked = cov.opaque.iter().filter(|f| is_ts(f)).cloned().collect();
+                }
                 Ok(cov)
             }),
         })
@@ -1127,11 +1159,14 @@ mod tests {
         let page: &[(&str, &[&str])] = &[("http://localhost:5173/", &["http://localhost:5173/used.js"])];
         // Never opened a page.
         assert!(record(&d, scratch.path(), &[], &[]).files.is_empty());
-        // A non-Chromium project, a page that was still open at exit.
-        for mark in ["unsupported", "incomplete"] {
+        // Only non-Chromium pages, a page that was still open at exit.
+        for (page, mark) in [(&[][..], "unsupported"), (page, "incomplete")] {
             let cov = record(&d, scratch.path(), page, &[mark]);
             assert!(cov.files.is_empty(), "{mark}: {:?}", cov.files);
         }
+        // Chromium and WebKit pages: what Chromium ran counts, and the recording says that it is not all.
+        let cov = record(&d, scratch.path(), page, &["unsupported"]);
+        assert!(cov.partial && cov.files.contains("web/public/used.js") && cov.funcs.is_empty());
         // A web worker the page measurement did not see: the spec may depend on anything.
         let cov = record(&d, scratch.path(), page, &["worker"]);
         assert!(cov.unmapped);
@@ -1630,6 +1665,28 @@ mod tests {
         assert!(jest.opaque.contains("src/types.ts"), "{:?}", jest.opaque);
         let plain = v8_recording(Flavor::Jest, &[("package.json", "{}"), ("src/a.js", "exports.f = () => 1;\n"), ts], &["src/a.js"]);
         assert!(!plain.opaque.contains("src/types.ts"), "{:?}", plain.opaque);
+        // Vitest checks types in a process of its own, ts-jest as it loads each file.
+        assert!(jest.checked.is_empty() && plain.checked.is_empty());
+        let config = ("vitest.config.ts", "export default { test: { typecheck: { enabled: true } } };\n");
+        let vitest = v8_recording(Flavor::Vitest, &[config, ("src/a.ts", "export const f = () => 1;\n"), ("src/data.json", "{}"), ts], &["src/a.ts"]);
+        assert!(vitest.checked.contains("src/types.ts") && !vitest.checked.contains("src/data.json"), "{:?}", vitest.checked);
+        assert!(vitest.opaque.contains("src/data.json"));
+    }
+
+    #[test]
+    fn a_type_check_is_apart_only_when_nothing_else_reads_the_types() {
+        let apart = |flavor: Flavor, text: &str| {
+            let d = tempfile::tempdir().unwrap();
+            std::fs::write(d.path().join("vitest.config.ts"), text).unwrap();
+            let mut a = runner(flavor, "", all_peers(&[flavor]));
+            a.abs = d.path().to_path_buf();
+            a.checks_types_apart(&BTreeMap::new())
+        };
+        let check = "export default { test: { typecheck: { enabled: true } } };\n";
+        assert!(apart(Flavor::Vitest, check));
+        assert!(!apart(Flavor::Jest, check));
+        assert!(!apart(Flavor::Vitest, "export default { plugins: [vue()], test: { typecheck: { enabled: true } } };\n"));
+        assert!(!apart(Flavor::Vitest, "export default { test: {} };\n"), "no check at all");
     }
 
     /// The functions V8 lists for one load of a module, as (depth, name, called).

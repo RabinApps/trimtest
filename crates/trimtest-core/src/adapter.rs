@@ -16,6 +16,11 @@ pub struct Extracted {
     pub reads: Vec<String>,
 }
 
+/// Prefix of the import that links an end-to-end test to a script of the server it talks to. A change there reaches the
+/// test, but a server that starts processes does not make the test depend on every file: the dev server of nearly
+/// every project does, and a file nothing links to the test is reported anyway.
+pub const SERVER_SPEC: &str = "server:";
+
 /// Reserved import spec: "this file loads code through a computed path (`require(x)`, `importlib.import_module(x)`,
 /// `Class.forName(x)`, `plugin.Open(x)`), so it may use any file". `select::scan` makes the file depend on
 /// every non-test file the adapter owns (the [`ANY_SOURCE_SPEC`] edge), on top of whatever the adapter's own `resolve`
@@ -84,10 +89,15 @@ pub struct Unit {
     pub hash: String,
     /// Names bound at module/class level.
     pub names: Vec<String>,
-    /// Identifiers the unit mentions (`*` = wildcard import).
+    /// Identifiers the unit mentions (`*` = wildcard import). A function whose return type is written out also lists
+    /// `->`, and `->name` for each name in its signature (TypeScript).
     pub refs: Vec<String>,
     /// 1-based inclusive body lines for functions, (0, 0) otherwise.
     pub lines: (u32, u32),
+    /// No other file can read its names, and running it (a type does not run) does nothing but bind them: only code of
+    /// the file itself that mentions a name can notice a change.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub private: bool,
 }
 
 /// `src` with the bodies of the functions that did not run blanked, given the keys of those that did.
@@ -161,6 +171,11 @@ pub struct Covered {
     /// helpers outside the measured classes). Selection treats the ones a test statically
     /// depends on as executed.
     pub opaque: BTreeSet<String>,
+    /// Functions (unit keys) of opaque files that certainly did not run. What only they do, such as starting a
+    /// process, says nothing about the test; every change to the file still does.
+    pub idle: BTreeMap<String, BTreeSet<String>>,
+    /// Opaque files that only a type check reads: were they needed to run the test, the measurement would list them.
+    pub checked: BTreeSet<String>,
     /// The measurement can only add to what the static graph already says (browser coverage cannot see
     /// backend code, markup, styles or config): the test keeps every file it statically depends on.
     pub extends_static: bool,
@@ -171,6 +186,8 @@ pub struct Covered {
     pub unnamed: BTreeSet<String>,
     /// Something ran that coverage cannot trace to files: the test depends on every project file.
     pub unmapped: bool,
+    /// Part of the run was not measured (a WebKit page): `files` only adds, it never shows that a file was not used.
+    pub partial: bool,
 }
 
 /// A measured execution of one test unit: run the steps, then `parse` yields the
@@ -215,6 +232,17 @@ pub trait Adapter: Send + Sync {
     fn types_matter(&self, _sources: &BTreeMap<String, String>) -> bool {
         true
     }
+    /// Is a type check, separate from running the tests, the only thing that reads the types of this project? Then a
+    /// test whose checks [`Adapter::type_checks`] knows is selected for the code it ran, and any one test that starts
+    /// a check covers what the check alone can notice.
+    fn checks_types_apart(&self, _sources: &BTreeMap<String, String>) -> bool {
+        false
+    }
+    /// The type checks that running `test` starts, by name. Each must cover its whole project whichever of its tests starts it,
+    /// and fail on an error in any file. `None` when that is not certain.
+    fn type_checks(&self, _test: &str) -> Option<Vec<String>> {
+        None
+    }
     /// Semantic fingerprint: must not change for formatting/comment-only edits,
     /// and must change for anything that can alter behavior.
     fn fingerprint(&self, rel: &str, src: &str) -> String;
@@ -251,6 +279,11 @@ pub trait Adapter: Send + Sync {
     }
     /// Native commands that run `tests` (or everything when `all`).
     fn run_commands(&self, tests: &[String], all: bool) -> Vec<Command>;
+    /// Commands to run after those of [`Adapter::run_commands`] succeeded, worked out only then: the names of a compiled
+    /// project's tests can be known only once it is built.
+    fn follow_up_commands(&self, _tests: &[String], _all: bool) -> Vec<Command> {
+        Vec::new()
+    }
     /// Why any change this adapter owns must run its whole suite: it is configured, but what it runs
     /// is unknown (`total_tests` is what could be found). Such a suite runs even when that is nothing.
     fn run_all_reason(&self, _total_tests: usize) -> Option<String> {
@@ -340,6 +373,16 @@ pub trait Adapter: Send + Sync {
         let name = self.name();
         ["playwright", "cypress", "maestro", "detox", "patrol", "appium"].iter().any(|p| name.starts_with(p))
     }
+    /// Do this end-to-end runner's tests drive an app that runs in another process? Then their imports do not say which
+    /// of its files they use. Patrol tests import the app and run inside it.
+    fn opens_running_app(&self) -> bool {
+        self.is_e2e() && !self.name().starts_with("patrol")
+    }
+    /// The config that says these end-to-end tests open an app of their own (a `webServer`, a `baseURL`), if one does.
+    /// `check` and `detect` use it to point out that nothing links the tests to the app.
+    fn opened_app(&self) -> Option<String> {
+        None
+    }
     /// Is this file part of the tests (a test file, or a helper only tests use)?
     fn test_side(&self, _rel: &str) -> bool {
         false
@@ -363,6 +406,11 @@ pub trait Adapter: Send + Sync {
     fn tool_version(&self, _abs_root: &std::path::Path) -> String {
         String::new()
     }
+    /// Can several units be measured at the same time? Only when a measurement writes nowhere but to its own scratch
+    /// directory and the runner's own caches allow it: no build directory or report file that two would share.
+    fn measures_side_by_side(&self) -> bool {
+        false
+    }
     /// Run one test unit under the ecosystem's coverage tooling. `scratch` is a private,
     /// empty directory for outputs. `None` = this adapter has no recorded tier.
     fn coverage(&self, _test: &str, _abs_root: &std::path::Path, _scratch: &std::path::Path) -> Option<CoverageRun> {
@@ -372,7 +420,7 @@ pub trait Adapter: Send + Sync {
 
 /// True when `rel` lies under `root` ("" matches everything).
 pub fn under_root(root: &str, rel: &str) -> bool {
-    root.is_empty() || rel == root || rel.starts_with(&format!("{}/", root.trim_end_matches('/')))
+    root.is_empty() || rel == root || rel.strip_prefix(root.trim_end_matches('/')).is_some_and(|rest| rest.starts_with('/'))
 }
 
 /// Path relative to the project root.

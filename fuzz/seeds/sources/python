@@ -1,0 +1,10 @@
+pimport os.path
+from . import a as b
+
+@deco(1)
+class C(b.D):
+    """Doc."""
+    x: int = 1
+
+    def f(self, *a, **k):
+        return f"{self.x!r} {a}"

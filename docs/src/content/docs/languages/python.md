@@ -25,6 +25,10 @@ Imports are parsed with tree-sitter. A package's `__init__.py` chain counts as a
 extra import roots (a `src/` layout, for example). A pyproject, `setup.py` or `pytest.ini` marks a project;
 workspace members (uv, PDM) are part of their parent.
 
+Tests without any of these files are found too, when they use unittest or import pytest. They run from the directory
+that holds their `tests` or `test` directory, or from their own. Leave such a project out with
+[`exclude_projects`](/reference/config/).
+
 ## Recording
 
 ```bash

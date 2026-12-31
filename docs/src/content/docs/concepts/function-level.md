@@ -49,6 +49,14 @@ in `package.json` is enough to track them. So is a decorator anywhere in the pro
 sets `emitDecoratorMetadata`, or extends a preset from a package other than `@tsconfig/*`. Verified on Vitest 2 and Jest 29. Vitest is
 measured with `--pool=threads` because forked workers are killed before they flush V8 coverage.
 
+With Vitest's `typecheck` on, a type can fail a test that never runs the file it is in. Vitest starts `tsc` once per
+project, whichever tests it is given, and it checks every file of the `tsconfig`. So a recorded test is selected for the
+code it ran, and one type-checked test is added for each Vitest project where a changed file belongs to the recorded
+tests, with the reason `type-checks <project>`. A test that is selected anyway does this when it can. It applies to
+the tests that `typecheck.include` names, when `enabled` is `true`, `ignoreSourceErrors` is off, the checker is `tsc` or
+`vue-tsc`, and nothing else in the config needs the types (the plugins and decorators above). Otherwise every
+recorded test that depends on the changed type is selected. A recording made before this existed must be made again.
+
 ## Other languages
 
 Rust, Java and Kotlin recordings are function-level too (Rust by the functions a test executed, from `cargo llvm-cov`

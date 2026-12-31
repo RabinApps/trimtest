@@ -76,6 +76,8 @@ mod tests {
             by_function: vec![],
             whole: vec![],
             unrun: vec![],
+            checked: Vec::new(),
+            partial: false,
             dur,
         }
     }
@@ -89,6 +91,7 @@ mod tests {
             baseline: "map".into(),
             changed: vec![],
             unobserved: vec![],
+            partly_reached: vec![],
             adapters: vec![AdapterSelection { adapter: adapter.into(), full: None, total_tests: total, selected: selected.iter().map(|t| picked(t)).collect(), reached: Vec::new() }],
         }
     }

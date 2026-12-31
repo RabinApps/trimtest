@@ -1,4 +1,4 @@
-use crate::adapter::{under_root, Adapter, Index, Unit, UnitKind};
+use crate::adapter::{under_root, Adapter, Extracted, Index, Unit, UnitKind};
 use crate::config::Config;
 use crate::glob;
 use crate::hash_bytes;
@@ -26,6 +26,10 @@ const INERT_EXT: &[&str] = &["md", "markdown", "txt", "png", "jpg", "jpeg", "gif
 pub fn is_skipped_dir(path: &Path) -> bool {
     let Some(name) = path.file_name().and_then(|n| n.to_str()) else { return false };
     if ALWAYS_SKIP.contains(&name) {
+        return true;
+    }
+    // A CMake build directory, whatever its name. One made inside the sources is not only that.
+    if path.join("CMakeCache.txt").exists() && !path.join("CMakeLists.txt").exists() {
         return true;
     }
     let parent = path.parent().unwrap_or(path);
@@ -105,7 +109,7 @@ fn is_inert(path: &str) -> bool {
 /// Extensions of files that are program text some adapter parses for imports.
 const CODE_EXT: &[&str] = &[
     "js", "jsx", "mjs", "cjs", "ts", "tsx", "mts", "cts", "py", "pyi", "rs", "go", "java", "kt", "kts", "rb", "php", "cs", "fs", "vb", "ex", "exs", "erl", "hrl", "dart", "swift", "m", "mm", "h",
-    "hpp", "c", "cc", "cpp", "zig", "scala", "groovy", "gradle",
+    "hpp", "hh", "hxx", "inl", "ipp", "tpp", "c", "cc", "cpp", "cxx", "cu", "zig", "scala", "groovy", "gradle",
 ];
 
 /// A tracked file a test may read at run time without executing a line of it: data, fixtures, configuration,
@@ -419,6 +423,56 @@ fn discovery_hash(a: &dyn Adapter) -> String {
     }
 }
 
+/// What an adapter reads from one file: its path, fingerprint, imports and units.
+type FileRead = (String, String, Extracted, Option<Vec<Unit>>);
+
+/// The fingerprint of a file, and its text when an adapter reads it.
+fn read_file(abs: &Path, rel: &str, owner: Option<&dyn Adapter>) -> (String, Option<String>) {
+    match std::fs::metadata(abs).map(|m| m.len()) {
+        Err(_) => (unreadable_fp(), None),
+        // Too large to parse: hash the real bytes so an edit (a big lockfile) is still seen.
+        Ok(n) if n > MAX_PARSE_BYTES => (hash_file_streaming(abs).unwrap_or_else(|_| unreadable_fp()), None),
+        Ok(_) => match std::fs::read(abs) {
+            Err(_) => (unreadable_fp(), None),
+            // Line endings are not content: a CRLF checkout (core.autocrlf on Windows) must select
+            // exactly what an LF checkout does, so text is normalised before it is hashed or parsed.
+            Ok(bytes) => match (owner, std::str::from_utf8(&bytes)) {
+                (Some(a), Ok(text)) => {
+                    let text = crate::adapter::normalize_eol(text);
+                    (a.fingerprint(rel, &text), Some(text.into_owned()))
+                }
+                // Not UTF-8: keep it in the graph (lossy text) but fingerprint the exact bytes.
+                (Some(_), Err(_)) => (hash_bytes(&bytes), Some(String::from_utf8_lossy(&bytes).into_owned())),
+                (None, Ok(text)) => (hash_bytes(crate::adapter::normalize_eol(text).as_bytes()), None),
+                (None, Err(_)) => (hash_bytes(&bytes), None),
+            },
+        },
+    }
+}
+
+/// `f` of every item, in the order of the items, on all cores: parsing is most of a scan.
+pub fn in_parallel<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(items.len().div_ceil(64));
+    if threads <= 1 {
+        return items.iter().map(f).collect();
+    }
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let work = || {
+        let mut out = Vec::new();
+        loop {
+            let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let Some(item) = items.get(i) else { return out };
+            out.push((i, f(item)));
+        }
+    };
+    let mut done: Vec<(usize, R)> = std::thread::scope(|s| {
+        let workers: Vec<_> = (0..threads).map(|_| s.spawn(work)).collect();
+        workers.into_iter().flat_map(|w| w.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic))).collect()
+    });
+    done.sort_by_key(|(i, _)| *i);
+    done.into_iter().map(|(_, r)| r).collect()
+}
+
 pub fn scan(root: &Path, adapters: &[Box<dyn Adapter>], cfg: &Config, old: Option<&Map>) -> Result<Scan> {
     let mut snap = BTreeMap::new();
     let mut sources = BTreeMap::new();
@@ -455,33 +509,39 @@ pub fn scan(root: &Path, adapters: &[Box<dyn Adapter>], cfg: &Config, old: Optio
         eprintln!("trimtest: warning: {} path(s) could not be read and are not tracked, e.g. {}", skipped.len(), skipped.iter().take(3).cloned().collect::<Vec<_>>().join("; "));
     }
 
-    for rel in &paths {
-        let abs = root.join(rel);
-        let owner = adapters.iter().find(|a| a.owns(rel));
-        let (fp, src) = match std::fs::metadata(&abs).map(|m| m.len()) {
-            Err(_) => (unreadable_fp(), None),
-            // Too large to parse: hash the real bytes so an edit (a big lockfile) is still seen.
-            Ok(n) if n > MAX_PARSE_BYTES => (hash_file_streaming(&abs).unwrap_or_else(|_| unreadable_fp()), None),
-            Ok(_) => match std::fs::read(&abs) {
-                Err(_) => (unreadable_fp(), None),
-                // Line endings are not content: a CRLF checkout (core.autocrlf on Windows) must select
-                // exactly what an LF checkout does, so text is normalised before it is hashed or parsed.
-                Ok(bytes) => match (owner, std::str::from_utf8(&bytes)) {
-                    (Some(a), Ok(text)) => {
-                        let text = crate::adapter::normalize_eol(text);
-                        (a.fingerprint(rel, &text), Some(text.into_owned()))
-                    }
-                    // Not UTF-8: keep it in the graph (lossy text) but fingerprint the exact bytes.
-                    (Some(_), Err(_)) => (hash_bytes(&bytes), Some(String::from_utf8_lossy(&bytes).into_owned())),
-                    (None, Ok(text)) => (hash_bytes(crate::adapter::normalize_eol(text).as_bytes()), None),
-                    (None, Err(_)) => (hash_bytes(&bytes), None),
-                },
-            },
-        };
+    // Cached extractions are only trusted when the same trimtest version wrote them.
+    let old = old.filter(|m| m.tool == crate::map::TOOL_VERSION);
+    let old_caches: Vec<Option<&BTreeMap<String, CacheEntry>>> =
+        adapters.iter().map(|a| old.filter(|m| m.discovery.get(&a.name()).cloned().unwrap_or_default() == discovery_hash(a.as_ref())).and_then(|m| m.cache.get(&a.name()))).collect();
+    // Everything that needs a file's syntax tree happens in one go, for all adapters, so that it is parsed once.
+    let files = in_parallel(&paths, |rel| {
+        let owners: Vec<usize> = (0..adapters.len()).filter(|i| adapters[*i].owns(rel)).collect();
+        let (fp, src) = read_file(&root.join(rel), rel, owners.first().map(|i| adapters[*i].as_ref()));
+        let read: Vec<(usize, FileRead)> = src
+            .iter()
+            .flat_map(|src| owners.iter().map(move |i| (*i, src)))
+            .map(|(i, src)| {
+                let a = &adapters[i];
+                let fp = a.fingerprint(rel, src);
+                let (ex, units) = match old_caches[i].and_then(|c| c.get(rel)) {
+                    Some(hit) if hit.fp == fp && hit.units.is_some() => (hit.ex.clone(), hit.units.clone()),
+                    Some(hit) if hit.fp == fp => (hit.ex.clone(), a.units(rel, src)),
+                    _ => (a.extract(rel, src), a.units(rel, src)),
+                };
+                (i, (rel.clone(), fp, ex, units))
+            })
+            .collect();
+        (fp, src, read)
+    });
+    let mut read_by: Vec<Vec<FileRead>> = adapters.iter().map(|_| Vec::new()).collect();
+    for (rel, (fp, src, read)) in paths.iter().zip(files) {
         if let Some(text) = src {
             sources.insert(rel.clone(), text);
         }
         snap.insert(rel.clone(), fp);
+        for (i, file) in read {
+            read_by[i].push(file);
+        }
     }
 
     // `ignore`-matched files never enter the graph; only their content fingerprints are kept so a
@@ -506,22 +566,12 @@ pub fn scan(root: &Path, adapters: &[Box<dyn Adapter>], cfg: &Config, old: Optio
         }
     }
 
-    // Cached extractions are only trusted when the same trimtest version wrote them.
-    let old = old.filter(|m| m.tool == crate::map::TOOL_VERSION);
     let mut graphs = Vec::new();
-    for a in adapters {
-        let old_cache = old.filter(|m| m.discovery.get(&a.name()).cloned().unwrap_or_default() == discovery_hash(a.as_ref())).and_then(|m| m.cache.get(&a.name()));
+    for (a, read) in adapters.iter().zip(read_by) {
         let mut entries: BTreeMap<String, CacheEntry> = BTreeMap::new();
         let mut idx = Index::default();
-        for rel in paths.iter().filter(|p| a.owns(p)) {
-            let Some(src) = sources.get(rel) else { continue };
-            let fp = a.fingerprint(rel, src);
-            let (ex, units) = match old_cache.and_then(|c| c.get(rel)) {
-                Some(hit) if hit.fp == fp && hit.units.is_some() => (hit.ex.clone(), hit.units.clone()),
-                Some(hit) if hit.fp == fp => (hit.ex.clone(), a.units(rel, src)),
-                _ => (a.extract(rel, src), a.units(rel, src)),
-            };
-            let mut ex = ex;
+        for (rel, fp, mut ex, units) in read {
+            let rel = &rel;
             if !ex.is_test && cfg.tests.iter().any(|g| glob::matches(g, rel)) {
                 ex.is_test = true;
             }
@@ -536,12 +586,15 @@ pub fn scan(root: &Path, adapters: &[Box<dyn Adapter>], cfg: &Config, old: Optio
         // Files with a computed load: they import every non-test file but themselves (a test that is edited is
         // selected anyway). One marker edge says so; an edge to each file would make the graph quadratic.
         let mut any_source: Vec<&str> = Vec::new();
+        // Links that only a server makes (see `SERVER_SPEC`).
+        let mut served: BTreeSet<(String, String)> = BTreeSet::new();
         for (from, entry) in &entries {
             let mut edges: BTreeSet<String> = BTreeSet::new();
-            for spec in &entry.ex.imports {
+            let (servers, imports): (Vec<&String>, Vec<&String>) = entry.ex.imports.iter().partition(|s| s.starts_with(crate::adapter::SERVER_SPEC));
+            for (spec, server) in imports.into_iter().map(|s| (s, false)).chain(servers.into_iter().map(|s| (s, true))) {
                 for target in a.resolve(from, spec, &idx) {
-                    if target != *from && idx.has(&target) {
-                        edges.insert(target);
+                    if target != *from && idx.has(&target) && edges.insert(target.clone()) && server {
+                        served.insert((from.clone(), target));
                     }
                 }
             }
@@ -557,12 +610,13 @@ pub fn scan(root: &Path, adapters: &[Box<dyn Adapter>], cfg: &Config, old: Optio
         // recording tier does (see `Adapter::spawns_processes`); a test that only imports a spawner is covered.
         let mut importers: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
         for (from, edges) in &base {
-            for to in edges {
+            for to in edges.iter().filter(|to| !served.contains(&(from.clone(), to.to_string()))) {
                 importers.entry(to.as_str()).or_default().push(from.as_str());
             }
         }
-        let with_importers = |matches: &dyn Fn(&String, &str) -> bool, through: &dyn Fn(&str) -> bool| {
-            let mut out: BTreeSet<String> = froms.iter().filter(|f| sources.get(*f).is_some_and(|src| matches(f, src))).cloned().collect();
+        let with_importers = |matches: &(dyn Fn(&String, &str) -> bool + Sync), through: &dyn Fn(&str) -> bool| {
+            let matching = in_parallel(&froms, |f| sources.get(f).is_some_and(|src| matches(f, src)));
+            let mut out: BTreeSet<String> = froms.iter().zip(matching).filter(|(_, m)| *m).map(|(f, _)| f.clone()).collect();
             let mut queue: Vec<String> = out.iter().cloned().collect();
             // The files with a computed load import every non-test file: they join once, at the first one.
             let mut any_joined = false;
@@ -670,8 +724,12 @@ pub struct AdapterSelection {
 pub struct Selection {
     pub baseline: String,
     pub changed: Vec<String>,
-    /// Changed files that no test is known to reach.
+    /// Changed files that no test is known to reach, and those in `partly_reached`.
     pub unobserved: Vec<String>,
+    /// The part of `unobserved` that some selected test does reach, while other tests may use it unseen (specs that
+    /// open the running app, see `Pass::e2e_gap`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub partly_reached: Vec<String>,
     pub adapters: Vec<AdapterSelection>,
 }
 
@@ -1532,11 +1590,16 @@ impl<'a> Pass<'a> {
         let rev = &self.rev;
         let types_matter = a.types_matter(&self.ch.scan.sources);
         let old_cache = self.ch.recorded.and_then(|m| m.cache.get(&a.name()));
+        let apart = a.checks_types_apart(&self.ch.scan.sources);
         for (t, e) in r {
             if self.valid_rec(t).is_none() {
                 continue;
             }
-            for f in self.ch.all_changed.iter().filter(|c| e.files.contains(c)) {
+            // What only the type check can notice is left to `type_checks`: this test counts for the code it ran.
+            let apart = apart && a.type_checks(t).is_some();
+            let types_matter = types_matter && !apart;
+            let ran = |f: &str| e.files.iter().any(|x| x == f) && !(apart && e.checked.iter().any(|x| x == f));
+            for f in self.ch.all_changed.iter().filter(|c| ran(c)) {
                 let new_units = graph.get(f.as_str()).and_then(|g| g.units.as_ref());
                 let old_units = old_cache.and_then(|c| c.get(f.as_str())).and_then(|c| c.units.as_ref());
                 let mut unit_key = String::new();
@@ -1544,9 +1607,9 @@ impl<'a> Pass<'a> {
                     // The recording knows that this file was used, not which of its functions ran.
                     _ if e.whole.contains(f) => Some(format!("executes {f} (recorded)")),
                     (Some(n), Some(o), Some(exec)) => {
-                        let mut importers: Vec<&str> = rev.all(f).into_iter().filter(|g| e.files.iter().any(|x| x == g)).collect();
+                        let mut importers: Vec<&str> = rev.all(f).into_iter().filter(|g| ran(g)).collect();
                         let built_only = a.runs_only_when_built(f);
-                        importers.extend(self.broad.iter().filter(|(_, full)| **full || !built_only).map(|(g, _)| *g).filter(|g| *g != f.as_str() && e.files.iter().any(|x| x == g)));
+                        importers.extend(self.broad.iter().filter(|(_, full)| **full || !built_only).map(|(g, _)| *g).filter(|g| *g != f.as_str() && ran(g)));
                         unit_decision(f, o, n, exec, e, &importers, old_cache, types_matter).map(|(r, k)| {
                             unit_key = k;
                             r
@@ -1574,9 +1637,9 @@ impl<'a> Pass<'a> {
                         if changed_stmt {
                             Some(format!("executes {f} (recorded)"))
                         } else {
-                            let mut importers: Vec<&str> = rev.all(f).into_iter().filter(|g| e.files.iter().any(|x| x == g)).collect();
+                            let mut importers: Vec<&str> = rev.all(f).into_iter().filter(|g| ran(g)).collect();
                             let built_only = a.runs_only_when_built(f);
-                            importers.extend(self.broad.iter().filter(|(_, full)| **full || !built_only).map(|(g, _)| *g).filter(|g| *g != f.as_str() && e.files.iter().any(|x| x == g)));
+                            importers.extend(self.broad.iter().filter(|(_, full)| **full || !built_only).map(|(g, _)| *g).filter(|g| *g != f.as_str() && ran(g)));
                             unit_decision(f, o, n, &[], e, &importers, old_cache, types_matter).map(|(r, k)| {
                                 unit_key = k;
                                 r
@@ -1592,6 +1655,34 @@ impl<'a> Pass<'a> {
                     break;
                 }
             }
+        }
+    }
+
+    /// Stage 8b, after everything that picks tests. A type check covers its whole project whichever test starts it:
+    /// for each one that reads a changed file, make sure a test that starts it runs. Tests selected already are
+    /// preferred; otherwise the recorded one that uses the fewest files.
+    fn type_checks(&self, chosen: &mut Chosen) {
+        let (Some(r), a) = (self.rec, self.a) else { return };
+        if !a.checks_types_apart(&self.ch.scan.sources) {
+            return;
+        }
+        // check -> the changed file and the test that would start it
+        let mut needed: BTreeMap<String, (&String, &RecEntry, &String)> = BTreeMap::new();
+        for (t, e) in r.iter().filter(|(t, _)| self.valid_rec(t).is_some()) {
+            let Some(f) = self.ch.all_changed.iter().find(|c| e.files.contains(c)) else { continue };
+            for check in a.type_checks(t).into_iter().flatten() {
+                let best = needed.entry(check).or_insert((t, e, f));
+                if e.files.len() < best.1.files.len() {
+                    *best = (t, e, f);
+                }
+            }
+        }
+        for (check, (candidate, _, changed)) in needed {
+            let starts = |t: &&String| a.type_checks(t).is_some_and(|c| c.contains(&check));
+            let t = chosen.picked.keys().find(starts).unwrap_or(candidate).clone();
+            // Not a recorded reason: its own recording does not say what the check read, so a pass is not reused.
+            chosen.add(&t, format!("type-checks {check}, where {changed} changed"), 2, "rule");
+            chosen.note(&t, changed, None);
         }
     }
 
@@ -1707,6 +1798,42 @@ impl<'a> Pass<'a> {
                 }
             }
         }
+    }
+
+    /// For an end-to-end adapter: may a test that was not selected use the changed file `c`, although another one
+    /// reaches it? A spec opens the running app, and no import says which of its files it uses.
+    fn e2e_gap(&self, chosen: &Chosen, c: &str) -> bool {
+        let is_test = |f: &str| self.graph.get(f).is_some_and(|e| e.ex.is_test);
+        // A test of any project (a unit test beside the code) is no part of the app.
+        let any_test = self.ch.scan.graphs.iter().any(|g| g.get(c).is_some_and(|e| e.ex.is_test));
+        let mut skipped = self.tests.iter().filter(|t| !chosen.picked.contains_key(t.as_str())).peekable();
+        if skipped.peek().is_none() || any_test || self.in_test_dir(c) || self.is_mapped(c) {
+            return false;
+        }
+        // A valid recording says what a spec used, so it settles that spec.
+        if self.a.opens_running_app() && skipped.any(|t| self.valid_rec(t).is_none_or(|e| e.partial)) {
+            return true;
+        }
+        // A test that depends on every file (it starts processes, say) is no evidence about this one.
+        let stop = stop_globs(self.ch.cfg, &self.a.name());
+        let (mut seen, mut queue) = (BTreeSet::from([c]), VecDeque::from([c]));
+        walk_importers(&self.rev, &|f| !is_stopped(stop, f) || is_test(f), &mut queue, &mut seen, &mut HashMap::new());
+        !self.rec_hit.contains(c) && !seen.iter().any(|f| is_test(f) && self.valid_rec(f).is_none())
+    }
+
+    /// Is `c` below a test folder (`tests`, `e2e`, `web-e2e`, ...) that holds tests of this adapter? The app does not
+    /// serve such a file, so only its importers use it. Judged by name: specs also sit beside app code.
+    fn in_test_dir(&self, c: &str) -> bool {
+        dir_prefixes(c).iter().any(|d| {
+            let name = d.rsplit('/').next().unwrap_or(d).to_ascii_lowercase();
+            let named = matches!(name.as_str(), "test" | "__tests__" | "spec" | "cypress" | "playwright" | "detox") || ["tests", "e2e", "specs"].iter().any(|s| name.ends_with(s));
+            named && self.tests.iter().any(|t| under_root(d, t))
+        })
+    }
+
+    /// Does a `[map]` rule link `c` to a test of this adapter?
+    fn is_mapped(&self, c: &str) -> bool {
+        self.ch.cfg.map.iter().any(|(pat, targets)| glob::matches(pat, c) && self.tests.iter().any(|t| targets.iter().any(|g| glob::matches(g, t))))
     }
 
     /// Stage 6b. Directory ownership: tests that live in a directory containing the file. A
@@ -1893,12 +2020,6 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
         local_observed.extend(mentioned_all.iter().cloned());
         observed.extend(found);
         let a = pass.a;
-        // Another adapter's unit test reaching a file says nothing about an end-to-end suite: a changed file this
-        // adapter owns and none of its own tests reached stays unobserved, so strict mode runs the suite.
-        if a.is_e2e() {
-            e2e_missed.extend(all_changed.iter().filter(|c| a.owns(c) && !a.borrows(c) && !local_observed.contains(*c) && !is_doc_noise(c)).cloned());
-        }
-
         // 7. Failed last time.
         for f in failed {
             if pass.graph.contains_key(f) {
@@ -1910,6 +2031,16 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
             if cfg.unskippable.iter().any(|g| glob::matches(g, t)) {
                 chosen.add(t, UNSKIPPABLE_REASON.to_string(), 0, "rule");
             }
+        }
+
+        pass.type_checks(&mut chosen);
+
+        // Another adapter's unit test reaching a file says nothing about an end-to-end suite, and neither does one spec
+        // about the others: a changed file this adapter owns stays unobserved unless its own tests settle who uses it,
+        // so strict mode runs the suite.
+        if a.is_e2e() {
+            let owned = all_changed.iter().filter(|c| a.owns(c) && !a.borrows(c) && !is_doc_noise(c));
+            e2e_missed.extend(owned.filter(|c| !local_observed.contains(*c) || pass.e2e_gap(&chosen, c)).cloned());
         }
 
         renames.annotate(&a.name(), &mut chosen.picked);
@@ -1927,7 +2058,7 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
     }
 
     unobserved.retain(|c| !observed.contains(c) && !traced_in_full.contains(c));
-    unobserved.extend(e2e_missed);
+    unobserved.extend(e2e_missed.iter().cloned());
     for c in &all_changed {
         if !handled.contains(c) && !covered.contains(c) && !traced_in_full.contains(c) && !is_doc_noise(c) {
             unobserved.insert(c.clone());
@@ -1940,7 +2071,8 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
         unobserved.insert("(ignored paths too many to track)".to_string());
     }
     // trimtest's own state and VCS metadata are never test input.
-    unobserved.retain(|c| !c.split('/').any(|p| p == ".trimtest" || p == ".git"));
+    // `meson setup` leaves an empty lock file beside the subprojects.
+    unobserved.retain(|c| !c.split('/').any(|p| p == ".trimtest" || p == ".git") && !format!("/{c}").ends_with("/subprojects/.wraplock"));
     // Paths the user acknowledges as not test input (`unobserved_exclude`, e.g. agent skills):
     // never reported as unobserved, so no strict full run and no exit-3 uncertainty. They are
     // still listed in `changed`, and a test reaching one still selects normally.
@@ -1949,7 +2081,11 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
     let mut all_changed = all_changed;
     all_changed.extend(untraced);
 
-    Ok(Selection { baseline: label, changed: all_changed, unobserved: unobserved.into_iter().collect(), adapters: out })
+    let unobserved: Vec<String> = unobserved.into_iter().collect();
+    let reaches = |c: &String| out.iter().any(|a| a.selected.iter().any(|t| t.files.contains(c)));
+    let partly_reached = unobserved.iter().filter(|c| e2e_missed.contains(*c) && reaches(c)).cloned().collect();
+
+    Ok(Selection { baseline: label, changed: all_changed, unobserved, partly_reached, adapters: out })
 }
 
 /// Reason on every test a `run_full_on_default_branch` full run selects.
@@ -2113,7 +2249,22 @@ pub fn full_selection(scan: &Scan, adapters: &[Box<dyn Adapter>], reason: &str) 
             AdapterSelection { adapter: a.name(), full: Some(reason.to_string()), total_tests: selected.len(), selected, reached: Vec::new() }
         })
         .collect();
-    Selection { baseline: "none".into(), changed: vec![], unobserved: vec![], adapters: out }
+    Selection { baseline: "none".into(), changed: vec![], unobserved: vec![], partly_reached: vec![], adapters: out }
+}
+
+/// A type check reads code that never runs. Can it notice, in another file or in code that did not change, that unit `k`
+/// (binding `names`, which only this file can read) was added or removed? Not when only functions that changed too
+/// mention a name, in a body whose return type is written out: then nothing of it shows in their types. Such a
+/// function is judged by its own change.
+fn unseen_by_type_check(k: &str, names: &BTreeSet<&str>, old: &[Unit], new: &[Unit]) -> bool {
+    let mentions = |v: &Unit| v.refs.iter().any(|r| names.contains(r.as_str()));
+    let shows = |v: &Unit| !v.refs.iter().any(|r| r == "->") || v.refs.iter().any(|r| r.strip_prefix("->").is_some_and(|r| names.contains(r)));
+    let one_side = |has: &[Unit], without: &[Unit]| {
+        // Something must use it: `noUnusedLocals` reports a name that nothing does.
+        let users: Vec<&Unit> = has.iter().filter(|v| v.key != k && mentions(v)).collect();
+        !without.iter().any(|v| v.key == k || mentions(v)) && !users.is_empty() && users.iter().all(|v| v.kind == UnitKind::Func && !shows(v))
+    };
+    one_side(new, old) || one_side(old, new)
 }
 
 /// Function-level decision for one test and one changed file it executed.
@@ -2169,6 +2320,8 @@ fn unit_decision(
                         return Some((format!("executes a method of {} (class header changed)", k.trim_start_matches("class:")), k.to_string()));
                     }
                 }
+                // `export *` passes on names we cannot see, but never one the file keeps to itself.
+                let hidden = o.iter().chain(n.iter()).all(|u| u.private) && (!types_matter || unseen_by_type_check(k, &names, old, new));
                 // Name-based propagation: executed code (here and in importers) that mentions a
                 // changed name. Statements and class headers run on import, so they always count.
                 let mentions = |units: &[Unit], ran: Option<&Vec<String>>, skip_key: Option<&str>| -> Option<String> {
@@ -2179,7 +2332,7 @@ fn unit_decision(
                         if v.kind == UnitKind::Func && ran.map(|r| !r.contains(&v.key)).unwrap_or(false) {
                             continue;
                         }
-                        if v.refs.iter().any(|r| r == "*") {
+                        if !hidden && v.refs.iter().any(|r| r == "*") {
                             return Some("*".to_string());
                         }
                         if let Some(nm) = names.iter().find(|nm| v.refs.iter().any(|r| r == **nm)) {
@@ -2220,7 +2373,7 @@ mod tests {
     }
 
     fn func(key: &str, hash: &str) -> Unit {
-        Unit { key: key.into(), kind: UnitKind::Func, hash: hash.into(), names: vec![], refs: vec![], lines: (1, 2) }
+        Unit { key: key.into(), kind: UnitKind::Func, hash: hash.into(), names: vec![], refs: vec![], lines: (1, 2), private: false }
     }
 
     fn rec(exec: &[&str]) -> RecEntry {
@@ -2229,6 +2382,7 @@ mod tests {
             by_function: Vec::new(),
             whole: Vec::new(),
             unrun: Vec::new(),
+            checked: Vec::new(),
             spawn_checked: false,
             bundles_checked: false,
             unbuilt: false,
@@ -2236,6 +2390,7 @@ mod tests {
             files: vec!["m.py".into()],
             exec: BTreeMap::from([("m.py".to_string(), exec.iter().map(|s| s.to_string()).collect())]),
             tool: String::new(),
+            partial: false,
             dur: None,
         }
     }
@@ -2256,12 +2411,45 @@ mod tests {
 
     #[test]
     fn a_changed_type_counts_only_where_types_matter() {
-        let ty = |hash: &str| Unit { key: "type:T".into(), kind: UnitKind::Type, hash: hash.into(), names: vec!["T".into()], refs: vec![], lines: (0, 0) };
+        let ty = |hash: &str| Unit { key: "type:T".into(), kind: UnitKind::Type, hash: hash.into(), names: vec!["T".into()], refs: vec![], lines: (0, 0), private: false };
         let uses = Unit { refs: vec!["T".into()], ..func("f", "1") };
         let (old, new) = (vec![ty("1"), uses.clone()], vec![ty("2"), uses]);
         let decide = |types_matter| unit_decision("m.ts", &old, &new, &["f".to_string()], &rec(&["f"]), &[], None, types_matter);
         assert!(decide(true).is_some());
         assert!(decide(false).is_none());
+    }
+
+    #[test]
+    fn a_type_check_sees_a_private_name_unless_only_changed_bodies_use_it() {
+        let unit = |key: &str, kind: UnitKind, hash: &str, refs: &[&str]| Unit {
+            key: key.into(),
+            kind,
+            hash: hash.into(),
+            names: vec![],
+            refs: refs.iter().map(|r| r.to_string()).collect(),
+            lines: (0, 0),
+            private: false,
+        };
+        let star = CacheEntry { fp: String::new(), ex: Default::default(), edges: vec![], units: Some(vec![unit("x:#1", UnitKind::Stmt, "1", &["*"])]) };
+        let cache: BTreeMap<String, CacheEntry> = [("barrel.ts".to_string(), star)].into();
+        let decide = |old: &[Unit], new: &[Unit]| unit_decision("m.ts", old, new, &[], &rec(&[]), &["barrel.ts"], Some(&cache), true).is_some();
+        let wide = |old: &[Unit], new: &[Unit]| {
+            assert_eq!(decide(old, new), decide(new, old), "adding and removing are the same");
+            decide(old, new)
+        };
+        let f = |hash: &str, refs: &[&str]| unit("f", UnitKind::Func, hash, refs);
+        for (key, kind) in [("n:A", UnitKind::Stmt), ("type:A", UnitKind::Type)] {
+            let a = |hash: &str| Unit { names: vec!["A".into()], private: true, ..unit(key, kind, hash, &["A"]) };
+            let plain = f("1", &["->", "->x", "x"]);
+            let before = [plain.clone()];
+            assert!(!wide(&before, &[a("1"), f("2", &["->", "->x", "x", "A"])]), "only a body that changed too");
+            assert!(wide(&before, &[a("1"), f("2", &["->", "->A", "A"])]), "in the signature");
+            assert!(wide(&before, &[a("1"), f("2", &["A"])]), "the return type is inferred");
+            assert!(wide(&before, &[a("1"), plain]), "nothing uses it");
+            let user = f("1", &["->", "A"]);
+            assert!(wide(std::slice::from_ref(&user), &[a("1"), user.clone()]), "code that did not change mentioned it: it hides something");
+            assert!(wide(&[a("1"), user.clone()], &[a("2"), user]), "changed: a body that did not may no longer fit");
+        }
     }
 
     #[test]
@@ -2902,7 +3090,7 @@ mod tests {
         }
         fn extract(&self, rel: &str, src: &str) -> Extracted {
             let mut e = Reader.extract(rel, src);
-            e.is_test = rel.starts_with("e2e_");
+            e.is_test = rel.rsplit('/').next().unwrap().starts_with("e2e_");
             e
         }
         fn resolve(&self, from: &str, spec: &str, idx: &Index) -> Vec<String> {
@@ -2931,6 +3119,39 @@ mod tests {
         let sel = select(&sc, &adapters, &cfg_default(), &b, &[], None, Tier::Static).unwrap();
         assert_eq!(sel.adapters[0].selected.len(), 1, "the unit test is still selected");
         assert_eq!(sel.unobserved, vec!["lib.py".to_string()], "{:?}", sel.unobserved);
+    }
+
+    /// One spec importing a file says nothing about a spec that opens the app, unless a recording of that spec says
+    /// what it used. Test folders are told by name, so app code beside a spec still counts as app code.
+    #[test]
+    fn a_spec_that_reaches_a_file_speaks_only_for_itself() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path();
+        std::fs::create_dir_all(p.join("web-e2e")).unwrap();
+        std::fs::write(p.join("lib.py"), "X = 1\n").unwrap();
+        std::fs::write(p.join("web-e2e/page.py"), "X = 1\n").unwrap();
+        std::fs::write(p.join("e2e_a.py"), "import lib\nimport web-e2e/page\n").unwrap();
+        std::fs::write(p.join("e2e_b.py"), "X = 2\n").unwrap();
+        std::fs::write(p.join("web-e2e/e2e_c.py"), "import lib\n").unwrap();
+        let adapters: Vec<Box<dyn Adapter>> = vec![Box::new(E2eReader)];
+        let mut map = scan(p, &adapters, &cfg_default(), None).unwrap().to_map(&adapters);
+        std::fs::write(p.join("lib.py"), "X = 2\n").unwrap();
+        std::fs::write(p.join("web-e2e/page.py"), "X = 2\n").unwrap();
+        let run = |map: &Map| {
+            let sc = scan(p, &adapters, &cfg_default(), Some(map)).unwrap();
+            select(&sc, &adapters, &cfg_default(), &Baseline::Map(map), &[], Some(map), Tier::Auto).unwrap()
+        };
+        let sel = run(&map);
+        let picked: Vec<&str> = sel.adapters[0].selected.iter().map(|t| t.test.as_str()).collect();
+        assert_eq!(picked, ["e2e_a.py", "web-e2e/e2e_c.py"]);
+        assert_eq!((sel.unobserved, sel.partly_reached), (vec!["lib.py".to_string()], vec!["lib.py".to_string()]));
+
+        let entry = RecEntry { fp: map.cache["playwright"]["e2e_b.py"].fp.clone(), files: vec!["e2e_b.py".into()], ..rec(&[]) };
+        let partial = RecEntry { partial: true, ..entry.clone() };
+        map.rec.entry("playwright".into()).or_default().insert("e2e_b.py".into(), partial);
+        assert_eq!(run(&map).unobserved, ["lib.py"], "a recording without the WebKit pages does not show that");
+        map.rec.get_mut("playwright").unwrap().insert("e2e_b.py".into(), entry);
+        assert!(run(&map).unobserved.is_empty(), "the recording of e2e_b shows that it does not use lib.py");
     }
 
     /// A `[map]` rule whose target globs match no test selected nothing, so the file is not handled.
@@ -3031,6 +3252,8 @@ mod tests {
                 by_function: Vec::new(),
                 whole: Vec::new(),
                 unrun: Vec::new(),
+                checked: Vec::new(),
+                partial: false,
                 dur: None,
             },
         );
@@ -3081,6 +3304,8 @@ mod tests {
                 by_function: Vec::new(),
                 whole: Vec::new(),
                 unrun: Vec::new(),
+                checked: Vec::new(),
+                partial: false,
                 dur: None,
             },
         );
@@ -3239,5 +3464,18 @@ mod tests {
         let b = Baseline::Git { changed: vec!["helper.py".into()], deleted: vec![], ancestors: vec![], label: "t".into(), merge_base: "HEAD".into() };
         let sel = select(&sc, &adapters, &cfg, &b, &[], None, Tier::Static).unwrap();
         assert!(sel.adapters[0].full.is_none() && sel.adapters[0].selected.is_empty(), "{:?}", sel.adapters[0]);
+    }
+}
+
+#[cfg(test)]
+mod parallel_tests {
+    use super::in_parallel;
+
+    #[test]
+    fn in_parallel_keeps_the_order_and_passes_a_panic_on() {
+        let items: Vec<usize> = (0..1000).collect();
+        assert_eq!(in_parallel(&items, |i| i * 2), items.iter().map(|i| i * 2).collect::<Vec<_>>());
+        assert!(in_parallel(&[] as &[usize], |i| *i).is_empty());
+        assert!(std::panic::catch_unwind(|| in_parallel(&items, |i| assert!(*i != 700))).is_err());
     }
 }

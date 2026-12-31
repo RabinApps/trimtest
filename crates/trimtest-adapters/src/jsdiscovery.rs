@@ -54,6 +54,8 @@ pub struct VitestProject {
     /// Repo-relative globs of the files Vitest type-checks as tests.
     pub typecheck: Vec<String>,
     pub typecheck_exclude: Vec<String>,
+    /// Does the type check certainly run for those files, over the whole program, and fail on an error in any file?
+    pub checks_whole: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -82,6 +84,23 @@ impl VitestRules {
                 };
                 (included && !out(&p.exclude)) || (p.typecheck.iter().any(hit) && !out(&p.typecheck_exclude))
             })
+    }
+
+    /// The type checks that running `rel` starts, one per project. `None` unless there is one and each covers its whole
+    /// program.
+    pub fn type_checks(&self, rel: &str) -> Option<Vec<String>> {
+        let checks = |p: &VitestProject| p.typecheck.iter().any(|g| trimtest_core::glob::matches(g, rel)) && !p.typecheck_exclude.iter().any(|g| trimtest_core::glob::matches_segments(g, rel));
+        let mut names = Vec::new();
+        for (i, p) in self.projects.iter().enumerate().filter(|(_, p)| checks(p)) {
+            if !p.checks_whole || self.unreadable.is_some() {
+                return None;
+            }
+            let dir = if p.dir.is_empty() { "." } else { &p.dir };
+            // Two projects of one directory may use different tsconfigs.
+            let twin = self.projects.iter().enumerate().any(|(j, q)| j != i && q.dir == p.dir && !q.typecheck.is_empty());
+            names.push(if twin { format!("{dir} (project {})", i + 1) } else { dir.to_string() });
+        }
+        (!names.is_empty()).then_some(names)
     }
 
     /// Does any config file that was read contain `needle`?
@@ -276,6 +295,12 @@ impl VitestReader<'_> {
                     None => ["test", "spec"].iter().map(|k| join(&base, &format!("**/*.{k}-d.*"))).collect(),
                 };
                 p.typecheck_exclude = self.excludes(check.get("exclude"), &base);
+                // Vitest runs the checker on the tsconfig once, whichever tests it is given, and reports what it finds in
+                // the other files as source errors. An `exclude` that was not read could leave a test out of the check.
+                p.checks_whole = check.get("enabled") == Some(&Lit::Bool(true))
+                    && check.get("ignoreSourceErrors").is_none_or(|v| *v == Lit::Bool(false))
+                    && check.get("checker").is_none_or(|v| matches!(v, Lit::Str(s) if s == "tsc" || s == "vue-tsc"))
+                    && check.get("exclude").is_none_or(|v| items(v).into_iter().all(|g| self.glob(g, &base).is_some()));
             }
         }
         let loads = self.loads(value, &test, at);
@@ -561,12 +586,21 @@ pub struct PwRules {
     pub abs: String,
     /// What tells this config apart from the directory's others.
     pub label: String,
+    /// The app the specs open.
+    pub app: crate::jswebserver::App,
 }
 
 // `abs` is left out: this is part of the discovery key, which must not depend on where the checkout lives.
 impl std::fmt::Debug for PwRules {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("PwRules").field("config", &self.config).field("default", &self.default).field("projects", &self.projects).field("readable", &self.readable).field("label", &self.label).finish()
+        f.debug_struct("PwRules")
+            .field("config", &self.config)
+            .field("default", &self.default)
+            .field("projects", &self.projects)
+            .field("readable", &self.readable)
+            .field("label", &self.label)
+            .field("app", &self.app)
+            .finish()
     }
 }
 
@@ -679,7 +713,7 @@ fn playwright_rules(root: &Path, dir: &str, name: &str, default: bool, declared:
         }
     };
     let abs = root.to_string_lossy().replace('\\', "/").trim_end_matches('/').to_string();
-    let mut rules = PwRules { config: name.to_string(), default, projects, readable, abs, label: short_label(name) };
+    let mut rules = PwRules { config: name.to_string(), default, projects, readable, abs, label: short_label(name), app: crate::jswebserver::app(root, dir, &value) };
     if !rules.readable && declared.declared() {
         // The owner states what the config resolves to. Globs that cannot be used would narrow wrongly, so
         // they keep the config unreadable instead.

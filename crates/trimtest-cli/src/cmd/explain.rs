@@ -350,7 +350,7 @@ fn report(root: &Path, path: &str, sel: &Value, source: &str) -> Value {
             }
         }
         r["changed_file"] = true.into();
-        r["no_known_test"] = strs(&sel["unobserved"]).iter().any(|c| c == path).into();
+        r["no_known_test"] = (strs(&sel["unobserved"]).iter().any(|c| c == path) && !strs(&sel["partly_reached"]).iter().any(|c| c == path)).into();
         r["pulled_in"] = json!(pulled);
         return r;
     }
@@ -434,7 +434,7 @@ fn why_not(root: &Path, path: &str, sel: &Value) -> Result<Value> {
     }
     let unobserved = strs(&sel["unobserved"]);
     if !unobserved.is_empty() {
-        caveats.push(format!("cannot tell whether {} affect it: no test is known to reach them", unobserved.join(", ")));
+        caveats.push(format!("cannot tell whether {} affect it: no import, recording or [map] rule links it to them", unobserved.join(", ")));
     }
     Ok(json!({
         "status": "not_selected",

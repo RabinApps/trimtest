@@ -88,6 +88,57 @@ fn node_test_recording_selects_by_executed_function_and_runs_escaped_paths() {
     assert_eq!(tm(p, &["run"]).status.code(), Some(0));
 }
 
+/// What each test executed, without how long it took.
+fn recordings(d: &Path) -> serde_json::Value {
+    let map: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(d.join(".trimtest/map.json")).unwrap()).unwrap();
+    let mut rec = map["rec"].clone();
+    for tests in rec.as_object_mut().unwrap().values_mut() {
+        for e in tests.as_object_mut().unwrap().values_mut() {
+            e.as_object_mut().unwrap().remove("dur");
+        }
+    }
+    rec
+}
+
+#[test]
+fn recording_with_jobs_measures_side_by_side_and_finds_the_same() {
+    if node_major().map(|m| m < 22).unwrap_or(true) {
+        common::skip_or_fail("node22", "node 22+ not available");
+        return;
+    }
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path();
+    write(p, "package.json", r#"{"name":"n","private":true,"scripts":{"test":"node --test"}}"#);
+    write(p, "src/math.js", MATH);
+    let uses = |f: &str| format!("const test = require('node:test');\nconst m = require('../src/math');\ntest('{f}', () => {{ console.log('ran {f}'); m.{f}(1, 2); }});\n");
+    write(p, "test/add.test.js", &uses("add"));
+    write(p, "test/mul.test.js", &uses("mul"));
+    write(p, "test/broken.test.js", &uses("missing"));
+    assert!(!tm(p, &["record", "--coverage", "--jobs", "3"]).status.success(), "a failing test still fails the recording");
+    let one = tm(p, &["record", "--coverage", "--lenient", "--remeasure"]);
+    let alone = recordings(p);
+    let many = tm(p, &["record", "--coverage", "--lenient", "--remeasure", "--jobs", "3"]);
+    for o in [&one, &many] {
+        assert!(o.status.success() && out(o).contains("2 measured") && out(o).contains("static graph: test/broken.test.js"), "{}", out(o));
+    }
+    assert_eq!(recordings(p), alone);
+    let said = out(&many);
+    let after = said.split("node-test test/mul.test.js").nth(1).unwrap_or_else(|| panic!("{said}"));
+    assert!(after.split("] node-test ").next().unwrap().contains("ran mul"), "each test's output follows its own name: {said}");
+
+    // Each of these two passes only while the other one runs too.
+    let waits = |me: &str, other: &str| {
+        format!(
+            "const test = require('node:test');\nconst fs = require('node:fs');\ntest('{me}', async () => {{\n  fs.writeFileSync('{me}.tmp', '');\n  for (let i = 0; i < 200; i++) {{\n    if (fs.existsSync('{other}.tmp')) return;\n    await new Promise((r) => setTimeout(r, 50));\n  }}\n  throw new Error('alone');\n}});\n"
+        )
+    };
+    std::fs::remove_file(p.join("test/broken.test.js")).unwrap();
+    write(p, "test/x.test.js", &waits("x", "y"));
+    write(p, "test/y.test.js", &waits("y", "x"));
+    let o = tm(p, &["record", "--coverage", "--jobs", "2"]);
+    assert!(o.status.success() && out(&o).contains("4 measured"), "{}", out(&o));
+}
+
 #[test]
 fn node_test_runs_a_dash_named_root_file_with_its_absolute_path() {
     // Node 24.14.1: `node --test ./-x.test.js` fails with `bad option: -x.test.js`, but the absolute path runs it
@@ -187,6 +238,43 @@ fn mocha_recording_selects_by_executed_function() {
     // The Mocha config is a full-run trigger.
     write(p, ".mocharc.json", "{\"timeout\": 1000}");
     assert_eq!(selected(p), set(&["test/[mul].js", "test/add.js", "test/other.js"]));
+}
+
+/// How many tests each project counts.
+fn totals(d: &Path) -> std::collections::BTreeMap<String, u64> {
+    let v: serde_json::Value = serde_json::from_slice(&tm(d, &["select", "--json"]).stdout).unwrap();
+    v["adapters"].as_array().unwrap().iter().map(|a| (a["adapter"].as_str().unwrap().to_string(), a["total_tests"].as_u64().unwrap())).collect()
+}
+
+/// Shaped after axios: the root only starts the tests of nested packages, which have their own runners.
+#[test]
+fn a_nested_package_keeps_its_bun_and_node_tests_to_itself() {
+    let nested = |script: &str| {
+        let d = tempfile::tempdir().unwrap();
+        write(d.path(), "package.json", &serde_json::json!({ "scripts": { "test:bun": script } }).to_string());
+        write(d.path(), "smoke/bun/package.json", r#"{"devDependencies":{"@types/bun":"1"}}"#);
+        write(d.path(), "smoke/bun/a.test.ts", "import { test } from 'bun:test';\ntest('a', () => {});\n");
+        write(d.path(), "smoke/cjs/package.json", r#"{"devDependencies":{"mocha":"1"}}"#);
+        write(d.path(), "smoke/cjs/b.test.cjs", "it('b', () => {});\n");
+        write(d.path(), "docs/package.json", "{}");
+        write(d.path(), "docs/c.test.js", "import test from 'node:test';\ntest('c', () => {});\n");
+        totals(d.path())
+    };
+    let own = [("bun@smoke/bun", 1), ("mocha@smoke/cjs", 1), ("node-test@docs", 1)].map(|(k, v)| (k.to_string(), v)).into();
+    for script in ["bun test --cwd smoke/bun", "bun test --cwd=./smoke/bun/", "cd smoke/bun && bun test"] {
+        assert_eq!(nested(script), own, "{script}");
+    }
+    assert!(nested("bun test").contains_key("bun"), "runs in the root");
+    assert!(nested("cd smoke/bun && ls; cd ../.. && bun test").contains_key("bun"), "came back");
+}
+
+/// A folder without a `package.json` is no project of its own, so nobody else would run its tests.
+#[test]
+fn bun_tests_in_a_plain_folder_stay_with_the_root() {
+    let d = tempfile::tempdir().unwrap();
+    write(d.path(), "package.json", r#"{"scripts":{"test":"bun test --cwd smoke"}}"#);
+    write(d.path(), "smoke/a.test.ts", "test('a', () => {});\n");
+    assert_eq!(totals(d.path()), [("bun".to_string(), 1)].into());
 }
 
 #[test]

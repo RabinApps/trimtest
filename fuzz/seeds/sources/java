@@ -1,0 +1,8 @@
+apackage a.b;
+import java.util.*;
+@Deprecated
+public class C<T> extends D implements E {
+  int x = 1;
+  C() { this(1); }
+  <U> U f(T t) throws F { return t -> "s" + t; }
+}

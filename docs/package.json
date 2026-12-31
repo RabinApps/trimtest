@@ -8,14 +8,15 @@
     "gen:cli": "node scripts/gen-cli.mjs",
     "prebuild": "node scripts/sync.mjs",
     "build": "astro build",
+    "build:preview": "npm run build && node scripts/noindex.mjs",
     "preview": "astro preview",
     "check:links": "node scripts/check-links.mjs",
     "test": "node --test src/lib/*.test.mjs",
     "test:e2e": "playwright test"
   },
   "dependencies": {
-    "@astrojs/starlight": "0.43.3",
-    "astro": "7.5.2",
+    "@astrojs/starlight": "0.43.4",
+    "astro": "7.5.3",
     "sharp": "0.35.6"
   },
   "devDependencies": {

@@ -108,13 +108,13 @@ impl Results {
 ///
 /// `rec` must be the recording of `test`; the function refuses recordings that are stale (the test file changed
 /// since), made by another coverage tool version (`cur_tool`), that did not check for spawned processes, or that
-/// may have missed build-output files.
+/// may have missed build-output files or did not measure the whole run.
 pub fn unit_key(snap: &BTreeMap<String, String>, graph: &BTreeMap<String, CacheEntry>, test: &str, rec: &RecEntry, cur_tool: &str, env: &str) -> Option<String> {
     let entry = graph.get(test)?;
     if snap.get(test)? != &entry.fp || rec.fp != entry.fp {
         return None;
     }
-    if rec.tool != cur_tool || !rec.spawn_checked || rec.unbuilt {
+    if rec.tool != cur_tool || !rec.spawn_checked || rec.unbuilt || rec.partial {
         return None;
     }
     let mut closure: BTreeSet<String> = BTreeSet::new();
@@ -182,6 +182,8 @@ mod tests {
             by_function: vec![],
             whole: vec![],
             unrun: vec![],
+            checked: Vec::new(),
+            partial: false,
             dur: None,
         }
     }
@@ -239,6 +241,7 @@ mod tests {
         assert_eq!(unit_key(&snap, &graph, "test/a.py", &good, "t2", "env"), None, "coverage tool changed");
         assert_eq!(key(&snap, &graph, &RecEntry { spawn_checked: false, ..good.clone() }), None);
         assert_eq!(key(&snap, &graph, &RecEntry { unbuilt: true, ..good.clone() }), None);
+        assert_eq!(key(&snap, &graph, &RecEntry { partial: true, ..good.clone() }), None);
         assert_eq!(unit_key(&snap, &graph, "test/none.py", &good, "t1", "env"), None, "no such unit");
         snap.insert("src/b.py".into(), "unreadable:123".into());
         assert_eq!(key(&snap, &graph, &good), None, "a fingerprint that cannot be computed is never trusted");

@@ -778,6 +778,96 @@ fn js_function_level_selection() {
     assert_eq!(selected(&d), set(&["src/a.test.ts"]), "barrel re-exports everything");
 }
 
+/// A test that ran `run` of a file behind `export *`, whose file then gains or loses `added`.
+fn behind_a_barrel(before: &str, after: &str) -> BTreeSet<String> {
+    let lib = |extra: &str| format!("{extra}export function run() {{ return 1; }}\nexport function other() {{ return 2; }}\n");
+    let d = repo(&[
+        ("package.json", r#"{"devDependencies":{"vitest":"1"}}"#),
+        ("vitest.config.ts", "export default { test: { include: ['src/**/*.test.ts'] } };\n"),
+        ("src/lib.ts", &lib(before)),
+        ("src/barrel.ts", "export * from './lib';\n"),
+        ("src/a.test.ts", "import { run } from './barrel';\nimport { test } from 'vitest';\ntest('a', () => run());\n"),
+    ]);
+    inject_rec_for(&d, "vitest", "src/a.test.ts", &["src/barrel.ts", "src/lib.ts", "src/a.test.ts"], serde_json::json!({ "src/lib.ts": ["run"] }));
+    write(d.path(), "src/lib.ts", &lib(after));
+    selected(&d)
+}
+
+#[test]
+fn a_private_constant_does_not_pass_through_export_star() {
+    let quiet = ["const A = 1;\n", "const A = new Set(['x', 'y']);\n", "let A;\n", "const A = { a: [/x/, -1], f: () => boom() } as const;\n", "const A = new Map([['x', 1]]), B = `t`;\n"];
+    for code in quiet {
+        assert_eq!(behind_a_barrel("", code), set(&[]), "added: {code}");
+        assert_eq!(behind_a_barrel(code, ""), set(&[]), "removed: {code}");
+    }
+    assert_eq!(behind_a_barrel("const A = 1;\n", "const A = 2;\n"), set(&[]), "changed, and nothing that ran reads it");
+}
+
+/// Shaped after zod commits a68a1aee, d941e959 and 410dd264: Vitest type-checks, and a function gains a private helper.
+#[test]
+fn a_private_name_used_in_a_typed_body_does_not_pass_through_export_star() {
+    let select = |before: &str, after: &str| {
+        let lib = |extra: &str| format!("{extra}export function run(): number {{ return 1; }}\n");
+        let d = repo(&[
+            ("package.json", r#"{"devDependencies":{"vitest":"1"}}"#),
+            ("vitest.config.ts", "export default { test: { include: ['src/**/*.test.ts'], typecheck: { enabled: true } } };\n"),
+            ("src/lib.ts", &lib(before)),
+            ("src/barrel.ts", "export * from './lib';\n"),
+            ("src/a.test.ts", "import { run } from './barrel';\nimport { test } from 'vitest';\ntest('a', () => run());\n"),
+        ]);
+        inject_rec_for(&d, "vitest", "src/a.test.ts", &["src/barrel.ts", "src/lib.ts", "src/a.test.ts"], serde_json::json!({ "src/lib.ts": ["run"] }));
+        write(d.path(), "src/lib.ts", &lib(after));
+        selected(&d)
+    };
+    let all = set(&["src/a.test.ts"]);
+    let plain = "export function other(s: string): boolean { return !s; }\n";
+    for quiet in [
+        "const bad = /x/;\nexport function other(s: string): boolean { return !s || bad.test(s); }\n",
+        "type Bad = string;\nexport function other(s: string): boolean { const t: Bad = s; return !t; }\n",
+        "interface Bad { s: string }\nexport const other2 = (s: string): boolean => ({ s } as Bad).s === '';\n",
+    ] {
+        assert_eq!(select(plain, quiet), set(&[]), "added: {quiet}");
+        assert_eq!(select(quiet, plain), set(&[]), "removed: {quiet}");
+    }
+    for seen in [
+        "const bad = /x/;\nexport function other(s: string) { return bad; }\n",
+        "type Bad = string;\nexport function other(s: Bad): boolean { return !s; }\n",
+        "type Bad = string;\nexport type Good = Bad;\n",
+        "export type Bad = string;\nexport function other(s: string): boolean { const t: Bad = s; return !t; }\n",
+    ] {
+        assert_eq!(select(plain, seen), all, "added: {seen}");
+        assert_eq!(select(seen, plain), all, "removed: {seen}");
+    }
+}
+
+#[test]
+fn a_constant_that_others_may_notice_still_passes_through_export_star() {
+    let all = set(&["src/a.test.ts"]);
+    let loud = [
+        "export const A = 1;\n",
+        "const A = 1;\nexport { A };\n",
+        "const A = 1;\nexport const B = A;\n",
+        "const A = register();\n",
+        "const A = missing;\n",
+        "const A = `${missing}`;\n",
+        "const A = [...missing];\n",
+        "const A = { [missing()]: 1 };\n",
+        "const A = missing.x;\n",
+        "const A = new Set(5);\n",
+        "const A = new Map(['x']);\n",
+        "import { Set } from './mine';\nconst A = new Set();\n",
+        "const { A } = { A: 1 };\n",
+    ];
+    for code in loud {
+        assert_eq!(behind_a_barrel("", code), all, "added: {code}");
+    }
+    assert_eq!(behind_a_barrel("export const A = 1;\n", "const A = 1;\n"), all, "no longer exported");
+    assert_eq!(behind_a_barrel("const A = 1;\n", "export const A = 1;\n"), all, "exported now");
+    // The code that ran reads it.
+    let user = |v: u8| format!("const run2 = 0;\nconst A = {v};\nexport {{ run2 }};\nexport const f = () => A;\nexport const g = [A];\n");
+    assert_eq!(behind_a_barrel(&user(1), &user(2)), all, "a statement reads it");
+}
+
 #[test]
 fn kotlin_top_level_functions_are_package_wide() {
     let d = repo(&[
