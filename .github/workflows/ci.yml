@@ -495,3 +495,32 @@ jobs:
       - run: cargo test -p trimtest --locked --test dotnet_elixir -- mix_real_tool --nocapture
         env:
           TRIMTEST_REQUIRE_TOOLS: mix
+
+  # Reviews a release pull request into develop (packaging/release/review.py): one version everywhere, a complete
+  # changelog, and no failed check on the commit. Any other pull request passes. It only reports: a person still merges,
+  # and still approves the `release` environment before release.yml publishes. `always()`, because a skipped required
+  # check counts as passed. Every other job belongs in `needs` (packaging/pypi/test_review.py checks that).
+  release-review:
+    needs: [changes, fmt, msrv, deny, test, trimtest, npm-package, pypi-package, pub-package, go-package, real-tools, test-macos, windows-tests, windows-installer, test-windows, real-tools-go, real-tools-ruby, real-tools-php, real-tools-dotnet, real-tools-elixir]
+    if: ${{ always() && github.event_name == 'pull_request' && github.base_ref == 'develop' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      checks: read
+    steps:
+      # The pull request's own commit, not its merge with develop; the base commit must be in the history.
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Review the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          NEEDS: ${{ toJSON(needs) }}
+        run: python3 packaging/release/review.py
