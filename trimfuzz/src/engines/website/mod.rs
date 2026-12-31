@@ -18,6 +18,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 mod bombadil;
+pub use bombadil::browser;
 mod discover;
 mod judge;
 
@@ -103,13 +104,17 @@ impl Engine for Website {
         let mut session = Session::open(self, config, stop)?;
         let known: BTreeMap<String, Saved> = store.failures()?.into_iter().map(|f| (f.id.clone(), f)).collect();
         let mut run = Fuzzing { store, known, found: BTreeMap::new(), avoid: Vec::new(), reach: Reach::default(), broken: 0, summary: Summary { target: self.name.clone(), ..Summary::default() } };
-        let started = Instant::now();
+        let mut started = Instant::now();
         while !stop.load(Ordering::SeqCst) {
             let left = options.time.saturating_sub(started.elapsed());
             if left < Duration::from_secs(1) {
                 break;
             }
             run.walk(&mut session, left.min(WALK))?;
+            // Starting the browser counts as time for Bombadil, and the first start on a computer can take all of it.
+            if run.reach.sessions == 1 && !run.reach.acted() {
+                started = Instant::now();
+            }
         }
         run.finish(started.elapsed())
     }
@@ -511,6 +516,10 @@ impl Reach {
         }
     }
 
+    fn acted(&self) -> bool {
+        self.count(&["Click", "DoubleClick", "TypeText"]) > 0
+    }
+
     fn count(&self, kinds: &[&str]) -> u64 {
         kinds.iter().filter_map(|k| self.actions.get(*k)).sum()
     }
@@ -636,8 +645,7 @@ impl Fuzzing {
     }
 
     fn finish(self, took: Duration) -> Result<Summary> {
-        let reached = self.reach.count(&["Click", "DoubleClick", "TypeText"]) > 0;
-        if self.reach.sessions > 0 && !reached && self.found.is_empty() {
+        if self.reach.sessions > 0 && !self.reach.acted() && self.found.is_empty() {
             bail!("found nothing to click or to type in on {}, so nothing was tested", self.reach.pages.iter().next().map_or("the page", |p| p));
         }
         let notes = if self.reach.sessions > 0 { self.reach.notes() } else { vec!["stopped before the first session ended".into()] };

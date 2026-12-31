@@ -12,7 +12,7 @@ One tool for every repository: a repository needs only a `trimfuzz.toml`. It can
 | [`[[api]]`](#apis) | A server with an OpenAPI or GraphQL description, or recorded traffic | Schemathesis |
 | [`[[sql]]`](#databases) | The tables, functions, triggers and access rules of a Postgres or SQLite schema | trimfuzz itself |
 | [`[[website]]`](#websites) | A site, by clicking and typing in Chromium | Bombadil |
-| [`[[android]]`](#android-apps-experimental) | An Android app. Experimental, and never run on a device yet | monkey |
+| [`[[android]]`](#android-apps-experimental) | An Android app. Experimental, and only tried on an emulator | monkey |
 
 It is not published. Use it only on software that you own or may test.
 
@@ -338,8 +338,8 @@ What to know:
 
 ## Android apps (experimental)
 
-**This has never run on a device or an emulator.** The tests use a stand-in for the device, written after Android's source
-code. The real `adb` 36.0.0 was tried by hand against such a stand-in. Expect rough edges.
+**This has only run on an emulator (Android 14), never on a physical device.** CI starts one, and finds and replays a crash
+behind a button of a small app. The other tests use a stand-in for the device. Expect rough edges with larger apps.
 
 It installs nothing in your app. It lets [monkey](https://developer.android.com/studio/test/other-testing-tools/monkey), the
 random tapper that is part of Android, loose on it, and reads what crashed. `trimfuzz discover` finds the apps in a

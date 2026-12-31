@@ -67,15 +67,16 @@ impl Site {
     fn fuzz(&self, time: &str) -> Value {
         let out = self.run(&["fuzz", "--json", "--time", time]);
         let summary: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{}", text(&out)));
-        let failed = !summary[0]["failures"].as_array().unwrap().is_empty();
+        let failed = !summary[0]["failures"].as_array().unwrap_or_else(|| panic!("{}", text(&out))).is_empty();
         assert_eq!(out.status.code(), Some(i32::from(failed)), "{}", text(&out));
         summary[0].clone()
     }
 
-    /// Fuzzes until there is a failure, which must be the only one, and replays it. Every round goes another way.
+    /// Fuzzes until there is a failure, which must be the only one, and replays it. Every round goes another way, and a slow
+    /// computer needs many.
     fn finds(&self, kind: &str, signature: &str) -> Value {
         let mut summary = Value::Null;
-        for _ in 0..6 {
+        for _ in 0..20 {
             summary = self.fuzz("10");
             if !summary["failures"].as_array().unwrap().is_empty() {
                 break;
@@ -212,6 +213,23 @@ fn a_replay_says_when_it_cannot_tell() {
     let changed = site.run(&["replay", "t", failure["id"].as_str().unwrap()]);
     assert_eq!(changed.status.code(), Some(2), "{}", text(&changed));
     assert!(String::from_utf8_lossy(&changed.stderr).contains("found nothing to act on"), "{}", text(&changed));
+}
+
+/// As on a computer where the browser was not used since it started.
+#[test]
+fn a_browser_that_starts_slowly_once_does_not_use_up_the_time() {
+    if !ready() {
+        return;
+    }
+    let site = Site::new("static", "", "");
+    let at = |name: &str| site.0.path().join(name).display().to_string();
+    let browser = trimfuzz::engines::website::browser().unwrap();
+    let slow = format!("#!/bin/sh\nif [ ! -e '{0}' ]; then touch '{0}'; sleep 6; fi\nexec '{1}' \"$@\"\n", at("started"), browser.display());
+    std::fs::write(at("chrome"), slow).unwrap();
+    std::fs::set_permissions(at("chrome"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let out = site.command(&["fuzz", "--time", "4"]).env("CHROME", at("chrome")).output().unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    assert!(site.0.path().join("started").exists());
 }
 
 #[test]

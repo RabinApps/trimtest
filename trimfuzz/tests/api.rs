@@ -4,7 +4,7 @@
 //! `TRIMFUZZ_REQUIRE_TOOLS=1`, which CI sets.
 use serde_json::Value;
 use std::path::Path;
-use std::process::{Command, Output, Stdio};
+use std::process::{Command, Output};
 use tempfile::TempDir;
 use trimtest_core::proc;
 
@@ -249,7 +249,7 @@ fn a_signal_ends_the_run_and_the_server() {
     }
     let p = Project::new("", FROM_SPEC);
     let started = std::time::Instant::now();
-    let child = p.command(&["fuzz", "--time", "120"]).stdout(Stdio::piped()).spawn().unwrap();
+    let child = p.command(&["fuzz", "--time", "120"]).stdout(std::process::Stdio::piped()).spawn().unwrap();
     // Wait for the run itself, not only for the server.
     let log = p.path().join(".trimfuzz/notes/log.jsonl");
     while !std::fs::metadata(&log).is_ok_and(|m| m.len() > 0) {
