@@ -1343,24 +1343,19 @@ impl Adapter for Swift {
     fn batch_size(&self) -> Option<usize> {
         Some(usize::MAX)
     }
-    fn full_run_triggers(&self) -> Vec<String> {
-        let mut t: Vec<String> = ["Package.swift", "Package@swift-*.swift", "Package.resolved", "*.xcconfig", ".swift-version"].iter().map(|s| s.to_string()).collect();
+    fn path_dependencies(&self, repo: &Path) -> Vec<String> {
         // A package built from a path is compiled into this one, but its files are in no target here.
-        let manifest = std::fs::read_to_string(self.abs.join(&self.root).join("Package.swift")).unwrap_or_default();
-        for p in local_package_paths(&manifest) {
-            // A path the manifest computes may name anything.
-            let Some(p) = p else {
-                t.push("**".into());
-                continue;
-            };
-            // Beyond the repository nothing can change in it.
-            match trimtest_core::adapter::normalize(&join(&self.root, &p)) {
-                Some(dir) if dir.is_empty() => t.push("**".into()),
-                Some(dir) => t.push(format!("{dir}/**")),
-                None => {}
-            }
+        let paths = |d: &str| local_package_paths(&std::fs::read_to_string(repo.join(d).join("Package.swift")).unwrap_or_default());
+        // Beyond the repo nothing can change in a package.
+        let mut dirs = crate::pathdeps::closure([self.root.clone()], |d| paths(d).into_iter().flatten().filter_map(|p| trimtest_core::adapter::normalize(&join(d, &p))).collect());
+        // A path the manifest computes may name anything.
+        if dirs.iter().chain([&self.root]).any(|d| paths(d).contains(&None)) {
+            dirs.push(String::new());
         }
-        t
+        dirs
+    }
+    fn full_run_triggers(&self) -> Vec<String> {
+        ["Package.swift", "Package@swift-*.swift", "Package.resolved", "*.xcconfig", ".swift-version"].iter().map(|s| s.to_string()).collect()
     }
     fn run_commands(&self, tests: &[String], all: bool) -> Vec<Command> {
         let command = |filters: &[String]| {
@@ -2136,7 +2131,7 @@ let package = Package(name: "P", targets: [
     }
 
     #[test]
-    fn local_path_dependencies_trigger_a_full_run() {
+    fn path_dependencies_are_the_local_packages() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join("app")).unwrap();
         std::fs::write(
@@ -2144,13 +2139,11 @@ let package = Package(name: "P", targets: [
             r#"let package = Package(name: "P", dependencies: [.package(path: "../Sibling"), .package(name: "V", path: "Vendor/Lib"), .package(url: "https://x/y", from: "1.0.0"), .package(path: "../../outside")], targets: [])"#,
         )
         .unwrap();
-        let a = Swift { root: "app".into(), abs: dir.path().to_path_buf(), ..swift("") };
-        let t = a.full_run_triggers();
-        assert!(t.iter().any(|g| g == "Sibling/**") && t.iter().any(|g| g == "app/Vendor/Lib/**"), "{t:?}");
-        assert!(!t.iter().any(|g| g.contains("outside")), "a package outside the repository cannot change in it: {t:?}");
+        let a = Swift { root: "app".into(), ..swift("") };
+        assert_eq!(a.path_dependencies(dir.path()), vec!["Sibling", "app/Vendor/Lib"], "a package outside the repository cannot change in it");
         // A path the manifest computes could be anywhere.
         std::fs::write(dir.path().join("app/Package.swift"), "let package = Package(name: \"P\", dependencies: [.package(path: libs)], targets: [])").unwrap();
-        assert!(a.full_run_triggers().iter().any(|g| g == "**"));
+        assert_eq!(a.path_dependencies(dir.path()), vec![""]);
     }
 
     #[test]

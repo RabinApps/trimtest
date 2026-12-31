@@ -40,6 +40,9 @@ impl Adapter for AndroidInstr {
     fn resolve(&self, from: &str, spec: &str, idx: &Index) -> Vec<String> {
         self.jvm.resolve(from, spec, idx)
     }
+    fn path_dependencies(&self, repo: &std::path::Path) -> Vec<String> {
+        self.jvm.path_dependencies(repo)
+    }
     fn full_run_triggers(&self) -> Vec<String> {
         let mut t = self.jvm.full_run_triggers();
         // What gets installed on the device besides code: manifest, resources, assets, native libraries, shrinker rules.

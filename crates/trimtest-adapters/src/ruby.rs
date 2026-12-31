@@ -6,6 +6,7 @@
 //! Zeitwerk) becomes the `@all` edge: the file then depends on every non-test file of the project, so a
 //! change anywhere selects what uses it. Rails apps autoload constants without any `require`, so every
 //! test there depends on every non-test file (`@autoload`).
+use crate::pathdeps;
 use crate::util::re;
 use crate::util::*;
 use regex::Regex;
@@ -485,6 +486,10 @@ impl Adapter for Ruby {
             }
             _ => vec![],
         }
+    }
+    fn path_dependencies(&self, repo: &Path) -> Vec<String> {
+        // Bundler reads only this project's Gemfile, never one of a gem it lists.
+        pathdeps::bundler(repo, &self.root)
     }
     fn full_run_triggers(&self) -> Vec<String> {
         let mut t: Vec<String> = [

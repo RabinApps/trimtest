@@ -932,6 +932,11 @@ fn full_run_reason(ch: &Change, a: &dyn Adapter, force_full: &Option<String>, ha
             }
         }
     }
+    let builds_from = a.path_dependencies(&ch.scan.root);
+    for c in ch.all_changed.iter().filter(|c| builds_from.iter().any(|d| under_root(d, c) && dependency_change_matters(ch, a, d, c))) {
+        covered.insert(c.clone());
+        full_reason.get_or_insert_with(|| format!("{c} is outside the project but it builds from that directory"));
+    }
     // Deleting a tracked source file we cannot trace without a map edge -> be conservative.
     if full_reason.is_none() && ch.old_map.is_none() {
         if let Some(d) = ch.deleted.iter().find(|d| a.owns(d)) {
@@ -939,6 +944,15 @@ fn full_run_reason(ch: &Change, a: &dyn Adapter, force_full: &Option<String>, ha
         }
     }
     full_reason
+}
+
+/// Can a change to `c`, in the directory `dir` that `a` builds from, change what `a` tests? Its own files are traced
+/// file by file. Of the dependency, neither its documentation nor its test files are built into anything.
+fn dependency_change_matters(ch: &Change, a: &dyn Adapter, dir: &str, c: &str) -> bool {
+    // A test file alone does not say so: a Rust source file with a `#[cfg(test)]` module is one too.
+    let in_test_dir = crate::adapter::strip_root(dir, c).split('/').rev().skip(1).any(|p| matches!(p, "test" | "tests" | "Tests" | "spec"));
+    let own_test = in_test_dir && ch.scan.graphs.iter().any(|g| g.get(c).is_some_and(|e| e.ex.is_test));
+    !(a.owns(c) || own_test || is_doc_noise(c))
 }
 
 /// The importers of one file, in the order [`Rev::new`] met them.
