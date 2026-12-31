@@ -291,18 +291,22 @@ impl App<'_> {
         let (hung, complete) = watched?;
 
         let gone = trace.end.as_deref() == Some("gone");
+        // Ending a stuck app can leave a report too, which would be about us.
+        let report = if hung.is_none() { self.report(&reports, &before, since, gone) } else { None };
         let mut unread = false;
         let mut said = String::new();
-        // The log is slow to read, and says something only then.
-        if gone || self.ready.installed.flutter {
+        // The log is slow to read, and says something only then. It is read last, because it can be late as well.
+        if report.is_some() || self.ready.installed.flutter {
             let log = simulator.log(&self.ready.installed.program, since);
             unread = !log.as_ref().is_ok_and(|l| l.ok);
             said = log.map(|l| reports::messages(&l.stdout)).unwrap_or_default();
         }
         let mut seen: Vec<Seen> = hung.into_iter().collect();
-        // Ending a stuck app can leave a report too, which would be about us.
-        if seen.is_empty() {
-            seen.extend(self.crash(&reports, &before, since, &said, gone));
+        if let Some(report) = &report {
+            seen.extend(reports::crash(report, &self.about(since), &said));
+        } else if gone && seen.is_empty() && !self.stop.load(Ordering::SeqCst) {
+            let text = "The app ended, and macOS wrote no crash report. It may have ended itself.";
+            seen.push(Seen { failure: Failure { kind: Kind::Crash, signature: "the app ended without a crash report".into() }, text: text.into() });
         }
         seen.extend(reports::dart_errors(&said));
         simulator.terminate(id)?;
@@ -354,22 +358,22 @@ impl App<'_> {
         Ok(found)
     }
 
-    /// The crash that macOS reported and that is not in `before`, nor from before `since`: the report about an earlier
-    /// session can be late. An app that is `gone` must have one, which can take a while.
-    fn crash(&self, folder: &std::path::Path, before: &HashSet<PathBuf>, since: u64, log: &str, gone: bool) -> Option<Seen> {
-        let app = reports::App { bundle_id: &self.target.bundle_id, program: &self.ready.installed.program, udid: &self.ready.simulator.udid, since };
+    /// What a crash report must be about.
+    fn about(&self, since: u64) -> reports::App<'_> {
+        reports::App { bundle_id: &self.target.bundle_id, program: &self.ready.installed.program, udid: &self.ready.simulator.udid, since }
+    }
+
+    /// The crash report that is not in `before`, nor about a crash before `since`: the one of an earlier session can be
+    /// late. An app that is `gone` must have one, which can take a while.
+    fn report(&self, folder: &std::path::Path, before: &HashSet<PathBuf>, since: u64, gone: bool) -> Option<String> {
         // The tests have an app that never gets a report, and cannot wait for it that long.
         let patience = std::env::var("TRIMFUZZ_TEST_REPORT_SECONDS").ok().and_then(|s| s.parse().ok()).map_or(REPORT, Duration::from_secs);
         let deadline = Instant::now() + if gone { patience } else { Duration::ZERO };
         loop {
-            let new = reports::list(folder).into_iter().filter(|p| !before.contains(p));
-            let found = new.filter_map(|p| std::fs::read(p).ok()).find_map(|r| reports::crash(&String::from_utf8_lossy(&r), &app, log));
-            if found.is_some() {
+            let new = reports::list(folder).into_iter().filter(|p| !before.contains(p)).filter_map(|p| std::fs::read(p).ok());
+            let found = new.map(|r| String::from_utf8_lossy(&r).into_owned()).find(|r| reports::crash(r, &self.about(since), "").is_some());
+            if found.is_some() || Instant::now() >= deadline || self.stop.load(Ordering::SeqCst) {
                 return found;
-            }
-            if Instant::now() >= deadline || self.stop.load(Ordering::SeqCst) {
-                let text = "The app ended, and macOS wrote no crash report. It may have ended itself.";
-                return gone.then(|| Seen { failure: Failure { kind: Kind::Crash, signature: "the app ended without a crash report".into() }, text: text.into() });
             }
             std::thread::sleep(Duration::from_millis(250));
         }
@@ -432,13 +436,23 @@ impl Fuzz<'_> {
 
     fn failed(&mut self, steps: &[Action], input: &[u8], seen: &Seen, took: Duration) -> Result<()> {
         let id = id_of(&seen.failure);
+        let signature = &seen.failure.signature;
         if let Some(found) = self.found.get_mut(&id) {
             found.times += 1;
             return Ok(());
         }
         // Only the same failure counts. It is saved in any case: that a crash depends on the moment does not make it one
         // less.
-        let repeats = !self.app.stop.load(Ordering::SeqCst) && self.play(&Session::Replay(steps))?.failure(&id).is_some();
+        let mut repeats = false;
+        if !self.app.stop.load(Ordering::SeqCst) {
+            let again = self.play(&Session::Replay(steps))?;
+            repeats = again.failure(&id).is_some();
+            if !repeats && !self.app.stop.load(Ordering::SeqCst) {
+                let others: Vec<&str> = again.seen.iter().map(|s| s.failure.signature.as_str()).collect();
+                let others = if others.is_empty() { "nothing".into() } else { others.join(", ") };
+                eprintln!("{}: {}. Tried again, {} of {} steps found their element, and what failed was: {others}", self.app.target.name, signature, again.trace.done().len(), steps.len());
+            }
+        }
         let saved = self.app.target.describe(seen, input.len(), took, repeats);
         let new = !self.known.contains(&id);
         if new {

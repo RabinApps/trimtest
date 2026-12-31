@@ -58,6 +58,8 @@ exception() {
     config EXCEPTION
     expect 1 EXCEPTION fuzz --seed 1 --time 150
     says 'NSRangeException at pay'
+    # The app does the same every time.
+    if grep -q 'did not repeat' "$work/out"; then exit 1; fi
 }
 
 hang() {
