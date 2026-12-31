@@ -1,7 +1,4 @@
-// Tells search engines not to index a Cloudflare build, except one of `main`, which is the live site.
-// Workers Builds sets WORKERS_CI_BRANCH; without it (a local build) the header is added.
+// Tells search engines not to index a preview build. Only `npm run build:preview` runs it, so the live site is unaffected.
 import { writeFileSync } from 'node:fs';
 
-if (process.env.WORKERS_CI_BRANCH !== 'main') {
-  writeFileSync(new URL('../dist/_headers', import.meta.url), '/*\n  X-Robots-Tag: noindex\n');
-}
+writeFileSync(new URL('../dist/_headers', import.meta.url), '/*\n  X-Robots-Tag: noindex\n');
