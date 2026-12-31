@@ -3,6 +3,7 @@ use std::time::Instant;
 
 /// Removes ever smaller parts, of bytes or of anything else. `still_fails` runs the program, so it is called as little as
 /// possible.
+/// Removes ever smaller parts. `still_fails` runs the program, so it is called as little as possible.
 pub fn minimize<T: Clone>(input: Vec<T>, deadline: Instant, mut still_fails: impl FnMut(&[T]) -> anyhow::Result<bool>) -> anyhow::Result<Vec<T>> {
     let mut best = input;
     let mut size = best.len().div_ceil(2);

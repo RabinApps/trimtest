@@ -2,6 +2,7 @@
 use crate::engines::cargo_fuzz::{self, FuzzTarget};
 use crate::engines::sql::Sql;
 use crate::engines::api::Api;
+use crate::engines::website::Website;
 use crate::engines::Engine;
 use anyhow::{bail, Context, Result};
 use serde::Deserialize;
@@ -26,6 +27,8 @@ struct Raw {
     sql: Vec<Sql>,
     #[serde(default, rename = "api")]
     apis: Vec<Api>,
+    #[serde(default, rename = "website")]
+    websites: Vec<Website>,
 }
 
 /// Whether programs may use the network. This computer itself (loopback) can always be reached.
@@ -122,6 +125,7 @@ pub struct Config {
     cargo_fuzz: Vec<FuzzTarget>,
     pub sql: Vec<Sql>,
     pub apis: Vec<Api>,
+    pub websites: Vec<Website>,
 }
 
 impl Config {
@@ -138,6 +142,7 @@ impl Config {
         let config = Config { root, network: raw.network, limits: raw.limits, targets: raw.targets, cargo_fuzz };
         let config = Config { root, network: raw.network, limits: raw.limits, targets: raw.targets, sql: raw.sql };
         let config = Config { root, network: raw.network, limits: raw.limits, targets: raw.targets, apis: raw.apis };
+        let config = Config { root, network: raw.network, limits: raw.limits, targets: raw.targets, websites: raw.websites };
         let engines = config.engines();
         for (i, e) in engines.iter().enumerate() {
             check_name(e.name()).and_then(|()| e.check(&config)).with_context(|| format!("target `{}`", e.name()))?;
@@ -157,6 +162,8 @@ impl Config {
         commands.chain(self.cargo_fuzz.iter().map(|t| t as &dyn Engine)).collect()
         let apis = self.apis.iter().map(|a| a as &dyn Engine);
         self.targets.iter().map(|t| t as &dyn Engine).chain(apis).collect()
+        let targets = self.targets.iter().map(|t| t as &dyn Engine);
+        targets.chain(self.websites.iter().map(|w| w as &dyn Engine)).collect()
     }
 
     pub fn limits_of(&self, target: &Target) -> Limits {
@@ -179,6 +186,9 @@ impl Config {
     /// The general limits, with those that a target changes.
     pub fn limits_with(&self, overrides: Option<&LimitOverrides>) -> Limits {
         let (l, o) = (&self.limits, overrides.cloned().unwrap_or_default());
+    /// The general limits, with a target's own ones in their place.
+    pub fn limits_with(&self, own: Option<&LimitOverrides>) -> Limits {
+        let (l, o) = (&self.limits, own.cloned().unwrap_or_default());
         Limits {
             timeout: o.timeout.unwrap_or(l.timeout),
             memory_mb: o.memory_mb.unwrap_or(l.memory_mb),

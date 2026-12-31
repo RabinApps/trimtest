@@ -106,6 +106,10 @@ impl Running {
         Ok(String::from_utf8_lossy(&bytes).into_owned())
     }
 
+    pub fn id(&self) -> u32 {
+        self.group.id()
+    }
+
     /// The end of what it has written so far.
     pub fn output(&self) -> Result<String> {
         const KEEP: usize = 4000;

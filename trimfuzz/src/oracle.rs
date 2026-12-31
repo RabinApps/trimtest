@@ -16,6 +16,8 @@ pub enum Kind {
     Uncaught,
     Hang,
     Memory,
+    /// An HTTP answer that says the server failed, or that a page points to something that is not there.
+    Http,
     /// An exit code or an output that the config calls a failure.
     Rule,
     /// Someone could reach data of someone else.
@@ -35,6 +37,7 @@ impl Kind {
             Kind::Uncaught => "uncaught",
             Kind::Hang => "hang",
             Kind::Memory => "memory",
+            Kind::Http => "http",
             Kind::Rule => "rule",
             Kind::Server => "server",
             Kind::Spec => "spec",
@@ -126,6 +129,7 @@ impl Oracle {
     }
 }
 
+/// Where a program's output says that it ended with an error nobody handled.
 pub fn uncaught(err: &str) -> Option<String> {
     // The line number stays: two panics in one file are two failures.
     if let Some(c) = RUST_PANIC.captures(err) {
@@ -163,7 +167,7 @@ pub(crate) fn steady(line: &str) -> String {
     VARIES.replace_all(line.trim(), "_").chars().take(200).collect()
 }
 
-fn last_line(text: &str) -> &str {
+pub fn last_line(text: &str) -> &str {
     text.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or_default()
 }
 

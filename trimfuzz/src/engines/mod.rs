@@ -11,6 +11,7 @@ pub mod cargo_fuzz;
 pub mod api;
 pub mod command;
 pub mod sql;
+pub mod website;
 
 pub struct Options {
     pub time: Duration,
@@ -87,6 +88,7 @@ type Discover = fn(&Path) -> Result<String>;
 const DISCOVER: &[Discover] = &[cargo_fuzz::discover];
 const DISCOVER: &[Discover] = &[sql::discover];
 const DISCOVER: &[Discover] = &[api::discover::discover];
+const DISCOVER: &[Discover] = &[website::discover];
 
 /// Config for everything that the engines find in a project, to be read and changed by a person before anything runs.
 pub fn discover(root: &Path) -> Result<String> {
