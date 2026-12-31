@@ -123,6 +123,19 @@ jobs:
           xcrun simctl boot "$id"
           xcrun simctl bootstatus "$id"
       - run: sh tests/fixtures/ios/on-simulator.sh
+      # TEMPORARY: what the test does, in its own words.
+      - if: failure()
+        run: |
+          id=$(xcrun simctl list devices booted --json | jq -r '[.devices[][]] | last | .udid')
+          for plan in '"actions":[{"kind":"tap","type":"button","name":"Add"},{"kind":"tap","type":"button","name":"Add"},{"kind":"tap","type":"button","name":"Pay"}]' '"actions":null'; do
+            : > /tmp/trace
+            xcrun simctl install "$id" tests/fixtures/ios/out/CRASH/Shop.app
+            echo "{\"app\":\"com.example.shop\",\"trace\":\"/tmp/trace\",\"seed\":1,\"count\":20,\"seconds\":80,\"avoid\":[\"^Delete\"],$plan}" > /tmp/plan
+            TEST_RUNNER_TRIMFUZZ_PLAN=/tmp/plan xcodebuild test-without-building -xctestrun ~/Library/Caches/trimfuzz/ios-runner-*/*.xctestrun -destination "platform=iOS Simulator,id=$id" -parallel-testing-enabled NO 2>&1 | cut -c1-300 | tail -250
+            cat /tmp/trace
+          done
+          sleep 20
+          find ~/Library/Logs /Library/Logs ~/Library/Developer/CoreSimulator/Devices/$id/data/Library/Logs -name '*.ips' -o -name '*.crash' 2>/dev/null | head
       - if: failure()
         run: |
           for f in $(ls -t ~/Library/Logs/DiagnosticReports/*.ips | head -3); do echo "== $f"; head -c 6000 "$f"; done

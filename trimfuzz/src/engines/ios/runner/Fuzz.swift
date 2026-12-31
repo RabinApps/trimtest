@@ -81,7 +81,7 @@ final class Fuzz: XCTestCase {
     static let others: [XCUIElement.ElementType: String] = [.staticText: "text", .image: "image", .other: "element"]
     static let texts = [
         "a", "0", "-1", "99999999999999999999", "1e999", "0.1", " ", "''\"", "%s%n", "<b>", "../", "\u{e9}\u{301}", "\u{1F469}\u{200D}\u{1F680}", "\u{202E}abc",
-        "2026-02-30", "null", String(repeating: "x", count: 300),
+        "2026-02-30", "null", String(repeating: "x", count: 100),
     ]
 
     /// A step that does not work, for example because the element has just gone, is no reason to stop.
@@ -156,13 +156,20 @@ struct Session {
     func elements() -> [Element] {
         guard let root = try? app.snapshot() else { return [] }
         let screen = root.frame
+        // What lies under the keyboard cannot be tapped: the keyboard would get it.
+        var keyboard = CGRect.null
+        func look(_ node: XCUIElementSnapshot) {
+            if node.elementType == .keyboard { keyboard = keyboard.union(node.frame) }
+            node.children.forEach(look)
+        }
+        look(root)
         var found: [Element] = []
         func visit(_ node: XCUIElementSnapshot) {
             let known = Fuzz.controls[node.elementType] ?? Fuzz.fields[node.elementType] ?? Fuzz.others[node.elementType]
             let name = [node.identifier, node.label, node.placeholderValue ?? ""].first { !$0.isEmpty } ?? ""
             let centre = CGPoint(x: node.frame.midX, y: node.frame.midY)
             let nameless = Fuzz.others[node.elementType] != nil && name.isEmpty
-            if let type = known, node.isEnabled, !nameless, node.frame.width > 1, node.frame.height > 1, screen.contains(centre) {
+            if let type = known, node.isEnabled, !nameless, node.frame.width > 1, node.frame.height > 1, screen.contains(centre), !keyboard.contains(centre) {
                 found.append(Element(type: type, name: String(name.prefix(200)), frame: node.frame))
             }
             // The keys of the keyboard would be most of all elements.
@@ -188,7 +195,10 @@ struct Session {
             return Action(kind: kind, type: element.type, name: element.name, nth: nth == 0 ? nil : nth, text: text)
         }
         if dice < 60, !controls.isEmpty { return on("tap", random.pick(controls)) }
-        if dice < 80, !fields.isEmpty { return on("type", random.pick(fields), random.pick(Fuzz.texts)) }
+        if dice < 80, !fields.isEmpty { 
+            // Return closes the keyboard in most apps, or sends what was typed.
+            return on("type", random.pick(fields), random.pick(Fuzz.texts) + (random.below(2) == 0 ? "\n" : ""))
+        }
         if dice < 88, !others.isEmpty { return on("tap", random.pick(others)) }
         if dice == 98 { return Action(kind: "background") }
         if dice == 99 { return Action(kind: "rotate") }
