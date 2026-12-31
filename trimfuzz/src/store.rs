@@ -61,8 +61,8 @@ pub fn id_of(failure: &Failure) -> String {
 }
 
 impl Store {
-    pub fn open(config: &Config, target: &Target) -> Result<Store> {
-        let folder = config.root.join(".trimfuzz").join(&target.name);
+    pub fn open(config: &Config, target: &str) -> Result<Store> {
+        let folder = config.root.join(".trimfuzz").join(target);
         for f in ["corpus", "failures"] {
             fs::create_dir_all(folder.join(f)).with_context(|| format!("cannot make {}", folder.display()))?;
         }
@@ -115,6 +115,14 @@ impl Store {
         Ok(all)
     }
 
+    /// The given names, or those of all failures when there are none.
+    pub fn names(&self, given: &[String]) -> Result<Vec<String>> {
+        if given.is_empty() {
+            return Ok(self.failures()?.into_iter().map(|f| f.id).collect());
+        }
+        Ok(given.to_vec())
+    }
+
     pub fn failing_input(&self, id: &str) -> Result<Vec<u8>> {
         fs::read(self.folder.join("failures").join(id).join("input")).with_context(|| format!("cannot read the input of {id}"))
     }
@@ -136,6 +144,13 @@ impl Store {
             }
         }
         bail!("`{name}` is neither a failure nor an input in the log")
+    }
+
+    /// An input that is kept in the corpus as it was sent, by the start of its hash.
+    pub fn kept(&self, name: &str) -> Result<Vec<u8>> {
+        let path = self.corpus()?.into_iter().find(|p| name.len() >= 8 && p.file_name().is_some_and(|f| f.to_string_lossy().starts_with(name)));
+        let path = path.with_context(|| format!("`{name}` is neither a failure nor at least 8 characters of an input's hash in the log"))?;
+        fs::read(&path).with_context(|| format!("cannot read {}", path.display()))
     }
 
     fn rebuild(&self, target: &Target, max_len: usize, entry: &Entry) -> Result<Vec<u8>> {

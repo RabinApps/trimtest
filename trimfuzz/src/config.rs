@@ -1,4 +1,10 @@
 //! `trimfuzz.toml`: the programs that may be fuzzed, and their limits. Nothing runs that is not listed here.
+use crate::engines::android::Android;
+use crate::engines::api::Api;
+use crate::engines::cargo_fuzz::{self, FuzzTarget};
+use crate::engines::sql::Sql;
+use crate::engines::website::Website;
+use crate::engines::Engine;
 use anyhow::{bail, Context, Result};
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -17,6 +23,16 @@ struct Raw {
     limits: Limits,
     #[serde(default, rename = "target")]
     targets: Vec<Target>,
+    #[serde(default)]
+    cargo_fuzz: Vec<cargo_fuzz::Table>,
+    #[serde(default)]
+    sql: Vec<Sql>,
+    #[serde(default, rename = "api")]
+    apis: Vec<Api>,
+    #[serde(default, rename = "website")]
+    websites: Vec<Website>,
+    #[serde(default)]
+    android: Vec<Android>,
 }
 
 /// Whether programs may use the network. This computer itself (loopback) can always be reached.
@@ -99,7 +115,7 @@ pub struct Target {
 pub struct LimitOverrides {
     timeout: Option<f64>,
     memory_mb: Option<u64>,
-    runs_per_second: Option<u32>,
+    pub runs_per_second: Option<u32>,
     max_input: Option<usize>,
 }
 
@@ -110,6 +126,11 @@ pub struct Config {
     pub network: Network,
     limits: Limits,
     pub targets: Vec<Target>,
+    cargo_fuzz: Vec<FuzzTarget>,
+    pub sql: Vec<Sql>,
+    pub apis: Vec<Api>,
+    pub websites: Vec<Website>,
+    pub android: Vec<Android>,
 }
 
 impl Config {
@@ -122,21 +143,36 @@ impl Config {
 
     pub fn parse(text: &str, root: PathBuf) -> Result<Config> {
         let raw: Raw = toml::from_str(text)?;
-        for (i, t) in raw.targets.iter().enumerate() {
-            t.check().with_context(|| format!("target `{}`", t.name))?;
-            if raw.targets[..i].iter().any(|o| o.name.eq_ignore_ascii_case(&t.name)) {
-                bail!("two targets are called `{}`", t.name);
+        let cargo_fuzz = cargo_fuzz::expand(raw.cargo_fuzz, &root)?;
+        let config = Config { root, network: raw.network, limits: raw.limits, targets: raw.targets, cargo_fuzz, sql: raw.sql, apis: raw.apis, websites: raw.websites, android: raw.android };
+        let engines = config.engines();
+        for (i, e) in engines.iter().enumerate() {
+            check_name(e.name()).and_then(|()| e.check(&config)).with_context(|| format!("target `{}`", e.name()))?;
+            if engines[..i].iter().any(|o| o.name().eq_ignore_ascii_case(e.name())) {
+                bail!("two targets are called `{}`", e.name());
             }
-        }
-        let config = Config { root, network: raw.network, limits: raw.limits, targets: raw.targets };
-        for t in &config.targets {
-            config.limits_of(t).check().with_context(|| format!("target `{}`", t.name))?;
+            if let Some(o) = engines.iter().find(|o| o.group().is_some_and(|g| g.eq_ignore_ascii_case(e.name()))) {
+                bail!("`{}` is the name of a target and also stands for others, such as `{}`", e.name(), o.name());
+            }
         }
         Ok(config)
     }
 
+    /// Every target, of every kind.
+    pub fn engines(&self) -> Vec<&dyn Engine> {
+        fn all<E: Engine>(targets: &[E]) -> impl Iterator<Item = &dyn Engine> {
+            targets.iter().map(|t| t as &dyn Engine)
+        }
+        all(&self.targets).chain(all(&self.cargo_fuzz)).chain(all(&self.apis)).chain(all(&self.sql)).chain(all(&self.websites)).chain(all(&self.android)).collect()
+    }
+
     pub fn limits_of(&self, target: &Target) -> Limits {
-        let (l, o) = (&self.limits, target.limits.clone().unwrap_or_default());
+        self.limits_with(target.limits.as_ref())
+    }
+
+    /// The general limits, with those of one target instead where it names them.
+    pub fn limits_with(&self, own: Option<&LimitOverrides>) -> Limits {
+        let (l, o) = (&self.limits, own.cloned().unwrap_or_default());
         Limits {
             timeout: o.timeout.unwrap_or(l.timeout),
             memory_mb: o.memory_mb.unwrap_or(l.memory_mb),
@@ -145,17 +181,29 @@ impl Config {
         }
     }
 
-    pub fn target(&self, name: &str) -> Result<&Target> {
-        self.targets.iter().find(|t| t.name == name).with_context(|| {
-            let names: Vec<&str> = self.targets.iter().map(|t| t.name.as_str()).collect();
-            format!("no target is called `{name}`. The config has: {}", if names.is_empty() { "none".into() } else { names.join(", ") })
-        })
+    /// The target with this name, or all those that the name stands for.
+    pub fn engines_called(&self, name: &str) -> Result<Vec<&dyn Engine>> {
+        let engines = self.engines();
+        let called: Vec<&dyn Engine> = engines.iter().filter(|e| e.name() == name || e.group() == Some(name)).copied().collect();
+        if called.is_empty() {
+            let names: Vec<&str> = engines.iter().map(|e| e.name()).collect();
+            bail!("no target is called `{name}`. The config has: {}", if names.is_empty() { "none".into() } else { names.join(", ") });
+        }
+        Ok(called)
     }
+}
+
+/// A target's name becomes a folder.
+fn check_name(name: &str) -> Result<()> {
+    if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+        bail!("a name may hold only letters, digits, `-` and `_`");
+    }
+    Ok(())
 }
 
 impl Limits {
     /// There is no "no limit": every run must end, and must not take the computer down with it.
-    fn check(&self) -> Result<()> {
+    pub fn check(&self) -> Result<()> {
         if !(self.timeout > 0.0 && self.timeout <= 3600.0) {
             bail!("`timeout` must be more than 0 and at most 3600 seconds");
         }
@@ -167,11 +215,7 @@ impl Limits {
 }
 
 impl Target {
-    fn check(&self) -> Result<()> {
-        // The name becomes a folder.
-        if self.name.is_empty() || !self.name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
-            bail!("a name may hold only letters, digits, `-` and `_`");
-        }
+    pub fn check(&self) -> Result<()> {
         if self.command.is_empty() {
             bail!("`command` is empty");
         }
