@@ -271,9 +271,8 @@ pub trait Adapter: Send + Sync {
         Vec::new()
     }
     /// Repo-relative directories of other projects in the repo at `repo` that this one builds from (a path dependency
-    /// such as `../core`), closed transitively. A change to the code in one can change any test here, and no import
-    /// edge crosses from one project to another, so it forces a full run. Not needed for an adapter that `owns` the
-    /// files of those directories: its edges reach them.
+    /// such as `../core`), closed transitively. A change to the code in one can change any test here, so it forces a
+    /// full run unless the edges of this adapter reach into it.
     fn path_dependencies(&self, _repo: &std::path::Path) -> Vec<String> {
         Vec::new()
     }

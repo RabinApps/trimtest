@@ -140,3 +140,32 @@ fn npm_and_composer_packages() {
     assert_eq!(r.after_edit("js/core/index.js", "export const w = 1;"), set(&["js/app/a.test.js", "js/core/c.test.js"]));
     assert_eq!(r.after_edit("php/core/src/C.php", "class D {}"), set(&["php/app/tests/ATest.php", "php/core/tests/CTest.php"]));
 }
+
+#[test]
+fn a_dependency_inside_the_project() {
+    let r = Repo::new(&[
+        ("js/package.json", r#"{"name": "app", "dependencies": {"@x/core": "file:./libs/core"}, "devDependencies": {"vitest": "1"}}"#),
+        ("js/libs/core/package.json", r#"{"name": "@x/core", "main": "index.js"}"#),
+        ("js/libs/core/index.js", "export const v = 1;\n"),
+        ("js/a.test.js", "import { v } from '@x/core';\nimport { test } from 'vitest';\ntest('a', () => v);\n"),
+        ("py/pyproject.toml", "[project]\nname = \"app\"\n[tool.uv.sources]\ncore = { path = \"libs/core\" }\n[tool.pytest.ini_options]\ntestpaths = [\"tests\"]\n"),
+        ("py/libs/core/pyproject.toml", "[project]\nname = \"core\"\n"),
+        ("py/libs/core/src/core/__init__.py", "v = 1\n"),
+        ("py/tests/test_a.py", "from core import v\ndef test_a(): assert v\n"),
+        ("rs/Cargo.toml", "[package]\nname = \"app\"\nversion = \"0.1.0\"\n[dependencies]\ncorex = { path = \"vendor/core\" }\n"),
+        ("rs/src/lib.rs", ""),
+        ("rs/vendor/core/Cargo.toml", "[package]\nname = \"corex\"\nversion = \"0.1.0\"\n"),
+        ("rs/vendor/core/src/lib.rs", "pub fn v() {}\n"),
+        ("rs/tests/a.rs", "#[test]\nfn a() { corex::v() }\n"),
+        ("rb/Gemfile", "gem 'rspec'\ngem 'core', path: 'libs/core'\n"),
+        ("rb/.rspec", "--color\n"),
+        ("rb/libs/core/core.gemspec", "Gem::Specification.new { |s| s.name = 'core' }\n"),
+        ("rb/libs/core/lib/core.rb", "module Core; end\n"),
+        ("rb/spec/a_spec.rb", "require 'core'\nRSpec.describe(Core) { it('a') {} }\n"),
+        ("rb/spec/b_spec.rb", "RSpec.describe('b') { it('b') {} }\n"),
+    ]);
+    assert_eq!(r.after_edit("js/libs/core/index.js", "export const w = 1;"), set(&["js/a.test.js"]));
+    assert_eq!(r.after_edit("py/libs/core/src/core/__init__.py", "w = 1"), set(&["py/tests/test_a.py"]));
+    assert_eq!(r.after_edit("rs/vendor/core/src/lib.rs", "pub fn w() {}"), set(&["rs/tests/a.rs"]));
+    assert_eq!(r.after_edit("rb/libs/core/lib/core.rb", "X = 1"), set(&["rb/spec/a_spec.rb"]), "the `require` finds the gem, so only its readers run");
+}
