@@ -1,4 +1,5 @@
 use super::*;
+use crate::swift_at::{children, At};
 
 const SWIFT_REFS: &[&str] = &["simple_identifier", "type_identifier"];
 const SWIFT_TYPES: &[&str] = &["class_declaration", "protocol_declaration"];
@@ -144,41 +145,52 @@ fn swift_member_name(m: Node, src: &[u8]) -> Option<String> {
 }
 
 /// Does this node only introduce a name (a binding, a parameter, a function being declared, a case) rather than use one?
-pub(crate) fn swift_introduces(n: Node) -> bool {
-    let Some(p) = n.parent() else { return false };
-    match n.kind() {
+pub(crate) fn swift_introduces(at: &At) -> bool {
+    if !matches!(at.kind(), "pattern" | "simple_identifier" | "type_identifier") {
+        return false;
+    }
+    let Some(p) = at.parent() else { return false };
+    match at.kind() {
         "pattern" => matches!(p.kind(), "property_declaration" | "protocol_property_declaration"),
         "simple_identifier" => match p.kind() {
             "parameter" | "lambda_parameter" | "enum_entry" => true,
-            "function_declaration" | "protocol_function_declaration" => n.prev_sibling().is_some_and(|s| s.kind() == "func"),
+            "function_declaration" | "protocol_function_declaration" => at.prev_sibling().is_some_and(|s| s.kind() == "func"),
             _ => false,
         },
-        "type_identifier" => matches!(p.kind(), "class_declaration" | "protocol_declaration" | "typealias_declaration" | "associatedtype_declaration"),
-        _ => false,
+        _ => matches!(p.kind(), "class_declaration" | "protocol_declaration" | "typealias_declaration" | "associatedtype_declaration"),
     }
 }
 
 /// The name `n` spells, as other code spells it: `` `default` `` and the projected value `$flag` are the same names.
-/// A name that is a keyword elsewhere (`copy`, `actor`) has the keyword as its child, or is the bare keyword after a dot.
-pub(crate) fn swift_name(n: Node, src: &[u8]) -> Option<String> {
-    let t = text(n, src);
-    let word = || t.starts_with(|c: char| c.is_alphabetic() || c == '_') && t.chars().all(|c| c.is_alphanumeric() || c == '_');
-    let is = SWIFT_REFS.contains(&n.kind()) || (n.child_count() == 0 && n.prev_sibling().is_some_and(|p| p.kind() == ".") && word());
-    is.then(|| t.trim_matches('`').trim_start_matches('$').to_string())
+/// A name that is a keyword elsewhere (`copy`, `actor`) has the keyword as its child, or is the bare keyword after a dot
+/// (`before` is the node in front of `n`).
+pub(crate) fn swift_name(n: Node, before: Option<Node>, src: &[u8]) -> Option<String> {
+    let word = |t: &str| t.starts_with(|c: char| c.is_alphabetic() || c == '_') && t.chars().all(|c| c.is_alphanumeric() || c == '_');
+    let is = SWIFT_REFS.contains(&n.kind()) || (before.is_some_and(|p| p.kind() == ".") && n.child_count() == 0 && word(text(n, src)));
+    is.then(|| swift_bare_name(n, src))
+}
+
+/// The text of an identifier without its backticks or `$`.
+pub(crate) fn swift_bare_name(n: Node, src: &[u8]) -> String {
+    text(n, src).trim_matches('`').trim_start_matches('$').to_string()
 }
 
 /// The names a unit uses: every identifier except the ones it only introduces, minus what `skip` leaves to other units.
 fn swift_uses(node: Node, src: &[u8], skip: &dyn Fn(Node) -> bool, out: &mut std::collections::BTreeSet<String>) {
-    if is_ignorable_comment(node, src) || skip(node) || swift_introduces(node) {
+    swift_uses_at(&At::start(node), src, skip, out)
+}
+
+fn swift_uses_at(at: &At, src: &[u8], skip: &dyn Fn(Node) -> bool, out: &mut std::collections::BTreeSet<String>) {
+    if is_ignorable_comment(at.node, src) || skip(at.node) || swift_introduces(at) {
         return;
     }
-    if let Some(name) = swift_name(node, src) {
+    if let Some(name) = swift_name(at.node, at.prev_sibling(), src) {
         out.insert(name);
         return;
     }
-    let mut c = node.walk();
-    for ch in node.children(&mut c) {
-        swift_uses(ch, src, skip, out);
+    let kids = children(at.node);
+    for i in 0..kids.len() {
+        swift_uses_at(&at.child(&kids, i), src, skip, out);
     }
 }
 
@@ -464,9 +476,10 @@ fn swift_header_flow(node: Node, body: Option<Node>, is_ext: bool, src: &[u8], f
         for m in body.named_children(&mut bc).filter(|m| m.kind() != "directive" && !funcs.contains(&m.id()) && !SWIFT_TYPES.contains(&m.kind())) {
             let mut uses = std::collections::BTreeSet::new();
             // A property that states its type exposes that type; any other, whatever its initializer names.
-            let mut mc = m.walk();
-            let stated = m.kind() == "property_declaration" && m.children(&mut mc).any(|k| k.kind() == "type_annotation");
-            swift_uses(m, src, &|n| stated && n.parent().is_some_and(|p| p.id() == m.id()) && !matches!(n.kind(), "type_annotation" | "modifiers"), &mut uses);
+            let parts = children(m);
+            let stated = m.kind() == "property_declaration" && parts.iter().any(|k| k.kind() == "type_annotation");
+            let hidden: Vec<usize> = parts.iter().filter(|k| stated && !matches!(k.kind(), "type_annotation" | "modifiers")).map(|k| k.id()).collect();
+            swift_uses(m, src, &|n| hidden.contains(&n.id()), &mut uses);
             let mut names = Vec::new();
             match m.kind() {
                 "protocol_function_declaration" => names.extend(swift_decl_names(m, src)),
@@ -1020,7 +1033,12 @@ fn swift_declare_extension(node: Node, kids: &[Node], src: &[u8], out: &mut Swif
 /// Every name a file uses. Names it only introduces (a function or property being declared, a parameter or argument
 /// label) are left out, or every `var id` would depend on every extension that declares an `id`.
 fn swift_refs(node: Node, src: &[u8], out: &mut std::collections::BTreeSet<String>) {
-    if let Some(name) = swift_name(node, src) {
+    swift_refs_after(node, node.prev_sibling(), src, out)
+}
+
+/// [`swift_refs`] of a node that follows `before`.
+fn swift_refs_after(node: Node, before: Option<Node>, src: &[u8], out: &mut std::collections::BTreeSet<String>) {
+    if let Some(name) = swift_name(node, before, src) {
         out.insert(name);
         return;
     }
@@ -1033,21 +1051,23 @@ fn swift_refs(node: Node, src: &[u8], out: &mut std::collections::BTreeSet<Strin
         _ => {}
     }
     let declares_func = matches!(node.kind(), "function_declaration" | "protocol_function_declaration");
-    let mut after_func = false;
+    let mut previous: Option<Node> = None;
     let mut c = node.walk();
-    for (i, child) in (0u32..).zip(node.children(&mut c)) {
-        let field = node.field_name_for_child(i);
-        if matches!(field, Some("op" | "operation")) {
+    let mut more = c.goto_first_child();
+    while more {
+        let child = c.node();
+        if matches!(c.field_name(), Some("op" | "operation")) {
             out.insert(text(child, src).to_string());
         }
-        let skip = (declares_func && after_func)
+        let skip = (declares_func && previous.is_some_and(|p| p.kind() == "func"))
             || (node.kind() == "parameter" && child.kind() == "simple_identifier")
             || (node.kind() == "enum_entry" && child.kind() == "simple_identifier")
             || (node.kind() == "property_declaration" && child.kind() == "pattern");
-        after_func = child.kind() == "func";
         if !skip {
-            swift_refs(child, src, out);
+            swift_refs_after(child, previous, src, out);
         }
+        previous = Some(child);
+        more = c.goto_next_sibling();
     }
 }
 

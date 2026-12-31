@@ -2,7 +2,8 @@
 
 #![forbid(unsafe_code)]
 
-use tree_sitter::{Language, Node, Parser, Tree};
+use std::ops::ControlFlow;
+use tree_sitter::{Language, Node, ParseOptions, ParseState, Parser, Tree};
 
 mod dart;
 mod go;
@@ -13,6 +14,7 @@ mod kotlin;
 mod python;
 mod rust;
 mod swift;
+mod swift_at;
 mod swift_scope;
 #[cfg(test)]
 mod tests;
@@ -105,18 +107,71 @@ pub fn python_without_prose(src: &str) -> String {
     String::from_utf8(bytes).unwrap_or_else(|_| src.to_string())
 }
 
+/// The syntax tree of `src`. `None` when it takes far more work than source code does, or nests deeper than the
+/// recursive walks of this crate can follow. Callers treat that as they treat a file with a syntax error.
 fn parse(lang: Lang, src: &str) -> Option<Tree> {
     let mut parser = Parser::new();
     parser.set_language(&lang.language()).ok()?;
-    let tree = parser.parse(src, None)?;
+    let tree = parse_bounded(&mut parser, src)?;
     if matches!(lang, Lang::TypeScript | Lang::Tsx) && tree.root_node().has_error() {
         // Only a reading without any error replaces the first one: every other mistake must stay visible.
         let joined = join_variance(src);
-        if let Some(t) = parser.parse(&joined, None).filter(|t| !t.root_node().has_error()) {
+        if let Some(t) = parse_bounded(&mut parser, &joined).filter(|t| !t.root_node().has_error()) {
             return Some(t);
         }
     }
     Some(tree)
+}
+
+/// The deepest tree that is read. Every walk here recurses once per level, and the main thread has 1 MB of stack on
+/// Windows. The deepest of 15,000 real files was a generated Go table with 967 levels; hand-written code stays below 200.
+const MAX_DEPTH: usize = 1000;
+
+/// How often the parser may report progress (once per 100 steps). Counting steps instead of time gives the same answer
+/// on every machine, so a fingerprint does not depend on how busy the runner is. Real files need up to 27 reports per
+/// 1000 bytes; error recovery in some grammars (Kotlin) takes exponentially many on a few hundred bytes.
+fn max_progress(len: usize) -> usize {
+    1000 + len / 10
+}
+
+fn parse_bounded(parser: &mut Parser, src: &str) -> Option<Tree> {
+    let bytes = src.as_bytes();
+    let (mut reports, max) = (0, max_progress(bytes.len()));
+    let mut progress = |_: &ParseState| {
+        reports += 1;
+        if reports > max {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        }
+    };
+    let options = ParseOptions::new().progress_callback(&mut progress);
+    let tree = parser.parse_with_options(&mut |at, _| bytes.get(at..).unwrap_or_default(), None, Some(options));
+    if tree.is_none() {
+        // A parser that was stopped would go on with this text at its next call.
+        parser.reset();
+    }
+    tree.filter(|t| !deeper_than(t, MAX_DEPTH))
+}
+
+fn deeper_than(tree: &Tree, max: usize) -> bool {
+    let mut cursor = tree.walk();
+    let mut depth = 0;
+    loop {
+        if cursor.goto_first_child() {
+            depth += 1;
+            if depth > max {
+                return true;
+            }
+            continue;
+        }
+        while !cursor.goto_next_sibling() {
+            if !cursor.goto_parent() {
+                return false;
+            }
+            depth -= 1;
+        }
+    }
 }
 
 /// The TypeScript grammar does not know the variance markers of type parameters (`<out T, in out U>`). Glue each to
