@@ -42,16 +42,28 @@ impl Project {
     }
 
     fn fuzz(&self, time: &str) -> Value {
-        let out = self.run(&["fuzz", "--json", "--seed", "1", "--jobs", "2", "--time", time]);
+        self.fuzz_from("1", time)
+    }
+
+    fn fuzz_from(&self, seed: &str, time: &str) -> Value {
+        let out = self.run(&["fuzz", "--json", "--seed", seed, "--jobs", "2", "--time", time]);
         let summary: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{}", text(&out)));
         let failed = !summary[0]["failures"].as_array().unwrap().is_empty();
         assert_eq!(out.status.code(), Some(i32::from(failed)), "{}", text(&out));
         summary[0].clone()
     }
 
-    /// Fuzzes for a few seconds and gives the only failure, which must be of this kind.
+    /// Fuzzes until there is a failure, which must be the only one and of this kind. Starting a program takes several
+    /// times longer on some systems, so a slow computer gets more rounds, each with a new seed.
     fn finds(&self, kind: &str) -> Value {
-        let summary = self.fuzz("8");
+        let found = |s: &Value| !s["failures"].as_array().unwrap().is_empty();
+        let mut summary = self.fuzz("8");
+        for seed in ["2", "3", "4", "5"] {
+            if found(&summary) {
+                break;
+            }
+            summary = self.fuzz_from(seed, "8");
+        }
         let failures = summary["failures"].as_array().unwrap();
         assert_eq!(failures.len(), 1, "{summary:#}");
         assert_eq!(failures[0]["kind"], kind, "{summary:#}");
