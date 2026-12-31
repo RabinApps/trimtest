@@ -20,6 +20,16 @@ macOS and Windows, x86_64 and arm64. Windows archives are `trimtest-<target>.zip
 
 The hashes in the manifests are for v0.1.1; after each release take the new ones from the release's `SHA256SUMS`.
 
+## The review of a release pull request
+
+The `release-review` job of `ci.yml` (`release/review.py`) reviews a pull request into `develop` that changes the version. It
+runs after every other CI job and fails unless the version is the same everywhere, `CHANGELOG.md` holds every entry of
+`changelog.d/`, and every check on the commit passed, the macOS ones included. Any other pull request passes. It does not
+cover the pull request into `main` or the publish: the `release` environment still needs a person's approval.
+
+If it says that a check has not finished, run the job again later. To make it binding, add `release-review` to the required
+status checks of the `develop` ruleset. Its tests run with the PyPI ones, in `packaging/pypi`.
+
 ## When a release is incomplete
 
 The last job of `release.yml`, `complete`, fails unless every channel's job succeeded, and opens an issue named
