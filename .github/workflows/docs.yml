@@ -1,14 +1,8 @@
 # Builds the docs site (docs/, Astro Starlight) and checks it: generated pages up to date, links resolve,
 # agent entry points present. Pushes to main (and manual runs on main) then deploy docs/dist to GitHub Pages;
-# develop never reaches it. The site is served at https://trimtest.dev (docs/public/CNAME; DNS: the apex
+# develop is built and checked only. The site is served at https://trimtest.dev (docs/public/CNAME; DNS: the apex
 # A/AAAA records for GitHub Pages, see https://docs.github.com/pages/configuring-a-custom-domain-for-your-github-pages-site).
-# Needs Settings > Pages > Source: "GitHub Actions".
-#
-# develop and pull requests from this repository also get a preview on Cloudflare (the `preview` job, docs/wrangler.jsonc):
-#   develop          https://trimtest-docs-preview.rabinapps.workers.dev
-#   pull request N   https://pr-N-trimtest-docs-preview.rabinapps.workers.dev
-# Previews are public, like this repository, and tell search engines not to index them. They need the repository secrets
-# CLOUDFLARE_API_TOKEN (Workers Scripts: Edit) and CLOUDFLARE_ACCOUNT_ID; without them the job says so and passes.
+# Needs Settings > Pages > Source: "GitHub Actions". Pull requests only build and check.
 name: docs
 on:
   push:
@@ -85,63 +79,9 @@ jobs:
         with:
           path: docs/dist
 
-  preview:
-    needs: build
-    if: >-
-      github.ref == 'refs/heads/develop'
-      || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
-    runs-on: ubuntu-latest
-    # The link shows up on the pull request as "View deployment".
-    environment:
-      name: docs-preview
-      url: ${{ steps.upload.outputs.url }}
-    env:
-      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-    steps:
-      - name: Check for the Cloudflare secrets
-        id: secrets
-        run: |
-          if [ -n "$CLOUDFLARE_API_TOKEN" ] && [ -n "$CLOUDFLARE_ACCOUNT_ID" ]; then
-            echo "present=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "::notice::No docs preview: CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID are not set (or not available to this run)."
-          fi
-      - uses: actions/checkout@v7
-        if: steps.secrets.outputs.present
-      - uses: actions/download-artifact@v8
-        if: steps.secrets.outputs.present
-        with:
-          name: docs-site
-          path: docs/dist
-      - uses: actions/setup-node@v7
-        if: steps.secrets.outputs.present
-        with:
-          node-version: 22
-      - name: Upload the preview
-        id: upload
-        if: steps.secrets.outputs.present
-        working-directory: docs
-        env:
-          PR: ${{ github.event.pull_request.number }}
-          WRANGLER: npx --yes wrangler@4.177.0
-        run: |
-          printf '/*\n  X-Robots-Tag: noindex\n' > dist/_headers
-          host=trimtest-docs-preview.rabinapps.workers.dev
-          if [ -z "$PR" ]; then
-            $WRANGLER deploy
-          else
-            # An alias needs a Worker to belong to. Only the very first preview has to create it.
-            $WRANGLER versions list >/dev/null 2>&1 || $WRANGLER deploy
-            $WRANGLER versions upload --preview-alias "pr-$PR"
-            host="pr-$PR-$host"
-          fi
-          echo "url=https://$host" >> "$GITHUB_OUTPUT"
-          echo "Docs preview: https://$host" >> "$GITHUB_STEP_SUMMARY"
-
   deploy:
     needs: build
-    # trimtest.dev only ever deploys from main. develop and pull requests get a preview at most.
+    # Docs only ever deploy from main. develop and pull requests build and check, nothing more.
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
