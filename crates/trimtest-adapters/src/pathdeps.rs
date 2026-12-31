@@ -7,7 +7,7 @@ use regex::Regex;
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::OnceLock;
-use trimtest_core::adapter::{join, normalize, parent};
+use trimtest_core::adapter::{join, normalize, parent, under_root};
 
 /// The directories the projects at `starts` build from, directly or through one another. `direct` lists those of one
 /// directory. The start directories themselves are left out, and so is a path that leaves the repo: nothing there can
@@ -176,11 +176,17 @@ fn quoted(repo: &Path, dir: &str, name: &str, comment: &str, re: &Regex) -> Vec<
     from_dir(dir, re.captures_iter(&code).map(|c| c[1].to_string()).collect())
 }
 
-/// Builds a Gradle build includes (`includeBuild("../core")`), and projects it keeps in another directory.
+/// Builds a Gradle build includes (`includeBuild("../core")`), and projects of it that lie outside its directory. One
+/// inside, wherever `projectDir` puts it, is an ordinary part of the build.
 pub fn gradle(repo: &Path, dir: &str) -> Vec<String> {
     static BUILD: OnceLock<Regex> = OnceLock::new();
-    let build = BUILD.get_or_init(|| Regex::new(r#"(?:\bincludeBuild\s*\(?\s*|\.projectDir\s*=\s*(?:new\s+)?(?:File|file)\s*\(\s*(?:(?:rootDir|settingsDir)\s*,\s*)?)["']([^"'$]+)["']"#).unwrap());
-    ["settings.gradle", "settings.gradle.kts"].iter().flat_map(|f| quoted(repo, dir, f, "//", build)).collect()
+    static PROJECT: OnceLock<Regex> = OnceLock::new();
+    let build = BUILD.get_or_init(|| Regex::new(r#"\bincludeBuild\s*\(?\s*["']([^"'$]+)["']"#).unwrap());
+    let project = PROJECT.get_or_init(|| Regex::new(r#"\.projectDir\s*=\s*(?:new\s+)?(?:File|file)\s*\(\s*(?:(?:rootDir|settingsDir)\s*,\s*)?["']([^"'$]+)["']"#).unwrap());
+    let in_settings = |re: &Regex| ["settings.gradle", "settings.gradle.kts"].iter().flat_map(|f| quoted(repo, dir, f, "//", re)).collect::<Vec<_>>();
+    let mut out = in_settings(build);
+    out.extend(in_settings(project).into_iter().filter(|d| !under_root(dir, d)));
+    out
 }
 
 /// Gems a Gemfile takes from a directory (`gem "core", path: "../core"`, `path "../core" do`).
@@ -277,7 +283,7 @@ mod tests {
     #[test]
     fn paths_in_gradle_bundler_mix_and_zig() {
         let d = repo(&[
-            ("a/settings.gradle", "includeBuild '../one'\n// includeBuild '../no'\ninclude ':x'\nproject(':x').projectDir = new File(settingsDir, '../two')\n"),
+            ("a/settings.gradle", "includeBuild '../one'\n// includeBuild '../no'\ninclude ':x'\nproject(':x').projectDir = new File(settingsDir, '../two')\nproject(':y').projectDir = file('y')\n"),
             ("a/Gemfile", "gem 'a', path: '../one'\ngem 'b', :path => \"../two\"\n# gem 'c', path: '../no'\npath '../three' do\nend\n"),
             ("a/mix.exs", "deps: [{:one, path: \"../one\"}, {:two, \"~> 1.0\"}]\n"),
             ("a/build.zig.zon", ".{ .dependencies = .{ .one = .{ .path = \"../one\" }, .two = .{ .url = \"https://x\" } } }\n"),
