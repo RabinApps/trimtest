@@ -106,6 +106,12 @@ in [`trimtest.toml`](/reference/config/):
 "api/**" = ["web/e2e/**"]
 ```
 
+Each spec speaks only for itself. When a spec reaches a changed app file (it imports a helper from it, or it starts a
+process and so depends on every file), trimtest still reports the file as [unobserved](/concepts/safety-rules/#unobserved-changes)
+if another spec was not selected and may use it. A `[map]` rule for the file or a valid recording of that spec settles
+it. Specs, and helpers in a test folder that holds specs (`tests`, `e2e`, `web-e2e`, `cypress`, ...), are not app files
+and are never reported this way.
+
 ### Recorded tier (Chromium)
 
 `record --coverage` runs each spec file alone (`--workers=1`) with a small trimtest hook loaded into the

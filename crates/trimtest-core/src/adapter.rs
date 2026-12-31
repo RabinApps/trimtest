@@ -366,6 +366,11 @@ pub trait Adapter: Send + Sync {
         let name = self.name();
         ["playwright", "cypress", "maestro", "detox", "patrol", "appium"].iter().any(|p| name.starts_with(p))
     }
+    /// Do this end-to-end runner's tests drive an app that runs in another process? Then their imports do not say which
+    /// of its files they use. Patrol tests import the app and run inside it.
+    fn opens_running_app(&self) -> bool {
+        self.is_e2e() && !self.name().starts_with("patrol")
+    }
     /// Is this file part of the tests (a test file, or a helper only tests use)?
     fn test_side(&self, _rel: &str) -> bool {
         false
