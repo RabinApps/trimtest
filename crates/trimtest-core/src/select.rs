@@ -1838,7 +1838,7 @@ impl<'a> Pass<'a> {
         // A test that depends on every file (it starts processes, say) is no evidence about this one.
         let stop = stop_globs(self.ch.cfg, &self.a.name());
         let (mut seen, mut queue) = (BTreeSet::from([c]), VecDeque::from([c]));
-        walk_importers(&self.rev, &|f| !is_stopped(stop, f) || is_test(f), &mut queue, &mut seen, &mut HashMap::new());
+        walk_importers(&self.rev, &|f| !is_stopped(stop, f) || is_test(f), &BTreeSet::new(), &mut queue, &mut seen, &mut HashMap::new());
         !self.rec_hit.contains(c) && !seen.iter().any(|f| is_test(f) && self.valid_rec(f).is_none())
     }
 
