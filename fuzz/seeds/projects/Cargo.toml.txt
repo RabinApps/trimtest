@@ -1,0 +1,14 @@
+[package]
+name = "a-b"
+autotests = false
+[lib]
+name = "c"
+proc-macro = true
+path = "src/x.rs"
+[[test]]
+name = "t"
+required-features = ["f"]
+[dependencies]
+d = { path = "../d", package = "e" }
+[target.'cfg(unix)'.dependencies]
+f = "1"
