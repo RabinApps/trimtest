@@ -2,6 +2,7 @@
 
 Rust workspace: `trimtest-core` (selection, fingerprints, map, config), `trimtest-graph` (tree-sitter units),
 `trimtest-adapters` (per-language adapters), `trimtest-cli` (the `trimtest` binary). Docs site in `docs/` (Astro Starlight).
+`fuzz/` holds fuzz targets for what trimtest reads; it needs a nightly compiler and only runs in `fuzz-nightly` (see its README).
 
 Before planning any task, run through the "Hard-won lessons" checklist below.
 

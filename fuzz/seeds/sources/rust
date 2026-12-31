@@ -1,0 +1,8 @@
+ruse a::{b, c as d};
+#[cfg(test)]
+mod t {
+    impl<'a, T: Fn() -> u8> X for Y<'a, T> {
+        fn f(&self) -> u8 { m!(1, r#"s"#) }
+    }
+}
+const Z: u8 = b'a';

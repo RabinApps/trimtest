@@ -2,8 +2,8 @@
 
 #![forbid(unsafe_code)]
 
-use std::ops::ControlFlow;
-use tree_sitter::{Language, Node, ParseOptions, ParseState, Parser, Tree};
+use std::{cell::Cell, ops::ControlFlow};
+use tree_sitter::{Language, Node, ParseOptions, ParseState, Parser, Point, Tree};
 
 mod dart;
 mod go;
@@ -127,31 +127,51 @@ fn parse(lang: Lang, src: &str) -> Option<Tree> {
 /// Windows. The deepest of 15,000 real files was a generated Go table with 967 levels; hand-written code stays below 200.
 const MAX_DEPTH: usize = 1000;
 
-/// How often the parser may report progress (once per 100 steps). Counting steps instead of time gives the same answer
-/// on every machine, so a fingerprint does not depend on how busy the runner is. Real files need up to 27 reports per
-/// 1000 bytes; error recovery in some grammars (Kotlin) takes exponentially many on a few hundred bytes.
-fn max_progress(len: usize) -> usize {
-    1000 + len / 10
+/// The parser gets its text in pieces of this many bytes.
+const PIECE: usize = 4096;
+
+/// How much work a parser may do on a file of `len` bytes: how often it reports progress (once per 100 steps), and how
+/// many pieces of text it asks for. The second one catches scanners that read to the end of the file for every token,
+/// which is one step to the parser. Counting work instead of time gives the same answer on every machine, so a
+/// fingerprint does not depend on how busy the runner is. Of 15,000 real files none needed more than 27 reports or 33
+/// pieces per 1000 bytes; error recovery in the Kotlin grammar can take millions on a few hundred bytes.
+struct WorkLimit {
+    reports: usize,
+    pieces: usize,
+}
+
+impl WorkLimit {
+    fn of(len: usize) -> WorkLimit {
+        WorkLimit { reports: 1000 + len / 10, pieces: 1000 + len / 20 }
+    }
 }
 
 fn parse_bounded(parser: &mut Parser, src: &str) -> Option<Tree> {
     let bytes = src.as_bytes();
-    let (mut reports, max) = (0, max_progress(bytes.len()));
+    let limit = WorkLimit::of(bytes.len());
+    let pieces = Cell::new(0);
+    let mut reports = 0;
     let mut progress = |_: &ParseState| {
         reports += 1;
-        if reports > max {
+        if reports > limit.reports || pieces.get() > limit.pieces {
             ControlFlow::Break(())
         } else {
             ControlFlow::Continue(())
         }
     };
-    let options = ParseOptions::new().progress_callback(&mut progress);
-    let tree = parser.parse_with_options(&mut |at, _| bytes.get(at..).unwrap_or_default(), None, Some(options));
+    let mut read = |at: usize, _: Point| {
+        pieces.set(pieces.get() + 1);
+        // Past the limit the text ends here, which also stops a scanner in the middle of a token.
+        let end = if pieces.get() > limit.pieces { at } else { bytes.len().min(at + PIECE) };
+        bytes.get(at..end).unwrap_or_default()
+    };
+    let tree = parser.parse_with_options(&mut read, None, Some(ParseOptions::new().progress_callback(&mut progress)));
     if tree.is_none() {
         // A parser that was stopped would go on with this text at its next call.
         parser.reset();
     }
-    tree.filter(|t| !deeper_than(t, MAX_DEPTH))
+    // A tree of text that was cut off is not the tree of the file.
+    tree.filter(|t| pieces.get() <= limit.pieces && !deeper_than(t, MAX_DEPTH))
 }
 
 fn deeper_than(tree: &Tree, max: usize) -> bool {

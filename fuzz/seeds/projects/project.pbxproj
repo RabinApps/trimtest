@@ -1,0 +1,2 @@
+// !$*UTF8*$!
+{ archiveVersion = 1; objects = { A1 = {isa = PBXNativeTarget; name = "App"; buildPhases = (A2, ); dependencies = (); productType = "com.apple.product-type.bundle.unit-test"; buildConfigurationList = A5; }; A2 = {isa = PBXSourcesBuildPhase; files = (A3, ); }; A3 = {isa = PBXBuildFile; fileRef = A4; }; A4 = {isa = PBXFileReference; path = a.swift; sourceTree = "<group>"; }; A6 = {isa = PBXGroup; children = (A4, ); path = App; sourceTree = "<group>"; }; A7 = {isa = PBXProject; mainGroup = A6; targets = (A1, ); }; }; rootObject = A7; }

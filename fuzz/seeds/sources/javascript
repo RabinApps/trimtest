@@ -1,0 +1,6 @@
+jimport a, { b as c } from './a.js';
+export default class D extends a.B {
+  #p = `x${c(1)}`;
+  get q() { return this.#p?.r ?? /[/]x/g; }
+}
+const { m, ...n } = require('m');
