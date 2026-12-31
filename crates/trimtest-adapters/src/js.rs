@@ -246,6 +246,18 @@ impl Js {
 
 /// The Playwright worker hook (see its header): records the scripts Chromium executes.
 const PW_HOOK: &str = include_str!("pw_cov.cjs");
+/// The Vitest hook (see its header): type-checks the project once while its tests are measured.
+const CHECK_HOOK: &str = include_str!("vitest_check.cjs");
+
+/// `NODE_OPTIONS` that loads `hook` into every Node process of a run, after what the user set.
+fn node_options_with(hook: &Path) -> (String, String) {
+    let quoted = hook.to_string_lossy().replace('\\', "\\\\").replace('"', "\\\"");
+    let mut node_options = format!("--require \"{quoted}\"");
+    if let Ok(existing) = std::env::var("NODE_OPTIONS") {
+        node_options = format!("{existing} {node_options}");
+    }
+    ("NODE_OPTIONS".to_string(), node_options)
+}
 
 impl Js {
     /// Browser coverage for one spec file. The hook is loaded into the Playwright worker through
@@ -259,12 +271,7 @@ impl Js {
         }
         let dir = scratch.join("pw");
         let hook = scratch.join("pw-hook.cjs");
-        let quoted = hook.to_string_lossy().replace('\\', "\\\\").replace('"', "\\\"");
-        let mut node_options = format!("--require \"{quoted}\"");
-        if let Ok(existing) = std::env::var("NODE_OPTIONS") {
-            node_options = format!("{existing} {node_options}");
-        }
-        let env = vec![("NODE_OPTIONS".to_string(), node_options), ("TRIMTEST_PW_COV_DIR".to_string(), dir.to_string_lossy().to_string())];
+        let env = vec![node_options_with(&hook), ("TRIMTEST_PW_COV_DIR".to_string(), dir.to_string_lossy().to_string())];
         let steps = self
             .run_commands(&[test.to_string()], false)
             .into_iter()
@@ -918,7 +925,15 @@ impl Adapter for Js {
             return None;
         }
         let dir = scratch.join("v8");
-        let env = vec![("NODE_V8_COVERAGE".to_string(), dir.to_string_lossy().to_string())];
+        let mut env = vec![("NODE_V8_COVERAGE".to_string(), dir.to_string_lossy().to_string())];
+        let typechecks = self.typechecks(abs_root);
+        let hook = (typechecks && self.flavor == Flavor::Vitest).then(|| scratch.join("vitest-check.cjs"));
+        if let Some(hook) = &hook {
+            // Shared by every test of this recording, and by no other: one left behind would skip the check.
+            let checked = scratch.parent().unwrap_or(scratch).join(format!("type-checked-{}", std::process::id()));
+            env.push(node_options_with(hook));
+            env.push(("TRIMTEST_TYPE_CHECK_DIR".to_string(), checked.to_string_lossy().to_string()));
+        }
         let steps = self
             .run_commands(&[test.to_string()], false)
             .into_iter()
@@ -931,12 +946,14 @@ impl Adapter for Js {
             })
             .collect();
         let (d1, d2, root) = (dir.clone(), dir, abs_root.to_path_buf());
-        let typechecks = self.typechecks(abs_root);
         let flavor = self.flavor;
         Some(CoverageRun {
             before: Box::new(move || {
                 let _ = std::fs::remove_dir_all(&d1);
                 let _ = std::fs::create_dir_all(&d1);
+                if let Some(hook) = &hook {
+                    let _ = std::fs::write(hook, CHECK_HOOK);
+                }
             }),
             steps,
             parse: Box::new(move || {
@@ -1119,6 +1136,26 @@ mod tests {
         assert!(hook.is_file(), "the hook is generated into the scratch directory");
         // NODE_OPTIONS quotes the path, so a Windows path has its backslashes doubled.
         assert!(get("NODE_OPTIONS").contains(&*hook.to_string_lossy().replace('\\', "\\\\")), "{env:?}");
+    }
+
+    #[test]
+    fn a_type_checked_vitest_project_is_measured_with_the_check_hook() {
+        let d = tempfile::tempdir().unwrap();
+        let env = |text: &str, name: &str| {
+            std::fs::write(d.path().join("vitest.config.ts"), text).unwrap();
+            let scratch = d.path().join("tmp").join(name);
+            std::fs::create_dir_all(&scratch).unwrap();
+            let run = runner(Flavor::Vitest, "", all_peers(&[Flavor::Vitest])).coverage("a.test.ts", d.path(), &scratch).unwrap();
+            (run.before)();
+            let env: BTreeMap<String, String> = run.steps[0].1.iter().cloned().collect();
+            (env, scratch.join("vitest-check.cjs").is_file())
+        };
+        let check = "export default { test: { typecheck: { enabled: true } } };\n";
+        let ((a, hook), (b, _)) = (env(check, "vitest-1"), env(check, "vitest-2"));
+        assert!(hook && a["NODE_OPTIONS"].contains("vitest-check.cjs"), "{a:?}");
+        assert_eq!(a["TRIMTEST_TYPE_CHECK_DIR"], b["TRIMTEST_TYPE_CHECK_DIR"], "one check for the whole recording");
+        let (plain, hook) = env("export default { test: {} };\n", "vitest-3");
+        assert!(!hook && !plain.contains_key("NODE_OPTIONS"), "{plain:?}");
     }
 
     fn record(d: &tempfile::TempDir, scratch: &Path, pages: &[(&str, &[&str])], marks: &[&str]) -> Covered {
