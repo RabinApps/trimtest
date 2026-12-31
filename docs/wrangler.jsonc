@@ -1,0 +1,18 @@
+{
+  // Previews of the docs site, not the live one: trimtest.dev is served by GitHub Pages (.github/workflows/docs.yml).
+  // Cloudflare's own Git integration (Workers Builds) builds this folder: `develop` is the deployed version of this
+  // Worker, and every other branch gets a preview linked from its pull request. Static files only.
+  // Settings that live in Cloudflare: production branch `develop`, root directory `docs`, build command
+  // `npm run build:preview`, deploy command `npx --yes wrangler@4.177.0 deploy`, preview command
+  // `npx --yes wrangler@4.177.0 preview`, watch paths `docs/*` and `CHANGELOG.md`.
+  // Production and previews have separate copies of these, and a preview keeps the settings it was created with.
+  "$schema": "https://unpkg.com/wrangler/config-schema.json",
+  // Has to match the Worker that the repository is connected to in Cloudflare.
+  "name": "trimtest-docs-preview",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": true,
+  "preview_urls": true,
+  // `wrangler preview` refuses to run without this block, even when it is empty.
+  "previews": {},
+  "assets": { "directory": "./dist", "not_found_handling": "404-page" }
+}

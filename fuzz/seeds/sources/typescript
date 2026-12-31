@@ -1,0 +1,4 @@
+timport type { A } from './a';
+export interface I<in out T extends A = A> { x?: T[]; }
+@dec() export class C<T> implements I<T> { constructor(private x: T[]) {} }
+enum E { A = 1 }

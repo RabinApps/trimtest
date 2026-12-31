@@ -10,6 +10,9 @@ mod dart;
 mod detox;
 mod dotnet;
 mod elixir;
+#[cfg(fuzzing)]
+#[doc(hidden)]
+pub mod fuzzing;
 mod go;
 mod js;
 mod jsconfig;

@@ -1,0 +1,21 @@
+# Cancels what is still queued or running in ci.yml for a pull request that was merged or closed. A merge is tested again
+# by the push to the base branch.
+#
+# It joins the pull request's concurrency group from ci.yml, which cancels the older run. That needs no permissions, so it
+# works for forks too. The group is spelled out because github.ref is the base branch once a pull request is merged.
+name: cancel-closed-pr
+on:
+  pull_request:
+    types: [closed]
+
+permissions: {}
+
+concurrency:
+  group: ci-pull_request-refs/pull/${{ github.event.pull_request.number }}/merge
+  cancel-in-progress: true
+
+jobs:
+  cancel:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "Cancelled the CI runs still going for this pull request."
