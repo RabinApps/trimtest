@@ -104,6 +104,29 @@ jobs:
           working-directory: trimfuzz
           script: sh tests/fixtures/android/on-emulator.sh
 
+  # The only test of the iOS engine on real Apple tools: a simulator, and a small app that breaks in three ways.
+  ios:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: trimfuzz
+      - run: cargo build --locked
+      - run: sh tests/fixtures/ios/build.sh
+      # The newest iPhone of the newest iOS that is there.
+      - run: |
+          xcodebuild -version
+          id=$(xcrun simctl list devices available --json | jq -r '[.devices | to_entries[] | select(.key | contains(".iOS-")) | .value[] | select(.name | startswith("iPhone"))] | last | .udid')
+          xcrun simctl boot "$id"
+          xcrun simctl bootstatus "$id"
+      - run: sh tests/fixtures/ios/on-simulator.sh
+      - if: failure()
+        run: |
+          for f in $(ls -t ~/Library/Logs/DiagnosticReports/*.ips | head -3); do echo "== $f"; head -c 6000 "$f"; done
+
   msrv:
     runs-on: ubuntu-latest
     steps:

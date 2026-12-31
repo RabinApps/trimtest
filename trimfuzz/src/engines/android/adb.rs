@@ -6,71 +6,24 @@
 //! cut does not touch files. adb can use one, with `ADB_SERVER_SOCKET=localfilesystem:<path>` (AOSP
 //! `adb/socket_spec.cpp`). So a small process from before the cut, [`Bridge`], passes the connections on. A second server
 //! that listens on such a socket itself would not do: it would compete with the first one for the devices.
+use super::super::tool::{spawn, wait, Output, Running};
 use anyhow::{bail, Context, Result};
+#[cfg(target_os = "linux")]
 use std::fs::File;
+#[cfg(target_os = "linux")]
 use std::io::Read;
-use std::path::{Path, PathBuf};
-use std::process::Stdio;
-use std::time::{Duration, Instant};
-use trimtest_core::proc::{self, Group};
+use std::path::PathBuf;
+use std::time::Duration;
 
 /// The version that the bridge was tried with, without a device.
 const TRIED: &str = "36.0.0";
 const COMMAND: Duration = Duration::from_secs(60);
-/// More than any report of monkey or part of a log that we ask for.
-const MAX_OUTPUT: u64 = 32 * 1024 * 1024;
 
 #[derive(Debug)]
 pub struct Adb {
     program: String,
     #[cfg(target_os = "linux")]
     bridge: Bridge,
-}
-
-/// What a command wrote, whether it worked or not.
-pub struct Output {
-    pub ok: bool,
-    pub stdout: String,
-    pub stderr: String,
-}
-
-impl Output {
-    /// The end of what it wrote, for an error message.
-    pub fn end(&self) -> String {
-        let all = format!("{}\n{}", self.stdout.trim(), self.stderr.trim());
-        let lines: Vec<&str> = all.lines().filter(|l| !l.trim().is_empty()).collect();
-        lines[lines.len().saturating_sub(8)..].join("\n")
-    }
-}
-
-/// A command that runs, writing to files: reading pipes needs threads, and there may be none when the network is cut off.
-pub struct Running {
-    group: Group,
-    stdout: tempfile::NamedTempFile,
-    stderr: tempfile::NamedTempFile,
-}
-
-impl Running {
-    /// Whether it has ended, and well.
-    pub fn ended(&mut self) -> Result<Option<bool>> {
-        Ok(self.group.try_wait()?.map(|s| s.success()))
-    }
-
-    pub fn kill_if_running(&mut self) -> Result<()> {
-        if self.ended()?.is_none() {
-            self.group.kill_tree();
-        }
-        Ok(())
-    }
-
-    pub fn output(&self, ok: bool) -> Result<Output> {
-        let read = |f: &tempfile::NamedTempFile| -> Result<String> {
-            let mut bytes = Vec::new();
-            File::open(f.path())?.take(MAX_OUTPUT).read_to_end(&mut bytes)?;
-            Ok(String::from_utf8_lossy(&bytes).into_owned())
-        };
-        Ok(Output { ok, stdout: read(&self.stdout)?, stderr: read(&self.stderr)? })
-    }
 }
 
 impl Adb {
@@ -82,7 +35,7 @@ impl Adb {
             let port = server_port()?;
             // One that ran before belongs to someone else, and stays.
             let ours = !crate::service::Address { host: "127.0.0.1".into(), port }.connects();
-            let started = wait(spawn(&program, &["start-server".into()], None)?, COMMAND)?;
+            let started = wait(spawn(&program, &["start-server".into()], &[])?, COMMAND)?;
             // Before looking at the result, so that a server which did start is ended in any case.
             let bridge = Bridge::start(port, ours.then(|| program.clone()))?;
             if !started.ok {
@@ -93,7 +46,7 @@ impl Adb {
         #[cfg(not(target_os = "linux"))]
         {
             // trimfuzz cannot cut off the network here, so the usual server stays within reach.
-            let started = wait(spawn(&program, &["start-server".into()], None)?, COMMAND)?;
+            let started = wait(spawn(&program, &["start-server".into()], &[])?, COMMAND)?;
             if !started.ok {
                 bail!("`{program} start-server` failed:\n{}", started.end());
             }
@@ -104,40 +57,14 @@ impl Adb {
     pub fn spawn(&self, args: &[&str]) -> Result<Running> {
         let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
         #[cfg(target_os = "linux")]
-        let socket = Some(self.bridge.address());
+        let variables = [("ADB_SERVER_SOCKET", self.bridge.address())];
         #[cfg(not(target_os = "linux"))]
-        let socket = None;
-        spawn(&self.program, &args, socket)
+        let variables = [];
+        spawn(&self.program, &args, &variables)
     }
 
     pub fn run(&self, args: &[&str], timeout: Duration) -> Result<Output> {
         wait(self.spawn(args)?, timeout).with_context(|| format!("`adb {}`", args.join(" ")))
-    }
-}
-
-fn spawn(program: &str, args: &[String], socket: Option<String>) -> Result<Running> {
-    let (stdout, stderr) = (tempfile::NamedTempFile::new()?, tempfile::NamedTempFile::new()?);
-    let argv: Vec<String> = std::iter::once(program.to_string()).chain(args.iter().cloned()).collect();
-    let mut command = proc::command(&argv, Path::new("."));
-    command.stdin(Stdio::null()).stdout(stdout.reopen()?).stderr(stderr.reopen()?);
-    if let Some(socket) = socket {
-        command.env("ADB_SERVER_SOCKET", socket);
-    }
-    let group = Group::spawn(&mut command).with_context(|| format!("cannot start `{program}`"))?;
-    Ok(Running { group, stdout, stderr })
-}
-
-fn wait(mut running: Running, timeout: Duration) -> Result<Output> {
-    let deadline = Instant::now() + timeout;
-    loop {
-        if let Some(ok) = running.ended()? {
-            return running.output(ok);
-        }
-        if Instant::now() >= deadline {
-            running.kill_if_running()?;
-            bail!("adb did not answer within {} s:\n{}", timeout.as_secs(), running.output(false)?.end());
-        }
-        std::thread::sleep(Duration::from_millis(10));
     }
 }
 
@@ -249,7 +176,7 @@ fn bridge(listener: std::os::unix::net::UnixListener, mut ended: std::io::PipeRe
     });
     let _ = ended.read(&mut [0]);
     if let Some(program) = ours {
-        let _ = spawn(&program, &["kill-server".into()], None).and_then(|r| wait(r, Duration::from_secs(10)));
+        let _ = spawn(&program, &["kill-server".into()], &[]).and_then(|r| wait(r, Duration::from_secs(10)));
     }
 }
 

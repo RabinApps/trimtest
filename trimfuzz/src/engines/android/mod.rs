@@ -2,13 +2,13 @@
 //!
 //! The input is not text but a [`Round`]: a seed and a number of events. monkey makes the same events from the same seed,
 //! but the app and the device need not answer them the same way, so not every failure repeats.
+use super::app_errors::Seen;
 use super::{Engine, Found, Options, Replayed, Summary};
 use crate::config::{Config, Network};
 use crate::rng::Rng;
 use crate::store::{hash, id_of, Entry, Saved, Store};
 use anyhow::{bail, Context, Result};
 use device::{Device, Fence};
-use logs::Seen;
 use monkey::{Report, Round};
 use regex::Regex;
 use serde::Deserialize;

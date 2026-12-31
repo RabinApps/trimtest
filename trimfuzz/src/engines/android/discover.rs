@@ -15,11 +15,11 @@ pattern!(APPLICATION_ID, r#"(?m)^\s*applicationId(?:\s*=\s*|\s+|\s*\(\s*)([^\n]+
 pattern!(NAMESPACE, r#"(?m)^\s*namespace(?:\s*=\s*|\s+)["']([\w.]+)["']"#);
 // Not a library: `id("com.android.application")`, `apply plugin: 'com.android.application'`, or its name in a version catalog.
 pattern!(APPLICATION, r#"com\.android\.application|libs\.plugins\.android\.application"#);
-pattern!(TEXT, r#"["'`]([\w.]+)["'`]"#);
+pattern!(TEXT, r#"["'`]([\w.-]+)["'`]"#);
 pattern!(EXPO_ANDROID, r#"\bandroid["']?\s*:\s*\{"#);
 pattern!(EXPO_PACKAGE, r#"\bpackage["']?\s*:\s*([^,\n}]+)"#);
 /// Folders of what was installed or built. They hold apps of others.
-const SKIP: &[&str] = &["node_modules", "build", "target", "Pods", "vendor"];
+pub const SKIP: &[&str] = &["node_modules", "build", "target", "Pods", "vendor"];
 
 struct App {
     /// The files that name it, relative to the project.
@@ -89,7 +89,7 @@ fn gradle_build(folder: &Path) -> (std::path::PathBuf, &'static str) {
 
 /// Every id that is written out. Flavours can each have their own.
 fn gradle_ids(text: &str) -> Vec<String> {
-    let mut ids: Vec<String> = APPLICATION_ID.captures_iter(text).flat_map(|c| names(&c[1], text)).collect();
+    let mut ids: Vec<String> = APPLICATION_ID.captures_iter(text).flat_map(|c| names(&c[1], text, &super::PACKAGE)).collect();
     if ids.is_empty() {
         // Without an application id, Gradle uses the namespace.
         ids.extend(NAMESPACE.captures(text).filter(|_| !APPLICATION_ID.is_match(text)).map(|c| c[1].to_string()));
@@ -105,11 +105,11 @@ fn expo_ids(name: &str, text: &str) -> Option<Vec<String>> {
     }
     // It is a program, which we do not run, so this finds only what is written out.
     let android = EXPO_ANDROID.find_iter(text).map(|m| block(&text[m.end()..]));
-    Some(android.filter_map(|b| EXPO_PACKAGE.captures(b)).flat_map(|c| names(&c[1], text)).collect())
+    Some(android.filter_map(|b| EXPO_PACKAGE.captures(b)).flat_map(|c| names(&c[1], text, &super::PACKAGE)).collect())
 }
 
 /// Up to the brace that closes what is already open.
-fn block(text: &str) -> &str {
+pub fn block(text: &str) -> &str {
     let mut depth = 1;
     let end = text.char_indices().find(|(_, c)| {
         depth += match c {
@@ -122,10 +122,10 @@ fn block(text: &str) -> &str {
     end.map_or(text, |(at, _)| &text[..at])
 }
 
-/// The ids in a value: written there, or in a constant of the same file that it names.
-fn names(value: &str, text: &str) -> Vec<String> {
+/// The valid ids in a value: written there, or in a constant of the same file that it names.
+pub fn names(value: &str, text: &str, valid: &Regex) -> Vec<String> {
     let value = value.split("//").next().unwrap_or(value);
-    let ids = |v: &str| TEXT.captures_iter(v).map(|c| c[1].to_string()).filter(|id| super::PACKAGE.is_match(id)).collect::<Vec<_>>();
+    let ids = |v: &str| TEXT.captures_iter(v).map(|c| c[1].to_string()).filter(|id| valid.is_match(id)).collect::<Vec<_>>();
     let written = ids(value);
     let constant = value.trim().trim_end_matches(')');
     if !written.is_empty() || constant.is_empty() || !constant.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
