@@ -19,6 +19,11 @@ pub enum Kind {
     /// An exit code or an output that the config calls a failure.
     Rule,
     /// Someone could reach data of someone else.
+    /// A server's own error: a status of 500 or more, or a connection closed without an answer.
+    Server,
+    /// An answer that is not what the spec of the API promises.
+    Spec,
+    /// Someone can read or change what belongs to another user.
     Access,
 }
 
@@ -31,6 +36,8 @@ impl Kind {
             Kind::Hang => "hang",
             Kind::Memory => "memory",
             Kind::Rule => "rule",
+            Kind::Server => "server",
+            Kind::Spec => "spec",
             Kind::Access => "access",
         }
     }

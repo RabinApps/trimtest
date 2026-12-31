@@ -6,6 +6,7 @@
 pub mod config;
 pub mod discover;
 pub mod engines;
+pub mod files;
 pub mod minimize;
 pub mod mutate;
 pub mod network;

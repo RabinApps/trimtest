@@ -1,6 +1,7 @@
 //! Fuzzes a command-line program: pick an input, change it, run it, and keep what is new.
 use super::{Engine, Found, Options, Replayed, Summary};
 use crate::config::{Config, Target};
+use crate::files::matching;
 use crate::minimize::minimize;
 use crate::mutate::{mutate, Sources};
 use crate::oracle::{Failure, Oracle};
@@ -173,6 +174,7 @@ fn seeds(config: &Config, target: &Target) -> Result<Vec<Vec<u8>>> {
         }
         for p in paths {
         for p in matching(&config.root, pattern)? {
+        for p in matching(&config.root, pattern).context("`seeds`")? {
             inputs.push(std::fs::read(&p).with_context(|| format!("cannot read {}", p.display()))?);
         }
     }

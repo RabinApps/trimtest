@@ -1,8 +1,10 @@
 //! Starts a project's own server, waits until it answers, and ends it with everything it started.
+use crate::runner::{kill_rest, memory_of};
 use crate::sandbox::argv_from;
 use anyhow::{bail, Context, Result};
 use serde::Deserialize;
 use std::collections::BTreeMap;
+use std::io::{Read, Seek, SeekFrom};
 use std::net::{IpAddr, TcpStream, ToSocketAddrs};
 use std::path::PathBuf;
 use std::process::Stdio;
@@ -76,7 +78,32 @@ impl Service {
 
 impl Running {
     pub fn alive(&mut self) -> Result<bool> {
-        Ok(self.group.try_wait()?.is_none())
+        let ended = self.group.try_wait()?.is_some();
+        if ended {
+            // What it started can still hold the port.
+            kill_rest(self.group.id());
+        }
+        Ok(!ended)
+    }
+
+    /// Memory in use, in bytes, by it and all it started.
+    pub fn memory(&self) -> u64 {
+        memory_of(self.group.id())
+    }
+
+    /// How many bytes it has written so far.
+    pub fn written(&self) -> Result<u64> {
+        Ok(self.output.as_file().metadata()?.len())
+    }
+
+    /// What it wrote after its first `from` bytes, up to a limit.
+    pub fn output_since(&self, from: u64) -> Result<String> {
+        const MOST: u64 = 64 * 1024;
+        let mut file = std::fs::File::open(self.output.path())?;
+        file.seek(SeekFrom::Start(from))?;
+        let mut bytes = Vec::new();
+        file.take(MOST).read_to_end(&mut bytes)?;
+        Ok(String::from_utf8_lossy(&bytes).into_owned())
     }
 
     /// The end of what it has written so far.
