@@ -58,8 +58,9 @@ async function fetchMap(smu, scriptUrl) {
 }
 
 // Reports the scripts that the web workers of a page load, nested ones included, through the page's own CDP session.
-// Which functions they ran is not read: a worker can end at any time and takes its counts with it. The scripts are known
-// as they load, because every worker waits until this listens to it.
+// Which functions they ran is not read: a worker can end at any time and takes its counts with it, and its last reports
+// too. So each script waits, before it runs, until the report about it has arrived here. A new worker does not always wait
+// for this: Playwright listens to it as well and may let it go first. One that ended before this could listen is unread.
 async function watchWorkers(cdp, onScript) {
   const attach = { autoAttach: true, waitForDebuggerOnStart: true, flatten: false };
   const live = new Map(); // CDP session id -> the session of a worker, or of a frame in another process
@@ -85,9 +86,10 @@ async function watchWorkers(cdp, onScript) {
       onScript({ url: targetInfo.url });
     }
     // A frame only has to be let go.
-    const ready = worker ? Promise.all([send('Debugger.enable'), send('Target.setAutoAttach', attach)]) : Promise.resolve();
-    const failed = () => { if (live.has(sessionId)) state.failed = true; };
-    ready.catch(failed).then(() => send('Runtime.runIfWaitingForDebugger')).catch(failed);
+    // `Debugger.enable` also reports the scripts that are loaded already, and `Debugger.paused` follows the report.
+    const setUp = () => [send('Debugger.enable'), send('Debugger.setInstrumentationBreakpoint', { instrumentation: 'beforeScriptExecution' }), send('Target.setAutoAttach', attach)];
+    const ready = worker ? Promise.all(setUp()) : Promise.resolve();
+    ready.catch(() => { state.failed = true; }).then(() => send('Runtime.runIfWaitingForDebugger')).catch(() => { if (live.has(sessionId)) state.failed = true; });
   };
   const received = ({ sessionId, message }) => {
     const s = live.get(sessionId);
