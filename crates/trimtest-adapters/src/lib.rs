@@ -442,6 +442,10 @@ fn go_local_modules(root: &Path, dir: &str, ws: &go::GoWorkspace) -> Vec<(String
             }
         }
     }
+    // Go's own repository: the `cmd` module is built with the standard packages next to it, which no line of its go.mod says.
+    if module_of(dir).as_deref() == Some("cmd") && module_of(trimtest_core::adapter::parent(dir)).as_deref() == Some("std") {
+        out.push(("std".to_string(), trimtest_core::adapter::parent(dir).to_string()));
+    }
     out.sort();
     out.dedup();
     out
