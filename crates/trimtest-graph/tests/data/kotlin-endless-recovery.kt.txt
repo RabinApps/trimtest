@@ -1,13 +1,13 @@
 {("")
-s{}
+n{}
 
-  \ defaultConfig {
-        applicationId = "com.rabinapps.edgepane_mobile"
-        // You can update the following values to match your aSdk = flutter.targetSdkVersion
-        // Uses the version code from pubspec.yaml. When using sp\it APKs, 1000 * ABI_VERSION
-        // is added a value of versionCode by specifying the `-P force-version-code-ignoring-abi=true`
-        // flag during build.
-        versionCode = flutter.versionCode
-        versionName = flutter.versionName
-        // The Rust library is built for exactly these ABIs by scripts/mobile-android-lib.sh;
+  \ obisrnkrmugse {
+        keditekdclrtd = "mol.gtrpsibta.cnarlhlcguhhetp"
+        // ccl srd ktkdtl tgt ukpcnluhk fgfbir cc eebct nsis hguo = uiprmcl.drulghaidhmflobd
+        // ehbu tgt dgudncm dbag fdrg batodic.hckm. ofbs pbdng im\ru fgbf, 1000 * flsidpfarou
+        // sk mniet a pclbt ie hrmkmueknoc ag lfhhpnuobn tgt `-f pcifp-dgudncm-dbag-gtceanol-aga=asdg`
+        // dgki fdrnca ipdie.
+        hrmkmueknoc = uiprmcl.hrmkmueknoc
+        llmclbbifeu = uiprmcl.llmclbbifeu
+        // odd trrl ldrdrob sk efunc ccg hbnadnt skpru gocm ag ufogmdc/aspgdr-nigbged-gpn.mt;
      
