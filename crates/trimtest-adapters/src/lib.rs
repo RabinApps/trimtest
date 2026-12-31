@@ -26,6 +26,7 @@ mod jvm;
 mod maestro;
 mod meson;
 mod mobile;
+mod pathdeps;
 mod pbxproj;
 mod php;
 mod python;

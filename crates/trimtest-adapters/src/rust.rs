@@ -1,3 +1,4 @@
+use crate::pathdeps;
 use crate::util::re;
 use crate::util::*;
 use regex::Regex;
@@ -658,6 +659,9 @@ impl Adapter for Rust {
                 out
             }
         }
+    }
+    fn path_dependencies(&self, repo: &Path) -> Vec<String> {
+        pathdeps::closure(self.crates.keys().cloned().chain([self.root.clone()]), |d| pathdeps::cargo(repo, d))
     }
     fn full_run_triggers(&self) -> Vec<String> {
         // Names without a slash match at any depth. `.cargo/` has one, so it is anchored at this adapter's root.

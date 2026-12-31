@@ -1,3 +1,4 @@
+use crate::pathdeps;
 use crate::util::*;
 use regex::Regex;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -1053,6 +1054,9 @@ impl Adapter for Jvm {
         out.sort();
         out.dedup();
         out
+    }
+    fn path_dependencies(&self, repo: &Path) -> Vec<String> {
+        pathdeps::closure([self.root.clone()], |d| pathdeps::gradle(repo, d))
     }
     fn full_run_triggers(&self) -> Vec<String> {
         [

@@ -1343,6 +1343,17 @@ impl Adapter for Swift {
     fn batch_size(&self) -> Option<usize> {
         Some(usize::MAX)
     }
+    fn path_dependencies(&self, repo: &Path) -> Vec<String> {
+        // A package built from a path is compiled into this one, but its files are in no target here.
+        let paths = |d: &str| local_package_paths(&std::fs::read_to_string(repo.join(d).join("Package.swift")).unwrap_or_default());
+        // Beyond the repo nothing can change in a package.
+        let mut dirs = crate::pathdeps::closure([self.root.clone()], |d| paths(d).into_iter().flatten().filter_map(|p| trimtest_core::adapter::normalize(&join(d, &p))).collect());
+        // A path the manifest computes may name anything.
+        if dirs.iter().chain([&self.root]).any(|d| paths(d).contains(&None)) {
+            dirs.push(String::new());
+        }
+        dirs
+    }
     fn full_run_triggers(&self) -> Vec<String> {
         let mut t: Vec<String> = ["Package.swift", "Package@swift-*.swift", "Package.resolved", "*.xcconfig", ".swift-version"].iter().map(|s| s.to_string()).collect();
         // A package built from a path is compiled into this one, but its files are in no target here.
@@ -2133,6 +2144,22 @@ let package = Package(name: "P", targets: [
         let a = swift(PKG);
         assert!(!a.owns("Package@swift-5.9.swift") && !a.owns("Package.swift"));
         assert!(a.full_run_triggers().iter().any(|g| g == "Package@swift-*.swift"), "{:?}", a.full_run_triggers());
+    }
+
+    #[test]
+    fn path_dependencies_are_the_local_packages() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("app")).unwrap();
+        std::fs::write(
+            dir.path().join("app/Package.swift"),
+            r#"let package = Package(name: "P", dependencies: [.package(path: "../Sibling"), .package(name: "V", path: "Vendor/Lib"), .package(url: "https://x/y", from: "1.0.0"), .package(path: "../../outside")], targets: [])"#,
+        )
+        .unwrap();
+        let a = Swift { root: "app".into(), ..swift("") };
+        assert_eq!(a.path_dependencies(dir.path()), vec!["Sibling", "app/Vendor/Lib"], "a package outside the repository cannot change in it");
+        // A path the manifest computes could be anywhere.
+        std::fs::write(dir.path().join("app/Package.swift"), "let package = Package(name: \"P\", dependencies: [.package(path: libs)], targets: [])").unwrap();
+        assert_eq!(a.path_dependencies(dir.path()), vec![""]);
     }
 
     #[test]
