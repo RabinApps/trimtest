@@ -131,6 +131,15 @@ fn finds_work_that_grows_too_fast() {
     p.finds("hang");
 }
 
+/// Elsewhere there is no way to tell shared memory apart.
+#[cfg(target_os = "linux")]
+#[test]
+fn memory_that_is_shared_with_a_child_counts_once() {
+    let summary = Project::target("parent", "input = \"stdin\"").fuzz("4");
+    assert_eq!(summary["failures"].as_array().unwrap().len(), 0, "{summary:#}");
+    assert!(summary["runs"].as_u64().unwrap() > 0, "{summary:#}");
+}
+
 #[test]
 fn finds_runaway_memory() {
     let p = Project::target("memory", "input = \"stdin\"\nseeds = [\"seed\"]").write("seed", b"size=1048576");
