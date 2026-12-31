@@ -140,6 +140,11 @@ fn an_app_that_ends_without_a_report_has_crashed_too() {
 }
 
 #[test]
+fn a_crash_whose_report_is_late_is_named_after_the_second_one() {
+    Project::new("late", "").finds("uncaught", SWIFT);
+}
+
+#[test]
 fn finds_an_app_that_does_not_answer() {
     Project::new("hang", "").finds("hang", "not responding at Cart.sync() (Shop)");
 }

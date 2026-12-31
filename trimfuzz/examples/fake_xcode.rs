@@ -152,6 +152,11 @@ fn broken(state: &Path, bug: &str) -> bool {
             return true;
         }
         "quiet" => return true,
+        // The report of the first crash comes too late, and those after it do not.
+        "late" => {
+            std::fs::write(state.join("bug"), "swift").expect("the bug");
+            return true;
+        }
         "swift" | "once" => json!({ "exception": { "signal": "SIGTRAP" }, "asi": { "libswiftCore.dylib": ["Shop/Cart.swift:42: Fatal error: Index out of range"] } }),
         "native" => json!({ "exception": { "signal": "SIGSEGV" } }),
         _ => return false,

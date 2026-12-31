@@ -35,8 +35,11 @@ const TRIES: u32 = 3;
 const KEEP: usize = 4000;
 /// How long xcodebuild may take to start the test and the app.
 const START: Duration = Duration::from_secs(180);
-/// How long macOS may take to write a crash report. It took 34 seconds after the crash on GitHub's runners.
-const REPORT: Duration = Duration::from_secs(60);
+/// How long macOS may take to write a crash report. It took 34 seconds after most crashes on GitHub's runners, and more
+/// than 60 after the first one on a slow day.
+const REPORT: Duration = Duration::from_secs(120);
+/// What is known about a crash without a report.
+const NO_REPORT: &str = "the app ended without a crash report";
 
 /// What Apple allows as a bundle id.
 /// <https://developer.apple.com/documentation/bundleresources/information-property-list/cfbundleidentifier>
@@ -306,7 +309,7 @@ impl App<'_> {
             seen.extend(reports::crash(report, &self.about(since), &said));
         } else if gone && seen.is_empty() && !self.stop.load(Ordering::SeqCst) {
             let text = "The app ended, and macOS wrote no crash report. It may have ended itself.";
-            seen.push(Seen { failure: Failure { kind: Kind::Crash, signature: "the app ended without a crash report".into() }, text: text.into() });
+            seen.push(Seen { failure: Failure { kind: Kind::Crash, signature: NO_REPORT.into() }, text: text.into() });
         }
         seen.extend(reports::dart_errors(&said));
         simulator.terminate(id)?;
@@ -441,19 +444,33 @@ impl Fuzz<'_> {
             found.times += 1;
             return Ok(());
         }
-        // Only the same failure counts. It is saved in any case: that a crash depends on the moment does not make it one
-        // less.
+        // Only the same failure counts, or one with a report where this one had none: the report can be too late, and
+        // then the second one says what the crash was. It is saved in any case: that a crash depends on the moment does
+        // not make it one less.
         let mut repeats = false;
         if !self.app.stop.load(Ordering::SeqCst) {
             let again = self.play(&Session::Replay(steps))?;
             repeats = again.failure(&id).is_some();
+            if let (false, NO_REPORT, Some(better)) = (repeats, signature.as_str(), again.seen.iter().find(|s| s.failure.kind != Kind::Hang)) {
+                self.save(better, input, again.took, true)?;
+                return Ok(());
+            }
             if !repeats && !self.app.stop.load(Ordering::SeqCst) {
                 let others: Vec<&str> = again.seen.iter().map(|s| s.failure.signature.as_str()).collect();
                 let others = if others.is_empty() { "nothing".into() } else { others.join(", ") };
                 eprintln!("{}: {}. Tried again, {} of {} steps found their element, and what failed was: {others}", self.app.target.name, signature, again.trace.done().len(), steps.len());
             }
         }
+        self.save(seen, input, took, repeats)
+    }
+
+    fn save(&mut self, seen: &Seen, input: &[u8], took: Duration, repeats: bool) -> Result<()> {
         let saved = self.app.target.describe(seen, input.len(), took, repeats);
+        let id = saved.id.clone();
+        if let Some(found) = self.found.get_mut(&id) {
+            found.times += 1;
+            return Ok(());
+        }
         let new = !self.known.contains(&id);
         if new {
             self.store.save(&saved, input)?;
