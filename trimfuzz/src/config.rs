@@ -1,4 +1,5 @@
 //! `trimfuzz.toml`: the programs that may be fuzzed, and their limits. Nothing runs that is not listed here.
+use crate::engines::api::Api;
 use crate::engines::Engine;
 use anyhow::{bail, Context, Result};
 use serde::Deserialize;
@@ -18,6 +19,8 @@ struct Raw {
     limits: Limits,
     #[serde(default, rename = "target")]
     targets: Vec<Target>,
+    #[serde(default, rename = "api")]
+    apis: Vec<Api>,
 }
 
 /// Whether programs may use the network. This computer itself (loopback) can always be reached.
@@ -111,6 +114,7 @@ pub struct Config {
     pub network: Network,
     limits: Limits,
     pub targets: Vec<Target>,
+    pub apis: Vec<Api>,
 }
 
 impl Config {
@@ -123,7 +127,7 @@ impl Config {
 
     pub fn parse(text: &str, root: PathBuf) -> Result<Config> {
         let raw: Raw = toml::from_str(text)?;
-        let config = Config { root, network: raw.network, limits: raw.limits, targets: raw.targets };
+        let config = Config { root, network: raw.network, limits: raw.limits, targets: raw.targets, apis: raw.apis };
         let engines = config.engines();
         for (i, e) in engines.iter().enumerate() {
             check_name(e.name()).and_then(|()| e.check(&config)).with_context(|| format!("target `{}`", e.name()))?;
@@ -136,11 +140,17 @@ impl Config {
 
     /// Every target, of every kind.
     pub fn engines(&self) -> Vec<&dyn Engine> {
-        self.targets.iter().map(|t| t as &dyn Engine).collect()
+        let apis = self.apis.iter().map(|a| a as &dyn Engine);
+        self.targets.iter().map(|t| t as &dyn Engine).chain(apis).collect()
     }
 
     pub fn limits_of(&self, target: &Target) -> Limits {
-        let (l, o) = (&self.limits, target.limits.clone().unwrap_or_default());
+        self.limits_with(target.limits.as_ref())
+    }
+
+    /// The general limits, with those that a target changes.
+    pub fn limits_with(&self, overrides: Option<&LimitOverrides>) -> Limits {
+        let (l, o) = (&self.limits, overrides.cloned().unwrap_or_default());
         Limits {
             timeout: o.timeout.unwrap_or(l.timeout),
             memory_mb: o.memory_mb.unwrap_or(l.memory_mb),
