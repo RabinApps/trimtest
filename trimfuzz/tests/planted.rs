@@ -111,8 +111,7 @@ fn finds_a_panic_and_replays_and_shrinks_it() {
     let report: Value = serde_json::from_slice(&report.stdout).unwrap();
     assert_eq!(report[0]["size"], least.len());
 
-    let again = p.fuzz("3");
-    assert_eq!(again["failures"][0]["new"], false, "a second run knows the failure: {again:#}");
+    assert_eq!(p.finds("uncaught")["new"], false, "a second run knows the failure");
 }
 
 #[test]
