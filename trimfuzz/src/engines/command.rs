@@ -172,6 +172,7 @@ fn seeds(config: &Config, target: &Target) -> Result<Vec<Vec<u8>>> {
             bail!("no file matches seeds {pattern:?}");
         }
         for p in paths {
+        for p in matching(&config.root, pattern)? {
             inputs.push(std::fs::read(&p).with_context(|| format!("cannot read {}", p.display()))?);
         }
     }
@@ -190,9 +191,20 @@ pub fn matching(root: &Path, pattern: &str) -> Result<Vec<PathBuf>> {
     let mut paths = Vec::new();
     for entry in ignore::WalkBuilder::new(start).standard_filters(false).build() {
         let path = entry.with_context(|| format!("seeds {pattern:?}"))?.into_path();
+/// The files that a glob of the config names, sorted. It is an error when there are none.
+pub(super) fn matching(root: &Path, pattern: &str) -> Result<Vec<std::path::PathBuf>> {
+    let glob = globset::GlobBuilder::new(pattern).literal_separator(true).build()?.compile_matcher();
+    let mut paths = Vec::new();
+    // Only what is below the part without wildcards, so that `seeds/*` does not read the whole repository.
+    let fixed: std::path::PathBuf = Path::new(pattern).components().take_while(|c| !c.as_os_str().to_string_lossy().contains(['*', '?', '[', '{'])).collect();
+    for entry in ignore::WalkBuilder::new(root.join(fixed)).standard_filters(false).build() {
+        let path = entry.with_context(|| format!("files {pattern:?}"))?.into_path();
         if path.is_file() && path.strip_prefix(root).is_ok_and(|p| glob.is_match(p)) {
             paths.push(path);
         }
+    }
+    if paths.is_empty() {
+        bail!("no file matches {pattern:?}");
     }
     paths.sort();
     Ok(paths)
