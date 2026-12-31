@@ -973,6 +973,13 @@ fn types_are_units_that_never_run() {
     for u in before {
         assert!(after.iter().any(|v| v.key == u.key && v.tokens == u.tokens), "{}", u.key);
     }
+    // Neither do overloads, which come before the function they describe.
+    let kinds = |src: &str| js_units(Lang::TypeScript, src).unwrap().iter().map(|u| (u.key.clone(), u.kind)).collect::<Vec<_>>();
+    let f = |k: &str, kind| (k.to_string(), kind);
+    assert_eq!(
+        kinds("export function f(a: 1): 1;\nexport function f(a: 2): 2;\nexport function f(a: any) { return a; }\nrun();\n"),
+        [f("type:f", RawKind::Type), f("type:f#2", RawKind::Type), f("f", RawKind::Func), f("x:#1", RawKind::Stmt)]
+    );
     // A module that is only imported for its types is still loaded for the rest of the list.
     assert_eq!(js_units(Lang::TypeScript, "import { type X, y } from './x';\n").unwrap()[0].kind, RawKind::Stmt);
 }

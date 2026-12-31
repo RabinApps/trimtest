@@ -795,7 +795,14 @@ fn behind_a_barrel(before: &str, after: &str) -> BTreeSet<String> {
 
 #[test]
 fn a_private_constant_does_not_pass_through_export_star() {
-    let quiet = ["const A = 1;\n", "const A = new Set(['x', 'y']);\n", "let A;\n", "const A = { a: [/x/, -1], f: () => boom() } as const;\n", "const A = new Map([['x', 1]]), B = `t`;\n"];
+    let quiet = [
+        "const A = 1;\n",
+        "const A = new Set(['x', 'y']);\n",
+        "let A;\n",
+        "const A = { a: [/x/, -1], f: () => boom() } as const;\n",
+        "const A = new Map([['x', 1]]), B = `t`;\n",
+        "const A = { run(x = missing) { return boom(); }, get b() { return boom(); }, async *c() {} };\n",
+    ];
     for code in quiet {
         assert_eq!(behind_a_barrel("", code), set(&[]), "added: {code}");
         assert_eq!(behind_a_barrel(code, ""), set(&[]), "removed: {code}");
@@ -840,6 +847,30 @@ fn a_private_name_used_in_a_typed_body_does_not_pass_through_export_star() {
     }
 }
 
+/// Shaped after zod 65475541, which widened the parameter of three functions that are written with overloads.
+#[test]
+fn an_overload_is_a_type_not_code_that_runs() {
+    let lib = |over: &str, body: &str| format!("{over}export function pick(x: any): any {{ return {body}; }}\nexport function run() {{ return 1; }}\n");
+    let one = "export function pick(x: string): string;\n";
+    let two = "export function pick(x: string | null): string;\nexport function pick(x: number): number;\n";
+    let d = repo(&[
+        ("package.json", r#"{"devDependencies":{"vitest":"1"}}"#),
+        ("vitest.config.ts", "export default { test: { include: ['src/**/*.test.ts'] } };\n"),
+        ("src/lib.ts", &lib(one, "x")),
+        ("src/a.test.ts", "import { run } from './lib';\nimport { test } from 'vitest';\ntest('a', () => run());\n"),
+    ]);
+    let ran = |f: &str| inject_rec_for(&d, "vitest", "src/a.test.ts", &["src/lib.ts", "src/a.test.ts"], serde_json::json!({ "src/lib.ts": [f] }));
+    ran("run");
+    for over in ["", two] {
+        write(d.path(), "src/lib.ts", &lib(over, "x"));
+        assert_eq!(selected(&d), set(&[]), "overloads: {over:?}");
+    }
+    // The body behind them still counts for a test that ran it.
+    ran("pick");
+    write(d.path(), "src/lib.ts", &lib(two, "[x]"));
+    assert_eq!(selected(&d), set(&["src/a.test.ts"]));
+}
+
 #[test]
 fn a_constant_that_others_may_notice_still_passes_through_export_star() {
     let all = set(&["src/a.test.ts"]);
@@ -852,6 +883,8 @@ fn a_constant_that_others_may_notice_still_passes_through_export_star() {
         "const A = `${missing}`;\n",
         "const A = [...missing];\n",
         "const A = { [missing()]: 1 };\n",
+        "const A = { [missing()]() {} };\n",
+        "const A = { run() {}, ...missing };\n",
         "const A = missing.x;\n",
         "const A = new Set(5);\n",
         "const A = new Map(['x']);\n",
