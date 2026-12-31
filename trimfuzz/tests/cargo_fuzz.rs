@@ -186,6 +186,9 @@ fn finds_runaway_memory() {
     let Some(t) = Target::new("memory") else { return };
     let failure = &t.finds(1)[0];
     assert_eq!(failure["kind"], "memory");
+    // Not only once by luck: the input must be saved each time.
+    let summary = t.fuzz("7", "6");
+    assert!(summary["failures"][0]["times"].as_u64().unwrap() > 0 && !summary["notes"].to_string().contains("could not be saved"), "{summary:#}");
     t.shrinks_to(failure, b"mm");
 }
 

@@ -89,7 +89,7 @@ impl<'a> Runner<'a> {
                 Some(End::TimedOut)
             } else if elapsed >= memory_due {
                 memory_due = elapsed + MEMORY_EVERY;
-                if memory_of(group.id()) <= self.limits.memory_mb.saturating_mul(1024 * 1024) {
+                if !uses_more_than(group.id(), self.limits.memory_mb.saturating_mul(1024 * 1024)) {
                     continue;
                 }
                 Some(End::OutOfMemory)
@@ -245,6 +245,12 @@ fn tree_of(pid: u32) -> Vec<u32> {
         next += 1;
     }
     all
+}
+
+/// Whether a program and all it started use more memory than this. While it starts another program, the two can share all
+/// of its memory for a moment, and `memory_of` counts that twice. So the slower way has the last word.
+pub fn uses_more_than(pid: u32, bytes: u64) -> bool {
+    memory_of(pid) > bytes && shared_memory_of(pid) > bytes
 }
 
 /// Like `memory_of`, for a program such as a browser, whose many processes share much of their memory: what they share
