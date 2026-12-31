@@ -466,6 +466,8 @@ fn only_makes_a_value(n: Node, src: &[u8]) -> bool {
     let all = |nodes: &[Node]| nodes.iter().all(|x| only_makes_a_value(*x, src));
     match n.kind() {
         "string" | "number" | "true" | "false" | "null" | "undefined" | "regex" | "arrow_function" | "function_expression" | "generator_function" => true,
+        // `{ run() {} }`: a method runs when it is called, like a function under a key.
+        "method_definition" => n.child_by_field_name("name").is_some_and(|k| k.kind() != "computed_property_name"),
         "template_string" => children.iter().all(|x| x.kind() != "template_substitution"),
         "array" | "object" | "parenthesized_expression" => all(&children),
         "pair" => n.child_by_field_name("key").is_some_and(|k| k.kind() != "computed_property_name") && n.child_by_field_name("value").is_some_and(|v| only_makes_a_value(v, src)),
@@ -623,7 +625,8 @@ fn js_decl(
             }
             true
         }
-        "interface_declaration" | "type_alias_declaration" => {
+        // An overload has no body: like a type, nothing of it is left at run time.
+        "interface_declaration" | "type_alias_declaration" | "function_signature" => {
             let Some(name) = name_of(decl) else { return false };
             collect_k(outer, src, &|_| false, &mut tokens, &mut refs, JS_REFS);
             // Numbered apart from values: a type and a constant often share a name, and an added type must not renumber it.

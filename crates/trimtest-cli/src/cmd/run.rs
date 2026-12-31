@@ -86,7 +86,7 @@ fn plan_reuse(root: &Path, adapters: &[Box<dyn Adapter>], sel: &Selection, base_
             let Some(rec) = recs.get(&t.test) else { continue };
             let commands: Vec<String> = a.run_commands(std::slice::from_ref(&t.test), false).iter().map(|c| format!("{} | {}", c.cwd, c.argv.join(" "))).collect();
             let env = format!("{name}\n{}\n{ignored}", commands.join("\n"));
-            let Some(key) = unit_key(&scan.snap, graph, &t.test, rec, &cur_tool, &env) else { continue };
+            let Some(key) = unit_key(&scan.snap, &scan.text, graph, &t.test, rec, &cur_tool, &env) else { continue };
             // A unit that failed last run is always run, whatever the cache says.
             if t.rank != 0 {
                 if let Some(p) = reuse.store.get(&key) {

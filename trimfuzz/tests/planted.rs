@@ -107,7 +107,7 @@ fn finds_a_panic_and_replays_and_shrinks_it() {
     assert!(least.len() <= 5 && least.starts_with(b"%"), "{least:?}");
     assert_eq!(p.run(&["replay", "t"]).status.code(), Some(1), "all failures are replayed without a name");
 
-    let report = p.run(&["report", "--json"]);
+    let report = p.run(&["report", "--format", "json"]);
     let report: Value = serde_json::from_slice(&report.stdout).unwrap();
     assert_eq!(report[0]["size"], least.len());
 
