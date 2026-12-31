@@ -303,13 +303,19 @@ fn a_signal_stops_everything() {
     let temp = site.0.path().join("temp");
     std::fs::create_dir(&temp).unwrap();
     let child = site.command(&["fuzz", "--time", "60"]).env("TMPDIR", &temp).stdout(Stdio::piped()).spawn().unwrap();
-    std::thread::sleep(std::time::Duration::from_secs(6));
     // Everything that was started has the folder in its environment or in its arguments.
     let running = || {
         let out = Command::new("ps").args(["axeww", "-o", "pid=,stat=,command="]).output().unwrap();
         String::from_utf8_lossy(&out.stdout).lines().filter(|l| l.contains(temp.to_str().unwrap()) && !l.contains(" Z")).map(String::from).collect::<Vec<_>>()
     };
-    assert!(running().len() > 3, "{:?}", running());
+    // trimfuzz, the server, Bombadil and the browser.
+    let started = std::time::Instant::now();
+    while running().len() <= 3 {
+        assert!(started.elapsed().as_secs() < 50, "{:?}", running());
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    // Then into the first session.
+    std::thread::sleep(std::time::Duration::from_secs(3));
     Command::new("kill").args(["-INT", &child.id().to_string()]).status().unwrap();
     let out = child.wait_with_output().unwrap();
     assert!(String::from_utf8_lossy(&out.stdout).contains("t: "), "{}", text(&out));
