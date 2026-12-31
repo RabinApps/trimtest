@@ -106,6 +106,10 @@ jobs:
 
   # The only test of the iOS engine on real Apple tools: a simulator, and a small app that breaks in three ways.
   ios:
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [crash, exception, hang, none]
     runs-on: macos-latest
     timeout-minutes: 60
     steps:
@@ -122,14 +126,14 @@ jobs:
           id=$(xcrun simctl list devices available --json | jq -r '[.devices | to_entries[] | select(.key | contains(".iOS-")) | .value[] | select(.name | startswith("iPhone"))] | last | .udid')
           xcrun simctl boot "$id"
           xcrun simctl bootstatus "$id"
-      - run: sh tests/fixtures/ios/on-simulator.sh
+      - run: sh tests/fixtures/ios/on-simulator.sh ${{ matrix.part }}
       # TEMPORARY: what the test does, in its own words.
       - if: failure()
         run: |
           id=$(xcrun simctl list devices booted --json | jq -r '[.devices[][]] | last | .udid')
-          for plan in '"actions":[{"kind":"tap","type":"button","name":"Add"},{"kind":"tap","type":"button","name":"Add"},{"kind":"tap","type":"button","name":"Pay"}]' '"actions":null'; do
+          for plan in '"actions":null'; do
             : > /tmp/trace
-            xcrun simctl install "$id" tests/fixtures/ios/out/CRASH/Shop.app
+            xcrun simctl install "$id" tests/fixtures/ios/out/$(echo ${{ matrix.part }} | tr a-z A-Z)/Shop.app
             echo "{\"app\":\"com.example.shop\",\"trace\":\"/tmp/trace\",\"seed\":1,\"count\":20,\"seconds\":80,\"avoid\":[\"^Delete\"],$plan}" > /tmp/plan
             TEST_RUNNER_TRIMFUZZ_PLAN=/tmp/plan xcodebuild test-without-building -xctestrun ~/Library/Caches/trimfuzz/ios-runner-*/*.xctestrun -destination "platform=iOS Simulator,id=$id" -parallel-testing-enabled NO 2>&1 | cut -c1-300 | tail -250
             cat /tmp/trace
