@@ -1,6 +1,7 @@
 """A small notes API with planted bugs. `BUGS` names the ones that are on, and without it the API is correct."""
 import json
 import os
+import re
 import sys
 import threading
 import uuid
@@ -52,6 +53,15 @@ def total(start, end, step):
         start += step
         days += 1
     return {"days": days}
+
+
+def invite(body):
+    # The spec only says that a code is text, so nobody can know this from it.
+    code = body.get("code") if isinstance(body, dict) else None
+    if not isinstance(code, str) or not re.fullmatch(r"(club|team)-[0-9]{4}", code):
+        raise Problem(400, "there is no such code")
+    seats = {"club": 10} if "team-code" in BUGS else {"club": 10, "team": 5}
+    return {"seats": seats[code.split("-")[0]]}
 
 
 class Api(BaseHTTPRequestHandler):
@@ -106,6 +116,8 @@ class Api(BaseHTTPRequestHandler):
             return self.collection(user)
         if path.startswith("/notes/"):
             return self.item(user, unquote(path.removeprefix("/notes/")))
+        if (self.command, path) == ("POST", "/invites"):
+            return self.answer(201, invite(self.body()))
         if (self.command, path) == ("GET", "/total"):
             step = whole_number(query, "step", 1, 0, 1000)
             return self.answer(200, total(whole_number(query, "start", 0, 0, 1000), whole_number(query, "end", 10, 0, 1000), step))

@@ -16,7 +16,7 @@ const MAX_STEPS: usize = 12;
 #[serde(rename_all = "snake_case")]
 pub enum Case {
     Requests(Requests),
-    Access(Flow),
+    Access(Box<Flow>),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -195,8 +195,8 @@ fn replace(request: &mut Request, old: &str, new: &str) {
 
 fn replace_in(value: &mut Value, old: &str, new: &str) -> bool {
     match value {
-        Value::Object(o) => o.values_mut().fold(false, |any, v| replace_in(v, old, new) || any),
-        Value::Array(a) => a.iter_mut().fold(false, |any, v| replace_in(v, old, new) || any),
+        Value::Object(o) => o.values_mut().map(|v| replace_in(v, old, new)).filter(|changed| *changed).count() > 0,
+        Value::Array(a) => a.iter_mut().map(|v| replace_in(v, old, new)).filter(|changed| *changed).count() > 0,
         _ if text_of(value).as_deref() == Some(old) => {
             let number = value.is_number().then(|| new.parse::<serde_json::Number>().ok()).flatten();
             *value = number.map_or_else(|| new.into(), Value::Number);

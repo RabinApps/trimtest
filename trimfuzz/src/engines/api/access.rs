@@ -38,6 +38,9 @@ pub struct Flow {
     list: Option<Request>,
 }
 
+/// The answer to an act, and the fields that it changed.
+type Effect = (Seen, BTreeSet<String>);
+
 enum Verdict {
     Fails(Box<Seen>, &'static str),
     Refused,
@@ -180,7 +183,7 @@ impl Group<'_> {
                 return Ok(Ok(flow));
             }
         }
-        Ok(Err("no id was found in the answer that made one"))
+        Ok(Err("the user who made one cannot get it with an id from the answer"))
     }
 }
 
@@ -348,7 +351,7 @@ impl Flow {
 
     /// Makes something new and does the act on it. Gives the answer and the fields that changed, when the act was accepted,
     /// and whether there was anything to act on.
-    fn attempt(&self, host: &mut Host, who: Who) -> Result<(Option<(Seen, BTreeSet<String>)>, bool)> {
+    fn attempt(&self, host: &mut Host, who: Who) -> Result<(Option<Effect>, bool)> {
         let Some(id) = self.new_id(host)? else { return Ok((None, false)) };
         let first = self.look(host, &id)?;
         std::thread::sleep(PAUSE);
@@ -374,7 +377,7 @@ impl Flow {
         let who = if self.who == Who::Nobody { "anyone, without signing in," } else { "another user" };
         let failure = Failure { kind: Kind::Access, signature: format!("{}: {who} can {what} what a user made", self.operation) };
         let output = show(seen, Some(&format!("{who} sent this request, for something that the first user had just made.")));
-        Candidate { failure, cases: vec![Case::Access(self.clone())], size: seen.request.size(), effort: 0, ms: seen.took.as_millis() as u64, output, times: 1 }
+        Candidate { failure, cases: vec![Case::Access(Box::new(self.clone()))], size: seen.request.size(), effort: 0, ms: seen.took.as_millis() as u64, output, times: 1 }
     }
 }
 

@@ -55,10 +55,15 @@ impl Content {
     }
 }
 
+/// The path and the method of an operation.
+type Label = (String, String);
+
 /// Everything seen of one operation.
 #[derive(Default)]
 struct Samples {
     query: BTreeMap<String, Vec<Value>>,
+    /// The same, with what was sent together.
+    queries: Vec<Map<String, Value>>,
     json: Vec<Value>,
     forms: Vec<Value>,
     answers: BTreeMap<i64, Vec<Value>>,
@@ -66,7 +71,11 @@ struct Samples {
     parameters: BTreeMap<String, Vec<Value>>,
 }
 
-pub fn spec_from(root: &Path, patterns: &[String], url: &str) -> Result<Value> {
+/// What was recorded of each operation.
+pub struct Traffic(BTreeMap<Label, Samples>);
+
+/// Reads the recorded requests to the API at `url`.
+pub fn read(root: &Path, patterns: &[String], url: &str) -> Result<Traffic> {
     let mut entries = Vec::new();
     for pattern in patterns {
         for file in matching(root, pattern).context("`har`")? {
@@ -74,10 +83,10 @@ pub fn spec_from(root: &Path, patterns: &[String], url: &str) -> Result<Value> {
             entries.extend(har.log.entries);
         }
     }
-    build(&entries, url)
+    sort(&entries, url)
 }
 
-fn build(entries: &[Entry], url: &str) -> Result<Value> {
+fn sort(entries: &[Entry], url: &str) -> Result<Traffic> {
     let address = Address::of(url)?;
     let base = path_of(url).trim_end_matches('/');
     let ours = |e: &&Entry| Address::of(&e.request.url).is_ok_and(|a| a == address) && path_of(&e.request.url).strip_prefix(base).is_some_and(|p| p.starts_with('/'));
@@ -86,7 +95,7 @@ fn build(entries: &[Entry], url: &str) -> Result<Value> {
         bail!("the recorded traffic has no API request to {url}");
     }
     let ids = known_ids(&entries);
-    let mut operations: BTreeMap<(String, String), Samples> = BTreeMap::new();
+    let mut operations: BTreeMap<Label, Samples> = BTreeMap::new();
     for e in entries {
         let (path, parameters) = template(&path_of(&e.request.url)[base.len()..], &ids);
         let samples = operations.entry((path, e.request.method.to_lowercase())).or_default();
@@ -98,11 +107,40 @@ fn build(entries: &[Entry], url: &str) -> Result<Value> {
             samples.add(e);
         }
     }
-    let mut paths: Map<String, Value> = Map::new();
-    for ((path, method), samples) in operations {
-        paths.entry(path).or_insert_with(|| json!({}))[method] = samples.operation();
+    Ok(Traffic(operations))
+}
+
+impl Traffic {
+    /// A rough OpenAPI spec.
+    pub fn spec(&self) -> Value {
+        let mut paths: Map<String, Value> = Map::new();
+        for ((path, method), samples) in &self.0 {
+            let mut operation = samples.operation();
+            if method == "post" {
+                samples.link(&mut operation, &self.0);
+            }
+            paths.entry(path.clone()).or_insert_with(|| json!({}))[method] = operation;
+        }
+        json!({ "openapi": "3.1.0", "info": { "title": "made from recorded traffic", "version": "0" }, "paths": paths })
     }
-    Ok(json!({ "openapi": "3.1.0", "info": { "title": "made from recorded traffic", "version": "0" }, "paths": paths }))
+
+    /// What the server accepted, to send again as it is or a little different.
+    pub fn accepted(&self) -> Value {
+        let one = |((path, method), s): (&Label, &Samples)| {
+            let bodies: Vec<&Value> = s.json.iter().chain(&s.forms).filter(|b| !has_secret(b)).collect();
+            json!({ "path": path, "method": method, "body": bodies, "query": s.queries })
+        };
+        self.0.iter().map(one).collect()
+    }
+}
+
+/// Whether a field has a name like that of a password.
+fn is_secret(name: &str) -> bool {
+    ["password", "passwd", "secret", "token"].iter().any(|s| name.to_lowercase().contains(s))
+}
+
+fn has_secret(body: &Value) -> bool {
+    scalars(body).iter().any(|(pointer, _)| is_secret(pointer))
 }
 
 /// The path of a URL, without its query.
@@ -176,8 +214,12 @@ fn pairs(text: &str) -> impl Iterator<Item = (String, Value)> + '_ {
 
 impl Samples {
     fn add(&mut self, e: &Entry) {
-        for (name, value) in e.request.url.split_once('?').map(|(_, q)| q.split('#').next().unwrap_or(q)).into_iter().flat_map(pairs) {
-            self.query.entry(name).or_default().push(value);
+        let query: Map<String, Value> = e.request.url.split_once('?').map(|(_, q)| q.split('#').next().unwrap_or(q)).into_iter().flat_map(pairs).collect();
+        for (name, value) in &query {
+            self.query.entry(name.clone()).or_default().push(value.clone());
+        }
+        if !query.is_empty() && !query.keys().any(|k| is_secret(k)) {
+            self.queries.push(query);
         }
         if let Some(sent) = &e.request.post_data {
             if let Some(body) = sent.json() {
@@ -211,6 +253,26 @@ impl Samples {
         operation["responses"] = responses;
         operation
     }
+
+    /// Says which operations took a value from an answer of this one, so that they are also tried with what it makes next.
+    fn link(&self, operation: &mut Value, all: &BTreeMap<Label, Samples>) {
+        for (status, answers) in &self.answers {
+            let mut links = Map::new();
+            for (pointer, value) in answers.iter().flat_map(scalars) {
+                for ((path, method), other) in all {
+                    let took = other.parameters.iter().filter(|(_, seen)| seen.contains(&typed(&value)));
+                    for (name, _) in took {
+                        let place = path.replace('~', "~0").replace('/', "~1");
+                        let link = json!({ "operationRef": format!("#/paths/{place}/{method}"), "parameters": { name: format!("$response.body#{pointer}") } });
+                        links.entry(format!("{method} {path} {name}")).or_insert(link);
+                    }
+                }
+            }
+            if !links.is_empty() {
+                operation["responses"][status.to_string()]["links"] = links.into();
+            }
+        }
+    }
 }
 
 /// A JSON Schema that fits all these values of one field.
@@ -231,7 +293,7 @@ fn schema(name: &str, seen: &[&Value]) -> Value {
         out["items"] = schema(name, &items);
     }
     // Real values get further into a program than made-up ones. A password in the recording stays out of it.
-    let secret = ["password", "passwd", "secret", "token"].iter().any(|s| name.to_lowercase().contains(s));
+    let secret = is_secret(name);
     let mut examples: Vec<&Value> = Vec::new();
     for value in seen.iter().filter(|v| !v.is_object() && !v.is_array() && !v.is_null() && !secret) {
         if examples.len() < MAX_EXAMPLES && !examples.contains(value) {
@@ -280,15 +342,21 @@ mod tests {
             entry("GET", "http://other.example/api/x", Value::Null, 200, json!({})),
             entry("GET", "http://localhost:8080/page", Value::Null, 200, json!({})),
         ];
-        let spec = build(&entries, "http://localhost:8080/api").unwrap();
+        let traffic = sort(&entries, "http://localhost:8080/api").unwrap();
+        let spec = traffic.spec();
         let paths: Vec<&String> = spec["paths"].as_object().unwrap().keys().collect();
         assert_eq!(paths, ["/shops", "/shops/{shop_id}", "/shops/{shop_id}/items/{item_id}"]);
         let body = &spec["paths"]["/shops"]["post"]["requestBody"]["content"]["application/json"]["schema"];
         assert_eq!(body["required"], json!(["name", "password", "size"]));
         assert_eq!(body["properties"]["name"], json!({ "type": ["null", "string"], "examples": ["Corner"] }));
         assert_eq!(body["properties"]["size"]["type"], json!(["number"]));
-        assert!(!spec.to_string().contains("abc"), "a password is not repeated");
+        assert!(!format!("{spec}{}", traffic.accepted()).contains("abc"), "a password is not repeated");
         assert_eq!(spec["paths"]["/shops/{shop_id}/items/{item_id}"]["get"]["parameters"][2]["schema"]["examples"], json!([5]));
-        assert!(build(&entries, "http://localhost:9/").is_err());
+        let links = &spec["paths"]["/shops"]["post"]["responses"]["201"]["links"];
+        let link = json!({ "operationRef": "#/paths/~1shops~1{shop_id}~1items~1{item_id}/get", "parameters": { "shop_id": "$response.body#/id" } });
+        assert_eq!(links["get /shops/{shop_id}/items/{item_id} shop_id"], link);
+        assert_eq!(links["get /shops/{shop_id} shop_id"]["parameters"]["shop_id"], "$response.body#/slug");
+        assert_eq!(traffic.accepted()[2]["query"], json!([{ "limit": 5 }]));
+        assert!(sort(&entries, "http://localhost:9/").is_err());
     }
 }

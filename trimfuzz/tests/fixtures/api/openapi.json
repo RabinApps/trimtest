@@ -374,6 +374,60 @@
      }
     }
    }
+  },
+  "/invites": {
+   "post": {
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/Invite"
+       }
+      }
+     }
+    },
+    "responses": {
+     "201": {
+      "description": "Taken",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "properties": {
+          "seats": {
+           "type": "integer"
+          }
+         },
+         "required": [
+          "seats"
+         ]
+        }
+       }
+      }
+     },
+     "400": {
+      "description": "Refused",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "401": {
+      "description": "Refused",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
   }
  },
  "components": {
@@ -435,6 +489,17 @@
       "type": "string"
      }
     }
+   },
+   "Invite": {
+    "type": "object",
+    "properties": {
+     "code": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "code"
+    ]
    }
   }
  }

@@ -104,6 +104,8 @@ pub struct Record {
     pub refused: u64,
     /// The server ended, and the config does not say how to start it.
     pub lost: bool,
+    /// No request used an earlier answer, because the spec shows no way to.
+    pub alone: bool,
     past: VecDeque<(String, String, Seen)>,
 }
 
@@ -123,6 +125,10 @@ impl<'h, 'a> Proxy<'h, 'a> {
 
     pub fn url(&self) -> Result<String> {
         Ok(format!("http://{}", self.listener.local_addr()?))
+    }
+
+    pub fn is_stopped(&self) -> bool {
+        self.host.stopped()
     }
 
     /// Passes requests on until the program that sends them ends. `None` when it had to be ended.
@@ -295,8 +301,10 @@ impl Reported {
         let shared = self.schema.as_deref().filter(|s| s.starts_with("/components/") || s.starts_with("/definitions/"));
         let signature = match (shared, &self.schema) {
             // One wrong field of a shared schema is one bug, however many operations answer with it.
-            (Some(schema), _) => format!("answer breaks `{}` of {schema}", self.keyword),
-            (None, Some(schema)) => format!("{operation} answered {status}, which breaks `{}` of {schema}", self.keyword),
+            (Some(schema), _) => format!("answer breaks {schema}"),
+            (None, Some(schema)) => format!("{operation} answered {status}, which breaks {schema}"),
+            // A field too many and a missing one are two bugs. For one field, `format` and `pattern` are the same bug.
+            (None, None) if !self.keyword.is_empty() => format!("{operation} answered {status}, which breaks `{}` of the spec", self.keyword),
             (None, None) => format!("{operation} answered {status}: {}", self.title.to_lowercase()),
         };
         Some(Failure { kind: Kind::Spec, signature })

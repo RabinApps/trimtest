@@ -14,7 +14,7 @@ const FROM_SPEC: &str = "spec_url = \"/openapi.json\"";
 const BUGS: [(&str, &str, &str); 8] = [
     ("empty-title", "server", "error at server.py:"),
     ("after-delete", "server", "error at server.py:"),
-    ("null-pages", "spec", "answer breaks `type` of /components/schemas/Note/properties/pages"),
+    ("null-pages", "spec", "answer breaks /components/schemas/Note/properties/pages"),
     ("native-crash", "crash", "the server ended during GET /search"),
     ("endless", "hang", "GET /total was not answered in time"),
     ("open-read", "access", "GET /notes/{note_id}: another user can read"),
@@ -167,6 +167,24 @@ fn finds_the_bugs_from_recorded_traffic_alone() {
     std::fs::write(p.path().join("openapi.json"), "{}").unwrap();
     p.finds(&bugs);
     assert_eq!(p.run(&["replay", "notes"]).status.code(), Some(1));
+}
+
+/// The server takes only codes that nobody could make up from the spec.
+#[test]
+fn recorded_values_lead_further_into_an_api_with_a_spec() {
+    if !ready() {
+        return;
+    }
+    let bug = [("team-code", "server", "error at server.py:")];
+    let with_traffic = format!("{FROM_SPEC}\nhar = [\"traffic.har\"]\nexclude = [\"GET /total\"]");
+    let p = Project::new(&names(&bug), &with_traffic);
+    p.finds(&bug);
+    p.configure("", &with_traffic);
+    let summary = p.fuzz("1", "15");
+    assert_eq!(summary["failures"].as_array().unwrap().len(), 0, "{summary:#}");
+    assert!(!summary["notes"].to_string().contains("POST /invites"), "its requests are accepted: {summary:#}");
+    let log = std::fs::read_to_string(p.path().join(".trimfuzz/notes/log.jsonl")).unwrap();
+    assert!(log.contains("/search") && !log.contains("/total"), "what is excluded is not called");
 }
 
 #[test]

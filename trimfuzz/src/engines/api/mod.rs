@@ -43,7 +43,7 @@ pub struct Api {
     spec_url: Option<String>,
     /// The path of a GraphQL endpoint that describes itself.
     graphql: Option<String>,
-    /// Recorded traffic to make a rough spec from, as globs of HAR files.
+    /// Recorded traffic, as globs of HAR files. With a spec it gives values that the server accepts, without one a rough spec.
     har: Option<Vec<String>>,
     /// Headers that sign a user in.
     #[serde(default)]
@@ -70,11 +70,11 @@ pub enum Spec<'a> {
 impl Api {
     fn spec(&self) -> Result<Spec<'_>> {
         match (&self.spec, &self.spec_url, &self.graphql, &self.har) {
-            (Some(file), None, None, None) => Ok(Spec::File(file)),
-            (None, Some(path), None, None) => Ok(Spec::Url(path)),
+            (Some(file), None, None, _) => Ok(Spec::File(file)),
+            (None, Some(path), None, _) => Ok(Spec::Url(path)),
             (None, None, Some(path), None) => Ok(Spec::Graphql(path)),
             (None, None, None, Some(patterns)) => Ok(Spec::Traffic(patterns)),
-            _ => bail!("give one of `spec`, `spec_url`, `graphql` and `har`"),
+            _ => bail!("give one of `spec`, `spec_url`, `graphql` and `har`. Only `har` can also go with a spec"),
         }
     }
 
@@ -182,6 +182,9 @@ fn notes(record: &Record) -> Vec<String> {
     if !silent.is_empty() {
         let few = silent.iter().take(10).copied().collect::<Vec<_>>().join(", ");
         notes.push(format!("never accepted one, so little of their code was reached: {few}{}", if silent.len() > 10 { ", ..." } else { "" }));
+    }
+    if record.alone {
+        notes.push("no request used what an earlier one made, because the spec does not show which answer has the id for which path".into());
     }
     if let Some(why) = record.spec.invalid.first() {
         notes.push(format!("{} operations were left out because the spec is wrong there: {why}", record.spec.invalid.len()));

@@ -103,6 +103,15 @@ impl Workplace {
         Ok(String::from_utf8_lossy(&std::fs::read(self.folder.path().join(name))?).into_owned())
     }
 
+    /// Leaves the recorded requests for the helper, which sends them again and changes them.
+    fn save_recorded(&self, api: &Api, root: &Path) -> Result<()> {
+        if let Some(patterns) = &api.har {
+            let accepted = super::har::read(root, patterns, &api.url)?.accepted();
+            std::fs::write(self.folder.path().join("recorded.json"), accepted.to_string())?;
+        }
+        Ok(())
+    }
+
     /// Where Schemathesis finds the spec: a file, or a URL that leads through the proxy.
     fn spec(&self, api: &Api, root: &Path, url: &str) -> Result<String> {
         Ok(match api.spec()? {
@@ -110,7 +119,7 @@ impl Workplace {
             Spec::Url(path) | Spec::Graphql(path) => format!("{url}{path}"),
             Spec::Traffic(patterns) => {
                 let file = self.folder.path().join("from-traffic.json");
-                std::fs::write(&file, super::har::spec_from(root, patterns, &api.url)?.to_string())?;
+                std::fs::write(&file, super::har::read(root, patterns, &api.url)?.spec().to_string())?;
                 file.to_string_lossy().into_owned()
             }
         })
@@ -120,33 +129,62 @@ impl Workplace {
 /// Fuzzes the server for `time`.
 pub fn fuzz(host: &mut Host, api: &Api, root: &Path, options: &Options, time: Duration, log: BufWriter<File>) -> Result<Record> {
     let work = Workplace::new()?;
+    work.save_recorded(api, root)?;
     let patience = host.timeout();
     let mut proxy = Proxy::new(host, Some(log))?;
-    let url = proxy.url()?;
-    let mut command = work.command(api, &url)?;
-    command.args(["-m", "schemathesis.cli", "--config-file", "schemathesis.toml", "run"]).arg(work.spec(api, root, &url)?);
+    let deadline = Instant::now() + time;
+    // Left alone, Schemathesis comes to requests that use earlier answers last, which on a slow server is never. They get
+    // half of the time. What they do not need goes to more single requests.
+    let turns: &[(&str, u32)] = match api.spec()? {
+        Spec::Graphql(_) => &[("examples,coverage,fuzzing", 1)],
+        _ => &[("examples,coverage,fuzzing", 2), ("stateful", 1), ("fuzzing", 1)],
+    };
+    for (seed, (phases, share)) in (options.seed..).zip(turns) {
+        let left = deadline.saturating_duration_since(Instant::now()) / *share;
+        if seed > options.seed && left < Duration::from_secs(2) {
+            break;
+        }
+        let mut command = run(&work, api, root, &proxy.url()?, patience)?;
+        command.args(["--phases", phases, "--seed", &seed.to_string(), "--max-time", &left.as_secs().max(1).to_string()]);
+        let mut program = Group::spawn(&mut command).context("cannot start Schemathesis")?;
+        let status = proxy.serve(&mut program, Instant::now() + left + GRACE)?;
+        if proxy.record.lost || proxy.is_stopped() {
+            break;
+        }
+        if *phases == "stateful" && work.read("out")?.contains("Stateful (not applicable)") {
+            proxy.record.alone = true;
+            continue;
+        }
+        let record = &proxy.record;
+        // 1 means that it found something. A run without a request is not a pass, whatever it says.
+        let failed = status.is_some_and(|s| !matches!(s.code(), Some(0 | 1)));
+        if failed || record.sent + record.refused == 0 {
+            bail!("Schemathesis sent nothing useful:\n{}\n{}", tail(&work.read("out")?), tail(&work.read("err")?));
+        }
+    }
+    let mut record = proxy.record;
+    record.spec.operations.retain(|o| !api.exclude.contains(&o.label));
+    Ok(record)
+}
+
+/// The command that fuzzes, without the phases and the time.
+fn run(work: &Workplace, api: &Api, root: &Path, url: &str, patience: Duration) -> Result<Command> {
+    let mut command = work.command(api, url)?;
+    command.args(["-m", "schemathesis.cli", "--config-file", "schemathesis.toml", "run"]).arg(work.spec(api, root, url)?);
     let checks = if matches!(api.spec()?, Spec::Traffic(_)) { "not_a_server_error" } else { CHECKS };
-    command.args(["--checks", checks, "--seed", &options.seed.to_string(), "--max-time", &time.as_secs().max(1).to_string()]);
+    command.args(["--checks", checks]);
     // The proxy decides when a request took too long. This is for the proxy itself, which may have to start the server.
     command.args(["--request-timeout", &(patience.as_secs() + 600).to_string(), "--generation-database", "none", "--no-color", "--warnings", "off"]);
     match (api.base_path(), api.spec()?) {
         (_, Spec::Graphql(path)) => drop(command.args(["--url", &format!("{url}{path}")])),
         // The spec says where its paths begin.
-        ("", Spec::File(_) | Spec::Url(_)) => drop(command.args(["--origin", &url])),
+        ("", Spec::File(_) | Spec::Url(_)) => drop(command.args(["--origin", url])),
         (base, _) => drop(command.args(["--url", &format!("{url}{base}")])),
     }
     for name in &api.exclude {
         command.args(["--exclude-name", name]);
     }
-    let mut program = Group::spawn(&mut command).context("cannot start Schemathesis")?;
-    let status = proxy.serve(&mut program, Instant::now() + time + GRACE)?;
-    let record = proxy.record;
-    // 1 means that it found something. A run without a request is not a pass, whatever it says.
-    let failed = status.is_some_and(|s| !matches!(s.code(), Some(0 | 1)));
-    if failed || (record.sent + record.refused == 0 && !host.stopped() && !record.lost) {
-        bail!("Schemathesis sent nothing useful:\n{}\n{}", tail(&work.read("out")?), tail(&work.read("err")?));
-    }
-    Ok(record)
+    Ok(command)
 }
 
 /// The failures that the spec sees in one answer.

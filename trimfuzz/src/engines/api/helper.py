@@ -3,6 +3,8 @@
 As a hook module it tells trimfuzz which operation each request is for, and which answers break the spec. Run as a program
 it judges a single answer, for `trimfuzz replay`. trimfuzz listens at TRIMFUZZ_URL.
 """
+import copy
+import functools
 import json
 import os
 import re
@@ -10,6 +12,7 @@ import sys
 import urllib.request
 
 import schemathesis
+from hypothesis import strategies
 
 SPEC_CHECKS = ("status_code_conformance", "content_type_conformance", "response_headers_conformance", "response_schema_conformance")
 
@@ -49,9 +52,56 @@ def operation_of(operation):
     return {"label": operation.label, "method": operation.method.upper(), "path": operation.path, "secured": bool(security) and {} not in security}
 
 
+def same_path(path, recorded):
+    """Whether a path of the spec is the recorded one. That can begin with the path of a server in the spec."""
+    ours, theirs = path.strip("/").split("/"), recorded.strip("/").split("/")
+    return len(ours) <= len(theirs) and all(a == b or "{" in a for a, b in zip(ours, theirs[len(theirs) - len(ours):]))
+
+
+@functools.cache
+def recorded(method, path, part):
+    """The bodies or queries that the server accepted for an operation, when its traffic was recorded."""
+    if not os.path.exists("recorded.json"):
+        return []
+    with open("recorded.json", encoding="utf-8") as file:
+        seen = json.load(file)
+    return [value for s in seen if s["method"] == method and same_path(path, s["path"]) for value in s[part]]
+
+
+def also_recorded(context, strategy, part):
+    """Often a recorded value, some of them with one field made up. Made-up values alone often do not get past
+    the first check of a server, such as one for an address that must exist."""
+    seen = recorded(context.operation.method.lower(), context.operation.path, part)
+    if not seen:
+        return strategy
+
+    def with_one_field(old, new, at):
+        if not (isinstance(old, dict) and isinstance(new, dict) and new):
+            return old
+        name = sorted(new, key=str)[at % len(new)]
+        return {**old, name: new[name]}
+
+    # A copy each time, because what gets the value may change it.
+    old = strategies.sampled_from(seen).map(copy.deepcopy)
+    return strategy | old | strategies.builds(with_one_field, old, strategy, strategies.integers(0, 20))
+
+
+@schemathesis.hook
+def before_generate_body(context, strategy):
+    return also_recorded(context, strategy, "body")
+
+
+@schemathesis.hook
+def before_generate_query(context, strategy):
+    return also_recorded(context, strategy, "query")
+
+
 @schemathesis.hook
 def after_load_schema(context, schema):
     if "TRIMFUZZ_JUDGE" not in os.environ:
+        # The command line does the same, but only after this, when the operations already have an address.
+        if schema.config.origin and not schema.config.base_url:
+            schema.config.base_url = schema.config.origin.rstrip("/") + schema.base_path.rstrip("/")
         good, bad = [], []
         for result in schema.get_all_operations():
             if hasattr(result, "ok"):
