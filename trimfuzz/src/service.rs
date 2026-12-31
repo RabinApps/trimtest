@@ -79,6 +79,10 @@ impl Running {
         Ok(self.group.try_wait()?.is_none())
     }
 
+    pub fn id(&self) -> u32 {
+        self.group.id()
+    }
+
     /// The end of what it has written so far.
     pub fn output(&self) -> Result<String> {
         const KEEP: usize = 4000;

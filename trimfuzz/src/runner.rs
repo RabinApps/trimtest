@@ -224,17 +224,44 @@ const MEMORY_EVERY: Duration = Duration::from_millis(if cfg!(target_os = "macos"
 fn memory_of(pid: u32) -> u64 {
     // SAFETY: only asks for a number.
     let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) }.max(1) as u64;
-    let (mut total, mut pids) = (0, vec![pid]);
-    while let Some(pid) = pids.pop() {
+    let of_one = |pid: u32| {
         let statm = std::fs::read_to_string(format!("/proc/{pid}/statm")).unwrap_or_default();
-        total += statm.split(' ').nth(1).and_then(|n| n.parse::<u64>().ok()).unwrap_or(0) * page;
+        statm.split(' ').nth(1).and_then(|n| n.parse::<u64>().ok()).unwrap_or(0) * page
+    };
+    tree_of(pid).into_iter().map(of_one).sum()
+}
+
+/// A process and all it started.
+#[cfg(target_os = "linux")]
+fn tree_of(pid: u32) -> Vec<u32> {
+    let mut all = vec![pid];
+    let mut next = 0;
+    while let Some(pid) = all.get(next) {
         // Any thread may have started a child.
         for thread in std::fs::read_dir(format!("/proc/{pid}/task")).into_iter().flatten().flatten() {
             let children = std::fs::read_to_string(thread.path().join("children")).unwrap_or_default();
-            pids.extend(children.split_whitespace().filter_map(|p| p.parse::<u32>().ok()));
+            all.extend(children.split_whitespace().filter_map(|p| p.parse::<u32>().ok()));
         }
+        next += 1;
     }
-    total
+    all
+}
+
+/// Like `memory_of`, for a program such as a browser, whose many processes share much of their memory: what they share
+/// counts once. Slower to measure.
+#[cfg(target_os = "linux")]
+pub fn shared_memory_of(pid: u32) -> u64 {
+    let of_one = |pid: u32| {
+        let rollup = std::fs::read_to_string(format!("/proc/{pid}/smaps_rollup")).unwrap_or_default();
+        let line = rollup.lines().find_map(|l| l.strip_prefix("Pss:")).unwrap_or_default();
+        line.split_whitespace().next().and_then(|n| n.parse::<u64>().ok()).unwrap_or(0) * 1024
+    };
+    tree_of(pid).into_iter().map(of_one).sum()
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn shared_memory_of(pid: u32) -> u64 {
+    memory_of(pid)
 }
 
 /// The process group, which leaves out a child that started a group of its own.

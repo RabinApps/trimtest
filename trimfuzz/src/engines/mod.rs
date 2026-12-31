@@ -8,6 +8,7 @@ use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 pub mod command;
+pub mod website;
 
 pub struct Options {
     pub time: Duration,
@@ -76,7 +77,7 @@ pub trait Engine {
 
 /// Looks through a project for targets of one kind, without running anything. Gives config for them, or nothing.
 type Discover = fn(&Path) -> Result<String>;
-const DISCOVER: &[Discover] = &[];
+const DISCOVER: &[Discover] = &[website::discover];
 
 /// Config for everything that the engines find in a project, to be read and changed by a person before anything runs.
 pub fn discover(root: &Path) -> Result<String> {
