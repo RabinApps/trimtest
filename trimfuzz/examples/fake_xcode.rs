@@ -1,7 +1,7 @@
 //! Stands in for Apple's `xcrun`, `xcodebuild`, `plutil` and `sample` in tests/ios.rs, which copies it under each name. The
 //! simulator is a folder, named by FAKE_XCODE, and the app is a shop with one bug, named in the file `bug` there.
 //!
-//! No part of this comes from a real run: it is written after Apple's documentation, as `src/engines/ios` says.
+//! Its crash reports look like those of a real simulator. The other tools answer after Apple's documentation.
 use serde_json::{json, Value};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -160,7 +160,7 @@ fn broken(state: &Path, bug: &str) -> bool {
         std::fs::write(state.join("bug"), "none").expect("the bug");
     }
     let mut body = json!({
-        "procPath": format!("/Users/USER/Library/Developer/CoreSimulator/Devices/{UDID}/data/Containers/Bundle/Application/X/Shop.app/Shop"),
+        "coalitionName": format!("com.apple.CoreSimulator.SimDevice.{UDID}"),
         "faultingThread": 0,
         "threads": [{ "frames": [{ "imageOffset": 1, "imageIndex": 0, "symbol": "Cart.total()" }] }],
         "usedImages": [{ "name": "Shop", "path": "/Users/USER/*/Shop.app/Shop" }]

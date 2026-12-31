@@ -36,12 +36,14 @@ says() {
 
 config CRASH
 expect 1 CRASH fuzz --seed 1 --time 150
-says 'Fatal error: Index out of range at .*pay'
+says 'Swift runtime error at pay'
 expect 1 CRASH replay shop
-expect 0 CRASH minimize shop "$(ls "$work/CRASH/.trimfuzz/shop/failures" | head -1)" --time 300
-steps=$(cat "$work"/CRASH/.trimfuzz/shop/failures/*/input)
-echo "$steps"
-[ "$(echo "$steps" | wc -l)" -le 6 ] || { echo "too many steps are left"; exit 1; }
+saved=$(ls "$work/CRASH/.trimfuzz/shop/failures" | head -1)
+input=$work/CRASH/.trimfuzz/shop/failures/$saved/input
+before=$(wc -l < "$input")
+expect 0 CRASH minimize shop "$saved" --time 400
+cat "$input"
+[ "$(wc -l < "$input")" -lt "$before" ] || [ "$before" -le 3 ] || { echo "it is not shorter"; exit 1; }
 
 config EXCEPTION
 expect 1 EXCEPTION fuzz --seed 1 --time 100

@@ -44,7 +44,7 @@ impl Project {
         let mut c = Command::new(env!("CARGO_BIN_EXE_trimfuzz"));
         c.current_dir(self.0.path()).arg("--config").arg(self.path("trimfuzz.toml")).arg("--allow-network").args(args);
         let path = std::env::join_paths(std::iter::once(self.path("bin")).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap()))).unwrap();
-        c.env("PATH", path).env("HOME", self.path("home")).env_remove("XDG_CACHE_HOME").env("TMPDIR", self.path("tmp")).env("FAKE_XCODE", self.path("xcode"));
+        c.env("PATH", path).env("HOME", self.path("home")).env_remove("XDG_CACHE_HOME").env("TMPDIR", self.path("tmp")).env("FAKE_XCODE", self.path("xcode")).env("TRIMFUZZ_TEST_REPORT_SECONDS", "3");
         c
     }
 

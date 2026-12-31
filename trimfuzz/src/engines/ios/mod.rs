@@ -35,8 +35,8 @@ const TRIES: u32 = 3;
 const KEEP: usize = 4000;
 /// How long xcodebuild may take to start the test and the app.
 const START: Duration = Duration::from_secs(180);
-/// How long macOS may take to write a crash report.
-const REPORT: Duration = Duration::from_secs(20);
+/// How long macOS may take to write a crash report. It took 34 seconds after the crash on GitHub's runners.
+const REPORT: Duration = Duration::from_secs(60);
 
 /// What Apple allows as a bundle id.
 /// <https://developer.apple.com/documentation/bundleresources/information-property-list/cfbundleidentifier>
@@ -302,7 +302,7 @@ impl App<'_> {
         let mut seen: Vec<Seen> = hung.into_iter().collect();
         // Ending a stuck app can leave a report too, which would be about us.
         if seen.is_empty() {
-            seen.extend(self.crash(&reports, &before, &said, gone));
+            seen.extend(self.crash(&reports, &before, since, &said, gone));
         }
         seen.extend(reports::dart_errors(&said));
         simulator.terminate(id)?;
@@ -354,10 +354,13 @@ impl App<'_> {
         Ok(found)
     }
 
-    /// The crash that macOS reported since `before`. An app that is `gone` must have one, which can take a while.
-    fn crash(&self, folder: &std::path::Path, before: &HashSet<PathBuf>, log: &str, gone: bool) -> Option<Seen> {
-        let app = reports::App { bundle_id: &self.target.bundle_id, program: &self.ready.installed.program, udid: &self.ready.simulator.udid };
-        let deadline = Instant::now() + if gone { REPORT } else { Duration::ZERO };
+    /// The crash that macOS reported and that is not in `before`, nor from before `since`: the report about an earlier
+    /// session can be late. An app that is `gone` must have one, which can take a while.
+    fn crash(&self, folder: &std::path::Path, before: &HashSet<PathBuf>, since: u64, log: &str, gone: bool) -> Option<Seen> {
+        let app = reports::App { bundle_id: &self.target.bundle_id, program: &self.ready.installed.program, udid: &self.ready.simulator.udid, since };
+        // The tests have an app that never gets a report, and cannot wait for it that long.
+        let patience = std::env::var("TRIMFUZZ_TEST_REPORT_SECONDS").ok().and_then(|s| s.parse().ok()).map_or(REPORT, Duration::from_secs);
+        let deadline = Instant::now() + if gone { patience } else { Duration::ZERO };
         loop {
             let new = reports::list(folder).into_iter().filter(|p| !before.contains(p));
             let found = new.filter_map(|p| std::fs::read(p).ok()).find_map(|r| reports::crash(&String::from_utf8_lossy(&r), &app, log));

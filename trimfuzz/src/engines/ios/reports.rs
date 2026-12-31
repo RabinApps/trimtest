@@ -19,22 +19,30 @@ pattern!(TERMINATING, r"(?s)Terminating app due to uncaught exception '(.+?)', r
 pattern!(FATAL, r"(?:Fatal error|Precondition failed|Assertion failed)[^\n]*");
 pattern!(THREAD, r"^\s+\d+ Thread_");
 pattern!(SAMPLED, r"^([\s+!:|]*)\d+ (.+?)  \(in ([^)]+)\)");
-pattern!(SIMULATOR, r"/CoreSimulator/Devices/([0-9A-Fa-f-]{36})/");
+pattern!(SIMULATOR, r"CoreSimulator\.SimDevice\.([0-9A-Fa-f-]{36})");
+pattern!(TIME, r"^(\d{4})-(\d\d)-(\d\d) (\d\d):(\d\d):(\d\d)[\d.]* ([+-])(\d\d)(\d\d)");
 
 /// Parts of an app that others wrote. A place in the app's own code says more.
 const FRAMEWORKS: &[&str] = &["Flutter", "hermes", "hermesvm", "React", "ReactNativeDependencies"];
+
+/// Functions of Swift that end a program which did something wrong.
+const SWIFT_ENDS: &[&str] = &["_assertionFailure(", "_fatalErrorMessage("];
 
 /// The app that a report must be about.
 pub struct App<'a> {
     pub bundle_id: &'a str,
     pub program: &'a str,
     pub udid: &'a str,
+    /// Seconds since 1970. An earlier crash does not count.
+    pub since: u64,
 }
 
 /// The crash reports in this folder. There may be no such folder before the first crash.
 pub fn list(folder: &Path) -> HashSet<PathBuf> {
     let files = std::fs::read_dir(folder).into_iter().flatten().flatten().map(|e| e.path());
-    files.filter(|p| p.extension().is_some_and(|e| e == "ips")).collect()
+    // `ExcUserFault_` is about a fault that the app survived.
+    let ended = |p: &PathBuf| !p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("ExcUserFault_"));
+    files.filter(|p| p.extension().is_some_and(|e| e == "ips") && ended(p)).collect()
 }
 
 /// The crash in a report. `None` when it is about another app, or not whole yet.
@@ -42,10 +50,10 @@ pub fn crash(text: &str, app: &App, log: &str) -> Option<Seen> {
     let (head, body) = text.split_once('\n')?;
     let (head, body): (Value, Value) = (serde_json::from_str(head).ok()?, serde_json::from_str(body).ok()?);
     let id = head["bundleID"].as_str().or(body["bundleInfo"]["CFBundleIdentifier"].as_str());
-    let path = body["procPath"].as_str().unwrap_or_default();
-    // macOS can leave parts of a path out, so only another simulator's id speaks against it.
-    let elsewhere = SIMULATOR.captures(path).is_some_and(|c| !c[1].eq_ignore_ascii_case(app.udid));
-    if id != Some(app.bundle_id) || elsewhere {
+    // The path of the program would say it too, but macOS leaves parts of paths out.
+    let elsewhere = body["coalitionName"].as_str().and_then(|n| SIMULATOR.captures(n)).is_some_and(|c| !c[1].eq_ignore_ascii_case(app.udid));
+    let earlier = body["captureTime"].as_str().and_then(seconds).is_some_and(|t| t < app.since as i64);
+    if id != Some(app.bundle_id) || elsewhere || earlier {
         return None;
     }
     let report = Report { body: &body, program: app.program };
@@ -73,12 +81,26 @@ pub fn crash(text: &str, app: &App, log: &str) -> Option<Seen> {
         (Kind::Uncaught, format!("an exception at {}", report.place(thrown)), "an exception that nothing caught".into())
     } else if let Some(fatal) = FATAL.find(&texts).or_else(|| FATAL.find(log).filter(|_| signal == "SIGTRAP" || signal == "SIGILL")) {
         (Kind::Uncaught, format!("{} at {}", steady(fatal.as_str()), report.place(stack)), fatal.as_str().to_string())
+    } else if stack.is_some_and(|s| s.iter().take(8).any(|f| f["symbol"].as_str().is_some_and(|s| SWIFT_ENDS.iter().any(|e| s.starts_with(e))))) {
+        // The text goes to the standard error of the app, and into the report only with some versions of iOS.
+        (Kind::Uncaught, format!("Swift runtime error at {}", report.place(stack)), "a runtime error in Swift, such as a wrong index or nil".into())
     } else {
         (Kind::Crash, format!("{} at {}", steady(signal), report.place(stack)), format!("{signal} {}", body["exception"]["subtype"].as_str().unwrap_or_default()))
     };
     let frames = thrown.or(stack).into_iter().flatten().take(40).map(|f| report.frame(f)).collect::<Vec<_>>();
     let lines: Vec<&str> = first.lines().chain(texts.lines()).chain(frames.iter().map(String::as_str)).collect();
     Some(seen(kind, signature, &lines))
+}
+
+/// `2026-12-31 22:27:58.7426 +0100`, as seconds since 1970.
+fn seconds(time: &str) -> Option<i64> {
+    let c = TIME.captures(time)?;
+    let part = |n: usize| c[n].parse::<i64>().unwrap_or(0);
+    // March first, so that a leap day ends a year.
+    let (year, month) = if part(2) > 2 { (part(1), part(2) - 3) } else { (part(1) - 1, part(2) + 9) };
+    let days = 365 * year + year / 4 - year / 100 + year / 400 + (153 * month + 2) / 5 + part(3) - 1 - 719_468;
+    let zone = (part(8) * 3600 + part(9) * 60) * if &c[7] == "-" { -1 } else { 1 };
+    Some(days * 86_400 + part(4) * 3600 + part(5) * 60 + part(6) - zone)
 }
 
 struct Report<'a> {
@@ -160,11 +182,13 @@ mod tests {
     use serde_json::json;
 
     const UDID: &str = "11111111-2222-3333-4444-555555555555";
-    const APP: App = App { bundle_id: "com.acme.shop", program: "Shop", udid: UDID };
+    const APP: App = App { bundle_id: "com.acme.shop", program: "Shop", udid: UDID, since: 1_798_756_000 };
 
     fn report(more: Value) -> String {
         let mut body = json!({
-            "procPath": format!("/Users/USER/Library/Developer/CoreSimulator/Devices/{UDID}/data/Containers/Bundle/Application/X/Shop.app/Shop"),
+            "procPath": "/Volumes/VOLUME/*/Shop.app/Shop",
+            "coalitionName": format!("com.apple.CoreSimulator.SimDevice.{UDID}"),
+            "captureTime": "2026-12-31 22:28:11.7686 +0000",
             "exception": { "type": "EXC_CRASH", "signal": "SIGABRT" },
             "faultingThread": 1,
             "threads": [{ "frames": [] }, { "frames": [
@@ -191,6 +215,13 @@ mod tests {
         assert_eq!(found(json!({ "exception": { "type": "EXC_BAD_ACCESS", "signal": "SIGSEGV" } }), ""), (Kind::Crash, "SIGSEGV at Cart.total() (Shop)".into()));
         let swift = json!({ "exception": { "signal": "SIGTRAP" }, "asi": { "libswiftCore.dylib": ["Shop/Cart.swift:42: Fatal error: Index out of range"] } });
         assert_eq!(found(swift, ""), (Kind::Uncaught, "Fatal error: Index out of range at Cart.total() (Shop)".into()));
+        // From a real report of iOS 26.2, which has no text.
+        let silent = json!({ "exception": { "type": "EXC_BREAKPOINT", "signal": "SIGTRAP" }, "faultingThread": 0, "threads": [{ "frames": [
+            { "imageOffset": 1066440, "symbol": "_assertionFailure(_:_:file:line:flags:)", "imageIndex": 0 },
+            { "imageOffset": 970036, "symbol": "Array.subscript.getter", "imageIndex": 0 },
+            { "imageOffset": 12088, "symbol": "pay(_:)", "imageIndex": 1 }
+        ]}]});
+        assert_eq!(found(silent, ""), (Kind::Uncaught, "Swift runtime error at pay(_:) (Shop)".into()));
         let thrown = json!([{ "imageOffset": 7, "imageIndex": 0 }, { "imageOffset": 8, "imageIndex": 1, "symbol": "-[Cart pay]" }]);
         let said = "*** Terminating app due to uncaught exception 'NSRangeException', reason: 'index 5 beyond bounds'";
         let named = (Kind::Uncaught, "NSRangeException at -[Cart pay] (Shop)".to_string());
@@ -210,9 +241,19 @@ mod tests {
     fn reports_of_others_and_halves_do_not_count() {
         assert!(crash(&report(json!({})).replace("com.acme.shop", "com.other"), &APP, "").is_none());
         assert!(crash(&report(json!({})).replace(UDID, "99999999-2222-3333-4444-555555555555"), &APP, "").is_none());
+        assert!(crash(&report(json!({ "captureTime": "2026-12-31 22:00:00.0 +0000" })), &APP, "").is_none());
         let whole = report(json!({}));
         assert!(crash(&whole[..whole.len() - 5], &APP, "").is_none());
         assert!(crash("", &APP, "").is_none());
+    }
+
+    #[test]
+    fn reads_the_time_of_a_report() {
+        assert_eq!(seconds("2026-12-31 22:28:11.7686 +0000"), Some(1_798_756_091));
+        assert_eq!(seconds("2026-12-31 23:28:11.7686 +0100"), Some(1_798_756_091));
+        assert_eq!(seconds("1970-01-01 00:00:00.00 +0000"), Some(0));
+        assert_eq!(seconds("2028-02-29 12:00:00.0 -0530"), Some(1_835_458_200));
+        assert_eq!(seconds("yesterday"), None);
     }
 
     const BUSY: &str = "Analysis of sampling Shop (pid 1) every 1 millisecond\nCall graph:\n    854 Thread_1   DispatchQueue_1: com.apple.main-thread  (serial)\n    + 854 start  (in dyld) + 1  [0x1]\n    +   854 main  (in Shop) + 1  [0x1]\n    +     854 Cart.total()  (in Shop) + 1  [0x1]\n    +       600 usleep  (in libsystem_c.dylib) + 1  [0x1]\n    +       254 other  (in Shop) + 1  [0x1]\n    854 Thread_2\n      854 idle  (in Shop) + 1  [0x1]\n\nTotal number in stack\n";

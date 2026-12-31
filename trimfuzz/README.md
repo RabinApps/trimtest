@@ -426,7 +426,7 @@ nothing handled.
   server, not to the real one.
 - **A failure is a list of steps**, such as `tap button "Pay"`. `replay` does them again, finding each element by its type
   and text, and `minimize` leaves out those that are not needed. Every try starts the app again, which takes about 20
-  seconds, so give `minimize` time. Not every failure repeats: one that did not is saved and marked.
+  seconds, or a minute when it crashes, because macOS is slow to write the report. So give `minimize` time. Not every failure repeats: one that did not is saved and marked.
 - It finds elements through accessibility, so it cannot tap what has no label there, as in many games. XCUITest itself
   answers questions for permission.
 - Build Flutter apps for debugging and React Native apps for release, as for Android.

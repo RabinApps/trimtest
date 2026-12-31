@@ -156,10 +156,11 @@ struct Session {
     func elements() -> [Element] {
         guard let root = try? app.snapshot() else { return [] }
         let screen = root.frame
-        // What lies under the keyboard cannot be tapped: the keyboard would get it.
-        var keyboard = CGRect.null
+        // From the top of the keyboard down, nothing belongs to the app. The keys for dictation and emoji lie below the
+        // keyboard's own frame.
+        var end = screen.maxY
         func look(_ node: XCUIElementSnapshot) {
-            if node.elementType == .keyboard { keyboard = keyboard.union(node.frame) }
+            if node.elementType == .keyboard, node.frame.height > 1 { end = min(end, node.frame.minY) }
             node.children.forEach(look)
         }
         look(root)
@@ -169,7 +170,7 @@ struct Session {
             let name = [node.identifier, node.label, node.placeholderValue ?? ""].first { !$0.isEmpty } ?? ""
             let centre = CGPoint(x: node.frame.midX, y: node.frame.midY)
             let nameless = Fuzz.others[node.elementType] != nil && name.isEmpty
-            if let type = known, node.isEnabled, !nameless, node.frame.width > 1, node.frame.height > 1, screen.contains(centre), !keyboard.contains(centre) {
+            if let type = known, node.isEnabled, !nameless, node.frame.width > 1, node.frame.height > 1, screen.contains(centre), centre.y < end {
                 found.append(Element(type: type, name: String(name.prefix(200)), frame: node.frame))
             }
             // The keys of the keyboard would be most of all elements.
