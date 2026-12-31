@@ -4,7 +4,7 @@
 //! A test unit is a file: the source of a test program that belongs to that program alone, or the script a test runs.
 //! Everything a test program is linked from is an edge from its unit, so no build has to exist to select tests.
 mod eval;
-mod parse;
+pub(crate) mod parse;
 
 use crate::cfamily;
 use crate::util::*;

@@ -23,6 +23,7 @@ pub fn projects(text: &str) {
     black_box((crate::go::go_mod_module(text), crate::go::go_work_uses(text)));
     black_box((crate::jsconfig::strip_jsonc(text), crate::jsconfig::compile_js_regex(text)));
     black_box(crate::ruby::rspec_requires(text));
+    black_box(crate::meson::parse::parse(text).is_ok());
 }
 
 /// The fingerprints and scanners that read source without a grammar.

@@ -129,6 +129,12 @@ const BUILD: &str = "\u{1}build/";
 const MAX_STEPS: usize = 3_000_000;
 /// Values kept apart in an `Alt` before it becomes unknown.
 const MAX_ALT: usize = 24;
+/// Elements in one value, also those of the lists inside it. systemd has one of 32,000; a list added to itself doubles each time.
+const MAX_ITEMS: usize = 200_000;
+/// Bytes in a string put together from others.
+const MAX_TEXT: usize = 64 * 1024;
+/// Comparisons to join two values, or to add two dictionaries.
+const MAX_COMPARED: usize = 20_000_000;
 
 struct Eval<'a> {
     /// Absolute path of the repository.
@@ -159,6 +165,39 @@ fn list(items: Vec<V>) -> V {
     V::List(Rc::new(items))
 }
 
+/// A string put together from others, unknown when it is longer than any name or path.
+fn text_v(s: impl AsRef<str>) -> V {
+    if s.as_ref().len() > MAX_TEXT {
+        V::Unknown
+    } else {
+        str_v(s)
+    }
+}
+
+/// How many elements `v` holds at any depth. Counting stops soon after `MAX_ITEMS`.
+fn weight(v: &V) -> usize {
+    fn add(v: &V, n: &mut usize) {
+        *n += 1;
+        let mut below = |items: &mut dyn Iterator<Item = &V>| {
+            for i in items {
+                if *n > MAX_ITEMS {
+                    return;
+                }
+                add(i, n);
+            }
+        };
+        match v {
+            V::List(items) | V::Alt(items) => below(&mut items.iter()),
+            V::Dict(items) => below(&mut items.iter().map(|(_, v)| v)),
+            V::Maybe(v) => add(v, n),
+            _ => {}
+        }
+    }
+    let mut n = 0;
+    add(v, &mut n);
+    n
+}
+
 /// The value when a branch gave `a` and another gave `b`. Lists keep what they share and mark the rest as optional,
 /// so a list built through many `if`s grows with their number, not with their combinations.
 fn join_values(a: &V, b: &V) -> V {
@@ -169,6 +208,9 @@ fn join_values(a: &V, b: &V) -> V {
         (V::Unknown, _) | (_, V::Unknown) => V::Unknown,
         (V::List(x), V::List(y)) => {
             let same = x.iter().zip(y.iter()).take_while(|(p, q)| p == q).count();
+            if (x.len() - same + y.len() - same).pow(2) > MAX_COMPARED {
+                return V::Unknown;
+            }
             let mut out: Vec<V> = x[..same].to_vec();
             for v in x[same..].iter().chain(&y[same..]) {
                 let v = match v {
@@ -181,6 +223,7 @@ fn join_values(a: &V, b: &V) -> V {
             }
             list(out)
         }
+        (V::Dict(x), V::Dict(y)) if x.len().max(y.len()).pow(2) > MAX_COMPARED => V::Unknown,
         (V::Dict(x), V::Dict(y)) => {
             let mut out: Vec<(Rc<str>, V)> = x.to_vec();
             for (k, v) in y.iter() {
@@ -252,13 +295,16 @@ fn text(v: &V) -> Option<String> {
     }
 }
 
-/// `@0@` in `s` replaced by what `lookup` says. `None` when a placeholder has no known text.
+/// `@0@` in `s` replaced by what `lookup` says. `None` when a placeholder has no known text, or the result is too long.
 fn format(s: &str, lookup: &mut dyn FnMut(&str) -> Option<String>) -> Option<String> {
     let mut out = String::new();
     let mut rest = s;
     while let Some(a) = rest.find('@') {
         let tail = &rest[a + 1..];
         let len = tail.bytes().take_while(|c| c.is_ascii_alphanumeric() || *c == b'_').count();
+        if out.len() > MAX_TEXT {
+            return None;
+        }
         out.push_str(&rest[..a]);
         if len > 0 && tail.as_bytes().get(len) == Some(&b'@') {
             out.push_str(&lookup(&tail[..len])?);
@@ -356,7 +402,19 @@ impl Eval<'_> {
         Flow::Next
     }
 
+    /// Count the size of `v` as work. Unknown when it is larger than a build file needs.
+    fn sized(&mut self, v: V) -> V {
+        let n = weight(&v);
+        self.steps += n / 64;
+        if n <= MAX_ITEMS {
+            return v;
+        }
+        self.give_up(format!("{}, a list that is too long to follow", join(&self.dir, "meson.build")));
+        V::Unknown
+    }
+
     fn set(&mut self, name: &str, v: V) {
+        let v = self.sized(v);
         let name: Rc<str> = Rc::from(name);
         let old = self.vars.insert(name.clone(), v);
         if let Some(j) = self.journal.last_mut() {
@@ -619,10 +677,11 @@ impl Eval<'_> {
 
     /// Arguments of a call. An element of a `kwargs:` dictionary is an argument like any other.
     fn args(&mut self, a: &Args) -> (Vec<V>, Kw) {
-        let pos = a.pos.iter().map(|e| self.eval(e)).collect();
+        let pos = a.pos.iter().map(|e| self.eval(e)).collect::<Vec<_>>().into_iter().map(|v| self.sized(v)).collect();
         let mut kw = Kw::new();
         for (k, e) in &a.named {
             let v = self.eval(e);
+            let v = self.sized(v);
             if k != "kwargs" {
                 kw.insert(k.clone(), v);
                 continue;
@@ -640,6 +699,18 @@ impl Eval<'_> {
     fn binary(&mut self, op: Op, a: &V, b: &V) -> V {
         if let (V::Alt(items), false) = (a, matches!(b, V::Unknown)) {
             return items.iter().map(|a| self.binary(op, a, b)).collect::<Vec<_>>().into_iter().reduce(|a, b| join_values(&a, &b)).unwrap_or(V::Unknown);
+        }
+        let len = |v: &V| match v {
+            V::List(items) => items.len(),
+            V::Dict(items) => items.len(),
+            _ => 0,
+        };
+        let (x, y) = (len(a), len(b));
+        self.steps += (x + y) / 64;
+        let dicts = matches!((a, b), (V::Dict(_), V::Dict(_)));
+        if op == Op::Add && (x + y > MAX_ITEMS || dicts && x * y > MAX_COMPARED) {
+            self.give_up(format!("{}, a list that is too long to follow", join(&self.dir, "meson.build")));
+            return V::Unknown;
         }
         // An unknown element is one unknown source among the known ones, not an unknown list.
         if let (Op::Add, V::List(x)) = (op, a) {
@@ -663,8 +734,8 @@ impl Eval<'_> {
                 }
                 V::Dict(Rc::new(out))
             }
-            (Op::Add, V::Str(x), V::Str(y)) => str_v(format!("{x}{y}")),
-            (Op::Div, V::Str(x), V::Str(y)) => str_v(join_path(x, y)),
+            (Op::Add, V::Str(x), V::Str(y)) => text_v(format!("{x}{y}")),
+            (Op::Div, V::Str(x), V::Str(y)) => text_v(join_path(x, y)),
             (Op::Add, V::Int(x), V::Int(y)) => V::Int(x.wrapping_add(*y)),
             (Op::Sub, V::Int(x), V::Int(y)) => V::Int(x.wrapping_sub(*y)),
             (Op::Mul, V::Int(x), V::Int(y)) => V::Int(x.wrapping_mul(*y)),
@@ -1294,13 +1365,16 @@ fn string_method(s: &str, name: &str, pos: &[V]) -> V {
                 .unwrap_or(V::Unknown)
         }
         "join" => {
-            let mut out: Vec<String> = Vec::new();
+            let mut out: Vec<&str> = Vec::new();
+            let mut len = 0;
             for v in pos {
                 let items: &[V] = if let V::List(items) = v { items } else { std::slice::from_ref(v) };
                 for i in items {
-                    match as_str(i) {
-                        Some(i) => out.push(i.to_string()),
-                        None => return V::Unknown,
+                    let Some(i) = as_str(i) else { return V::Unknown };
+                    out.push(i);
+                    len += i.len() + s.len();
+                    if len > MAX_TEXT {
+                        return V::Unknown;
                     }
                 }
             }
@@ -1323,6 +1397,7 @@ fn string_method(s: &str, name: &str, pos: &[V]) -> V {
         "endswith" => arg(0).map_or(V::Unknown, |x| V::Bool(s.ends_with(x))),
         "contains" => arg(0).map_or(V::Unknown, |x| V::Bool(s.contains(x))),
         "replace" => match (arg(0), arg(1)) {
+            (Some(a), Some(b)) if s.matches(a).count().saturating_mul(b.len()) > MAX_TEXT => V::Unknown,
             (Some(a), Some(b)) => str_v(s.replace(a, b)),
             _ => V::Unknown,
         },

@@ -253,3 +253,30 @@ fn a_test_that_did_not_run_is_reported() {
     assert_eq!(m.verify_ran(&all, before), ["b.c"], "`w` is not in this configuration");
     assert_eq!(m.verify_ran(&all, before + std::time::Duration::from_secs(60)), ["a.c", "b.c"], "an old log is no evidence");
 }
+
+/// A build file may be written to exhaust the reader. Whatever it gives up on must run every test.
+#[test]
+fn values_that_grow_without_end_are_given_up() {
+    let times = |line: &str| line.repeat(60);
+    let words = |n: usize, p: &str| (0..n).map(|i| format!("{p}{i}")).collect::<Vec<_>>().join(" ");
+    let test = "test('a', executable('a', x))\n";
+    let cases = [
+        format!("x = ['a.c']\n{}{test}", times("x += x\n")),
+        format!("x = ['a.c']\n{}{test}", times("x = x + x\n")),
+        format!("x = ['a.c']\n{}{test}", times("x = [x, x]\n")),
+        format!("x = {{'k': 'a.c'}}\n{}{test}", times("x = {'k': x, 'l': x}\n")),
+        format!("x = 'a'\n{}{test}", times("x += x\n")),
+        format!("x = 'aa'\n{}{test}", times("x = x.replace('a', x)\n")),
+        format!("x = 'a'\n{}{test}", times("x = '@0@@0@'.format(x)\n")),
+        format!("x = 'a'\n{}{test}", times("x = f'@x@@x@'\n")),
+        format!("x = 'a'\n{}{test}", times("x = x.join([x, x, x])\n")),
+        format!("x = '{}'.split()\nif get_option('o')\n x = '{}'.split()\nendif\n{test}", words(40_000, "a"), words(40_000, "b")),
+    ];
+    for text in cases {
+        let start = std::time::Instant::now();
+        let m = build(&text);
+        let head = &text[..text.len().min(80)];
+        assert!(start.elapsed().as_secs() < 20, "{head}");
+        assert!(m.run_all_reason(1).is_some() || m.units.values().all(|u| u.any), "{head}: {:?}", m.units.keys());
+    }
+}
