@@ -1,8 +1,9 @@
 //! JS/TS project configuration that decides what imports resolve to: tsconfig/jsconfig (JSONC,
 //! `extends`, `baseUrl`, `paths`), package.json `imports`, workspace packages, and the parts of
 //! Jest/Vitest config that name test files and setup files.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
+use std::rc::Rc;
 use trimtest_core::adapter::{join, normalize, parent};
 use trimtest_graph::{js_dirname_consts, Lang};
 
@@ -484,9 +485,40 @@ fn collect_strings(v: &serde_json::Value, out: &mut Vec<String>) {
 
 /// Workspace member packages (npm/yarn `workspaces`, pnpm-workspace.yaml) of the nearest enclosing
 /// workspace root of `dir`.
+#[cfg(test)]
 pub fn workspace_packages(root: &Path, dir: &str) -> Vec<WsPkg> {
+    enclosing_workspace(root, dir).map(|(ws_root, patterns)| member_packages(root, &ws_root, &patterns)).unwrap_or_default()
+}
+
+/// [`workspace_packages`] for many projects of one repository: a workspace is read once, not once per member.
+pub struct Workspaces<'a> {
+    root: &'a Path,
+    members: HashMap<String, Rc<Vec<WsPkg>>>,
+    imports: HashMap<String, Imports>,
+}
+
+type Imports = Rc<Vec<(String, Vec<String>)>>;
+
+impl<'a> Workspaces<'a> {
+    pub fn new(root: &'a Path) -> Workspaces<'a> {
+        Workspaces { root, members: HashMap::new(), imports: HashMap::new() }
+    }
+
+    pub fn packages(&mut self, dir: &str) -> Rc<Vec<WsPkg>> {
+        let Some((ws_root, patterns)) = enclosing_workspace(self.root, dir) else { return Rc::default() };
+        self.members.entry(ws_root).or_insert_with_key(|ws_root| Rc::new(member_packages(self.root, ws_root, &patterns))).clone()
+    }
+
+    /// [`package_imports`]
+    pub fn imports(&mut self, dir: &str) -> Imports {
+        self.imports.entry(dir.to_string()).or_insert_with(|| Rc::new(package_imports(self.root, dir))).clone()
+    }
+}
+
+/// The directory and the member patterns of the nearest workspace root at or above `dir`.
+fn enclosing_workspace(root: &Path, dir: &str) -> Option<(String, Vec<String>)> {
     let mut d = dir.to_string();
-    let (ws_root, patterns) = loop {
+    loop {
         let mut pats: Vec<String> = Vec::new();
         if let Ok(text) = std::fs::read_to_string(root.join(join(&d, "package.json"))) {
             if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
@@ -502,20 +534,23 @@ pub fn workspace_packages(root: &Path, dir: &str) -> Vec<WsPkg> {
             }
         }
         if !pats.is_empty() {
-            break (d, pats);
+            return Some((d, pats));
         }
         if d.is_empty() {
-            return vec![];
+            return None;
         }
         d = parent(&d).to_string();
-    };
+    }
+}
+
+fn member_packages(root: &Path, ws_root: &str, patterns: &[String]) -> Vec<WsPkg> {
     let mut members: Vec<String> = Vec::new();
     for p in patterns.iter().filter(|p| !p.starts_with('!')) {
         let p = p.trim_start_matches("./").trim_end_matches('/');
         if p.contains('*') && p.strip_suffix("/*").is_none_or(|b| b.contains('*')) {
             // Any other glob (`packages/*/plugins/*`, `apps/**`): match it against every directory below.
-            let pat = join(&ws_root, p);
-            let mut stack = vec![ws_root.clone()];
+            let pat = join(ws_root, p);
+            let mut stack = vec![ws_root.to_string()];
             let mut visited = 0usize;
             while let Some(d) = stack.pop() {
                 let Ok(rd) = std::fs::read_dir(root.join(&d)) else { continue };
@@ -533,15 +568,15 @@ pub fn workspace_packages(root: &Path, dir: &str) -> Vec<WsPkg> {
                 }
             }
         } else if let Some(base) = p.strip_suffix("/*").or_else(|| p.strip_suffix("/**")) {
-            if let Ok(rd) = std::fs::read_dir(root.join(join(&ws_root, base))) {
+            if let Ok(rd) = std::fs::read_dir(root.join(join(ws_root, base))) {
                 for e in rd.flatten() {
                     if e.path().is_dir() {
-                        members.push(join(&join(&ws_root, base), &e.file_name().to_string_lossy()));
+                        members.push(join(&join(ws_root, base), &e.file_name().to_string_lossy()));
                     }
                 }
             }
         } else if !p.contains('*') {
-            members.push(join(&ws_root, p));
+            members.push(join(ws_root, p));
         }
     }
     let mut out = Vec::new();

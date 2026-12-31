@@ -390,7 +390,7 @@ pub trait Adapter: Send + Sync {
 
 /// True when `rel` lies under `root` ("" matches everything).
 pub fn under_root(root: &str, rel: &str) -> bool {
-    root.is_empty() || rel == root || rel.starts_with(&format!("{}/", root.trim_end_matches('/')))
+    root.is_empty() || rel == root || rel.strip_prefix(root.trim_end_matches('/')).is_some_and(|rest| rest.starts_with('/'))
 }
 
 /// Path relative to the project root.
