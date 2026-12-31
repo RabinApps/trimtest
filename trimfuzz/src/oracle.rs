@@ -18,6 +18,8 @@ pub enum Kind {
     Memory,
     /// An exit code or an output that the config calls a failure.
     Rule,
+    /// Someone could reach data of someone else.
+    Access,
 }
 
 impl Kind {
@@ -29,6 +31,7 @@ impl Kind {
             Kind::Hang => "hang",
             Kind::Memory => "memory",
             Kind::Rule => "rule",
+            Kind::Access => "access",
         }
     }
 }
@@ -148,7 +151,7 @@ fn file_name(path: &str) -> &str {
 }
 
 /// A line without its numbers and quoted parts, which often come from the input.
-fn steady(line: &str) -> String {
+pub(crate) fn steady(line: &str) -> String {
     VARIES.replace_all(line.trim(), "_").chars().take(200).collect()
 }
 
