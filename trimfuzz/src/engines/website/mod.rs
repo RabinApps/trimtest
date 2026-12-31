@@ -178,6 +178,14 @@ impl Judged {
     fn finding(&self, id: &str) -> Option<&Finding> {
         self.verdict.findings.iter().find(|f| id_of(&f.failure) == id)
     }
+
+    /// The finding, and what was really done until then. A recorded action whose element was not there is not part of
+    /// it, or a later replay could not tell a site that is fixed from one that has changed.
+    fn way_to(&self, id: &str) -> Option<(Vec<Action>, Finding)> {
+        let finding = self.finding(id)?;
+        let done = self.walk.actions().take(finding.actions).filter(|a| **a != "Wait").cloned().collect();
+        Some((done, finding.clone()))
+    }
 }
 
 /// A site that runs, and what is needed to open a browser on it.
@@ -305,13 +313,13 @@ impl<'a> Session<'a> {
     fn confirm(&mut self, actions: &[Action], id: &str) -> Result<Option<(Vec<Action>, Finding)>> {
         for count in LAST_ACTIONS.into_iter().filter(|c| *c < actions.len()) {
             let last = &actions[actions.len() - count..];
-            if let Some(finding) = self.replay(last, Pace::Hurried)?.finding(id) {
-                return Ok(Some((last.to_vec(), finding.clone())));
+            if let Some(way) = self.replay(last, Pace::Hurried)?.way_to(id) {
+                return Ok(Some(way));
             }
         }
         for pace in TRIES {
-            if let Some(finding) = self.replay(actions, pace)?.finding(id) {
-                return Ok(Some((actions.to_vec(), finding.clone())));
+            if let Some(way) = self.replay(actions, pace)?.way_to(id) {
+                return Ok(Some(way));
             }
         }
         Ok(None)
@@ -381,8 +389,7 @@ impl<'a> Session<'a> {
 /// How many of the actions a replay did not do. Waiting is not worth counting.
 fn missing(wanted: &[Action], walk: &Walk) -> usize {
     let count = |actions: &mut dyn Iterator<Item = &Action>| actions.filter(|a| *a != "Wait").count();
-    let done = count(&mut walk.steps.iter().filter_map(|s| s.action.as_ref()).chain(&walk.pending));
-    count(&mut wanted.iter()).saturating_sub(done)
+    count(&mut wanted.iter()).saturating_sub(count(&mut walk.actions()))
 }
 
 /// Whether the server answers a request at all. For HTTPS, whether it accepts a connection.
@@ -548,7 +555,7 @@ impl Fuzzing {
             return Ok(());
         }
         self.check_start(session, &judged.walk)?;
-        let actions: Vec<Action> = judged.walk.steps.iter().filter_map(|s| s.action.clone()).chain(judged.walk.pending.clone()).collect();
+        let actions: Vec<Action> = judged.walk.actions().cloned().collect();
         self.summary.runs += actions.len() as u64;
         self.reach.add(&judged);
         let ids: Vec<String> = judged.verdict.findings.iter().map(|f| id_of(&f.failure)).collect();

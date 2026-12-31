@@ -115,6 +115,13 @@ pub struct Walk {
     pub log: String,
 }
 
+impl Walk {
+    /// All that was done, in order.
+    pub fn actions(&self) -> impl Iterator<Item = &Action> {
+        self.steps.iter().filter_map(|s| s.action.as_ref()).chain(&self.pending)
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum End {
     Done,
