@@ -1,6 +1,7 @@
 //! Which shell scripts of a repository are tests, and how each one is run.
 use super::lex;
 use super::reach::{ends_in, uses, variables, Here, Known, Place, Uses, MAX_ROUNDS};
+use super::start;
 use crate::util::{ext, file_name, re};
 use regex::Regex;
 use std::collections::{BTreeMap, BTreeSet};
@@ -28,8 +29,10 @@ pub struct Named {
     pub by_ci: BTreeSet<String>,
     /// A build file or CI workflow names bashunit.
     pub bashunit: bool,
-    /// Scripts that are always started with arguments there: each list of them, or `None` where they are computed.
-    pub args: BTreeMap<String, Option<BTreeSet<Vec<String>>>>,
+    /// Scripts that are always started with arguments there: each list of them, none where they are all computed.
+    pub args: BTreeMap<String, BTreeSet<Vec<String>>>,
+    /// Files that bashunit loads first, and whether it has to be told.
+    pub bootstraps: BTreeSet<(String, bool)>,
 }
 
 /// Everything read from the repository at once.
@@ -204,7 +207,7 @@ impl Files {
         }
         let named = Named::load(repo, &all, &known);
         let uses_bashunit = named.bashunit || all.iter().any(|f| matches!(file_name(f), "bashunit" | ".bashunitrc"));
-        let bashunit = shell.iter().zip(&scripts).filter(|(f, s)| uses_bashunit && ext(f) != "bats" && stem(f).ends_with("test") && only_defines_tests(s)).map(|(f, _)| f.clone()).collect();
+        let bashunit = shell.iter().zip(&scripts).filter(|(f, s)| uses_bashunit && ext(f) != "bats" && stem(f).ends_with("test") && start::leaves_tests_uncalled(s)).map(|(f, _)| f.clone()).collect();
         Files { settled, known, named, shebang, anywhere, anywhere_in, runners, remote, bats, bashunit }
     }
 
@@ -225,22 +228,15 @@ impl Files {
 
     /// Is this script a test that runs on its own?
     pub fn is_test(&self, rel: &str, src: &str) -> bool {
-        // Without its arguments it would fail, or test something else.
-        self.looks_like_test(rel, src) && !self.lacks_arguments(rel)
-    }
-
-    /// Is it only started with arguments that are computed where it is started?
-    pub fn lacks_arguments(&self, rel: &str) -> bool {
-        self.named.args.get(rel).is_some_and(|a| a.is_none()) && !self.bashunit.contains(rel)
-    }
-
-    pub fn looks_like_test(&self, rel: &str, src: &str) -> bool {
         let dirs: Vec<&str> = parent(rel).split('/').filter(|c| !c.is_empty()).collect();
         if !self.known.shell.contains(rel) || self.vendored(rel) || dirs.iter().any(|d| DATA_DIRS.contains(d)) {
             return false;
         }
         if self.is_bats(rel) || self.bashunit.contains(rel) {
             return true;
+        }
+        if self.named.bootstraps.iter().any(|(b, _)| b == rel) {
+            return false;
         }
         if dirs.iter().any(|d| SUPPORT.contains(d)) {
             return false;
@@ -257,7 +253,14 @@ impl Files {
         if is_helper(&stem) && !run && (stem.contains("helper") || self.known.loads.iter().any(|(f, l)| l.contains(rel) && !runs_tests(&self::stem(f)))) {
             return false;
         }
-        let runner = is_runner(&stem);
+        // `edit-failed-tests` is a command for people, `list_tests.sh` tests a list.
+        let works_on_tests = || {
+            ext(rel).is_empty()
+                && !self.named.by_ci.contains(rel)
+                && ["edit", "list", "generate", "create", "new", "add", "update", "clean"].iter().any(|v| stem.strip_prefix(v).is_some_and(|r| r.starts_with(['-', '_'])))
+                && stem.ends_with("tests")
+        };
+        let runner = is_runner(&stem) || works_on_tests();
         let prepares = ["setup", "install", "build", "start", "prepare"].iter().any(|p| stem.starts_with(p));
         if dirs.iter().any(|d| TEST_DIRS.contains(d)) {
             return !runner && (is_test_name(&stem) || !prepares && self.named.by_build.contains(rel) && !self.runners.contains(rel));
@@ -285,7 +288,7 @@ fn is_helper(stem: &str) -> bool {
 
 fn is_runner(stem: &str) -> bool {
     static R: OnceLock<Regex> = OnceLock::new();
-    re(&R, r"^(?:run|all|ci)(?:[-_.]|tests?$)|^tests?[-_](?:all|runner)$|[-_]runner$|^(?:edit|list|generate|gen|create|new|add|update|clean)[-_](?:.*[-_])?tests$").is_match(stem)
+    re(&R, r"^(?:run|all|ci)(?:[-_.]|tests?$)|^tests?[-_](?:all|runner)$|[-_]runner$").is_match(stem)
 }
 
 /// `run.sh` sources tests to run them, not because they are helpers.
@@ -307,35 +310,6 @@ fn is_shunit2(src: &str) -> bool {
     static LOADS: OnceLock<Regex> = OnceLock::new();
     static TESTS: OnceLock<Regex> = OnceLock::new();
     re(&LOADS, r"(?m)^\s*(?:\.|source)\s+[^#\n]*(?:shunit2|SHUNIT2?)\b").is_match(src) && re(&TESTS, r"(?m)^\s*(?:function\s+)?test\w*\s*(?:\(\s*\)|\{)").is_match(src)
-}
-
-/// Does the script only define functions, `test*` ones among them? Then `bash x_test.sh` passes without testing anything.
-fn only_defines_tests(s: &lex::Script) -> bool {
-    const QUIET: &[&str] = &["source", ".", "set", "shopt", "export", "declare", "typeset", "readonly", "setopt", "emulate", "cd", ":", "[", "[[", "test", "true", "unset", "alias"];
-    let quiet = |c: &lex::Cmd| {
-        let first = c.words.first().map(|w| matches!(w.as_slice(), [lex::Part::Text(t)] if QUIET.contains(&t.as_str())));
-        c.body.is_some() || c.flow.is_some() || first.unwrap_or(true)
-    };
-    !s.broken && s.funcs.iter().any(|f| f.starts_with("test")) && s.cmds.iter().all(quiet)
-}
-
-/// The arguments that a text with commands (a recipe, a CI workflow) gives to the script `rel`, for each time it
-/// starts it. `None`: they are computed there.
-fn arguments(src: &str, rel: &str) -> Vec<Option<Vec<String>>> {
-    static LITERAL: OnceLock<Regex> = OnceLock::new();
-    let name = regex::escape(file_name(rel));
-    let start = r#"(?m)(?:^|[;|&(`]|\b(?:do|then|else|run:|script:)\s)[ \t@+-]*(?:env\s[^;|&\n]*?\s)?(?:\w+=\S*\s+)*(?:(?:\S*/)?(?:ba|z|k|da)?sh\s+(?:-\w+\s+)*|\$[({]?\w*[)}]?\s+(?:-\w+\s+)*)?["']?"#;
-    let Ok(r) = Regex::new(&format!(r#"{start}(?P<dir>[\w./${{}}()-]*/)?{name}["']?(?P<args>(?:[ \t][^;|&<>\n#`]*)?)"#)) else { return Vec::new() };
-    let folder = parent(rel);
-    r.captures_iter(src)
-        .filter(|c| c.name("dir").is_none_or(|d| folder.ends_with(d.as_str().trim_matches('/').rsplit(['$', '}', ')', '.']).next().unwrap_or("").trim_matches('/'))))
-        .map(|c| {
-            // `2>&1`: the digit belongs to the redirection.
-            let args = c["args"].trim_end_matches(|d: char| d.is_ascii_digit() && src[c.get(0).unwrap().end()..].starts_with('>')).trim().to_string();
-            let words: Vec<String> = args.split_whitespace().map(|w| w.trim_matches(['"', '\'']).to_string()).filter(|w| !matches!(w.as_str(), "\\" | ")" | "}" | "")).collect();
-            words.iter().all(|w| re(&LITERAL, r"^[\w./:=,@%+-]+$").is_match(w)).then_some(words)
-        })
-        .collect()
 }
 
 /// Why a script or function can use any file below the folder it is started in, itself or through what it goes on with.
@@ -434,18 +408,16 @@ fn built(repo: &Path, all: &[String]) -> (BTreeSet<String>, BTreeSet<String>) {
 
 impl Named {
     fn load(repo: &Path, all: &[String], known: &Known) -> Named {
-        static OPTIONAL: OnceLock<Regex> = OnceLock::new();
         let mut out = Named::default();
-        let mut commands: Vec<String> = Vec::new();
+        let mut commands: Vec<String> = [".env", ".bashunitrc"].iter().map(|f| text(repo, f)).collect();
         for f in all {
             let n = file_name(f);
             if matches!(n, "Makefile" | "makefile" | "GNUmakefile" | "Makefile.am") || ext(n) == "mk" {
                 let src = text(repo, f);
-                let tests = make_tests(&src);
-                out.by_build.extend(words(&tests, parent(f), known));
+                out.by_build.extend(words(&make_tests(&src), parent(f), known));
                 out.by_ci.extend(words(&src, parent(f), known));
                 out.bashunit |= src.contains("bashunit");
-                commands.extend([tests, src.replace("\\\n", " ")]);
+                commands.push(start::of_make(&src));
             } else if n == "package.json" {
                 let pkg: serde_json::Value = serde_json::from_str(&text(repo, f)).unwrap_or_default();
                 let scripts = pkg["scripts"].as_object().cloned().unwrap_or_default();
@@ -457,19 +429,22 @@ impl Named {
                 let src = text(repo, f);
                 out.by_ci.extend(words(&src, "", known));
                 out.bashunit |= src.contains("bashunit");
-                // `${{ github.event_name == 'push' && '--all' || '' }}`: it also runs without.
-                commands.push(re(&OPTIONAL, r"\$\{\{[^}\n]*''[^}\n]*\}\}").replace_all(&src, "").into_owned());
+                commands.push(start::of_ci(&src));
             }
         }
         out.by_ci.extend(out.by_build.iter().cloned());
-        for f in out.by_ci.iter().filter(|f| ext(f) != "bats") {
-            let found: Vec<Option<Vec<String>>> = commands.iter().filter(|c| c.contains(file_name(f))).flat_map(|c| arguments(c, f)).collect();
-            // Started without arguments anywhere, it runs without them.
-            if !found.is_empty() && !found.iter().any(|a| a.as_ref().is_some_and(|a| a.is_empty())) {
-                let known: BTreeSet<Vec<String>> = found.into_iter().flatten().collect();
-                out.args.insert(f.clone(), Some(known).filter(|k| !k.is_empty()));
+        out.bootstraps = commands.iter().flat_map(|c| start::bootstraps(c)).collect();
+        let mut found: BTreeMap<String, Vec<Option<Vec<String>>>> = BTreeMap::new();
+        for s in trimtest_core::select::in_parallel(&commands, |c| start::starts(c)).into_iter().flatten() {
+            // Without the variable or the dots that it starts with.
+            let end = s.path.rsplit_once(['$', '}']).map_or(s.path.as_str(), |(_, r)| r.split_once('/').map_or(r, |(_, r)| r)).trim_start_matches(['.', '/']);
+            for f in known.by_name.get(file_name(end)).into_iter().flatten().filter(|f| trimtest_core::adapter::under_root(end, f) || f.ends_with(&format!("/{end}"))) {
+                found.entry(f.clone()).or_default().push(s.args.clone());
             }
         }
+        // Started without arguments anywhere, it runs without them.
+        found.retain(|f, a| out.by_ci.contains(f) && ext(f) != "bats" && !a.iter().flatten().any(|a| a.is_empty()));
+        out.args = found.into_iter().map(|(f, a)| (f, a.into_iter().flatten().collect())).collect();
         out
     }
 }

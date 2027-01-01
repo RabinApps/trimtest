@@ -17,7 +17,7 @@ All shell scripts of a repository (sh, bash, zsh, ksh) are one project, `shell`.
 | Test | Runs with |
 |---|---|
 | `*.bats`, or a script that starts with `#!/usr/bin/env bats` | `bats`; the copy in the repository if there is one; `npx bats` if `package.json` has it |
-| A `*_test.sh` that only defines functions, `test*` ones among them, where the repository uses [bashunit](https://bashunit.com) | `bashunit`; the copy in the repository or in `lib/` if there is one; `npx bashunit` if `package.json` has it |
+| A `*_test.sh` with `test*` functions that it does not call itself, where the repository uses [bashunit](https://bashunit.com) | `bashunit`; the copy in the repository or in `lib/` if there is one; `npx bashunit` if `package.json` has it |
 | A script that loads shunit2 and has `test*` functions | the shell in its first line |
 | A script in `test`, `tests`, `spec` or `__tests__` with a test name: `test-x.sh`, `x_test.sh`, `x.test.zsh` | the same |
 | A script in such a folder that a test target of a `Makefile` (`test`, `check`, the `TESTS` of Automake) or a test script of `package.json` runs | the same |
@@ -28,12 +28,13 @@ tests (`run-tests.sh`), everything in `fixtures`, `vendor` and similar folders, 
 Name more with [`tests`](/reference/config/), or leave all of it out with `exclude_projects = ["shell"]`.
 
 Each test file runs on its own, from the top folder of the repository, with the arguments that a `Makefile`, `package.json` or CI gives it. Where those are
-computed (`tests/check.sh "$$name"` in a loop), `trimtest` says so and does not run it. To set something up first, give a prefix:
+computed (`tests/check.sh "$$name"` in a loop), it runs without. To set something up first, give a prefix:
 
 ```toml
 [runner]
 shell = "env APP_ENV=test"
 bats = "docker compose exec -T app"
+bashunit = "env APP_ENV=test"
 ```
 
 ## What selects a test

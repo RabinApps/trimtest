@@ -5,6 +5,7 @@ fn repo(root: &Path) -> Repo {
         root: root.to_path_buf(),
         git: vec![root.join(".git")],
         top: None,
+        framework: None,
         own: root.join(".trimtest"),
         builds: BTreeSet::from(["mytool".to_string()]),
         began: SystemTime::now(),

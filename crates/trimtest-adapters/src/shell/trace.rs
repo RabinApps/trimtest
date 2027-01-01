@@ -101,6 +101,8 @@ pub struct Repo {
     pub git: Vec<PathBuf>,
     /// The whole repository, where `root` is a folder in it.
     pub top: Option<PathBuf>,
+    /// A copy of the test framework that is no part of the repository.
+    pub framework: Option<PathBuf>,
     /// The folder of trimtest's own files.
     pub own: PathBuf,
     /// Names of the programs that the repository builds.
@@ -646,7 +648,7 @@ impl<'a> Reader<'a> {
 
     /// The path below the repository, without its git data and trimtest's own files.
     fn rel(&self, p: &Path) -> Option<String> {
-        if p.starts_with(&self.repo.own) || self.repo.git.iter().any(|g| p.starts_with(g)) {
+        if p.starts_with(&self.repo.own) || self.repo.framework.as_deref() == Some(p) || self.repo.git.iter().any(|g| p.starts_with(g)) {
             return None;
         }
         p.strip_prefix(&self.repo.root).ok()?.to_str().map(String::from)

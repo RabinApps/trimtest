@@ -9,6 +9,7 @@ mod find;
 mod lex;
 mod names;
 mod reach;
+mod start;
 mod trace;
 
 use crate::util::*;
@@ -72,9 +73,7 @@ impl Shell {
             Some(b) if bashunit.is_empty() => vec!["bash".to_string(), b],
             _ => bashunit.into_iter().chain(["bashunit".to_string()]).collect(),
         };
-        for f in files.named.args.keys().filter(|f| files.lacks_arguments(f) && !globs.iter().any(|g| glob::matches(g, f)) && files.looks_like_test(f, &source(f))) {
-            eprintln!("trimtest: warning: {f} is started with arguments that trimtest cannot read, so it is not run as a test");
-        }
+        let bashunit = bashunit.into_iter().chain(files.named.bootstraps.iter().filter(|(_, told)| *told).take(1).flat_map(|(f, _)| ["--env".to_string(), f.clone()])).collect();
         Some(Shell { files, prefix, bats, bashunit, run_by_bazel })
     }
 
@@ -144,6 +143,7 @@ impl Adapter for Shell {
         if self.files.bashunit.contains(rel) {
             // It loads this file by itself, and in its own repository the functions under test, too.
             imports.insert(format!("{PATH}tests/bootstrap.sh"));
+            imports.extend(self.files.named.bootstraps.iter().map(|(b, _)| format!("{PATH}{b}")));
             imports.extend(self.bashunit.get(1).filter(|b| self.files.known.shell.contains(*b)).map(|b| format!("{PATH}{b}")));
         }
         imports.extend(u.trees.iter().map(|t| format!("{TREE}{t}")));
@@ -205,7 +205,7 @@ impl Adapter for Shell {
             self.files.anywhere_in,
             n.by_build,
             n.by_ci,
-            (&self.files.runners, &self.files.remote, &self.files.bashunit, &n.args),
+            (&self.files.runners, &self.files.remote, &self.files.bashunit, &n.args, &n.bootstraps),
             self.files.shebang
         )
     }
@@ -221,7 +221,7 @@ impl Adapter for Shell {
                 continue;
             }
             let once = BTreeSet::from([Vec::new()]);
-            for args in self.files.named.args.get(t).and_then(|a| a.as_ref()).unwrap_or(&once) {
+            for args in self.files.named.args.get(t).filter(|a| !a.is_empty()).unwrap_or(&once) {
                 out.push(Command { cwd: String::new(), argv: self.prefix.iter().cloned().chain(self.interpreter(t)).chain([safe_arg(t)]).chain(args.iter().cloned()).collect() });
             }
         }
@@ -259,6 +259,8 @@ impl Adapter for Shell {
         let top = git("--show-toplevel").filter(|t| *t != root && root.starts_with(t));
         let git: Vec<_> = ["--git-dir", "--git-common-dir"].into_iter().filter_map(git).collect();
         let own = root.join(".trimtest");
+        // Installed by a script and ignored by git: as little a part of the repository as an installed bats.
+        let framework = self.bashunit.get(1).filter(|b| !self.files.known.by_name.get("bashunit").is_some_and(|f| f.contains(b))).map(|b| root.join(b));
         let builds = self.files.known.declared.clone();
         static BEGAN: std::sync::OnceLock<std::time::SystemTime> = std::sync::OnceLock::new();
         let began = *BEGAN.get_or_init(std::time::SystemTime::now);
@@ -275,7 +277,7 @@ impl Adapter for Shell {
             steps: vec![step],
             parse: Box::new(move || {
                 let started = started.lock().map_or(std::time::UNIX_EPOCH, |s| *s);
-                let repo = trace::Repo { root: root.clone(), git: git.clone(), top: top.clone(), own: own.clone(), builds: builds.clone(), began, started };
+                let repo = trace::Repo { root: root.clone(), git: git.clone(), top: top.clone(), framework: framework.clone(), own: own.clone(), builds: builds.clone(), began, started };
                 let seen = trace::read(&file, &repo).map_err(crate::NotMeasured)?;
                 Ok(Covered { accesses: Some(seen), ..Covered::default() })
             }),
@@ -360,13 +362,19 @@ mod tests {
         assert_eq!(argv("tests/test-plain.sh"), ["bash tests/test-plain.sh"]);
         assert_eq!(argv("tests/test-both.sh"), ["bash tests/test-both.sh"]);
         assert_eq!(argv("tests/test-ci.sh"), ["bash tests/test-ci.sh"]);
-        // What the loop gives it is not known, and without that it would fail.
-        assert!(!s.files.is_test("tests/test-loop.sh", "") && s.files.is_test("tests/test-plain.sh", ""));
+        // What the loop gives it is not known. It may do without, and if not, that is seen.
+        assert_eq!(argv("tests/test-loop.sh"), ["bash tests/test-loop.sh"]);
+        assert!(s.files.is_test("tests/test-plain.sh", ""));
     }
 
     #[test]
     fn a_script_that_works_on_tests_is_no_test() {
-        let (_d, s) = shell(&[("tests/edit-failed-tests", "#!/bin/sh\n"), ("tests/add_test.sh", ""), ("tests/git-update-test.sh", "")]);
-        assert!(!s.files.is_test("tests/edit-failed-tests", "") && s.files.is_test("tests/add_test.sh", "") && s.files.is_test("tests/git-update-test.sh", ""));
+        let (_d, s) = shell(&[("tests/edit-failed-tests", "#!/bin/sh\n"), ("tests/add_test.sh", ""), ("tests/list_tests.sh", ""), ("tests/git-update-test.sh", "")]);
+        assert!(
+            !s.files.is_test("tests/edit-failed-tests", "")
+                && s.files.is_test("tests/add_test.sh", "")
+                && s.files.is_test("tests/list_tests.sh", "")
+                && s.files.is_test("tests/git-update-test.sh", "")
+        );
     }
 }
