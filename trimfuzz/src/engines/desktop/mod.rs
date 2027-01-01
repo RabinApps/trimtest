@@ -13,6 +13,7 @@ use crate::runner::{tree_of, uses_more_than, End, Run, MEMORY_EVERY};
 use crate::sandbox::{argv_from, Base};
 use crate::store::{id_of, Entry, Saved, Store};
 use anyhow::{bail, Context, Result};
+use pages::Pages;
 use regex::Regex;
 use screen::{act, Handle, Look, Screen};
 use serde::Deserialize;
@@ -30,8 +31,10 @@ use waits::waits;
 pub mod discover;
 #[cfg(all(target_os = "linux", feature = "desktop"))]
 mod flutter;
+mod pages;
 #[cfg_attr(not(feature = "desktop"), path = "no_screen.rs")]
 mod screen;
+mod socket;
 mod step;
 mod waits;
 
@@ -235,8 +238,11 @@ enum Ending {
     /// The app did.
     App(std::process::ExitStatus),
     Stuck,
+    /// A page of an Electron app is, while the app itself goes on.
+    PageStuck,
+    PageCrashed,
     /// It waits for a click, and does not tell what it shows. WinForms does that while a message box is open, and GTK 3 while it waits for a dialog in `gtk_dialog_run`
-    /// that a step opened.
+    /// that a step opened. Electron shows its page as before while a dialog of its main process is open, but the page does nothing.
     Hidden,
     Memory,
     /// Enough steps, no time left, or nothing to do any more.
@@ -291,7 +297,7 @@ impl<'a> App<'a> {
         }
         command.envs(&self.target.env);
         let started = Instant::now();
-        let mut live = Live { app: self, process: Running::start(&mut command)?, measured: started, acted: 0 };
+        let mut live = Live { app: self, process: Running::start(&mut command)?, measured: started, acted: 0, pages: None };
         let mut played = Played::default();
         let mut ending = live.session(session, &mut played);
         // A crash can take a moment to end the app, when the system writes down its memory.
@@ -332,6 +338,8 @@ impl<'a> App<'a> {
                 }
             }
             Ending::Stuck => failures.push(Failure { kind: Kind::Hang, signature: format!("did not answer {after}") }),
+            Ending::PageStuck => failures.push(Failure { kind: Kind::Hang, signature: format!("the page did not answer {after}") }),
+            Ending::PageCrashed => failures.push(Failure { kind: Kind::Crash, signature: format!("the page crashed {after}") }),
             Ending::Memory => failures.push(Failure { kind: Kind::Memory, signature: format!("used too much memory {after}") }),
             Ending::Trouble(why) => played.trouble = Some(format!("{why}\n{}", wrote.end())),
             Ending::Hidden => played.hidden = true,
@@ -355,6 +363,16 @@ struct Live<'a> {
     measured: Instant,
     /// How much it had written to stderr before the last step.
     acted: u64,
+    /// The pages of an Electron app that has the option for it.
+    pages: Option<Pages>,
+}
+
+/// What came of asking the pages.
+enum Asked {
+    Fine,
+    /// The main process does not answer either.
+    Nobody,
+    Over(Ending),
 }
 
 impl Live<'_> {
@@ -404,6 +422,9 @@ impl Live<'_> {
     fn open(&mut self) -> Result<Result<Screen, Ending>> {
         let limit = Instant::now() + START;
         loop {
+            if self.pages.is_none() {
+                self.pages = Pages::of(&self.process.errors_after(0)?);
+            }
             if let Some(ending) = self.over()? {
                 return Ok(Err(ending));
             }
@@ -424,6 +445,7 @@ impl Live<'_> {
         let started = Instant::now();
         let mut answered = started;
         let mut before: Option<Vec<Element>> = None;
+        let mut nobody = false;
         loop {
             if let Some(ending) = self.over()? {
                 return Ok(Now::Over(ending));
@@ -444,7 +466,16 @@ impl Live<'_> {
                     let rests = before.as_ref() == Some(&elements) || started.elapsed() > REST;
                     if (rests && wanted(&elements)) || started.elapsed() > NOTHING {
                         // Before the next step, or that one would be named as the cause.
-                        return Ok(if self.eats() { Now::Over(Ending::Memory) } else { Now::Ready(elements, handles) });
+                        if self.eats() {
+                            return Ok(Now::Over(Ending::Memory));
+                        }
+                        match self.ask_pages()? {
+                            Asked::Fine => return Ok(Now::Ready(elements, handles)),
+                            Asked::Over(ending) => return Ok(Now::Over(ending)),
+                            Asked::Nobody if nobody => return Ok(Now::Over(Ending::Hidden)),
+                            // If the app is stuck as a whole, it does not say what it shows either.
+                            Asked::Nobody => nobody = true,
+                        }
                     }
                     before = Some(elements);
                 }
@@ -453,9 +484,43 @@ impl Live<'_> {
         }
     }
 
+    /// Whether the pages of an Electron app still work, and so have done the last step. The app says what they show also when they
+    /// do not.
+    fn ask_pages(&mut self) -> Result<Asked> {
+        let hang = Duration::from_secs(self.app.target.hang.into());
+        let started = Instant::now();
+        let mut before = None;
+        loop {
+            let Some(pages) = &mut self.pages else { return Ok(Asked::Fine) };
+            pages.ask();
+            if pages.answered(MOMENT) {
+                return Ok(Asked::Fine);
+            }
+            if before.is_none() && started.elapsed() > hang / 2 {
+                before = pages.spent();
+                if before.is_none() {
+                    return Ok(Asked::Nobody);
+                }
+            }
+            if let (Some(before), true) = (&before, started.elapsed() > hang) {
+                let Some(now) = pages.spent() else { return Ok(Asked::Nobody) };
+                // One that only waits is not stuck.
+                return Ok(Asked::Over(if now.busy_since(before) { Ending::PageStuck } else { Ending::Hidden }));
+            }
+            if let Some(ending) = self.over()? {
+                return Ok(Asked::Over(ending));
+            }
+        }
+    }
+
     /// Whether the session cannot go on, whatever the screen shows.
     fn over(&mut self) -> Result<Option<Ending>> {
-        if let Some(status) = self.process.status()? {
+        let status = self.process.status()?;
+        // Before the app itself: some end well when a page has crashed.
+        if self.pages.as_mut().is_some_and(Pages::crashed) {
+            return Ok(Some(Ending::PageCrashed));
+        }
+        if let Some(status) = status {
             return Ok(Some(Ending::App(status)));
         }
         if self.app.stop.load(Ordering::SeqCst) {

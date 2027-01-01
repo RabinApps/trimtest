@@ -125,12 +125,13 @@ The app needs an `android.package` and an `ios.bundleIdentifier` in `app.json`.
 
 ### Electron
 
-Start the app with two options, which `trimfuzz discover` adds. Without them trimfuzz sees neither its window nor its errors:
+Start the app with three options, which `trimfuzz discover` adds. Without them trimfuzz sees neither its window, nor its errors, nor a
+page that is stuck or that crashed:
 
 ```toml
 [[desktop]]
 name = "shop"
-command = ["./node_modules/electron/dist/electron", ".", "--force-renderer-accessibility", "--enable-logging=stderr"]
+command = ["./node_modules/electron/dist/electron", ".", "--force-renderer-accessibility", "--enable-logging=stderr", "--remote-debugging-port=0"]
 ```
 
 If Electron says that its sandbox cannot start, as it does in many containers, add `--no-sandbox` too.

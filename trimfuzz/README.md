@@ -487,9 +487,12 @@ goes on after it), an app that is stuck, and too much memory (`memory_mb`).
   are not needed.
 - It does one to six steps in a second, fewer when a window holds much, so give it time.
 - It finds only what the app tells assistive technology. It cannot draw, drag, or press a shortcut.
-- **Electron** apps need the arguments `--force-renderer-accessibility` and `--enable-logging=stderr`, which
+- **Electron** apps need the arguments `--force-renderer-accessibility`, `--enable-logging=stderr` and `--remote-debugging-port=0`, which
   `trimfuzz discover` prints. An error in the main process is found when it ends the app, or when it is a promise that nothing handled. Electron shows others in a window of its own, which trimfuzz does not read.
-  **A page that is stuck or that crashed is not noticed**, as long as the main process goes on: Electron still answers for it.
+  The last argument lets trimfuzz ask each page whether it still works. **Without it, a page that is stuck or that crashed is not
+  noticed** as long as the main process goes on. Every page of the app counts, also a hidden one that works for longer than `hang`.
+  With it, trimfuzz answers `alert` and `confirm` with OK, and while the app runs, other programs on your computer can control it too.
+- An Electron page that waits for a dialog of the main process, or for an answer that never comes, is not called stuck. The session ends there.
 - **Flutter** apps work on Linux, in the debug build that `trimfuzz discover` names. Any other build keeps errors out of the output.
 - **Tauri** apps need nothing more on Linux. Panics are found, and errors in the page are not: WebKitGTK does not write them down.
 - GTK 3 tells nothing while it waits for a dialog in `gtk_dialog_run` that a button opened, and neither does WinForms with a message box. The session ends there, and the

@@ -29,10 +29,10 @@ pub fn discover(root: &Path) -> Result<String> {
         let app = Some(relative(folder)).filter(|f| !f.is_empty()).unwrap_or_else(|| ".".into());
         found += &format!(
             "{TEST_ACCOUNT}\
-             # Build it first: trimfuzz does not. Without the two options, its windows and its errors cannot be seen.\n\
+             # Build it first: trimfuzz does not. Without the three options, its windows, its errors and the state of its pages cannot be seen.\n\
              [[desktop]]\nname = {}\ncommand = {}\n\n",
             json!(name(&app)),
-            json!([program, app, "--force-renderer-accessibility", "--enable-logging=stderr"]),
+            json!([program, app, "--force-renderer-accessibility", "--enable-logging=stderr", "--remote-debugging-port=0"]),
         );
     }
     for file in files.iter().filter(|f| f.ends_with("linux/CMakeLists.txt")) {
