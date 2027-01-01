@@ -147,3 +147,33 @@ fn a_change_to_a_claude_code_plugin_runs_the_tests_of_that_plugin() {
     write(p, "mods/types/index.ts", "export const limit = 2\n");
     assert!(selected().contains(&"mods/diff/tests/a.test.ts".to_string()), "a file outside the plugin that a test imports");
 }
+
+#[test]
+fn any_file_of_a_claude_code_plugin_selects_its_tests_and_an_inner_plugin_runs_on_its_own() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path();
+    let test = "import { test } from 'claude-code/testing'\ntest('a', () => {})\n";
+    for plugin in ["mods/a/", "mods/b/", "tests/fixtures/c/", "", "mods/b/inner/"] {
+        write(p, &format!("{plugin}.claude-plugin/plugin.json"), "{\"name\":\"x\"}");
+        write(p, &format!("{plugin}kit/a.test.tsx"), test);
+    }
+    write(p, "pyproject.toml", "[project]\nname = \"x\"\n");
+    write(p, "tests/test_x.py", "def test_x():\n    pass\n");
+    write(p, "mods/a/hooks/guard.py", "x = 1\n");
+    write(p, "mods/a/skills/s/SKILL.md", "Do.\n");
+    write(p, "mods/a/vi.test.ts", "// like 'claude-code/testing'\nimport { test } from 'vitest'\n");
+    commit(p);
+    let plugins = |found: BTreeMap<String, Vec<String>>| found.into_iter().filter(|(n, t)| n.starts_with("claude-plugin") && !t.is_empty()).collect::<BTreeMap<_, _>>();
+    let one = |name: &str, dir: &str| (name.to_string(), names(&[&format!("{dir}kit/a.test.tsx")]));
+    let all = [one("claude-plugin", ""), one("claude-plugin@mods/a", "mods/a/"), one("claude-plugin@mods/b", "mods/b/"), one("claude-plugin@mods/b/inner", "mods/b/inner/")];
+    assert_eq!(plugins(all_tests(p)), BTreeMap::from(all.clone()));
+    for (file, text) in [("mods/a/hooks/guard.py", "x = 2\n"), ("mods/a/skills/s/SKILL.md", "Do it.\n")] {
+        write(p, file, text);
+        // The repository is a plugin itself here, and holds the file as well.
+        assert_eq!(plugins(adapters(&json(p, &["select", "--base", "HEAD", "--json"]))), BTreeMap::from([all[0].clone(), all[1].clone()]), "{file}");
+        git(p, &["commit", "-qam", "x"]);
+    }
+    std::fs::remove_file(p.join("mods/b/inner/kit/a.test.tsx")).unwrap();
+    std::fs::remove_file(p.join("mods/a/hooks/guard.py")).unwrap();
+    assert!(plugins(adapters(&json(p, &["select", "--base", "HEAD", "--json"]))).contains_key("claude-plugin@mods/a"), "a deleted file");
+}

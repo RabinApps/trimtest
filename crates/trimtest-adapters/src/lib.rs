@@ -481,7 +481,7 @@ fn is_member(root: &Path, kind: &str, outer: &str, dir: &str, ws: &go::GoWorkspa
             t.contains("tool.uv.workspace") || t.contains("tool.hatch.envs") || t.contains("tool.pdm") || t.contains("tool.poetry.packages")
         }
         // Each holds exactly the files that are its own, so none speaks for another.
-        "node-script" => false,
+        "node-script" | "claude-plugin" => false,
         // Meson enters its own directories, which have no `project()`; a nested project is built by itself.
         "meson" => false,
         _ => true,
@@ -775,6 +775,7 @@ pub(crate) fn detect_with(root: &Path, cfg: &trimtest_core::config::Config, ws: 
             }
             if claude_plugins.contains(dir) {
                 peers.flavors.push(Flavor::ClaudePlugin);
+                peers.inner_plugins = claude_plugins.iter().filter(|p| *p != dir && under_root(dir, p)).cloned().collect();
             }
             peers.vite_plus = vite_plus;
             peers.vitest = if vitest { jsdiscovery::vitest_rules(root, dir, names) } else { None };

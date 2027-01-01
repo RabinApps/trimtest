@@ -615,7 +615,14 @@ impl Adapter for Js {
         Some(join(&self.root, &pw.config))
     }
     fn owns(&self, rel: &str) -> bool {
+        // Claude Code loads the whole plugin: scripts in any language, prompts, settings.
+        if self.flavor == Flavor::ClaudePlugin && under_root(&self.root, rel) {
+            return true;
+        }
         tracked(rel) && (under_root(&self.root, rel) || self.extra_dirs.iter().any(|d| under_root(d, rel)) || self.outside.contains(rel))
+    }
+    fn shares_data(&self, rel: &str) -> bool {
+        self.flavor == Flavor::ClaudePlugin && !tracked(rel)
     }
     fn borrows(&self, rel: &str) -> bool {
         self.outside.contains(rel)
@@ -651,7 +658,10 @@ impl Adapter for Js {
         let is_test = if self.flavor == Flavor::NodeScript {
             self.peers.scripts.iter().any(|s| s.rel == rel)
         } else if self.flavor == Flavor::ClaudePlugin {
-            under_root(&self.root, rel) && crate::claudeplugins::is_test(rel, src)
+            under_root(&self.root, rel)
+                && crate::nodescripts::own(strip_root(&self.root, rel))
+                && !self.peers.inner_plugins.iter().any(|p| under_root(p, rel))
+                && crate::claudeplugins::is_test(rel, src)
         } else if let (Flavor::NodeTest, Some(loose)) = (self.flavor, &self.peers.loose) {
             loose.contains(rel)
         } else if let (Flavor::Playwright, Some(pw)) = (self.flavor, &self.peers.playwright) {

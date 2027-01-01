@@ -38,6 +38,8 @@ pub struct Peers {
     pub vitest: Option<crate::jsdiscovery::VitestRules>,
     /// The Playwright config of this adapter, or of a directory's unit runners (`None` without one).
     pub playwright: Option<crate::jsdiscovery::PwRules>,
+    /// Claude Code plugins inside this one, which run on their own.
+    pub inner_plugins: Vec<String>,
     /// Test files run one by one with `node` (see [`crate::nodescripts`]).
     pub scripts: Vec<crate::nodescripts::NodeScript>,
     /// The `node:test` files of a project without a package. They run from the repository root.
