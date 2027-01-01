@@ -108,7 +108,7 @@ impl Project<'_> {
                 let project = self.files.iter().find(|f| f.starts_with(folder.join("windows")) && f.extension().is_some_and(|e| e == "vcxproj"))?;
                 let processor = if cfg!(target_arch = "aarch64") { "ARM64" } else { "x64" };
                 let program = folder.join(format!("windows/{processor}/Release/{}.exe", project.file_stem()?.to_string_lossy()));
-                Some(self.target(folder, REACT_NATIVE_WINDOWS, &program, &[], "fail_output = ['(?m)^\\w*Error: ']\n"))
+                Some(self.target(folder, REACT_NATIVE_WINDOWS, &program, &[], "fail_output = ['(?m)^\\[?\\w*Error: ']\n"))
             }
             System::Mac if uses(package, "react-native-macos") => {
                 let project = self.files.iter().find(|f| f.starts_with(folder.join("macos")) && f.ends_with("project.pbxproj"))?;
@@ -181,7 +181,7 @@ mod tests {
         let (names, text) = found(System::Windows);
         assert_eq!(names, ["desktop-apps-shop", "desktop-native", "desktop-till"]);
         assert!(text.contains(r#"["./node_modules/electron/dist/electron.exe","apps/shop","#), "{text}");
-        assert!(text.contains(r#"/Release/Shop.exe"]"#) && text.contains("fail_output"), "{text}");
+        assert!(text.contains(r#"/Release/Shop.exe"]"#) && text.contains(r"fail_output = ['(?m)^\[?\w*Error: ']"), "{text}");
         assert!(text.contains(&format!(r#"["./till/build/windows/{processor}/runner/Debug/cash.exe"]"#)), "{text}");
     }
 }

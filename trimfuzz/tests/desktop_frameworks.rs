@@ -32,7 +32,7 @@ fn finds_all(app: &Path, bugs: &[&str]) -> String {
     let mut found = BTreeSet::new();
     let mut wrote = String::new();
     for seed in 1..=12 {
-        let out = run(app, &["fuzz", "--json", "--time", "15", "--seed", &seed.to_string()]);
+        let out = run(app, &["fuzz", "desktop", "--json", "--time", "15", "--seed", &seed.to_string()]);
         // A service of the bus on Linux writes a line of its own.
         let all = String::from_utf8_lossy(&out.stdout);
         let json = all.find('[').map_or("", |at| &all[at..]);
@@ -74,7 +74,7 @@ fn flutter() {
 #[cfg(any(windows, target_os = "macos"))]
 fn react_native() {
     if let Some(app) = app("TRIMFUZZ_TEST_REACT_NATIVE_APP") {
-        let wrote = finds_all(&app, &[if cfg!(windows) { r"output matches (?m)^\w*Error: " } else { "JavaScript TypeError at pay@" }]);
+        let wrote = finds_all(&app, &[if cfg!(windows) { r"output matches (?m)^\[?\w*Error: " } else { "JavaScript TypeError at pay@" }]);
         // The one of the shop, and not one from the start, such as a script that is missing.
         assert!(wrote.contains("TypeError"), "{wrote}");
     }
