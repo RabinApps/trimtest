@@ -931,7 +931,7 @@ fn full_run_reason(ch: &Change, a: &dyn Adapter, graph: &BTreeMap<String, CacheE
         }
     }
     for c in ch.all_changed {
-        let t_hit = trigger_applies(a.root(), c) && triggers.iter().any(|g| glob::matches_trigger(g, c));
+        let t_hit = !a.traces(c) && trigger_applies(a.root(), c) && triggers.iter().any(|g| glob::matches_trigger(g, c));
         // Cross-cutting defaults (CI, Docker, env, ...) also fire for a file outside every project (a root `.github/`).
         // A CI folder (`.github/`) governs everything beside it, whether or not a project sits at that level.
         let t_hit = t_hit

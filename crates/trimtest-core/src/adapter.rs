@@ -276,8 +276,7 @@ pub trait Adapter: Send + Sync {
     fn resolve(&self, from: &str, spec: &str, idx: &Index) -> Vec<String>;
     /// Globs (see `glob::matches`) that force a full run of this project when changed.
     fn full_run_triggers(&self) -> Vec<String>;
-    /// Do this adapter's edges say exactly what this file changes, although its name is one of the built-in full-run
-    /// triggers? A BUILD file is a build file like any other, except to the adapter that reads it.
+    /// Do this adapter's edges say exactly what this file changes, although its name is one of the full-run triggers? A BUILD file is a build file like any other, except to the adapter that reads it.
     fn traces(&self, _rel: &str) -> bool {
         false
     }

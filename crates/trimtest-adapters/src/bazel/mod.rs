@@ -29,6 +29,8 @@ pub struct Bazel {
     files: BTreeSet<String>,
     /// Code that is only compiled, so that comments do not matter.
     compiled: BTreeSet<String>,
+    /// Workspaces below this one that it ignores.
+    apart: Vec<String>,
     /// Repositories inside this one that hold tests, by the name this one has for them.
     inner: BTreeSet<String>,
     /// Every file a target is made of, and the files it leads to.
@@ -62,6 +64,10 @@ pub fn roots(markers: &BTreeMap<String, Vec<String>>) -> Vec<String> {
         }
     }
     out
+}
+
+fn is_build_file(rel: &str) -> bool {
+    BUILD_FILES.contains(&file_name(rel)) || matches!(ext(rel), "bzl" | "proto")
 }
 
 fn named_as_test(file: &str) -> bool {
@@ -259,7 +265,7 @@ impl Bazel {
         let mut inner = BTreeSet::new();
         let mut without_file = 0;
         let mut known: BTreeMap<String, bool> = BTreeMap::new();
-        for (id, t) in graph.targets.iter().enumerate().filter(|(_, t)| t.test && !is_vendored(strip_root(root, &t.package))) {
+        for (id, t) in graph.targets.iter().enumerate().filter(|(_, t)| t.test && under_root(root, &t.package) && !is_vendored(strip_root(root, &t.package))) {
             let units = unit_files(t, &graph.targets);
             if units.is_empty() {
                 without_file += 1;
@@ -269,7 +275,7 @@ impl Bazel {
                 continue;
             }
             // `//` means the repository that a package lies in.
-            let within = graph.inner.iter().filter(|(d, _)| under_root(d, &t.package)).max_by_key(|(d, _)| d.len());
+            let within = graph.inner.iter().filter(|(d, _)| under_root(root, d) && under_root(d, &t.package)).max_by_key(|(d, _)| d.len());
             let (at, repository) = within.map_or((root, String::new()), |(d, n)| (d.as_str(), format!("@{n}")));
             if !repository.is_empty() && !units.is_empty() {
                 inner.insert(repository.clone());
@@ -305,8 +311,7 @@ impl Bazel {
         }
         let data: BTreeSet<&String> = graph.targets.iter().flat_map(|t| &t.data).collect();
         let compiled = graph.targets.iter().flat_map(|t| &t.files).filter(|f| cfamily::owns_ext(f) && !data.contains(f)).cloned().collect();
-        let files = files.iter().filter(|f| under_root(root, f)).cloned().collect();
-        Some(Bazel { files, compiled, inner, root: root.to_string(), launcher, tests, edges, workspace: graph.workspace, without_file })
+        Some(Bazel { files: files.clone(), apart: graph.apart.clone(), compiled, inner, root: root.to_string(), launcher, tests, edges, workspace: graph.workspace, without_file })
     }
 }
 
@@ -359,7 +364,11 @@ impl Adapter for Bazel {
         spec.strip_prefix(FILE).filter(|f| idx.has(f)).map(|f| vec![f.to_string()]).unwrap_or_default()
     }
     fn traces(&self, rel: &str) -> bool {
-        (BUILD_FILES.contains(&file_name(rel)) || matches!(ext(rel), "bzl" | "proto")) && self.edges.contains_key(rel) && !self.workspace.contains(rel)
+        // What belongs to another workspace is no build file to this one.
+        if self.apart.iter().any(|a| under_root(a, rel)) || (!under_root(&self.root, rel) && !self.edges.contains_key(rel) && (is_build_file(rel) || WORKSPACE_FILES.contains(&file_name(rel)))) {
+            return true;
+        }
+        is_build_file(rel) && self.edges.contains_key(rel) && !self.workspace.contains(rel)
     }
     fn discovery_key(&self) -> String {
         hash_str(&format!("{:?}{:?}{:?}", self.edges, self.tests, self.compiled))

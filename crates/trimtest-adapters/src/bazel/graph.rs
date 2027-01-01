@@ -219,19 +219,23 @@ impl Graph {
     /// Read the workspace at `root`. `files` are the files of the repository.
     pub fn load(repo: &Path, root: &str, files: &BTreeSet<String>) -> Graph {
         let text = |rel: &str| std::fs::read(repo.join(rel)).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
-        let ignored: Vec<String> = text(&join(root, ".bazelignore")).lines().map(|l| l.trim().trim_end_matches('/')).filter(|l| !l.is_empty() && !l.starts_with('#')).map(|l| join(root, l)).collect();
+        let ignored = ignored_by(root, &text);
         let (mut out, inside): (Vec<&String>, Vec<&String>) = files.iter().filter(|f| under_root(root, f)).partition(|f| ignored.iter().any(|i| under_root(i, f)));
         let mut inside: BTreeSet<String> = inside.into_iter().cloned().collect();
         let is_read = |f: &str| f.ends_with(".bzl") || f.ends_with("MODULE.bazel") || WORKSPACE_FILES.contains(&f.rsplit('/').next().unwrap_or(f));
         let mut parsed: BTreeMap<String, File> = inside.iter().filter(|f| is_read(f)).map(|f| (f.clone(), starlark::read(&text(f)))).collect();
         // `.bazelignore` keeps a directory out of the packages of this workspace, and not out of a repository declared there.
-        if !out.is_empty() {
-            let declared = repositories(root, &parsed, files).declared;
-            let (used, rest): (Vec<&String>, Vec<&String>) = out.into_iter().partition(|f| declared.keys().any(|d| under_root(d, f) && !under_root(d, root)));
-            parsed.extend(used.iter().filter(|f| is_read(f)).map(|f| (f.to_string(), starlark::read(&text(f)))));
-            inside.extend(used.into_iter().cloned());
-            out = rest;
+        let declared = repositories(root, &parsed, files).declared;
+        let below = |f: &str| declared.keys().any(|d| under_root(d, f) && !under_root(d, root));
+        let (mut used, rest): (Vec<&String>, Vec<&String>) = out.into_iter().partition(|f| below(f));
+        out = rest;
+        // One outside this workspace, such as the repository that an example in it shows: `path = "../.."`.
+        for d in declared.keys().filter(|d| !under_root(root, d)) {
+            let ignored = ignored_by(d, &text);
+            used.extend(files.iter().filter(|f| under_root(d, f) && !under_root(root, f) && !ignored.iter().any(|i| under_root(i, f))));
         }
+        parsed.extend(used.iter().filter(|f| is_read(f)).map(|f| (f.to_string(), starlark::read(&text(f)))));
+        inside.extend(used.into_iter().cloned());
         let mut apart: Vec<String> = Vec::new();
         for dir in out.iter().filter(|f| is_workspace_file(f)).map(|f| parent(f)) {
             if !apart.iter().any(|a| under_root(a, dir)) {
@@ -283,6 +287,11 @@ impl Graph {
     }
 }
 
+/// The directories that the workspace at `root` leaves out.
+fn ignored_by(root: &str, text: &dyn Fn(&str) -> String) -> Vec<String> {
+    text(&join(root, ".bazelignore")).lines().map(|l| l.trim().trim_end_matches('/')).filter(|l| !l.is_empty() && !l.starts_with('#')).map(|l| join(root, l)).collect()
+}
+
 /// Does this file make its directory a workspace?
 fn is_workspace_file(rel: &str) -> bool {
     let name = rel.rsplit('/').next().unwrap_or(rel);
@@ -316,7 +325,7 @@ fn repositories(root: &str, parsed: &BTreeMap<String, File>, files: &BTreeSet<St
     }
     let workspaces: BTreeSet<&str> = files.iter().filter(|f| is_workspace_file(f)).map(|f| parent(f)).collect();
     // Also in macros and module extensions. What a workspace below says is about its own directories.
-    for l in parsed.iter().filter(|(f, _)| !is_workspace_file(f) || parent(f) == root).flat_map(|(_, p)| &p.located) {
+    for l in parsed.iter().filter(|(f, _)| under_root(root, f) && (!is_workspace_file(f) || parent(f) == root)).flat_map(|(_, p)| &p.located) {
         let Some(dir) = normalize(&join(root, &l.path)).filter(|d| d != root) else { continue };
         let known = matches!(l.function.as_str(), "local_repository" | "local_path_override" | "new_local_repository");
         if known || workspaces.contains(dir.as_str()) {
@@ -595,7 +604,8 @@ impl Reader<'_> {
 
     /// The directory that `//` means in a package: a repository inside this one has its own.
     fn workspace_of(&self, dir: &str) -> &str {
-        self.declared.keys().filter(|r| under_root(r, dir)).max_by_key(|r| r.len()).map_or(self.root, String::as_str)
+        // A repository around this workspace is not the home of what lies in this one.
+        self.declared.keys().map(String::as_str).chain([self.root]).filter(|r| under_root(r, dir)).max_by_key(|r| r.len()).unwrap_or(self.root)
     }
 
     /// The label that `s` is if the undeclared workspace around `dir` is a repository.

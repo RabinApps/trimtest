@@ -119,3 +119,42 @@ fn a_workspace_that_bazel_ignores_is_a_project_of_its_own() {
     assert_eq!(of(&found, "bazel@examples/one"), (false, vec!["examples/one/p/e_test.cc".to_string()]));
     assert_eq!(of(&found, "bazel"), (false, vec![]));
 }
+
+#[test]
+fn an_example_that_uses_the_repository_around_it_follows_both() {
+    for declares in [("WORKSPACE", "local_repository(name = \"x\", path = \"../..\")\n"), ("MODULE.bazel", "bazel_dep(name = \"x\")\nlocal_path_override(module_name = \"x\", path = \"../..\")\n")] {
+        let workspace = format!("examples/one/{}", declares.0);
+        let files = [
+            ("WORKSPACE", ""),
+            (".bazelignore", "examples/one\nsamples/two\n"),
+            ("lib/BUILD", "cc_library(name = \"lib\", srcs = [\"lib.cc\"])\ncc_test(name = \"l_test\", srcs = [\"l_test.cc\"], deps = [\":lib\"])\n"),
+            ("lib/lib.cc", "int a;\n"),
+            ("lib/l_test.cc", "int main() {}\n"),
+            ("a/BUILD", "sh_test(name = \"a\", srcs = [\"a.sh\"])\n"),
+            ("a/a.sh", ""),
+            (workspace.as_str(), declares.1),
+            ("examples/one/p/BUILD", "cc_test(name = \"e_test\", srcs = [\"e_test.cc\"], deps = [\"//own\", \"@x//lib\"])\ncc_test(name = \"f_test\", srcs = [\"f_test.cc\"])\n"),
+            ("examples/one/p/e_test.cc", "int main() {}\n"),
+            ("examples/one/p/f_test.cc", "int main() {}\n"),
+            ("examples/one/own/BUILD", "cc_library(name = \"own\", srcs = [\"own.cc\"])\n"),
+            ("examples/one/own/own.cc", "int o;\n"),
+            ("samples/two/WORKSPACE", ""),
+            ("samples/two/BUILD", "sh_test(name = \"t\", srcs = [\"t.sh\"])\n"),
+            ("samples/two/t.sh", ""),
+        ];
+        let e = "examples/one/p/e_test.cc".to_string();
+        let f = "examples/one/p/f_test.cc".to_string();
+        let build = "cc_library(name = \"other\")\n";
+        let all = |changed: &str, edit: &str| {
+            let found = select(&files, changed, edit);
+            ["bazel", "bazel@examples/one", "bazel@samples/two"].map(|a| of(&found, a))
+        };
+        let none = (false, vec![]);
+        assert_eq!(all("examples/one/own/own.cc", "int p;\n"), [none.clone(), (false, vec![e.clone()]), none.clone()]);
+        assert_eq!(all("lib/lib.cc", "int p;\n"), [(false, vec!["lib/l_test.cc".to_string()]), (false, vec![e.clone()]), none.clone()]);
+        // A BUILD file says nothing to a workspace that doesn't use it.
+        assert_eq!(all("a/BUILD", "sh_test(name = \"a\", srcs = [\"a.sh\"], size = \"small\")\n"), [(false, vec!["a/a.sh".to_string()]), none.clone(), none.clone()]);
+        assert_eq!(all("examples/one/own/BUILD", build), [none.clone(), (false, vec![e.clone()]), none.clone()]);
+        assert_eq!(all(&workspace, &format!("{}\n# x\n", declares.1)), [none.clone(), (true, vec![e, f]), none]);
+    }
+}

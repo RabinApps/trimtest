@@ -568,3 +568,21 @@ fn comments_count_in_what_a_macro_is_given() {
     let comment_counts = |f: &str| b.fingerprint(f, "int a; // x\n") != b.fingerprint(f, "int a; // y\n");
     assert!(comment_counts("g.cc") && !comment_counts("t.cc"));
 }
+
+#[test]
+fn tests_keep_their_labels_beside_a_repository_around_them() {
+    let all = load(
+        &[
+            ("WORKSPACE", ""),
+            (".bazelignore", "examples/one"),
+            ("BUILD", "sh_test(name = \"a\", srcs = [\"a.sh\"])\n"),
+            ("a.sh", ""),
+            ("examples/one/WORKSPACE", "local_repository(name = \"x\", path = \"../..\")\n"),
+            ("examples/one/p/BUILD", "sh_test(name = \"b\", srcs = [\"b.sh\"])\n"),
+            ("examples/one/p/b.sh", ""),
+        ],
+        &|_| false,
+    );
+    assert_eq!(all.iter().map(|b| b.tests.keys().cloned().collect::<Vec<_>>().join(" ")).collect::<Vec<_>>(), ["a.sh", "examples/one/p/b.sh"]);
+    assert_eq!(command(&all[1], &["examples/one/p/b.sh"]), "bazel test -- //p:b");
+}
