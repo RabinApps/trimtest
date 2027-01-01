@@ -247,8 +247,8 @@ pub fn tree_of(pid: u32) -> Vec<u32> {
     all
 }
 
-/// A process and all it started. Windows gives an id again after its process has ended, so a stranger whose parent had one
-/// of these ids can be among them.
+/// A process and all it started. Windows gives an id again after its process has ended, so a stranger can name one of these
+/// ids as its parent. It is older than the process that has the id now.
 #[cfg(windows)]
 pub fn tree_of(pid: u32) -> Vec<u32> {
     use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
@@ -271,11 +271,32 @@ pub fn tree_of(pid: u32) -> Vec<u32> {
     let mut tree = vec![pid];
     let mut next = 0;
     while let Some(parent) = tree.get(next).copied() {
-        let children: Vec<u32> = pairs.iter().filter(|(p, c)| *p == parent && !tree.contains(c)).map(|(_, c)| *c).collect();
+        let since = started(parent);
+        let own = |child: u32| matches!((since, started(child)), (Some(parent), Some(child)) if child >= parent);
+        let children: Vec<u32> = pairs.iter().filter(|(p, c)| *p == parent && !tree.contains(c) && own(*c)).map(|(_, c)| *c).collect();
         tree.extend(children);
         next += 1;
     }
     tree
+}
+
+/// When a process started, in the time of Windows. `None` when it cannot be read.
+#[cfg(windows)]
+fn started(pid: u32) -> Option<u64> {
+    use windows_sys::Win32::Foundation::{CloseHandle, FILETIME};
+    use windows_sys::Win32::System::Threading::{GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    // SAFETY: the handle is checked before use and closed once, and all four places to write to are valid.
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if process.is_null() {
+            return None;
+        }
+        let mut times: [FILETIME; 4] = std::mem::zeroed();
+        let [start, exit, kernel, user] = &mut times;
+        let read = GetProcessTimes(process, start, exit, kernel, user) != 0;
+        CloseHandle(process);
+        read.then(|| (u64::from(times[0].dwHighDateTime) << 32) | u64::from(times[0].dwLowDateTime))
+    }
 }
 
 /// Only the process itself, so far.
