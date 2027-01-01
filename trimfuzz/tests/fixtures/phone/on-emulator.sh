@@ -25,7 +25,7 @@ probe() {
     sleep 8
     adb shell wm size
     adb shell dumpsys window | grep mCurrentFocus
-    for y in 850 850 850 850 1500 1500 1500; do adb shell input tap 200 $y; sleep 1; done
+    for y in 320 320 320 320 520 520 520; do adb shell input tap 80 $y; sleep 1; done
     adb logcat -d -v threadtime | grep -vE "chatty" | tail -120
 }
 failed=0
