@@ -362,7 +362,7 @@ mod tests {
         let make = "test:\n\t@env -i A=b $(SH) -f tests/test-args.sh one \"two\" 2>&1\n\tbash tests/test-args.sh three; \\\n\tfor t in a b; do sh tests/test-loop.sh \"$$t\"; done\n\tshellcheck tests/test-plain.sh tests/test-args.sh\n\t./tests/test-plain.sh && ./tests/test-both.sh -v || ./tests/test-both.sh\n";
         let (_d, s) = shell(&[
             ("Makefile", make),
-            ("tests/test-args.sh", ""),
+            ("tests/test-args.sh", "x=${1:?}\n"),
             ("tests/test-loop.sh", ""),
             ("tests/test-plain.sh", ""),
             ("tests/test-both.sh", ""),
@@ -390,7 +390,7 @@ mod tests {
             assert_eq!(argv(&format!("{loops}{other}")), ["bash tests/test-a.sh"], "{other}");
         }
         // Through the targets that `test` needs or calls. Here `update` is what is tested.
-        assert_eq!(argv("test: unit\nunit:\n\t$(MAKE) -C . one\none:\n\t./tests/test-a.sh install update\n"), ["bash tests/test-a.sh install update"]);
+        assert_eq!(argv("test: unit\nunit:\n\t$(MAKE) -C . one\none:\n\t./tests/test-a.sh install update\n"), ["bash tests/test-a.sh", "bash tests/test-a.sh install update"]);
         // Computed in one place: that start is not forgotten.
         assert_eq!(argv("MODE = $(shell ls)\ntest:\n\t./tests/test-a.sh $(MODE)\n\t./tests/test-a.sh b\n"), ["bash tests/test-a.sh", "bash tests/test-a.sh b"]);
         // `test` leaves it to a script, and the other target is no reason to test less.
@@ -398,7 +398,6 @@ mod tests {
         assert_eq!(argv(&format!("{all}test-update:\n\t./tests/test-a.sh update\n")), ["bash tests/test-a.sh"]);
         assert_eq!(argv(&format!("{all}test-list:\n\t./tests/test-a.sh --list\n")), ["bash tests/test-a.sh", "bash tests/test-a.sh --list"]);
         assert_eq!(argv(&format!("{all}check:\n\t./tests/test-a.sh quick\n")), ["bash tests/test-a.sh", "bash tests/test-a.sh quick"]);
-        assert_eq!(argv("test:\n\t./tests/test-a.sh --quick\n"), ["bash tests/test-a.sh", "bash tests/test-a.sh --quick"]);
     }
 
     #[test]

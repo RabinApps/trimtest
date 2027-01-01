@@ -28,8 +28,8 @@ tests (`run-tests.sh`), everything in `fixtures`, `vendor` and similar folders, 
 Name more with [`tests`](/reference/config/), or leave all of it out with `exclude_projects = ["shell"]`.
 
 Each test file runs on its own, from the top folder of the repository. Where a `Makefile`, `package.json` or CI starts it with
-arguments, it runs with those and once without. It runs only with them when `make test`, `npm test`, or the targets they need,
-start it with more than options and start nothing else that could run tests. Left out are arguments that are computed
+arguments, it runs with those and once without. It runs only with them when the script itself stops without (`${1:?}`, or a check
+of `$#` that ends with `exit 1`). Left out are arguments that are computed
 (`tests/check.sh "$$name"` in a loop) and those that rewrite what a test expects, such as `--update`.
 
 To set something up first, give a prefix:

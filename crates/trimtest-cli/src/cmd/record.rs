@@ -724,7 +724,7 @@ pub(crate) fn record_coverage(
         let failed_alone = failed_here.len();
         failed.append(&mut failed_here);
         if !supported && !tests.is_empty() {
-            println!("{}: no coverage support yet; using the static graph", a.name());
+            println!("{}: none of these tests can be recorded here; using the static graph", a.name());
         }
         // `--lenient` is for the odd test that fails on its own. When every one does, and no earlier recording
         // of this runner is still valid, the runner itself does not start (a launcher the project refuses, a

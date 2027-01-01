@@ -459,23 +459,19 @@ impl Named {
             }
             found
         };
-        let one_test = |path: &str| {
-            let files = started(path);
-            !files.is_empty() && files.iter().all(|f| known.shell.contains(f) && stem(f).contains("test") && !runs_tests(&stem(f)))
-        };
-        let complete = main.iter().all(|m| start::only_starts(m, &one_test));
-        // A test also runs without arguments, unless `make test` clearly never does that: `tests/a.sh --list` in another
-        // target or CI job, or beside `tests/run-all.sh`, is no reason to test less.
+        // `tests/a.sh --list` somewhere is no reason to test less, so a test also runs without arguments. Only a script
+        // that stops without them cannot.
         let mut starts = found(&ci, true);
-        starts.retain(|f, _| !out.by_build.contains(f));
-        starts.extend(found(&aside, true));
-        let main = found(&main, false);
-        let needed = |f: &String| complete && main.get(f).is_some_and(|lists| lists.iter().flatten().any(|a| !a.starts_with('-')));
-        starts.extend(main.iter().map(|(f, a)| (f.clone(), a.clone())));
-        for (_, lists) in starts.iter_mut().filter(|(f, _)| !needed(f)) {
+        for (f, lists) in found(&aside, true).into_iter().chain(found(&main, false)) {
+            starts.entry(f).or_default().extend(lists);
+        }
+        starts.retain(|f, lists| {
+            lists.remove(&Vec::new());
+            !lists.is_empty() && out.by_ci.contains(f) && ext(f) != "bats"
+        });
+        for (_, lists) in starts.iter_mut().filter(|(f, _)| !start::needs_arguments(&text(repo, f))) {
             lists.insert(Vec::new());
         }
-        starts.retain(|f, a| out.by_ci.contains(f) && ext(f) != "bats" && a.iter().any(|a| !a.is_empty()));
         out.args = starts;
         out
     }

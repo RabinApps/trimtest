@@ -166,62 +166,62 @@ fn bodies<'a>(cmds: &'a [Cmd], out: &mut Vec<(&'a str, &'a [Cmd])>) {
     }
 }
 
-/// Do these recipes start the tests that they name and no others? Any command that is not known could start some.
-pub fn only_starts(recipes: &str, is_test: &dyn Fn(&str) -> bool) -> bool {
-    const HARMLESS: [&str; 27] = [
-        ":",
-        "[",
-        "awk",
-        "cargo",
-        "cat",
-        "cd",
-        "chmod",
-        "cp",
-        "done",
-        "echo",
-        "exit",
-        "export",
-        "fi",
-        "go",
-        "grep",
-        "make",
-        "mkdir",
-        "printf",
-        "rm",
-        "sed",
-        "set",
-        "shellcheck",
-        "shfmt",
-        "sleep",
-        "test",
-        "touch",
-        "true",
-    ];
-    static SET: OnceLock<Regex> = OnceLock::new();
-    static PREFIX: OnceLock<Regex> = OnceLock::new();
-    recipes.lines().all(|line| {
-        if re(&SET, r"^[\w.-]+\s*[:+?!]{0,2}=").is_match(line) {
+/// Does the script fail at once without arguments? `${1:?}`, or a check of `$#` or `$1` that ends with `exit 1`.
+pub fn needs_arguments(src: &str) -> bool {
+    static FUNCTION: OnceLock<Regex> = OnceLock::new();
+    static DEMAND: OnceLock<Regex> = OnceLock::new();
+    static NONE: OnceLock<Regex> = OnceLock::new();
+    static SOME: OnceLock<Regex> = OnceLock::new();
+    static FAIL: OnceLock<Regex> = OnceLock::new();
+    static STOP: OnceLock<Regex> = OnceLock::new();
+    if src.contains("set -- ") {
+        return false;
+    }
+    let fails = |s: &str| re(&FAIL, r"(?:^|[\s;{&|])exit\s+[1-9]").is_match(s);
+    let lines: Vec<&str> = src.lines().collect();
+    let mut inside = false;
+    for (i, line) in lines.iter().enumerate() {
+        // Only what stands at the start of a line and outside functions always runs.
+        if re(&FUNCTION, r"^(?:function\s|[\w:.-]+\s*\(\))").is_match(line) {
+            inside = !line.trim_end().ends_with('}');
+            continue;
+        }
+        if inside {
+            inside = !line.starts_with(['}', ')']);
+            continue;
+        }
+        if re(&DEMAND, r#"^(?::\s+|\w+=)"?\$\{[1-9]:?\?"#).is_match(line) {
             return true;
         }
-        // A rule, perhaps with its first command.
-        let line = match line.split_once(':') {
-            Some((_, rest)) if !line.starts_with(['\t', ' ']) && !line.contains(" ./") => rest.split_once(';').map_or("", |(_, r)| r),
-            _ => line,
-        };
-        line.split([';', '|', '&']).all(|part| {
-            let part = re(&PREFIX, r"^(?:[\s@({+-]|(?:do|then|else|if|!)\s|\w+=\S*(?:\s|$))*").replace(part, "");
-            let first = part.split_whitespace().next().unwrap_or("").trim_end_matches([')', '}']);
-            match first {
-                "" => true,
-                // A loop over words.
-                "for" => !part.contains(['*', '`', '$', '/']),
-                // What stands after `2>&`.
-                f if f.bytes().all(|b| b.is_ascii_digit()) => true,
-                f if HARMLESS.contains(&f) => !part.contains("$(") && !part.contains('`'),
-                _ => starts(&part).first().is_some_and(|s| is_test(&s.path)),
+        if let Some(m) = re(&NONE, r#"^(?:if\s+)?(?:test|\[\[?)\s+(?:"?\$#"?\s+(?:-eq\s+0|={1,2}\s+"?0"?|-lt\s+[1-9]|-ne\s+[1-9]|!=\s+"?[1-9]"?)|-z\s+"?\$(?:1|\{1:?-?\})"?)\s*\]?\]?"#).find(line) {
+            let rest = line[m.end()..].trim_start();
+            if line.starts_with("if") {
+                // The branch, as far as nothing in it decides again.
+                let simple = |l: &&str| !l.split(|c: char| c.is_whitespace() || c == ';').any(|w| matches!(w, "else" | "elif" | "fi" | "if" | "for" | "while" | "case" | "[" | "[[" | "test"));
+                let branch = match rest.strip_prefix(';').map(|r| r.trim_start().trim_start_matches("then")) {
+                    Some(here) if !here.trim().is_empty() => here.split(" fi").next().unwrap_or("").to_string(),
+                    Some(_) => lines[i + 1..].iter().take_while(|l| simple(l)).copied().collect::<Vec<_>>().join("\n"),
+                    None => String::new(),
+                };
+                if simple(&branch.as_str()) && fails(&branch) {
+                    return true;
+                }
+            } else if rest.starts_with("&&") && !rest.contains("||") && !rest.contains('[') && fails(rest) {
+                return true;
             }
-        })
-    })
+        }
+        if let Some(m) = re(&SOME, r#"^(?:test|\[\[?)\s+(?:"?\$#"?\s+(?:-gt\s+\d|-ge\s+[1-9]|-eq\s+[1-9])|-n\s+"?\$(?:1|\{1:?-?\})"?)\s*\]?\]?"#).find(line) {
+            let rest = line[m.end()..].trim_start();
+            if rest.starts_with("||") && !rest.contains("&&") && !rest.contains('[') && fails(rest) {
+                return true;
+            }
+        }
+        // What comes after it may not be reached, or not be code.
+        if re(&STOP, r"<<|^(?:case|for|while|until|shift|exec)\b|\b(?:exit|return)\b").is_match(line) {
+            return false;
+        }
+    }
+    false
 }
 
 /// Does bashunit have to call the functions of this script? It has `test*` functions, and nothing that runs names them.
@@ -306,24 +306,32 @@ mod tests {
     }
 
     #[test]
-    fn recipes_that_may_start_other_tests() {
-        let only = |recipe: &str| only_starts(&format!("test: build\n{recipe}"), &|p| p.ends_with("test-a.sh"));
-        for clear in
-            ["\t@./t/test-a.sh one 2>&1 | grep x", "\tmkdir -p out && A=1 bash t/test-a.sh one\n\n.PHONY: test", "\tfor x in a b; do sh t/test-a.sh $x || exit 1; done", "MODE = a\n\tmake sub"]
-        {
-            assert!(only(clear), "{clear}");
-        }
-        for other in [
-            "\t./t/run-all.sh",
-            "\tfor t in t/*.sh; do bash $t; done",
-            "\tls t/*.sh | xargs -n1 bash",
-            "\tfind t -exec bash {} +",
-            "\tprove t",
-            "\t$unknown",
-            "ifdef QUICK\n\tt/test-a.sh -q\nendif",
-            "\techo $(bash t/all.sh)",
+    fn scripts_that_stop_without_arguments() {
+        for needs in [
+            "set -eu\ndie() { echo a; exit 1; }\nname=${1:?name}\n",
+            ": \"${1?}\"\n",
+            "usage() {\n  echo a\n}\nif [ $# -lt 1 ]; then\n  usage\n  exit 1\nfi\n",
+            "if [[ $# -eq 0 ]]; then echo a; exit 2; fi\n",
+            "[ -z \"$1\" ] && { echo a; exit 1; }\n",
+            "[ \"$#\" -ge 2 ] || exit 64\n",
         ] {
-            assert!(!only(&format!("\tt/test-a.sh one\n{other}")), "{other}");
+            assert!(needs_arguments(needs), "{needs}");
+        }
+        for does_without in [
+            "grep ok \"$1\"\n",
+            "f() {\n[ $# -eq 0 ] && exit 1\n}\n",
+            "if [ $# -eq 0 ]; then\n  set -- a b\nelse\n  exit 1\nfi\n",
+            "[ $# -eq 0 ] && set -- a\n[ $# -eq 0 ] && exit 0\n",
+            "if [ -z \"$1\" ]; then\n  exit 0\nfi\n",
+            "set -- a b\nx=${1:?}\n",
+            "cat <<E\nx=${1:?}\nE\n",
+            "[ $# -gt 0 ] && exit 1\n",
+            "if [ $# -eq 0 ]; then\n  if ci; then\n    exit 1\n  fi\n  all\nfi\n",
+            "if [ $# -eq 0 ]; then all; else exit 1; fi\n",
+            "[ $# -eq 0 ] && [ -z \"$CI\" ] && exit 1\n",
+            "if [ $# -eq 0 ]; then\n  all\n  exit\nfi\nx=${1:?}\n",
+        ] {
+            assert!(!needs_arguments(does_without), "{does_without}");
         }
     }
 
