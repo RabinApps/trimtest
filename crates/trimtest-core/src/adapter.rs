@@ -208,6 +208,11 @@ pub trait Adapter: Send + Sync {
     fn name(&self) -> String;
     /// Project root relative to the repo ("" for the repo root).
     fn root(&self) -> &str;
+    /// Is a file below [`Adapter::root`] part of this project? Not when the adapter covers the whole repository beside the
+    /// other projects (shell scripts): a `Dockerfile` outside every project must still run all of them.
+    fn holds_projects(&self) -> bool {
+        true
+    }
     /// Advisory text about this adapter's view of the project, one entry per finding. `select` prints each on
     /// stderr as `trimtest: {adapter}: {note}` and `explain` shows them. A note never changes what is selected.
     fn notes(&self) -> Vec<String> {

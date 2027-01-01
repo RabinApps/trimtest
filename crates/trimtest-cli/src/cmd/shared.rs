@@ -113,7 +113,7 @@ pub(crate) fn compute(root: &Path, base: Option<String>, full: bool, tier: Tier,
     let cfg = Config::load(root)?;
     let adapters = trimtest_adapters::detect(root, &cfg);
     if adapters.is_empty() {
-        bail!("no supported test project found under {} (looked for pytest, jest, vitest, playwright, mocha, node:test, bun, deno, cypress, webdriverio, cargo, go, flutter/dart, gradle/maven, swiftpm, Xcode projects, zig, CMake/CTest, Meson, pgTAP/psql scripts){}", root.display(), excluded_note(&excluded_names(root, &cfg)));
+        bail!("no supported test project found under {} (looked for pytest, jest, vitest, playwright, mocha, node:test, bun, deno, cypress, webdriverio, cargo, go, flutter/dart, gradle/maven, swiftpm, Xcode projects, zig, CMake/CTest, Meson, pgTAP/psql scripts, shell tests){}", root.display(), excluded_note(&excluded_names(root, &cfg)));
     }
     let mut map = Map::load(root)?;
     warn_if_stale(root, map.as_ref());
