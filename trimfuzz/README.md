@@ -343,12 +343,12 @@ What to know:
 ## Android apps (experimental)
 
 **This has only run on an emulator (Android 14), never on a physical device.** CI starts one, and finds and replays the
-planted bugs of four small apps: a native one, and one each made with Flutter, React Native and Expo. The other tests use a
-stand-in for the device. Expect rough edges with larger apps.
+planted bugs of five small apps: a native one, and one each made with Flutter, React Native, Expo and Capacitor. The other
+tests use a stand-in for the device. Expect rough edges with larger apps.
 
 It installs nothing in your app. It lets [monkey](https://developer.android.com/studio/test/other-testing-tools/monkey), the
 random tapper that is part of Android, loose on it, and reads what crashed. `trimfuzz discover` finds the apps in a
-project that are native, Flutter, React Native or Expo.
+project that are native, Flutter, React Native, Expo or Capacitor.
 
 ```toml
 [[android]]
@@ -370,8 +370,8 @@ Start an emulator, build the app, and run `trimfuzz fuzz shop --time 600`. A min
 | `fresh` | `true` clears the app's data before every round, and with it a sign-in |
 
 What counts as a failure: a Java or Kotlin exception, a JavaScript one in a React Native release build, a native crash, an
-app that does not respond, and an error in Dart that nothing handled. Failures are told apart by the error and the first
-line of the app's own code.
+app that does not respond, and an error that nothing handled in Dart or in JavaScript in a web view. Failures are told apart
+by the error and the first line of the app's own code.
 
 - **It needs** `adb`, from the [Platform Tools](https://developer.android.com/tools/releases/platform-tools), and Android 11
   or newer. Older ones need `--allow-network`.
@@ -391,19 +391,23 @@ line of the app's own code.
   only those in asynchronous code. Of these caught errors, Flutter says only for the first one after a start where it
   was, so a later one can be reported "at an unknown place".
 - Build React Native apps for release, because a debug build shows an error on the screen instead of crashing.
+- Build Capacitor apps for debugging, and leave `loggingBehavior` alone: a release build, or `none`, keeps the errors in the
+  web view out of the log. The log names the file and the line, but no column, so leave the web app unminified, or errors in one
+  long line look like one. An error that the app handles and logs with `console.error` does not count.
+- In other web views, errors count when the app leaves the console to Android, which then logs them.
 - Ctrl-C ends monkey and puts the settings back. If trimfuzz itself is killed, monkey goes on until its round is over, and
   airplane mode and the locked status bar stay: `adb shell cmd connectivity airplane-mode disable` and
   `adb shell cmd statusbar send-disable-flag none`.
 
 ## iOS apps (experimental)
 
-**This has only run on a simulator.** In CI it finds and replays planted bugs in small SwiftUI, Flutter, React Native and
-Expo apps. It cannot use a physical device. Expect rough edges.
+**This has only run on a simulator.** In CI it finds and replays planted bugs in small SwiftUI, Flutter, React Native,
+Expo and Capacitor apps. It cannot use a physical device. Expect rough edges.
 
 It needs a Mac with Xcode, and installs nothing in your app. It builds a UI test of its own, which Apple's
 [XCUITest](https://developer.apple.com/documentation/xcuiautomation) lets tap, type and swipe in any app, and reads the
-crash reports that macOS writes. `trimfuzz discover` finds the apps in a project that are native, Flutter, React Native or
-Expo.
+crash reports that macOS writes. `trimfuzz discover` finds the apps in a project that are native, Flutter, React Native, Expo
+or Capacitor.
 
 ```toml
 [[ios]]
@@ -426,8 +430,8 @@ Build the app for the simulator, start one with `xcrun simctl boot "iPhone 17"`,
 | `hang` | Seconds without an answer before it looks whether the app is stuck, 10 by default |
 
 What counts as a failure: an exception or a Swift runtime error that ends the app, a JavaScript error in a React Native
-release build, a native crash, an app that ends without a report, a main thread that is stuck, and an error in Dart that
-nothing handled.
+release build, a native crash, an app that ends without a report, a main thread that is stuck, and an error that nothing
+handled in Dart or in the web view of a Capacitor app.
 
 - **The network stays on.** trimfuzz cannot cut it off on a Mac, so it asks for `--allow-network`. Let the app talk to a test
   server, not to the real one.
@@ -436,11 +440,12 @@ nothing handled.
   seconds, or a minute when it crashes, because macOS is slow to write the report. So give `minimize` time. Not every failure repeats: one that did not is saved and marked.
 - It finds elements through accessibility, so it cannot tap what has no label there, as in many games. XCUITest itself
   answers questions for permission.
-- Build Flutter and React Native apps as for Android, with the same options.
+- Build Flutter, React Native and Capacitor apps as for Android, with the same options.
 - On a slow Mac one step can take three seconds, and up to 20 on a very busy one, so give it ten minutes or more. Trying a
   failure again can go on after `--time` is over, for up to 30 seconds a step. A `replay` that runs out of that time says so,
   and ends with 2.
-- An error in JavaScript inside a web view, as in a Capacitor app, is not seen unless it ends the app.
+- In a Capacitor app, a promise that is rejected and not handled is not seen on iOS: Capacitor prints only errors that were
+  thrown. In web views of other apps, an error in JavaScript is not seen unless it ends the app.
 - If trimfuzz itself is killed, the test may go on until its session is over.
 
 ## Desktop apps (experimental)

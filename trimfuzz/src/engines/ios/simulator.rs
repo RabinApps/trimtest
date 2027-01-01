@@ -1,5 +1,5 @@
 //! The iOS simulator, through Apple's own `simctl`.
-use super::super::tool::{spawn, wait, Output};
+use super::super::tool::{spawn, wait, Output, Running};
 use anyhow::{bail, Context, Result};
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -34,6 +34,8 @@ pub struct Installed {
     pub program: String,
     /// Flutter reports errors in Dart only in the log.
     pub flutter: bool,
+    /// Capacitor only prints the errors in its web view. That does not reach the log.
+    pub capacitor: bool,
 }
 
 impl Simulator {
@@ -80,7 +82,14 @@ impl Simulator {
         if !program.ok {
             bail!("cannot read {}:\n{}", info.display(), program.end());
         }
-        Ok(Some(Installed { program: program.stdout.trim().into(), flutter: folder.join("Frameworks/Flutter.framework").exists() }))
+        Ok(Some(Installed { program: program.stdout.trim().into(), flutter: folder.join("Frameworks/Flutter.framework").exists(), capacitor: folder.join("capacitor.config.json").exists() }))
+    }
+
+    /// Starts an app, and keeps what it prints until it ends. It prints to a terminal, because to a file it would print
+    /// late, and what it still held back would be lost at its end.
+    pub fn launch(&self, bundle_id: &str) -> Result<Running> {
+        let args = ["simctl", "launch", "--console-pty", "--terminate-running-process", &self.udid, bundle_id];
+        spawn("xcrun", &args.map(String::from), &[])
     }
 
     /// Ends an app. That it does not run is fine.

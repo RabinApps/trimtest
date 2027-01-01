@@ -4,6 +4,8 @@ import XCTest
 /// What to do. Without `actions` it chooses them itself, from the seed.
 struct Plan: Decodable {
     let app: String
+    /// The app was started already, by one who reads what it prints.
+    let running: Bool
     let trace: String
     let seed: UInt64
     let count: Int
@@ -97,7 +99,7 @@ final class Fuzz: XCTestCase {
         let trace = try Trace(plan.trace)
         let app = XCUIApplication(bundleIdentifier: plan.app)
         XCUIDevice.shared.orientation = .portrait
-        app.launch()
+        if plan.running { app.activate() } else { app.launch() }
         let deadline = Date().addingTimeInterval(plan.seconds)
         guard app.wait(for: .runningForeground, timeout: 60) || app.state == .notRunning else {
             trace.write("end", "the app did not come to the front")

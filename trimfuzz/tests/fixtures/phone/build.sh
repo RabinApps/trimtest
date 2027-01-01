@@ -1,10 +1,10 @@
 #!/bin/sh
 # Makes an app with the framework's own template, puts the shop in it, and builds it the way `trimfuzz discover` says:
-#   sh build.sh flutter|react-native|expo android|ios
+#   sh build.sh flutter|react-native|expo|capacitor android|ios
 #   sh build.sh flutter linux|windows|macos
 #   sh build.sh react-native windows|macos
 #   sh build.sh electron linux|windows|macos
-# The app is in out/<framework>-shop. It needs Flutter or Node, and the Android SDK in ANDROID_HOME, a Mac with Xcode, or
+# The app is in out/<framework>-shop. It needs Flutter or Node (24 for Capacitor), and the Android SDK in ANDROID_HOME, a Mac with Xcode, or
 # Visual Studio on Windows, where it runs in the shell of Git.
 set -eu
 cd "$(dirname "$0")"
@@ -102,6 +102,23 @@ expo)
     case $platform in
     android) gradle ;;
     ios) xcode ;;
+    esac
+    ;;
+capacitor)
+    mkdir -p "$app/www"
+    cp shop.html "$app/www/index.html"
+    cp shop.js "$app/www/shop.js"
+    echo '{ "name": "shop", "version": "1.0.0", "private": true }' > "$app/package.json"
+    echo '{ "appId": "com.acme.shop", "appName": "Shop", "webDir": "www" }' > "$app/capacitor.config.json"
+    cd "$app"
+    npm install --save-exact "@capacitor/cli@9.2.1" "@capacitor/core@9.2.1" "@capacitor/$platform@9.2.1"
+    npx cap add "$platform"
+    case $platform in
+    android) (cd android && ./gradlew --no-daemon -q assembleDebug) ;;
+    ios)
+        xcodebuild -project ios/App/App.xcodeproj -scheme App -configuration Debug -sdk iphonesimulator \
+            -derivedDataPath ios/App/build ARCHS="$(uname -m)" -quiet build
+        ;;
     esac
     ;;
 *)

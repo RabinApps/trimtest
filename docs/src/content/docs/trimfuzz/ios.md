@@ -8,13 +8,13 @@ head:
 
 This page is generated from the [trimfuzz README](https://github.com/RabinApps/trimtest/blob/main/trimfuzz/README.md). New to trimfuzz? Start with the [overview](/trimfuzz/overview/).
 
-**This has only run on a simulator.** In CI it finds and replays planted bugs in small SwiftUI, Flutter, React Native and
-Expo apps. It cannot use a physical device. Expect rough edges.
+**This has only run on a simulator.** In CI it finds and replays planted bugs in small SwiftUI, Flutter, React Native,
+Expo and Capacitor apps. It cannot use a physical device. Expect rough edges.
 
 It needs a Mac with Xcode, and installs nothing in your app. It builds a UI test of its own, which Apple's
 [XCUITest](https://developer.apple.com/documentation/xcuiautomation) lets tap, type and swipe in any app, and reads the
-crash reports that macOS writes. `trimfuzz discover` finds the apps in a project that are native, Flutter, React Native or
-Expo.
+crash reports that macOS writes. `trimfuzz discover` finds the apps in a project that are native, Flutter, React Native, Expo
+or Capacitor.
 
 ```toml
 [[ios]]
@@ -37,8 +37,8 @@ Build the app for the simulator, start one with `xcrun simctl boot "iPhone 17"`,
 | `hang` | Seconds without an answer before it looks whether the app is stuck, 10 by default |
 
 What counts as a failure: an exception or a Swift runtime error that ends the app, a JavaScript error in a React Native
-release build, a native crash, an app that ends without a report, a main thread that is stuck, and an error in Dart that
-nothing handled.
+release build, a native crash, an app that ends without a report, a main thread that is stuck, and an error that nothing
+handled in Dart or in the web view of a Capacitor app.
 
 - **The network stays on.** trimfuzz cannot cut it off on a Mac, so it asks for `--allow-network`. Let the app talk to a test
   server, not to the real one.
@@ -47,9 +47,10 @@ nothing handled.
   seconds, or a minute when it crashes, because macOS is slow to write the report. So give `minimize` time. Not every failure repeats: one that did not is saved and marked.
 - It finds elements through accessibility, so it cannot tap what has no label there, as in many games. XCUITest itself
   answers questions for permission.
-- Build Flutter and React Native apps as for Android, with the same options.
+- Build Flutter, React Native and Capacitor apps as for Android, with the same options.
 - On a slow Mac one step can take three seconds, and up to 20 on a very busy one, so give it ten minutes or more. Trying a
   failure again can go on after `--time` is over, for up to 30 seconds a step. A `replay` that runs out of that time says so,
   and ends with 2.
-- An error in JavaScript inside a web view, as in a Capacitor app, is not seen unless it ends the app.
+- In a Capacitor app, a promise that is rejected and not handled is not seen on iOS: Capacitor prints only errors that were
+  thrown. In web views of other apps, an error in JavaScript is not seen unless it ends the app.
 - If trimfuzz itself is killed, the test may go on until its session is over.

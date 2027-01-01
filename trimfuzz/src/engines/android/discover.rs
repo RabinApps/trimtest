@@ -1,4 +1,4 @@
-//! Finds the Android apps of a project by reading its files: native, Flutter, React Native and Expo.
+//! Finds the Android apps of a project by reading its files: native, Flutter, React Native, Expo and Capacitor.
 use anyhow::Result;
 use regex::Regex;
 use std::collections::BTreeMap;
@@ -35,6 +35,8 @@ struct App {
 const NATIVE: &str = "Build it first, for example with `./gradlew assembleDebug`.";
 const FLUTTER: &str = "Build it first with `flutter build apk --debug --dart-define=flutter.inspector.structuredErrors=false`. Any other build keeps errors out of the log.";
 const REACT_NATIVE: &str = "Build it first with `./gradlew assembleRelease`. A debug build needs a development server, and hides crashes.";
+const CAPACITOR: &str =
+    "Build it first: the web app, then `npx cap sync android`, then `./gradlew assembleDebug` in `android`. A release build, or `loggingBehavior: 'none'`, keeps errors out of the log.";
 const EXPO: &str = "Build it first: `npx expo prebuild -p android`, then `./gradlew assembleRelease` in `android`.";
 
 /// Config for every app, and a comment for a project without an application id.
@@ -90,15 +92,21 @@ pub fn project_files(root: &Path) -> Vec<PathBuf> {
 
 /// Where the module in `folder` leaves its app, and how it is built.
 fn gradle_build(folder: &Path) -> (PathBuf, &'static str) {
-    // Flutter and React Native both keep the module in `android/app`.
+    // Flutter, React Native and Capacitor all keep the module in `android/app`.
     let project = folder.parent().and_then(Path::parent).filter(|_| folder.ends_with("android/app"));
     let name = folder.file_name().map_or("app".into(), |n| n.to_string_lossy().into_owned());
     let output = |kind: &str| folder.join(format!("build/outputs/apk/{kind}/{name}-{kind}.apk"));
     match project {
         Some(p) if p.join("pubspec.yaml").is_file() => (p.join("build/app/outputs/flutter-apk/app-debug.apk"), FLUTTER),
+        Some(p) if is_capacitor(p) => (output("debug"), CAPACITOR),
         Some(p) if p.join("package.json").is_file() => (output("release"), REACT_NATIVE),
         _ => (output("debug"), NATIVE),
     }
+}
+
+/// Whether the project in this folder is one of Capacitor, which has `package.json` too.
+pub fn is_capacitor(folder: &Path) -> bool {
+    ["ts", "js", "json"].iter().any(|end| folder.join(format!("capacitor.config.{end}")).is_file())
 }
 
 /// Every id that is written out. Flavours can each have their own.
@@ -218,6 +226,16 @@ mod tests {
         ]);
         assert_eq!(ids, ["com.acme.flutter", "com.acme.native"], "{text}");
         assert!(text.contains("\"a/build/app/outputs/flutter-apk/app-debug.apk\"") && text.contains("\"b/android/app/build/outputs/apk/release/app-release.apk\""), "{text}");
+    }
+
+    #[test]
+    fn a_capacitor_app_needs_a_debug_build() {
+        let gradle = ("android/app/build.gradle", "apply plugin: 'com.android.application'\nandroid { defaultConfig {\n applicationId \"com.acme.shop\"\n} }\n");
+        for config in ["capacitor.config.ts", "capacitor.config.json"] {
+            let (text, ids) = project(&[("package.json", "{}"), (config, ""), gradle]);
+            assert_eq!(ids, ["com.acme.shop"], "{text}");
+            assert!(text.contains("# apk = \"android/app/build/outputs/apk/debug/app-debug.apk\"") && text.contains("npx cap sync android"), "{text}");
+        }
     }
 
     #[test]

@@ -1,5 +1,5 @@
-//! Finds the iOS apps of a project by reading its files: native, Flutter, React Native and Expo.
-use super::super::android::discover::{block, names, project_files};
+//! Finds the iOS apps of a project by reading its files: native, Flutter, React Native, Expo and Capacitor.
+use super::super::android::discover::{block, is_capacitor, names, project_files};
 use super::BUNDLE_ID;
 use anyhow::Result;
 use regex::Regex;
@@ -131,8 +131,15 @@ fn xcode_build(root: &Path, project: &Path, folder: &Path, target: &str) -> (Str
     // CocoaPods makes a workspace, which is often not in Git.
     let what = if react_native || workspace.is_dir() { format!("-workspace \"{}\"", shown(&workspace)) } else { format!("-project \"{}\"", shown(project)) };
     let output = shown(&folder.join("build"));
-    let why = if react_native { " A debug build needs a development server, and hides crashes." } else { "" };
-    let build = format!("Build it first: `xcodebuild {what} -scheme \"{target}\" -configuration {kind} -sdk iphonesimulator -derivedDataPath \"{output}\"`.{why}");
+    // Capacitor keeps the project in `ios/App`.
+    let capacitor = folder.parent().filter(|p| p.ends_with("ios")).and_then(Path::parent).is_some_and(is_capacitor);
+    let why = match (react_native, capacitor) {
+        (true, _) => " A debug build needs a development server, and hides crashes.",
+        (_, true) => " A release build, or `loggingBehavior: 'none'`, prints no errors.",
+        _ => "",
+    };
+    let before = if capacitor { "the web app, then `npx cap sync ios`, then " } else { "" };
+    let build = format!("Build it first: {before}`xcodebuild {what} -scheme \"{target}\" -configuration {kind} -sdk iphonesimulator -derivedDataPath \"{output}\"`.{why}");
     (format!("{output}/Build/Products/{kind}-iphonesimulator/{target}.app"), build)
 }
 
@@ -237,6 +244,18 @@ mod tests {
         ]);
         assert_eq!(ids, ["com.acme.code", "com.acme.expo-app", "com.acme.flutter", "org.example.My-App"], "{text}");
         assert!(text.contains("\"a/build/ios/iphonesimulator/Runner.app\"") && text.contains("\"b/ios/build/Build/Products/Release-iphonesimulator/My.app\""), "{text}");
+    }
+
+    /// `npx cap add ios` makes a project like this, and one with CocoaPods has a workspace beside it.
+    #[test]
+    fn a_capacitor_app_needs_a_debug_build() {
+        let app = [("package.json", "{}"), ("capacitor.config.ts", ""), ("ios/App/App.xcodeproj/project.pbxproj", &xcode("App", "com.acme.shop", ""))];
+        let (text, ids) = project(&app);
+        assert_eq!(ids, ["com.acme.shop"], "{text}");
+        assert!(text.contains("# app = \"ios/App/build/Build/Products/Debug-iphonesimulator/App.app\"") && text.contains("npx cap sync ios"), "{text}");
+        assert!(text.contains("-project \"ios/App/App.xcodeproj\"") && text.contains("A release build"), "{text}");
+        let (text, _) = project(&[&app[..], &[("ios/App/App.xcworkspace/contents.xcworkspacedata", "")]].concat());
+        assert!(text.contains("-workspace \"ios/App/App.xcworkspace\""), "{text}");
     }
 
     #[test]
