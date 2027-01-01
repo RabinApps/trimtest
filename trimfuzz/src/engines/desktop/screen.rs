@@ -132,6 +132,7 @@ fn element(element: &xa11y::Element) -> Option<Element> {
 /// Does the step. Whether it worked shows when the app is looked at again: one that just crashed gives an error here, and
 /// so does one that took the element away a moment ago.
 pub fn act(handle: &Handle, step: &Step) {
+    #[cfg_attr(not(target_os = "linux"), expect(clippy::infallible_destructuring_match, reason = "Linux has one more"))]
     let element = match handle {
         Handle::Seen(element) => element,
         #[cfg(target_os = "linux")]
