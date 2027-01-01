@@ -644,20 +644,28 @@ pub(crate) fn detect_with(root: &Path, cfg: &trimtest_core::config::Config, ws: 
             out.push(Box::new({
                 let (pythonpath, doctest) = pytest_config(root, dir, names);
                 let loose = loose_py.contains(dir);
-                let mut runner = python::detect_runner(root, dir, if loose { &py_markers } else { &markers });
                 let (mut nested, mut unusual): (Vec<String>, Vec<String>) = Default::default();
-                let mut named = None;
+                let (mut named, mut unsure) = (None, Default::default());
+                let mut runner;
                 if loose {
                     nested = py_dirs.iter().chain(&loose_py).filter(|d| *d != dir && under_root(dir, d)).cloned().collect();
                     nested.sort();
                     nested.dedup();
-                    let files = python::loose_files(root, dir, &py_markers, &nested);
+                    runner = python::detect_runner(root, dir, &py_markers, &nested);
+                    let mut files = python::loose_files(root, dir, &py_markers, &nested);
                     nested.extend(files.bazel);
-                    if runner == python::PyRunner::Unittest && files.functions {
-                        (runner, unusual) = (python::PyRunner::Pytest, files.unusual);
-                    } else if runner == python::PyRunner::Unittest {
+                    if runner == python::PyRunner::Unittest && !files.functions {
                         named = Some(files.named);
+                    } else if runner != python::PyRunner::Nose2 {
+                        if runner == python::PyRunner::Pytest {
+                            // pytest runs here already, and has never looked at these: only what is clearly a test is added.
+                            files.unusual.retain(|f| !files.unsure.contains(f));
+                        }
+                        (runner, unusual) = (python::PyRunner::Pytest, files.unusual);
                     }
+                    unsure = files.unsure;
+                } else {
+                    runner = python::detect_runner(root, dir, &markers, &[]);
                 }
                 python::Python {
                     runner,
@@ -668,6 +676,7 @@ pub(crate) fn detect_with(root: &Path, cfg: &trimtest_core::config::Config, ws: 
                     test_files: python::pytest_test_files(root, dir, &markers),
                     nested,
                     unusual,
+                    unsure,
                     named,
                 }
             }));
@@ -1026,6 +1035,7 @@ pub(crate) fn detect_with(root: &Path, cfg: &trimtest_core::config::Config, ws: 
                 test_files: Default::default(),
                 nested: vec![],
                 unusual: vec![],
+                unsure: Default::default(),
                 named: None,
             }));
         }
@@ -1143,7 +1153,18 @@ mod arg_safety {
     }
 
     fn py(runner: python::PyRunner) -> python::Python {
-        python::Python { runner, root: String::new(), prefix: vec![], extra_roots: vec![], doctest: false, test_files: Default::default(), nested: vec![], unusual: vec![], named: None }
+        python::Python {
+            runner,
+            root: String::new(),
+            prefix: vec![],
+            extra_roots: vec![],
+            doctest: false,
+            test_files: Default::default(),
+            nested: vec![],
+            unusual: vec![],
+            unsure: Default::default(),
+            named: None,
+        }
     }
 
     #[test]

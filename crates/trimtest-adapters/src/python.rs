@@ -50,11 +50,13 @@ pub(crate) fn is_marker(name: &str) -> bool {
 /// whenever anything mentions it (config, requirements, a conftest.py or a test importing it);
 /// unittest needs positive evidence (a `TestCase` in a test module), nose2 its config or dependency.
 /// Running unittest over a pytest suite would collect nothing and pass, so doubt means pytest.
-pub(crate) fn detect_runner(root: &Path, dir: &str, markers: &Markers) -> PyRunner {
+/// `nested` are projects of their own below it, which decide nothing here.
+pub(crate) fn detect_runner(root: &Path, dir: &str, markers: &Markers, nested: &[String]) -> PyRunner {
+    let own = || dirs_under(markers, dir).filter(|(d, _)| !nested.iter().any(|n| under_root(n, d)));
     let pytest_files = ["pytest.ini", ".pytest.ini", "pytest.toml", ".pytest.toml", "conftest.py"];
     let mut nose2 = false;
     let mut text = String::new();
-    for (d, names) in dirs_under(markers, dir) {
+    for (d, names) in own() {
         for n in names {
             if pytest_files.contains(&n.as_str()) {
                 return PyRunner::Pytest;
@@ -77,7 +79,7 @@ pub(crate) fn detect_runner(root: &Path, dir: &str, markers: &Markers) -> PyRunn
     static PYTEST_IMPORT: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     let pytest_import = PYTEST_IMPORT.get_or_init(|| regex::Regex::new(r"(?m)^\s*(?:import|from)\s+pytest\b").unwrap());
     let mut testcase = false;
-    for (d, names) in dirs_under(markers, dir) {
+    for (d, names) in own() {
         for n in names.iter().filter(|n| n.ends_with(".py") && (n.starts_with("test") || n.ends_with("_test.py"))) {
             let src = crate::read(root, d, n);
             if pytest_import.is_match(&src) {
@@ -99,21 +101,25 @@ pub(crate) fn detect_runner(root: &Path, dir: &str, markers: &Markers) -> PyRunn
 const NOT_OWN_TESTS: &[&str] = &["fixtures", "__fixtures__", "testdata", "test_data", "test-data", "vendor", "third_party", "site-packages"];
 
 /// The text of the BUILD file that covers a directory of a Bazel workspace: its own, or the nearest above.
-struct Bazel(String);
+struct Bazel {
+    build: String,
+    /// The directory, seen from that file.
+    below: String,
+}
 
 impl Bazel {
     fn read(root: &Path, markers: &Markers, dir: &str) -> Bazel {
         let find = |d: &str, files: &[&str]| markers.get(d).and_then(|n| n.iter().find(|n| files.contains(&n.as_str())));
         if find("", &["MODULE.bazel", "WORKSPACE", "WORKSPACE.bazel"]).is_none() {
-            return Bazel(String::new());
+            return Bazel { build: String::new(), below: String::new() };
         }
         let mut at = dir;
         loop {
             if let Some(n) = find(at, &["BUILD.bazel", "BUILD"]) {
-                return Bazel(crate::read(root, at, n));
+                return Bazel { build: crate::read(root, at, n), below: strip_root(at, dir).to_string() };
             }
             if at.is_empty() {
-                return Bazel(String::new());
+                return Bazel { build: String::new(), below: String::new() };
             }
             at = parent(at);
         }
@@ -122,12 +128,22 @@ impl Bazel {
     /// files with `glob`. A file that no rule names runs without Bazel, and so does one that uses pytest.
     fn runs(&self, name: &str, src: &str) -> bool {
         static GLOB: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-        if self.0.is_empty() || src.contains("pytest") {
+        static STRING: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+        if self.build.is_empty() || src.contains("pytest") {
             return false;
         }
-        let whole = regex::escape(name.trim_end_matches(".py"));
-        regex::Regex::new(&format!(r#"["'/:]{whole}(?:\.py)?["']"#)).is_ok_and(|n| n.is_match(&self.0))
-            || (self.0.contains("py_test") && crate::util::re(&GLOB, r#"glob\([^)]*\.py["']"#).is_match(&self.0))
+        let file = join(&self.below, name);
+        let whole = regex::escape(file.trim_end_matches(".py"));
+        if regex::Regex::new(&format!(r#"["':]{whole}(?:\.py)?["']"#)).is_ok_and(|n| n.is_match(&self.build)) {
+            return true;
+        }
+        let string = crate::util::re(&STRING, r#"["']([^"'\n]+)["']"#);
+        let any = |text: &str| string.captures_iter(text).any(|c| trimtest_core::glob::matches_segments(&c[1], &file));
+        let globs = crate::util::re(&GLOB, r"glob\(([^)]*)\)").captures_iter(&self.build);
+        self.build.contains("py_test")
+            && globs
+                .map(|c| c.get(1).map_or("", |m| m.as_str()).split_once("exclude").map_or_else(|| (c[1].to_string(), String::new()), |(a, b)| (a.to_string(), b.to_string())))
+                .any(|(takes, leaves)| any(&takes) && !any(&leaves))
     }
 }
 
@@ -187,6 +203,8 @@ pub(crate) struct LooseFiles {
     pub functions: bool,
     /// unittest files that pytest does not look for (`testfoo.py`).
     pub unusual: Vec<String>,
+    /// Files whose tests, if they have any, come from somewhere else.
+    pub unsure: BTreeSet<String>,
     /// Files that only run with Bazel.
     pub bazel: Vec<String>,
 }
@@ -196,12 +214,14 @@ pub(crate) fn loose_files(root: &Path, dir: &str, markers: &Markers, nested: &[S
     static PLAIN: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     static METHOD: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     static INHERITS: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    static MAKES: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     static RELATIVE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     let function = crate::util::re(&FUNCTION, r"(?m)^(?:async\s+)?def test_\w*\(");
     let plain = crate::util::re(&PLAIN, r"(?m)^(?:async\s+)?def test_\w*\(\s*\)");
     let method = crate::util::re(&METHOD, r"(?m)^\s+(?:async\s+)?def test\w*\(\s*self");
     // The tests may be in a base class from another file, or be made by `load_tests`.
-    let inherits = crate::util::re(&INHERITS, r"(?m)^\s*class\s+\w+\s*\(\s*\w|^def load_tests\b|\bload_tests\s*=|\bimport\b.*\bload_tests\b");
+    let inherits = crate::util::re(&INHERITS, r"(?m)^\s*class\s+\w+\s*\(\s*\w");
+    let makes = crate::util::re(&MAKES, r"(?m)^def load_tests\b|\bload_tests\s*=|\bimport\b.*\bload_tests\b");
     let relative = crate::util::re(&RELATIVE, r"(?m)^\s*from\s+\.");
     let mut found = LooseFiles::default();
     for (d, names) in dirs_under(markers, dir) {
@@ -218,12 +238,17 @@ pub(crate) fn loose_files(root: &Path, dir: &str, markers: &Markers, nested: &[S
             // A script that passes its own functions arguments is a test for neither.
             found.functions |= plain.is_match(&src) || (function.is_match(&src) && !src.contains("__main__"));
             let cases = src.contains("TestCase") || method.is_match(&src);
-            if cases && !is_test_name(&rel, &[]) {
-                found.unusual.push(rel.clone());
+            // `discover` loads every `test*.py`. Others, such as `speed_test.py`, may be scripts with any class.
+            let unsure = !cases && (makes.is_match(&src) || (n.starts_with("test") && inherits.is_match(&src)));
+            if unsure {
+                found.unsure.insert(rel.clone());
             }
-            if cases || inherits.is_match(&src) {
+            if cases || unsure {
+                if !is_test_name(&rel, &[]) {
+                    found.unusual.push(rel.clone());
+                }
                 // `discover` takes no name that is no identifier, and a relative import needs the package.
-                let by_name = relative.is_match(&src) || !n[..n.len() - 3].chars().all(|c| c.is_alphanumeric() || c == '_');
+                let by_name = relative.is_match(&src) || !is_identifier(&n[..n.len() - 3]);
                 if d != dir && !by_name && !names.iter().any(|n| n == "__init__.py") {
                     found.named.from_their_directory.insert(rel.clone());
                 }
@@ -312,6 +337,8 @@ pub struct Python {
     pub nested: Vec<String>,
     /// Test files that pytest only runs when it gets their names. Only set for a project without a config file.
     pub unusual: Vec<String>,
+    /// Files that may turn out to have no tests (see [`LooseFiles`]).
+    pub unsure: BTreeSet<String>,
     /// The unittest files of a project without a config file.
     pub named: Option<Named>,
 }
@@ -748,7 +775,7 @@ impl Adapter for Python {
     fn discovery_key(&self) -> String {
         // The pytest config decides which files are tests, so it decides every extraction.
         if self.named.is_some() || !self.unusual.is_empty() || !self.nested.is_empty() {
-            format!("{:?}{:?}{:?}", self.named, self.unusual, self.nested)
+            format!("{:?}{:?}{:?}{:?}", self.named, self.unusual, self.unsure, self.nested)
         } else if self.test_files.globs.is_empty() && self.test_files.unreadable.is_none() {
             String::new()
         } else {
@@ -901,10 +928,16 @@ impl Adapter for Python {
         let init = file_name(rel) == "__init__.py";
         (file_name(rel) == "conftest.py" || init).then(|| parent(rel).to_string())
     }
-    /// A helper that looks like a test file may be run alone. From Python 3.12 on, unittest exits with 5 when it finds no
-    /// test there, and only then.
-    fn tolerates_exit(&self, _argv: &[String], code: i32, _output_tail: &str) -> bool {
-        self.named.is_some() && code == 5
+    /// A helper that looks like a test file may be run alone. pytest exits with 5 when it finds no test there, and so does
+    /// unittest from Python 3.12 on. Only for files of which that can be true: others lost their tests.
+    fn tolerates_exit(&self, argv: &[String], code: i32, _output_tail: &str) -> bool {
+        if code != 5 || self.unsure.is_empty() {
+            return false;
+        }
+        let one = |f: &String| self.run_commands(std::slice::from_ref(f), false).remove(0).argv;
+        let allowed: Vec<Vec<String>> = self.unsure.iter().map(one).collect();
+        let front = self.run_commands(&[], false).first().map_or(0, |c| c.argv.iter().position(|a| a == "unittest" || a == "pytest").map_or(0, |i| i + 1));
+        allowed.iter().any(|a| a == argv) || argv.len() > front && argv.iter().skip(front).all(|name| allowed.iter().any(|a| a.len() == front + 1 && a.last() == Some(name)))
     }
     fn run_commands(&self, tests: &[String], all: bool) -> Vec<Command> {
         if self.runner != PyRunner::Pytest {
@@ -920,8 +953,10 @@ impl Adapter for Python {
         } else {
             argv.extend(self.nested.iter().map(|d| format!("--ignore={}", strip_root(&self.root, d))));
             if !self.unusual.is_empty() {
-                argv.push(".".into());
-                argv.extend(self.unusual.iter().map(|f| safe_arg(strip_root(&self.root, f))));
+                // Named beside the directory that holds them, they would replace it or run twice, by the version of pytest.
+                let own = self.unusual.iter().map(|f| glob_escape(strip_root(&self.root, f))).map(|f| if f.contains([' ', '\'']) { format!("\"{f}\"") } else { f });
+                let names: Vec<String> = ["test_*.py", "*_test.py"].iter().map(|s| s.to_string()).chain(own).collect();
+                argv.extend(["-o".to_string(), format!("python_files={}", names.join(" "))]);
             }
         }
         vec![Command { cwd: self.root.clone(), argv }]
@@ -1094,6 +1129,7 @@ mod tests {
             test_files: Default::default(),
             nested: vec![],
             unusual: vec![],
+            unsure: Default::default(),
             named: None,
         };
         let run = py.coverage("tests/test_a.py", repo, scratch.path()).expect("a coverage run");
@@ -1189,6 +1225,7 @@ mod tests {
             test_files: Default::default(),
             nested: vec![],
             unusual: vec![],
+            unsure: Default::default(),
             named: None,
         };
 
@@ -1216,6 +1253,7 @@ mod tests {
             test_files: Default::default(),
             nested: vec![],
             unusual: vec![],
+            unsure: Default::default(),
             named: None,
         };
         assert_eq!(py(&["uv", "run"]).runner_stem(), Some("uv"));
@@ -1248,7 +1286,18 @@ mod tests {
     const UNITTEST_FILE: &str = "import unittest\n\nclass T(unittest.TestCase):\n    def test_a(self):\n        self.assertTrue(True)\n";
 
     fn with_runner(runner: PyRunner) -> Python {
-        Python { runner, root: String::new(), prefix: vec![], extra_roots: vec![], doctest: false, test_files: Default::default(), nested: vec![], unusual: vec![], named: None }
+        Python {
+            runner,
+            root: String::new(),
+            prefix: vec![],
+            extra_roots: vec![],
+            doctest: false,
+            test_files: Default::default(),
+            nested: vec![],
+            unusual: vec![],
+            unsure: Default::default(),
+            named: None,
+        }
     }
 
     fn argvs(py: &Python, tests: &[&str]) -> Vec<Vec<String>> {
@@ -1324,6 +1373,9 @@ mod tests {
         assert!(detected(&[("WORKSPACE", ""), ("pkg/BUILD", RULE), ("pkg/a_test.py", UNITTEST_FILE)]).is_empty());
         assert!(detected(&[("WORKSPACE", ""), ("pkg/BUILD", "py_test(srcs = glob([\"*.py\"]))"), ("pkg/a_test.py", UNITTEST_FILE)]).is_empty());
         assert_eq!(detected(&[("MODULE.bazel", ""), ("pkg/BUILD.bazel", "exports_files([\"lint.bzl\"])"), ("pkg/a_test.py", UNITTEST_FILE)]), ["unittest@pkg"], "no rule names it");
+        assert_eq!(detected(&[("WORKSPACE", ""), ("pkg/BUILD", "py_test(srcs = [\"test_a.py\"])"), ("pkg/tools/test_a.py", UNITTEST_FILE)]), ["unittest@pkg/tools"], "another file of that name");
+        assert_eq!(detected(&[("WORKSPACE", ""), ("BUILD", "py_test(srcs = glob([\"*.py\"]))"), ("scripts/ci/test_a.py", UNITTEST_FILE)]), ["unittest@scripts/ci"], "`*` stays in its directory");
+        assert!(detected(&[("WORKSPACE", ""), ("BUILD", "py_test(srcs = glob([\"**/*.py\"]))"), ("scripts/ci/test_a.py", UNITTEST_FILE)]).is_empty());
         assert_eq!(detected(&[("WORKSPACE", ""), ("pkg/BUILD", ""), ("tools/a_test.py", UNITTEST_FILE)]), ["unittest@tools"]);
         assert_eq!(detected(&[("WORKSPACE", ""), ("pkg/BUILD", ""), ("pkg/test_a.py", "import pytest\n")]), ["pytest@pkg"], "pytest runs without Bazel");
         let d = tempfile::tempdir().unwrap();
@@ -1371,7 +1423,41 @@ mod tests {
     #[test]
     fn pytest_gets_the_unittest_files_it_does_not_look_for_by_name() {
         let got = loose(&[("x/test_a.py", UNITTEST_FILE), ("x/testfoo.py", UNITTEST_FILE), ("x/test_b.py", "def test_f():\n    pass\n")]);
-        assert_eq!(got, ("pytest@x".into(), strs(&["x/test_a.py", "x/testfoo.py", "x/test_b.py"]), strs(&[". testfoo.py"])));
+        assert_eq!(got, ("pytest@x".into(), strs(&["x/test_a.py", "x/testfoo.py", "x/test_b.py"]), strs(&["-o python_files=test_*.py *_test.py testfoo.py"])));
+    }
+
+    #[test]
+    fn a_nested_project_does_not_decide_how_the_one_above_it_runs() {
+        let deep = ("x/a/b/c/d/e/f/test_deep.py", "import pytest\n");
+        let d = tempfile::tempdir().unwrap();
+        write_all(d.path(), &[("x/test_a.py", UNITTEST_FILE), ("x/testfoo.py", UNITTEST_FILE), deep]);
+        let names: Vec<String> = crate::detect(d.path(), &trimtest_core::config::Config::default()).iter().map(|a| a.name()).collect();
+        assert_eq!(names, ["unittest@x", "pytest@x/a/b/c/d/e/f"]);
+    }
+
+    #[test]
+    fn a_class_is_a_sign_of_tests_only_where_discover_looks() {
+        let class = "import shared\n\nclass S(shared.Base):\n    pass\n";
+        let got = loose(&[("x/test_a.py", UNITTEST_FILE), ("x/testfoo.py", class), ("x/speed_test.py", class)]);
+        assert_eq!(got.1, ["x/test_a.py", "x/testfoo.py"]);
+        let got = loose(&[("x/test_a.py", "def test_f():\n    pass\n"), ("x/testfoo.py", class), ("x/test_b.py", UNITTEST_FILE)]);
+        assert!(got.1.contains(&"x/testfoo.py".to_string()), "{got:?}");
+        let got = loose(&[("x/test_a.py", "import pytest\n"), ("x/testutil.py", class), ("x/testfoo.py", UNITTEST_FILE)]);
+        assert_eq!(got.1, ["x/test_a.py", "x/testfoo.py"], "pytest never ran a helper");
+    }
+
+    #[test]
+    fn a_run_without_tests_passes_only_for_files_that_may_have_none() {
+        let d = tempfile::tempdir().unwrap();
+        let class = "class Fake(dict):\n    pass\n";
+        write_all(d.path(), &[("x/test_a.py", UNITTEST_FILE), ("x/test_support.py", class), ("x/lone/test_fake.py", class), ("x/v1.2/test_my-bus.py", UNITTEST_FILE)]);
+        let all = crate::detect(d.path(), &trimtest_core::config::Config::default());
+        let ok = |files: &[&str]| all[0].run_commands(&strs(files), false).iter().map(|c| all[0].tolerates_exit(&c.argv, 5, "")).collect::<Vec<_>>();
+        assert_eq!(ok(&["x/test_support.py"]), [true]);
+        assert_eq!(ok(&["x/lone/test_fake.py"]), [true]);
+        assert_eq!(ok(&["x/test_support.py", "x/test_a.py"]), [false]);
+        assert_eq!(ok(&["x/v1.2/test_my-bus.py"]), [false], "unittest cannot load it, and that must show");
+        assert!(!all[0].tolerates_exit(&strs(&["python3", "-m", "unittest"]), 5, "") && !all[0].tolerates_exit(&strs(&["python3", "-m", "unittest", "test_support"]), 1, ""));
     }
 
     #[test]
@@ -1885,7 +1971,18 @@ mod soundness_tests {
     use super::*;
 
     fn with_runner(runner: PyRunner) -> Python {
-        Python { runner, root: String::new(), prefix: vec![], extra_roots: vec![], doctest: false, test_files: Default::default(), nested: vec![], unusual: vec![], named: None }
+        Python {
+            runner,
+            root: String::new(),
+            prefix: vec![],
+            extra_roots: vec![],
+            doctest: false,
+            test_files: Default::default(),
+            nested: vec![],
+            unusual: vec![],
+            unsure: Default::default(),
+            named: None,
+        }
     }
 
     fn edges_of(py: &Python, from: &str, src: &str, files: &[&str]) -> Vec<String> {
