@@ -81,8 +81,7 @@ goes on after it), an app that is stuck, and too much memory (`memory_mb`).
 
     Build it to run without being installed: `npx react-native run-windows --release --no-launch --no-deploy --no-packager
     --msbuildprops WindowsPackageType=None,WindowsAppSDKSelfContained=true`. Then copy the folder `windows/<name>/Bundle` beside the program.
-- **Only on Linux have Electron and Flutter apps been tried so far.** What is said here about them on Windows and a Mac, and about React
-  Native, comes from the source of each framework. Tests for them are there, and have not run yet.
+- Electron and Flutter are tried on Linux, Windows and a Mac, and React Native on Windows and a Mac, each with a small app with planted bugs.
 - **Tauri** apps need nothing more on Linux. Panics are found, and so are errors in the page that nothing handled: trimfuzz asks the inspector of
   WebKitGTK for them, as it does for any app that shows a page with WebKitGTK. Tried with version 2.52. For a promise it does not say
   where the error was. While the app runs, other programs on your computer can use that inspector too. To switch it off, set

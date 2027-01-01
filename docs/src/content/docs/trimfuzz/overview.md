@@ -80,10 +80,10 @@ yours. The build matters: with the wrong one, the framework hides its errors fro
 | Made with | Android | iOS simulator | Desktop |
 |---|---|---|---|
 | Native | Yes | Yes | Linux, Windows and macOS, without `discover` |
-| [Flutter](#flutter) | Yes | Yes | Linux. Not tried on Windows or macOS |
-| [React Native](#react-native) | Yes | Yes | Not tried on Windows or macOS |
+| [Flutter](#flutter) | Yes | Yes | Linux, Windows, macOS |
+| [React Native](#react-native) | Yes | Yes | Windows, macOS |
 | [Expo](#expo) | Yes | Yes | Does not apply |
-| [Electron](#electron) | Does not apply | Does not apply | Linux. Not tried on Windows or macOS |
+| [Electron](#electron) | Does not apply | Does not apply | Linux, Windows, macOS |
 | Tauri | Not tried | Not tried | Linux, without `discover` |
 
 For Android, start an emulator first. For iOS, start a simulator on a Mac with Xcode, for example with
