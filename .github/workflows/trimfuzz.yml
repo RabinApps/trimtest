@@ -118,7 +118,7 @@ jobs:
           workspaces: trimfuzz
       - run: cargo clippy --all-targets --features desktop --locked -- -D warnings
       # One at a time: they share the screen.
-      - run: cargo test --features desktop --locked --test desktop_windows -- --test-threads 1
+      - run: cargo test --features desktop --locked --lib --test desktop_windows -- --test-threads 1
 
   # The only test of the Android engine on Android itself: an emulator, and an app that crashes behind a button.
   android:
