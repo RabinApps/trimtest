@@ -329,3 +329,88 @@ fn a_recording_from_a_changed_work_tree_does_not_hide_the_change() {
     write(d.path(), "a", "bad\n");
     assert!(selected(d.path(), &["--base", "HEAD"]).contains(A));
 }
+
+/// The same with a home folder of its own.
+fn at_home(home: &Path, d: &Path, args: &[&str]) -> String {
+    let out = Command::new(env!("CARGO_BIN_EXE_trimtest")).arg("--root").arg(d).args(args).env("HOME", home).env_remove("XDG_CACHE_HOME").env("TMPDIR", home.join("tmp")).output().unwrap();
+    let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(out.status.success(), "{said}");
+    said
+}
+
+/// A folder outside `/tmp`, where every file counts as one that an earlier run left.
+fn home() -> TempDir {
+    let d = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    std::fs::create_dir(d.path().join("tmp")).unwrap();
+    d
+}
+
+#[test]
+fn an_installed_copy_counts_as_the_file_it_was_made_from() {
+    if !strace_works() {
+        return;
+    }
+    let (home, d) = (home(), tempfile::tempdir().unwrap());
+    let (home, d) = (home.path(), d.path());
+    for (p, c) in [("bin/mytool", "#!/bin/sh\necho ok\n"), ("lib/f.sh", "F=1\n"), ("u.txt", "u\n"), (A, "#!/bin/sh\n. \"$HOME/lib/f.sh\"\n\"$HOME/bin/mytool\"\n")] {
+        write(d, p, c);
+    }
+    write(home, "bin/mytool", "#!/bin/sh\necho ok\n");
+    write(home, "lib/f.sh", "F=1\n");
+    // Older than the recording.
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    let said = at_home(home, d, &["record", "--coverage"]);
+    assert!(!said.contains("every change"), "{said}");
+    assert!(reacts(d, "bin/mytool", Some("#!/bin/sh\necho no\n")));
+    assert!(reacts(d, "lib/f.sh", Some("F=2\n")));
+    assert!(!reacts(d, "u.txt", Some("x\n")));
+    write(home, "bin/mytool", "#!/bin/sh\necho built from it\n");
+    let said = at_home(home, d, &["record", "--coverage", "--remeasure"]);
+    assert!(said.contains("may be made from bin/mytool"), "{said}");
+}
+
+#[test]
+fn what_an_earlier_test_left_elsewhere_hides_nothing() {
+    if !strace_works() {
+        return;
+    }
+    let (home, d) = (home(), tempfile::tempdir().unwrap());
+    let (home, d) = (home.path(), d.path());
+    let test = "#!/bin/sh\n[ -f \"$HOME/state\" ] || cat conf.txt > \"$HOME/state\"\ncat \"$HOME/state\"\n";
+    for (p, c) in [("conf.txt", "ok\n"), (A, test), ("tests/test-b.sh", test)] {
+        write(d, p, c);
+    }
+    at_home(home, d, &["record", "--coverage"]);
+    write(d, "conf.txt", "no\n");
+    assert_eq!(selected(d, &[]), set(&[A, "tests/test-b.sh"]));
+}
+
+#[test]
+fn a_tracked_file_that_the_test_rewrites_is_no_change() {
+    if !strace_works() {
+        return;
+    }
+    let d = committed(&[("golden.out", "old\n"), (A, "#!/bin/sh\ndate +%N > golden.out\n")]);
+    record(d.path());
+    assert!(selected(d.path(), &[]).is_empty());
+    git(d.path(), &["checkout", "-q", "golden.out"]);
+    assert!(selected(d.path(), &[]).is_empty());
+}
+
+#[test]
+fn packages_that_are_not_installed_now_are_no_change() {
+    if !strace_works() {
+        return;
+    }
+    let d = tempfile::tempdir().unwrap();
+    for (p, c) in [(".gitignore", "node_modules/\n"), ("package.json", "{}\n"), ("node_modules/p/cli", "#!/bin/sh\ntrue\n"), (A, "#!/bin/sh\nnode_modules/.bin/tool\n")] {
+        write(d.path(), p, c);
+    }
+    std::fs::create_dir(d.path().join("node_modules/.bin")).unwrap();
+    std::os::unix::fs::symlink("../p/cli", d.path().join("node_modules/.bin/tool")).unwrap();
+    git(d.path(), &["init", "-q"]);
+    record(d.path());
+    std::fs::remove_dir_all(d.path().join("node_modules")).unwrap();
+    assert!(selected(d.path(), &[]).is_empty());
+    assert!(reacts(d.path(), "package.json", Some("{\"name\": \"x\"}\n")));
+}

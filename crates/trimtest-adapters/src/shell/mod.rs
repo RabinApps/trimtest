@@ -235,6 +235,8 @@ impl Adapter for Shell {
         let git: Vec<_> = ["--git-dir", "--git-common-dir"].into_iter().filter_map(git).collect();
         let own = root.join(".trimtest");
         let builds = self.files.known.declared.clone();
+        static BEGAN: std::sync::OnceLock<std::time::SystemTime> = std::sync::OnceLock::new();
+        let began = *BEGAN.get_or_init(std::time::SystemTime::now);
         let started = std::sync::Arc::new(std::sync::Mutex::new(std::time::SystemTime::now()));
         let (begin, old) = (started.clone(), file.clone());
         let step = trace::traced(commands.remove(0), &file);
@@ -248,7 +250,7 @@ impl Adapter for Shell {
             steps: vec![step],
             parse: Box::new(move || {
                 let started = started.lock().map_or(std::time::UNIX_EPOCH, |s| *s);
-                let repo = trace::Repo { root: root.clone(), git: git.clone(), top: top.clone(), own: own.clone(), builds: builds.clone(), started };
+                let repo = trace::Repo { root: root.clone(), git: git.clone(), top: top.clone(), own: own.clone(), builds: builds.clone(), began, started };
                 let seen = trace::read(&file, &repo).map_err(crate::NotMeasured)?;
                 Ok(Covered { accesses: Some(seen), ..Covered::default() })
             }),

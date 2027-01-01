@@ -204,6 +204,8 @@ pub struct Accesses {
     pub files: BTreeSet<String>,
     /// Links that led there, and the names that files have below a linked folder.
     pub links: BTreeSet<String>,
+    /// Files outside the repository that were read, and whether each was run as a program.
+    pub outside: BTreeMap<std::path::PathBuf, bool>,
     /// Where each link of the repository that was met leads.
     pub targets: BTreeMap<String, String>,
     /// Folders whose content was listed.

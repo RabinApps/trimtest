@@ -105,6 +105,8 @@ pub struct Repo {
     pub own: PathBuf,
     /// Names of the programs that the repository builds.
     pub builds: BTreeSet<String>,
+    /// When the first test started.
+    pub began: SystemTime,
     /// When the test started.
     pub started: SystemTime,
 }
@@ -243,6 +245,8 @@ struct Reader<'a> {
     served: BTreeSet<String>,
     /// Paths that were not there until the test made them.
     fresh: BTreeSet<PathBuf>,
+    /// Sockets it connected to, in case none of its own servers is there.
+    called: BTreeSet<String>,
     /// A path could not be completed.
     lost: bool,
 }
@@ -260,6 +264,7 @@ impl<'a> Reader<'a> {
             known: HashMap::new(),
             served: BTreeSet::new(),
             fresh: BTreeSet::new(),
+            called: BTreeSet::new(),
             lost: false,
         }
     }
@@ -313,6 +318,10 @@ impl<'a> Reader<'a> {
             if std::fs::symlink_metadata(&p).is_err() {
                 self.out.absent.extend(self.rel(&p));
             }
+        }
+        // At the end, because a test often calls its server before that has started.
+        if let Some(to) = self.called.iter().find(|to| !self.served.contains(*to)) {
+            self.out.every.get_or_insert_with(|| format!("talks to a server that was running before ({to})"));
         }
         Ok(self.out)
     }
@@ -471,6 +480,10 @@ impl<'a> Reader<'a> {
                 return self.make(real);
             }
         }
+        // What is only written elsewhere does not change what the test does.
+        if has("O_WRONLY") && self.rel(&real).is_none() {
+            return;
+        }
         self.opened(&p, true);
         // What the system itself says it opened.
         if let Some(said) = descriptor(c.result).filter(|d| *d != real && !self.is_made(d)) {
@@ -517,14 +530,24 @@ impl<'a> Reader<'a> {
         if self.in_git(&real) {
             return;
         }
-        if self.rel(&real).is_none() && self.out.every.is_none() {
-            let temporary = [std::env::temp_dir(), "/tmp".into(), "/var/tmp".into()].iter().any(|t| real.starts_with(t));
+        if self.rel(&real).is_none() && !real.starts_with(&self.repo.own) && real.is_file() {
+            self.out.outside.entry(real.clone()).or_default();
+            self.left_behind(&real);
+        }
+    }
+
+    /// A file outside the repository may hold what an earlier test made of files in it.
+    fn left_behind(&mut self, real: &Path) {
+        if self.out.every.is_none() {
+            let cache = std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from).or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".cache")));
+            let temporary = [std::env::temp_dir(), "/tmp".into(), "/var/tmp".into()].into_iter().chain(cache).any(|t| real.starts_with(t));
+            let recent = std::fs::metadata(real).is_ok_and(|m| [m.modified(), m.created()].into_iter().flatten().any(|t| t >= self.repo.began));
             let outside = self.repo.top.as_ref().and_then(|t| real.strip_prefix(t).ok()).filter(|_| !real.starts_with(&self.repo.root));
-            // Node names what is in its cache after the content it was made from.
-            let named_by_content = real.components().any(|c| c.as_os_str() == "node-compile-cache");
-            if let Some(p) = outside.filter(|_| real.is_file()) {
+            // Node names what is in its cache after the content it was made from. Python checks what it finds in its own.
+            let safe = real.components().any(|c| ["node-compile-cache", "__pycache__", "fontconfig"].iter().any(|n| c.as_os_str() == *n));
+            if let Some(p) = outside {
                 self.out.every = Some(format!("uses {}, which is outside the folder that trimtest looks at", p.display()));
-            } else if temporary && !named_by_content && !real.starts_with(&self.repo.own) && real.is_file() {
+            } else if (temporary || recent) && !safe {
                 self.out.every = Some(format!("reads {}, which an earlier run left", real.display()));
             }
         }
@@ -561,6 +584,11 @@ impl<'a> Reader<'a> {
         if let Some(program) = interpreter(&real).and_then(|i| if i.is_absolute() { Some(i) } else { Some(cwd?.join(i)) }).filter(|i| *i != real) {
             self.ran(&program, None);
         }
+        if !SYSTEM.iter().any(|s| real.starts_with(s)) {
+            if let Some(run) = self.out.outside.get_mut(&real) {
+                *run = true;
+            }
+        }
         let Some(name) = real.file_name().map(|n| n.to_string_lossy().into_owned()) else { return };
         let called = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let installed = self.rel(&real).is_none() && !self.is_made(&real) && !SYSTEM.iter().any(|s| real.starts_with(s));
@@ -592,8 +620,8 @@ impl<'a> Reader<'a> {
         let Some(to) = socket(c) else { return };
         let of_user = to.strip_prefix("/run/user/").and_then(|p| Some(p.split_once('/')?.1));
         let of_system = to.starts_with('/') && (SYSTEM_SOCKETS.iter().any(|s| to.starts_with(s)) || of_user.is_some_and(|n| USER_SOCKETS.iter().any(|s| n.starts_with(s)))) || to.ends_with(":53");
-        if !of_system && !self.served.contains(&to) {
-            self.out.every.get_or_insert_with(|| format!("talks to a server that was running before ({to})"));
+        if !of_system {
+            self.called.insert(to);
         }
     }
 

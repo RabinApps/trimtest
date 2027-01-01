@@ -267,6 +267,8 @@ struct Measurer<'a> {
     tool: String,
     stop: &'a [String],
     by_function: &'a [String],
+    /// The files of the repository by their name without folders.
+    by_name: std::collections::HashMap<&'a str, Vec<&'a str>>,
     /// Files that the settings leave out.
     ignore: &'a [String],
     /// How many units the adapter has.
@@ -551,6 +553,20 @@ impl Measurer<'_> {
                 absent.insert(f);
             }
         }
+        for (path, run) in &seen.outside {
+            let Some(name) = path.file_name().and_then(|n| n.to_str()) else { continue };
+            let Some(here) = self.by_name.get(name) else { continue };
+            // An installed copy: a change here reaches the test with the next installation.
+            let content = std::fs::read(path).ok().filter(|c| !c.is_empty());
+            let same: Vec<String> = here.iter().filter(|f| content.is_some() && std::fs::read(self.root.join(f)).ok() == content).map(|f| f.to_string()).collect();
+            if same.is_empty() && *run {
+                every.get_or_insert_with(|| format!("runs {}, which may be made from {}", path.display(), here[0]));
+            }
+            files.extend(same);
+        }
+        // Links that an installation makes are covered by the files that say what to install.
+        let in_sight = |l: &str| known(&l.to_string()) || self.sc.snap.range(format!("{l}/")..).next().is_some_and(|(f, _)| trimtest_core::adapter::under_root(l, f));
+        let links = seen.targets.into_iter().filter(|(l, _)| !l.split('/').any(|p| p == "node_modules") && (in_sight(l) || !self.root.join(l).exists())).collect();
         if let Some(why) = &every {
             println!("  {test} {why}; it runs for every change");
         }
@@ -571,7 +587,7 @@ impl Measurer<'_> {
             checked: Vec::new(),
             partial: false,
             dur: Some(dur_ms),
-            traced: Some(trimtest_core::map::Traced { listed: list(seen.listed), folders: list(seen.folders), absent: list(absent), links: seen.targets, every }),
+            traced: Some(trimtest_core::map::Traced { listed: list(seen.listed), folders: list(seen.folders), absent: list(absent), links, every }),
         }))
     }
 
@@ -640,6 +656,10 @@ pub(crate) fn record_coverage(
             }
             units.push((i, *test, *entry));
         }
+        let mut by_name: std::collections::HashMap<&str, Vec<&str>> = Default::default();
+        for f in sc.snap.keys() {
+            by_name.entry(f.rsplit('/').next().unwrap_or(f)).or_default().push(f);
+        }
         let measurer = Measurer {
             root,
             adapter: a.as_ref(),
@@ -650,6 +670,7 @@ pub(crate) fn record_coverage(
             tool: a.tool_version(root),
             stop: stop_globs(&cfg, &a.name()),
             by_function: function_globs(&cfg, &a.name()),
+            by_name,
             ignore: &cfg.ignore,
             of: tests.len(),
             held: jobs > 1 && units.len() > 1 && a.measures_side_by_side(),

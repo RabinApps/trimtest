@@ -1,7 +1,15 @@
 use super::*;
 
 fn repo(root: &Path) -> Repo {
-    Repo { root: root.to_path_buf(), git: vec![root.join(".git")], top: None, own: root.join(".trimtest"), builds: BTreeSet::from(["mytool".to_string()]), started: SystemTime::now() }
+    Repo {
+        root: root.to_path_buf(),
+        git: vec![root.join(".git")],
+        top: None,
+        own: root.join(".trimtest"),
+        builds: BTreeSet::from(["mytool".to_string()]),
+        began: SystemTime::now(),
+        started: SystemTime::now(),
+    }
 }
 
 /// What a trace says, with `ROOT` for the folder of the repository.
@@ -123,6 +131,9 @@ fn where_the_calls_do_not_tell_every_file_counts() {
     assert!(why("10 execve(\"/opt/mytool\", [\"mytool\"], 0x1) = 0\n").contains("built from the repository"));
     assert_eq!(why("10 execve(\"mytool\", [\"mytool\"], 0x1) = 0\n"), "");
     assert!(why("10 connect(3<TCP:[1]>, {sa_family=AF_INET, sin_port=htons(8080), sin_addr=inet_addr(\"127.0.0.1\")}, 16) = 0\n").contains("running before"));
+    // A test asks for its server until that is there.
+    let early = "10 connect(3<TCP:[1]>, {sa_family=AF_INET, sin_port=htons(8080), sin_addr=inet_addr(\"127.0.0.1\")}, 16) = -1 EINPROGRESS (Operation now in progress)\n10 bind(3<TCP:[1]>, {sa_family=AF_INET, sin_port=htons(8080), sin_addr=inet_addr(\"0.0.0.0\")}, 16) = 0\n";
+    assert_eq!(why(early), "");
     let own = "10 bind(3<TCP:[1]>, {sa_family=AF_INET, sin_port=htons(8080), sin_addr=inet_addr(\"0.0.0.0\")}, 16) = 0\n10 connect(3<TCP:[1]>, {sa_family=AF_INET, sin_port=htons(8080), sin_addr=inet_addr(\"127.0.0.1\")}, 16) = 0\n";
     assert_eq!(why(own), "");
     assert!(why("10 connect(3<UNIX-STREAM:[1]>, {sa_family=AF_UNIX, sun_path=\"/run/app.sock\"}, 20) = 0\n").contains("/run/app.sock"));

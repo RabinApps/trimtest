@@ -1751,7 +1751,11 @@ impl<'a> Pass<'a> {
         let mut seen = BTreeSet::new();
         let (Some(map), deleted) = self.ch.unmoved else { return seen };
         let Some(recordings) = map.rec.get(&self.a.name()) else { return seen };
-        let gone: BTreeSet<&String> = deleted.iter().collect();
+        // With `--base`, the recording may be from a work tree that had other content than the base.
+        let now = &self.ch.scan.snap;
+        let listed: HashSet<&String> = self.ch.all_changed.iter().chain(deleted).collect();
+        let drift: Vec<&String> = map.snap.keys().chain(now.keys().filter(|f| !map.snap.contains_key(*f))).filter(|f| !listed.contains(f) && !map.has_state(f, now.get(*f))).collect();
+        let gone: BTreeSet<&String> = deleted.iter().chain(drift.iter().copied().filter(|f| !now.contains_key(*f))).collect();
         for t in self.tests.iter().filter(|t| self.saw_all(t).is_some()) {
             // A test that was renamed itself is a changed one.
             let Some((e, traced)) = recordings.get(*t).and_then(|e| Some((e, e.traced.as_ref()?))) else { continue };
@@ -1759,12 +1763,8 @@ impl<'a> Pass<'a> {
                 chosen.add(t, format!("uses the link {link}, which led elsewhere (recorded)"), 2, "recorded");
                 seen.extend(self.ch.all_changed.iter().chain(deleted).filter(|c| crate::adapter::under_root(link, c)).cloned());
             }
-            // With `--base`, the recording may be from a work tree that had other content than the base.
-            if let Some(f) = e.files.iter().find(|f| map.snap.get(*f) != self.ch.scan.snap.get(*f)) {
-                chosen.add(t, format!("opens {f}, which changed since it was recorded"), 2, "recorded");
-            }
             let used: HashSet<&String> = e.files.iter().collect();
-            for c in self.ch.all_changed.iter().chain(deleted).chain(retouched) {
+            for c in self.ch.all_changed.iter().chain(deleted).chain(retouched).chain(drift.iter().copied()) {
                 let (is_gone, is_new) = (gone.contains(c), !map.snap.contains_key(c));
                 let why = if used.contains(c) {
                     Some(format!("opens {c} (recorded)"))
