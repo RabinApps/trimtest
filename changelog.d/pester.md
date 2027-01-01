@@ -1,0 +1,1 @@
+- PowerShell: Pester tests (`*.Tests.ps1`) are found and run with `Invoke-Pester`, versions 3 to 6. A test is selected when a script, module or other file that it names changes, directly or through the scripts it loads. Experimental.

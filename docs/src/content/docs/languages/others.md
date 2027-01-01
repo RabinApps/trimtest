@@ -164,6 +164,28 @@ To start Bazel in another way, such as through `bazelisk`, set the command:
 bazel = "bazelisk"
 ```
 
+## PowerShell (Pester)
+
+Experimental. Every `*.Tests.ps1` file with a `Describe` or `Context` block is a test. All of them are one project, wherever they lie in the
+repository, and run with `Invoke-Pester` in `pwsh`. This works with Pester 3 to 6, whichever `pwsh` finds.
+
+- A test depends on the scripts, modules and other files that it names, and on what those scripts name. trimtest follows
+  `$PSScriptRoot`, `Join-Path`, `Split-Path`, variables and strings with variables in them.
+- A path whose start is only known at run time, such as `Join-Path $Root 'lib\a.ps1'`, means every file that ends like it. One
+  whose end is not known means its whole directory.
+- A script that gets the top of the repository, or that starts `dotnet`, `npm` or another build tool, may use any file. Its tests
+  run for every change except one in the documentation.
+- `Get-Thing.Tests.ps1` also depends on `Get-Thing.ps1`.
+- A script that no test is known to use is reported when it changes. That also happens to a script that is only built into a module,
+  or whose path comes from another script as a parameter.
+
+On a machine with Windows PowerShell only, set the command:
+
+```toml
+[runner]
+pester = "powershell -NoProfile"
+```
+
 ## Python runners: unittest, nose2, behave
 
 Beside pytest, trimtest runs plain `unittest`, `nose2` and `behave` projects. `record --coverage` uses coverage.py with the
