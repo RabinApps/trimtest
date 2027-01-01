@@ -113,6 +113,16 @@ fn test(state: &Path, bug: &str) -> i32 {
         return 65;
     }
     write(json!({ "started": true }));
+    // So many sessions break off once the app has started.
+    let stumbles = state.join("stumbles");
+    if let Some(left) = std::fs::read_to_string(&stumbles).ok().and_then(|n| n.parse::<u32>().ok()) {
+        if left > 1 { std::fs::write(&stumbles, (left - 1).to_string()) } else { std::fs::remove_file(&stumbles) }.expect("the state");
+        return 65;
+    }
+    if bug == "no time" {
+        write(json!({ "end": "time" }));
+        return 0;
+    }
     let tap = |name: &str| json!({ "kind": "tap", "type": "button", "name": name });
     let mut seed = plan["seed"].as_u64().expect("a seed");
     let chosen = (0..plan["count"].as_u64().expect("a count")).map(|_| {

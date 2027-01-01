@@ -31,6 +31,9 @@ mod simulator;
 const USELESS: u32 = 3;
 /// How often a saved failure is tried again before `replay` says that it is gone.
 const TRIES: u32 = 3;
+/// How long a replay may take, besides its start, for each step. A step takes about three seconds, and took 20 on
+/// GitHub's slowest runners.
+const STEP: Duration = Duration::from_secs(30);
 /// How much of a report is saved. The start says what failed and where.
 const KEEP: usize = 4000;
 /// How long xcodebuild may take to start the test and the app.
@@ -153,13 +156,13 @@ impl Engine for Ios {
             let saved = store.failures()?.into_iter().find(|f| f.id == name);
             let input = if saved.is_some() { store.failing_input(&name)? } else { store.kept(&name)? };
             let steps = from_lines(&input)?;
-            let mut failure = None;
+            let (mut failure, mut cut) = (None, None);
             for _ in 0..if saved.is_some() { TRIES } else { 1 } {
-                let played = app.play(&Session::Replay(&steps))?;
+                let played = app.replay(&steps)?;
                 if stop.load(Ordering::SeqCst) && played.seen.is_empty() {
                     bail!("stopped");
                 }
-                played.useful()?;
+                cut = played.cut_short().then_some(played.trace.actions.len()).or(cut);
                 if played.seen.is_empty() && !played.trace.missed.is_empty() {
                     let at = played.trace.missed[0];
                     eprintln!("{name}: {} of {} steps found nothing to act on, the first being: {}", played.trace.missed.len(), steps.len(), steps.get(at).map_or("?".into(), Action::describe));
@@ -172,6 +175,9 @@ impl Engine for Ios {
                     break;
                 }
             }
+            if let (None, Some(done)) = (&failure, cut) {
+                bail!("cannot say whether {name} still fails: the time was up after {done} of {} steps. This Mac may be too busy", steps.len());
+            }
             all.push(Replayed { name, failure });
         }
         Ok(all)
@@ -183,7 +189,7 @@ impl Engine for Ios {
         let before = from_lines(&store.failing_input(&saved.id)?)?;
         let deadline = Instant::now() + time;
         let fails = |steps: &[Action]| -> Result<bool> {
-            let played = app.play(&Session::Replay(steps))?;
+            let played = app.replay(steps)?;
             if stop.load(Ordering::SeqCst) {
                 bail!("stopped");
             }
@@ -244,6 +250,11 @@ impl Played {
         self.seen.iter().find(|s| id_of(&s.failure) == id)
     }
 
+    /// Whether the time was up before the last step.
+    fn cut_short(&self) -> bool {
+        self.trace.end.as_deref() == Some("time")
+    }
+
     /// An error when the test did not get to the app, so that nothing was tried.
     fn useful(&self) -> Result<()> {
         if self.complete && self.seen.is_empty() && (!self.trace.started || self.trace.end.is_none()) {
@@ -263,6 +274,20 @@ struct App<'a> {
 }
 
 impl App<'_> {
+    /// Does these steps again. Now and then a session breaks off by itself, which says nothing about the app, so then
+    /// there is another one.
+    fn replay(&self, steps: &[Action]) -> Result<Played> {
+        let mut useless = 0;
+        loop {
+            let played = self.play(&Session::Replay(steps))?;
+            let Err(e) = played.useful() else { return Ok(played) };
+            useless += 1;
+            if useless >= USELESS {
+                return Err(e);
+            }
+        }
+    }
+
     /// Starts the app, lets the test do its steps, and reads what broke.
     fn play(&self, session: &Session) -> Result<Played> {
         let (simulator, id) = (&self.ready.simulator, &self.target.bundle_id);
@@ -275,7 +300,7 @@ impl App<'_> {
         std::fs::write(&trace, "")?;
         let (seed, seconds, actions) = match session {
             Session::New(seed, until) => (*seed, until.saturating_duration_since(Instant::now()).as_secs_f64(), None),
-            Session::Replay(steps) => (0, 60.0 + 10.0 * steps.len() as f64, Some(*steps)),
+            Session::Replay(steps) => (0, 60.0 + (STEP * steps.len() as u32).as_secs_f64(), Some(*steps)),
         };
         let plan = Plan { app: id, trace: trace.clone(), seed, count: self.target.actions, seconds, avoid: &self.target.avoid, actions };
         let plan_file = folder.path().join("plan.json");
@@ -449,7 +474,10 @@ impl Fuzz<'_> {
         // not make it one less.
         let mut repeats = false;
         if !self.app.stop.load(Ordering::SeqCst) {
-            let again = self.play(&Session::Replay(steps))?;
+            let mut again = self.play(&Session::Replay(steps))?;
+            if again.useful().is_err() {
+                again = self.play(&Session::Replay(steps))?;
+            }
             repeats = again.failure(&id).is_some();
             if let (false, NO_REPORT, Some(better)) = (repeats, signature.as_str(), again.seen.iter().find(|s| s.failure.kind != Kind::Hang)) {
                 self.save(better, input, again.took, true)?;
@@ -458,6 +486,7 @@ impl Fuzz<'_> {
             if !repeats && !self.app.stop.load(Ordering::SeqCst) {
                 let others: Vec<&str> = again.seen.iter().map(|s| s.failure.signature.as_str()).collect();
                 let others = if others.is_empty() { "nothing".into() } else { others.join(", ") };
+                let others = others + if again.cut_short() { ", but the time was up before the last step" } else { "" };
                 eprintln!("{}: {}. Tried again, {} of {} steps found their element, and what failed was: {others}", self.app.target.name, signature, again.trace.done().len(), steps.len());
             }
         }
