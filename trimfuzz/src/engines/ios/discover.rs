@@ -45,7 +45,7 @@ pub fn discover(root: &Path) -> Result<String> {
             targets(&text).into_iter().map(|(target, id)| (id, xcode_build(root, project, folder, &target))).collect()
         } else {
             let Some(ids) = expo_ids(&name, &text) else { continue };
-            let (app, build) = expo_build(root, path.parent().unwrap_or(root));
+            let (app, build) = expo_build(root, path.parent().unwrap_or(root), ids.len() > 1);
             if ids.is_empty() {
                 vec![(None, (app, build))]
             } else {
@@ -55,7 +55,13 @@ pub fn discover(root: &Path) -> Result<String> {
         for (id, (app, build)) in found {
             match id {
                 // Expo writes the Xcode project from its own config, so both can name one app.
-                Some(id) => apps.entry(id).or_insert_with(|| App { from: Vec::new(), app, build }).from.push(shown(path)),
+                Some(id) => {
+                    let known = apps.entry(id).or_insert_with(|| App { from: Vec::new(), app: String::new(), build: build.clone() });
+                    if known.app.is_empty() {
+                        (known.app, known.build) = (app, build);
+                    }
+                    known.from.push(shown(path));
+                }
                 None => unnamed.push(shown(path)),
             }
         }
@@ -131,8 +137,9 @@ fn xcode_build(root: &Path, project: &Path, folder: &Path, target: &str) -> (Str
 }
 
 /// The same for an app of Expo, which writes the Xcode project itself and keeps it out of Git. Its name is known after that.
-fn expo_build(root: &Path, folder: &Path) -> (String, String) {
-    let written = std::fs::read_dir(folder.join("ios")).into_iter().flatten().flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|e| e == "xcodeproj"));
+/// A config with `several` apps writes the project of only one of them at a time.
+fn expo_build(root: &Path, folder: &Path, several: bool) -> (String, String) {
+    let written = std::fs::read_dir(folder.join("ios")).into_iter().flatten().flatten().map(|e| e.path()).find(|p| !several && p.extension().is_some_and(|e| e == "xcodeproj"));
     if let Some((project, target)) = written.as_deref().and_then(|p| Some((p, p.file_stem()?.to_str()?))) {
         return xcode_build(root, project, &folder.join("ios"), target);
     }
@@ -240,6 +247,16 @@ mod tests {
         let (text, ids) = project(&[config, ("package.json", "{}"), (".gitignore", "/ios\n"), ("ios/Shop.xcodeproj/project.pbxproj", &xcode("Shop", "com.acme.shop", ""))]);
         assert_eq!(ids, ["com.acme.shop"], "{text}");
         assert!(text.contains("# app = \"ios/build/Build/Products/Release-iphonesimulator/Shop.app\"") && text.contains("-workspace \"ios/Shop.xcworkspace\""), "{text}");
+    }
+
+    #[test]
+    fn only_the_expo_app_that_has_an_xcode_project_gets_its_path() {
+        let config = ("app.config.js", "const dev = process.env.DEV;\nexport default { ios: { bundleIdentifier: dev ? 'com.acme.dev' : 'com.acme.shop' } };\n");
+        let (text, ids) = project(&[config, ("package.json", "{}"), ("ios/Shop.xcodeproj/project.pbxproj", &xcode("Shop", "com.acme.shop", ""))]);
+        assert_eq!(ids, ["com.acme.dev", "com.acme.shop"], "{text}");
+        assert_eq!(text.matches("/Shop.app\"").count(), 1, "{text}");
+        let dev = text.find("com.acme.dev").unwrap();
+        assert!(text.find("/Shop.app\"").unwrap() > dev && text.contains("npx expo prebuild -p ios"), "{text}");
     }
 
     #[test]

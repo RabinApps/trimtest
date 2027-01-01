@@ -1,0 +1,120 @@
+//! Sees and uses an app the way a screen reader does, through the crate xa11y. Nothing here moves the mouse or presses a
+//! key, so a step can only reach the app itself and never another window.
+use super::step::{Element, Kind, Step};
+use anyhow::{bail, Context, Result};
+use std::time::Duration;
+use xa11y::{capture::CaptureOptions, App, AppExt, Error, Role};
+
+/// Longer than any screen that answers needs.
+const READ: Duration = Duration::from_secs(3);
+
+/// An element on the screen, to act on.
+pub struct Handle(xa11y::Element);
+
+pub struct Screen(App);
+
+pub enum Look {
+    Elements(Vec<(Element, Handle)>),
+    /// The app does not answer.
+    Silent,
+    /// The app has no window any more, or is just ending.
+    Gone,
+}
+
+/// Whether apps can be seen here at all. It must not start a thread: the network is cut off only after it.
+pub fn ready() -> Result<()> {
+    if !cfg!(target_os = "linux") {
+        bail!("trimfuzz can use desktop apps only on Linux so far");
+    }
+    let set = |name: &str| std::env::var_os(name).is_some_and(|v| !v.is_empty());
+    if !set("DISPLAY") && !set("WAYLAND_DISPLAY") {
+        bail!("there is no screen: neither DISPLAY nor WAYLAND_DISPLAY is set. Without one, run trimfuzz with `xvfb-run -a`");
+    }
+    if !set("DBUS_SESSION_BUS_ADDRESS") {
+        bail!("there is no session bus, through which apps are seen: DBUS_SESSION_BUS_ADDRESS is not set. Run trimfuzz with `dbus-run-session --`");
+    }
+    Ok(())
+}
+
+impl Screen {
+    /// The app of one of these processes, once it shows one.
+    pub fn open(processes: &[u32]) -> Result<Option<Screen>> {
+        let apps = App::list().context("cannot see the apps on this screen. On Linux this needs the package at-spi2-core")?;
+        for app in apps.into_iter().filter(|a| a.pid.is_some_and(|p| processes.contains(&p))) {
+            if app.children().is_ok_and(|c| !c.is_empty()) {
+                return Ok(Some(Screen(app)));
+            }
+        }
+        Ok(None)
+    }
+
+    /// The process that shows it, which need not be the one that was started.
+    pub fn process(&self) -> Option<u32> {
+        self.0.pid
+    }
+
+    /// Everything that a person could use now.
+    pub fn look(&self) -> Look {
+        let silent = |e: &Error| matches!(e, Error::Timeout { .. });
+        let all = match self.0.capture(&CaptureOptions::new().timeout(READ)) {
+            Ok(all) => all,
+            Err(e) if silent(&e) => return Look::Silent,
+            Err(_) => return Look::Gone,
+        };
+        let root = all.root();
+        if let Some(failed) = root.errors.first() {
+            return if silent(&failed.error) { Look::Silent } else { Look::Gone };
+        }
+        // Cut off before it said anything.
+        if all.truncated.by_time && all.nodes.len() == 1 {
+            return Look::Silent;
+        }
+        if root.children.is_empty() {
+            return Look::Gone;
+        }
+        // A person cannot use what is behind a dialog that asks for an answer first. The newest one comes last.
+        let modal = all.nodes.iter().rposition(|n| n.data().states.modal && n.data().states.visible);
+        let within = modal.map_or_else(|| (0..all.nodes.len()).collect(), |at| all.subtree(at));
+        let found = within.into_iter().filter_map(|at| element(&all.nodes[at].element).map(|e| (e, Handle(all.nodes[at].element.clone()))));
+        Look::Elements(found.collect())
+    }
+}
+
+/// `None` when nothing can be done with it.
+fn element(element: &xa11y::Element) -> Option<Element> {
+    let data = element.data();
+    if !data.states.enabled || !data.states.visible {
+        return None;
+    }
+    let mut kinds: Vec<Kind> = data.actions.iter().filter_map(|a| Kind::of(a)).collect();
+    // Some apps offer one thing by two names.
+    if kinds.contains(&Kind::Press) {
+        kinds.retain(|k| *k != Kind::Toggle);
+    }
+    if data.states.editable && matches!(data.role, Role::TextField | Role::TextArea | Role::ComboBox) {
+        kinds.push(Kind::Type);
+    }
+    let range = (data.min_value.unwrap_or(0.0), data.max_value.unwrap_or(0.0));
+    if matches!(data.role, Role::Slider | Role::SpinButton) && range.0 < range.1 && (range.1 - range.0).is_finite() {
+        kinds.push(Kind::Set);
+    }
+    let name = data.name.clone().or_else(|| data.placeholder.clone()).unwrap_or_default();
+    (!kinds.is_empty()).then(|| Element { role: data.role.to_snake_case().into(), name, kinds, range })
+}
+
+/// Does the step. Whether it worked shows when the app is looked at again: one that just crashed gives an error here, and
+/// so does one that took the element away a moment ago.
+pub fn act(Handle(element): &Handle, step: &Step) {
+    let _ = match step.kind {
+        Kind::Press => element.press(),
+        Kind::Toggle => element.toggle(),
+        Kind::Select => element.select(),
+        Kind::Expand => element.expand(),
+        Kind::Collapse => element.collapse(),
+        Kind::ShowMenu => element.show_menu(),
+        Kind::Increment => element.increment(),
+        Kind::Decrement => element.decrement(),
+        Kind::Type => element.set_value(step.text.as_deref().unwrap_or_default()),
+        Kind::Set => element.set_numeric_value(step.value.unwrap_or_default()),
+    };
+}
