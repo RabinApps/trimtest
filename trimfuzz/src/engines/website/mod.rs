@@ -113,7 +113,10 @@ impl Engine for Website {
             }
             match run.walk(&mut session, left.min(WALK)) {
                 // Ctrl-C while the server starts again. What was found before is still shown.
-                Err(_) if stop.load(Ordering::SeqCst) => break,
+                Err(e) if stop.load(Ordering::SeqCst) => {
+                    eprintln!("{}: {e:#}", self.name);
+                    break;
+                }
                 other => other?,
             }
         }

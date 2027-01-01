@@ -12,6 +12,10 @@ repository = "https://github.com/RabinApps/trimtest"
 description = "Finds crashes, hangs and runaway memory in programs by sending them varied and broken input."
 publish = false
 
+[features]
+# Desktop apps. Not on by default, because on Linux it needs a system library to build: libxkbcommon-dev on Debian and Ubuntu.
+desktop = ["dep:xa11y"]
+
 [dependencies]
 anyhow = "1"
 blake3 = "1"
@@ -28,6 +32,7 @@ serde_json = "1"
 tempfile = "3"
 toml = "0.8"
 trimtest-core = { path = "../crates/trimtest-core" }
+xa11y = { version = "0.17.2", default-features = false, optional = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

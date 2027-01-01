@@ -233,7 +233,7 @@ pub fn memory_of(pid: u32) -> u64 {
 
 /// A process and all it started.
 #[cfg(target_os = "linux")]
-fn tree_of(pid: u32) -> Vec<u32> {
+pub fn tree_of(pid: u32) -> Vec<u32> {
     let mut all = vec![pid];
     let mut next = 0;
     while let Some(pid) = all.get(next) {
@@ -245,6 +245,12 @@ fn tree_of(pid: u32) -> Vec<u32> {
         next += 1;
     }
     all
+}
+
+/// Only the process itself, so far.
+#[cfg(not(target_os = "linux"))]
+pub fn tree_of(pid: u32) -> Vec<u32> {
+    vec![pid]
 }
 
 /// Whether a program and all it started use more memory than this. While it starts another program, the two can share all

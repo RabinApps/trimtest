@@ -172,7 +172,8 @@ pub fn messages(log: &str) -> String {
 
 /// Errors in Dart that the app did not handle. Flutter goes on after one.
 pub fn dart_errors(messages: &str) -> Vec<Seen> {
-    let lines: Vec<&str> = messages.lines().map(|l| l.strip_prefix("flutter: ").unwrap_or(l)).collect();
+    // An empty line comes as `flutter:`, without the space.
+    let lines: Vec<&str> = messages.lines().map(|l| l.strip_prefix("flutter:").map_or(l, |l| l.strip_prefix(' ').unwrap_or(l))).collect();
     app_errors::dart_errors(&lines)
 }
 
@@ -183,6 +184,14 @@ mod tests {
 
     const UDID: &str = "11111111-2222-3333-4444-555555555555";
     const APP: App = App { bundle_id: "com.acme.shop", program: "Shop", udid: UDID, since: 1_798_756_000 };
+
+    /// As the simulator logged it.
+    #[test]
+    fn an_error_that_flutter_reports_again_is_the_same_one() {
+        let log = "flutter: ══╡ EXCEPTION CAUGHT BY GESTURE ╞═══\nflutter: The following StateError was thrown while handling a gesture:\nflutter: Bad state: nothing to pay for\nflutter:\nflutter: When the exception was thrown, this was the stack:\nflutter: #0      _ShopState._pay (package:shop/main.dart:21:24)\nflutter: Another exception was thrown: Bad state: nothing to pay for\n";
+        let found: Vec<String> = dart_errors(log).into_iter().map(|s| s.failure.signature).collect();
+        assert_eq!(found, ["Dart StateError at _ShopState._pay (package:shop/main.dart:21:24)"]);
+    }
 
     fn report(more: Value) -> String {
         let mut body = json!({

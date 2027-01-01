@@ -79,6 +79,31 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y postgresql
       - run: cargo test --locked --test "$ENGINE" -- --test-threads 2
 
+  # Desktop apps on Linux, on a screen that only exists in memory.
+  desktop:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      TRIMFUZZ_REQUIRE_TOOLS: "1"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: trimfuzz
+      - run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-dev dbus xvfb xauth at-spi2-core python3-gi gir1.2-gtk-3.0
+      - run: |
+          npm install --ignore-scripts --no-audit --no-fund --prefix "$RUNNER_TEMP/shop" electron@45.8.3
+          node "$RUNNER_TEMP/shop/node_modules/electron/install.js"
+          echo "TRIMFUZZ_TEST_ELECTRON=$RUNNER_TEMP/shop/node_modules/electron/dist/electron" >> "$GITHUB_ENV"
+      - run: cargo clippy --all-targets --features desktop --locked -- -D warnings
+      - run: cargo test --features desktop --locked --test desktop -- --test-threads 4
+
   # The only test of the Android engine on Android itself: an emulator, and an app that crashes behind a button.
   android:
     runs-on: ubuntu-latest
