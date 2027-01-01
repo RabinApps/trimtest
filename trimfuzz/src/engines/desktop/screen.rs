@@ -110,10 +110,22 @@ impl Screen {
     }
 }
 
-/// Whether the app did not answer, or not in time. macOS waits two seconds for each answer, and then says `kAXErrorCannotComplete`. It
-/// says the same about an app that is just ending, which shows soon after.
+/// Whether the app did not answer, or not in time. A Mac says the same about an app that is just ending, which shows soon after.
 fn silent(error: &Error) -> bool {
-    matches!(error, Error::Timeout { .. }) || cfg!(target_os = "macos") && matches!(error, Error::Platform { code: -25204, .. })
+    /// What the system says about it and the crate passes on as it is: `kAXErrorCannotComplete` on a Mac, and `ERROR_TIMEOUT` and
+    /// `UIA_E_TIMEOUT` on Windows.
+    const TIMEOUTS: &[i32] = if cfg!(target_os = "macos") {
+        &[-25204]
+    } else if cfg!(windows) {
+        &[0x8007_05b4_u32 as i32, 0x8013_1505_u32 as i32]
+    } else {
+        &[]
+    };
+    match error {
+        Error::Timeout { .. } => true,
+        Error::Platform { code, .. } => TIMEOUTS.iter().any(|t| i64::from(*t) == *code),
+        _ => false,
+    }
 }
 
 /// `None` when nothing can be done with it.
