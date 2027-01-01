@@ -1531,6 +1531,7 @@ dependencies = [
  "trimtest-core",
  "windows-sys 0.101.0",
  "xa11y",
+ "zbus",
 ]
 
 [[package]]

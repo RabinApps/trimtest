@@ -1,0 +1,12 @@
+<title>Shop</title>
+<p id="count">0</p>
+<button onclick="count.textContent = ++cart">Add</button>
+<button onclick="alert('In the cart: ' + cart)">Tell</button>
+<button onclick="require('electron').ipcRenderer.sendSync('ask')">Ask</button>
+<button onclick="require('electron').ipcRenderer.sendSync('forgotten')">Wait</button>
+<button onclick="require('electron').ipcRenderer.sendSync('slow')">Look</button>
+<script>
+  let cart = 0;
+  // Busy, while the page itself is not.
+  new Worker(URL.createObjectURL(new Blob(["for (;;);"])));
+</script>

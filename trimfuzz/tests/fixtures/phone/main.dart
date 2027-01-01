@@ -31,9 +31,12 @@ class _ShopState extends State<Shop> {
     setState(() => _paid = 0);
   }
 
+  /// On Linux one of them is an `InkWell`, which does not say whether it is enabled.
   Widget _button(String label, VoidCallback action) => Expanded(
     child: SizedBox.expand(
-      child: TextButton(onPressed: action, child: Text(label)),
+      child: label == 'Send' && Theme.of(context).platform == TargetPlatform.linux
+          ? InkWell(onTap: action, child: Text(label))
+          : TextButton(onPressed: action, child: Text(label)),
     ),
   );
 

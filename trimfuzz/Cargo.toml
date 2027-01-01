@@ -14,7 +14,7 @@ publish = false
 
 [features]
 # Desktop apps. Not on by default, because on Linux it needs a system library to build: libxkbcommon-dev on Debian and Ubuntu.
-desktop = ["dep:xa11y"]
+desktop = ["dep:xa11y", "dep:zbus"]
 
 [dependencies]
 anyhow = "1"
@@ -36,6 +36,10 @@ xa11y = { version = "0.17.2", default-features = false, optional = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# What xa11y itself uses, with the same features.
+zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"], optional = true }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_System_Diagnostics_ToolHelp", "Win32_System_ProcessStatus", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }

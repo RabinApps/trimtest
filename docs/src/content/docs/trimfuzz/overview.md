@@ -80,11 +80,12 @@ yours. The build matters: with the wrong one, the framework hides its errors fro
 | Made with | Android | iOS simulator | Desktop |
 |---|---|---|---|
 | Native | Yes | Yes | Linux and Windows, without `discover` |
-| [Flutter](#flutter) | Yes | Yes | Not yet |
+| [Flutter](#flutter) | Yes | Yes | Linux |
 | [React Native](#react-native) | Yes | Yes | Not yet |
 | [Expo](#expo) | Yes | Yes | Does not apply |
 | [Capacitor](#capacitor) | New, not tried on an emulator yet | New, not tried on a simulator yet | Does not apply |
 | [Electron](#electron) | Does not apply | Does not apply | Linux. Not tried on Windows |
+| Tauri | Not tried | Not tried | Linux, without `discover` |
 
 A Mac as the desktop is not supported yet.
 
@@ -98,6 +99,7 @@ Build a debug version with its errors going to the log:
 ```bash
 flutter build apk --debug --dart-define=flutter.inspector.structuredErrors=false               # Android
 flutter build ios --simulator --debug --dart-define=flutter.inspector.structuredErrors=false   # iOS
+flutter build linux --debug --dart-define=flutter.inspector.structuredErrors=false             # Linux
 ```
 
 Without the last option a debug build hides the errors that Flutter catches itself, such as those in a tap.
@@ -138,12 +140,13 @@ Leave the web app unminified, so that errors in different places have different 
 
 ### Electron
 
-Start the app with two options, which `trimfuzz discover` adds. Without them trimfuzz sees neither its window nor its errors:
+Start the app with three options, which `trimfuzz discover` adds. Without them trimfuzz sees neither its window, nor its errors, nor a
+page that is stuck or that crashed:
 
 ```toml
 [[desktop]]
 name = "shop"
-command = ["./node_modules/electron/dist/electron", ".", "--force-renderer-accessibility", "--enable-logging=stderr"]
+command = ["./node_modules/electron/dist/electron", ".", "--force-renderer-accessibility", "--enable-logging=stderr", "--remote-debugging-port=0"]
 ```
 
 If Electron says that its sandbox cannot start, as it does in many containers, add `--no-sandbox` too.

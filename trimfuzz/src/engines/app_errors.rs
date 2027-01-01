@@ -5,6 +5,7 @@
 //! `BridgeWebChromeClient.java`, `native-bridge.ts` and `WebViewDelegationHandler.swift`.
 use crate::oracle::{steady, Failure, Kind};
 use regex::Regex;
+use serde_json::Value;
 use std::sync::LazyLock;
 
 /// A failure, and the part of the output that shows it.
@@ -46,7 +47,7 @@ fn error_name(error: &str) -> String {
 
 /// An error in a page, at a line of one of its files. The address of the file differs between computers.
 fn in_page(error: &str, url: &str, line: &str) -> String {
-    let file = url.split(['?', '#']).next().unwrap_or_default().rsplit('/').next().unwrap_or_default();
+    let file = file_of(url);
     format!("JavaScript {} at {}:{line}", error_name(error), if file.is_empty() { "the page" } else { file })
 }
 
@@ -101,6 +102,28 @@ pub fn electron_errors(lines: &[&str]) -> Vec<Seen> {
         }
     }
     found
+}
+
+fn file_of(url: &str) -> &str {
+    url.split(['?', '#']).next().unwrap_or_default().rsplit('/').next().unwrap_or_default()
+}
+
+/// The error in a message that WebKitGTK tells its inspector, if nothing handled it. What an app itself writes to the console
+/// has another source. WebKitGTK does not say where a promise was rejected.
+pub fn webkit_error(message: &Value) -> Option<Seen> {
+    if message["source"] != "javascript" || message["level"] != "error" {
+        return None;
+    }
+    // WebKit says the last one when a page is slow to settle. The specification calls it harmless.
+    let text = message["text"].as_str().filter(|t| !t.starts_with("ResizeObserver loop"))?;
+    let error = error_name(text.strip_prefix("Unhandled Promise Rejection: ").unwrap_or(text));
+    let (url, line) = (message["url"].as_str().unwrap_or_default(), message["line"].as_u64().unwrap_or(0));
+    if line == 0 {
+        return Some(seen(Kind::Uncaught, format!("JavaScript {error} at an unknown place"), &[text]));
+    }
+    // The first page of an app has no name of its own: `tauri://localhost/`.
+    let file = Some(file_of(url)).filter(|f| !f.is_empty()).unwrap_or("index.html");
+    Some(seen(Kind::Uncaught, format!("JavaScript {error} at {file}:{line}"), &[text, &format!("    at {url}:{line}:{}", message["column"])]))
 }
 
 /// The line for every error that Flutter catches after the first one. It does not say where the error was.
@@ -175,6 +198,25 @@ mod tests {
         let found = electron_errors(&log.lines().collect::<Vec<_>>());
         let signatures: Vec<&str> = found.iter().map(|s| s.failure.signature.as_str()).collect();
         assert_eq!(signatures, ["JavaScript TypeError at e.html:1", "JavaScript RangeError at a.js:40", "JavaScript Error at e.js:2:151"]);
+    }
+
+    /// As WebKitGTK 2.52 told them about a Tauri app, without the stacks and the times.
+    #[test]
+    fn reads_the_errors_of_webkit() {
+        let signature = |message: &str| webkit_error(&serde_json::from_str(message).unwrap()).map(|s| s.failure.signature);
+        let short = r#"{"source":"javascript","level":"error","text":"TypeError: null is not an object (evaluating 'null.short')","type":"log","line":5,"column":15,"url":"tauri://localhost/","repeatCount":1}"#;
+        assert_eq!(signature(short).unwrap(), "JavaScript TypeError at index.html:5");
+        assert_eq!(signature(&short.replace("localhost/", "localhost/src/a.js?t=1")).unwrap(), "JavaScript TypeError at a.js:5");
+        let promise = r#"{"source":"javascript","level":"error","text":"Unhandled Promise Rejection: TypeError: p","type":"log","line":0,"column":0,"url":"","repeatCount":1}"#;
+        assert_eq!(signature(promise).unwrap(), "JavaScript TypeError at an unknown place");
+        // What the app wrote itself, a layout that was slow to settle, and a file that is missing.
+        for other in [
+            r#"{"source":"console-api","level":"error","text":"TypeError: handled","type":"log","line":1,"column":14,"url":"","repeatCount":1}"#,
+            r#"{"source":"javascript","level":"error","text":"ResizeObserver loop completed with undelivered notifications.","type":"log","line":0,"column":0,"url":"","repeatCount":1}"#,
+            r#"{"source":"network","level":"error","text":"Failed to load resource: Error resolving “nope.invalid”: Name or service not known","type":"log","line":0,"column":0,"url":"http://nope.invalid/","repeatCount":1}"#,
+        ] {
+            assert_eq!(signature(other), None, "{other}");
+        }
     }
 
     /// After `logJSError` in Capacitor 9.2.1, and not a recording. The terminal that it prints to ends lines with `\r\n`.

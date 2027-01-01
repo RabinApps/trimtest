@@ -96,11 +96,18 @@ jobs:
       - run: |
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           sudo apt-get update
-          sudo apt-get install -y libxkbcommon-dev dbus xvfb xauth at-spi2-core python3-gi gir1.2-gtk-3.0
+          sudo apt-get install -y libxkbcommon-dev dbus xvfb xauth at-spi2-core python3-gi gir1.2-gtk-3.0 gir1.2-webkit2-4.1
       - run: |
           npm install --ignore-scripts --no-audit --no-fund --prefix "$RUNNER_TEMP/shop" electron@45.8.3
           node "$RUNNER_TEMP/shop/node_modules/electron/install.js"
           echo "TRIMFUZZ_TEST_ELECTRON=$RUNNER_TEMP/shop/node_modules/electron/dist/electron" >> "$GITHUB_ENV"
+      - run: |
+          sudo apt-get install -y clang cmake ninja-build libgtk-3-dev
+          curl -fsSLo "$RUNNER_TEMP/flutter.tar.xz" https://storage.googleapis.com/flutter_infra_release/releases/stable/linux/flutter_linux_3.50.4-stable.tar.xz
+          echo "42e2c5ae1fb14b1653570b17d5f7b30d11cc3fb412d03e695ef8150bb8abf468  $RUNNER_TEMP/flutter.tar.xz" | sha256sum -c
+          tar xf "$RUNNER_TEMP/flutter.tar.xz" -C "$RUNNER_TEMP"
+          PATH="$RUNNER_TEMP/flutter/bin:$PATH" sh tests/fixtures/phone/build.sh flutter linux
+          echo "TRIMFUZZ_TEST_FLUTTER=$PWD/tests/fixtures/phone/out/flutter-shop/build/linux/x64/debug/bundle/shop" >> "$GITHUB_ENV"
       - run: cargo clippy --all-targets --features desktop --locked -- -D warnings
       - run: cargo test --features desktop --locked --test desktop -- --test-threads 4
 

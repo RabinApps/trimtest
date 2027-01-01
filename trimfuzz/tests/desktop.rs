@@ -150,26 +150,88 @@ fn finds_a_bad_exit_code() {
     }
 }
 
-/// An error in the page, which the app survives, and a crash of the whole app. It needs the program of Electron, whose path
-/// a variable says.
-#[test]
-fn finds_both_bugs_of_an_electron_app() {
-    let Ok(electron) = std::env::var("TRIMFUZZ_TEST_ELECTRON") else {
-        assert_ne!(std::env::var("TRIMFUZZ_REQUIRE_TOOLS").as_deref(), Ok("1"), "TRIMFUZZ_TEST_ELECTRON is not set");
-        return eprintln!("skipped, because Electron is missing");
-    };
-    let app = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/desktop/electron");
+/// The path in this variable, to an app that is made with a framework. Without it a test is skipped, as in `ready`.
+fn framework(variable: &str) -> Option<String> {
+    let path = std::env::var(variable).ok();
+    assert!(path.is_some() || std::env::var("TRIMFUZZ_REQUIRE_TOOLS").as_deref() != Ok("1"), "{variable} is not set");
+    path.filter(|_| ready())
+}
+
+/// Finds these failures of the app with this config, and no others.
+fn finds_all(more: &str, signatures: &[&str]) {
     let shop = Shop::new("", "");
-    let config = format!("[[desktop]]\nname = 'shop'\ncommand = [{electron:?}, {app:?}, '--no-sandbox', '--force-renderer-accessibility', '--enable-logging=stderr']\n");
-    std::fs::write(shop.0.path().join("trimfuzz.toml"), config).unwrap();
+    std::fs::write(shop.0.path().join("trimfuzz.toml"), format!("[[desktop]]\nname = 'shop'\n{more}\n")).unwrap();
     let mut found = std::collections::BTreeSet::new();
     for seed in 1..=12 {
         found.extend(shop.fuzz(10, seed).iter().map(|f| f["signature"].as_str().unwrap().to_string()));
-        if found.len() > 1 {
+        if found.len() >= signatures.len() {
             break;
         }
     }
-    assert_eq!(found.into_iter().collect::<Vec<_>>(), ["JavaScript TypeError at index.html:5", r#"segmentation fault after press button "Pay""#]);
+    assert_eq!(found.into_iter().collect::<Vec<_>>(), signatures);
+}
+
+/// An error in the page, which the app survives, and a crash of the whole app. The variable names the program of Electron.
+#[test]
+fn finds_both_bugs_of_an_electron_app() {
+    if let Some(electron) = framework("TRIMFUZZ_TEST_ELECTRON") {
+        let app = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/desktop/electron");
+        let command = [&electron, app, "--no-sandbox", "--force-renderer-accessibility", "--enable-logging=stderr"];
+        finds_all(&format!("command = {command:?}"), &["JavaScript TypeError at index.html:5", r#"segmentation fault after press button "Pay""#]);
+    }
+}
+
+/// The app goes on with a page that is stuck or that crashed, and answers for it.
+#[test]
+fn finds_a_stuck_and_a_crashed_page_of_an_electron_app() {
+    if let Some(electron) = framework("TRIMFUZZ_TEST_ELECTRON") {
+        let more = format!("command = {:?}\nhang = 3", with_pages(&electron, "pages.html"));
+        finds_all(&more, &[r#"the page crashed after press button "Show""#, r#"the page did not answer after press button "Search""#]);
+    }
+}
+
+/// A page that waits for someone to close a dialog is not stuck, and neither is one that waits for the main process.
+#[test]
+fn an_electron_page_that_waits_is_not_stuck() {
+    if let Some(electron) = framework("TRIMFUZZ_TEST_ELECTRON") {
+        for avoid in ["^(Ask|Wait|Look)$", "^(Ask|Wait|Tell)$", "^(Tell|Wait|Look)$", "^(Tell|Ask|Look)$"] {
+            let shop = Shop::new("", "");
+            let config = format!("[[desktop]]\nname = 'shop'\ncommand = {:?}\nhang = 2\navoid = ['{avoid}']\n", with_pages(&electron, "dialogs.html"));
+            std::fs::write(shop.0.path().join("trimfuzz.toml"), config).unwrap();
+            let out = shop.run(&["fuzz", "--time", "10"]);
+            assert!(out.status.success(), "{avoid}: {}", text(&out));
+            // trimfuzz closes an `alert` and goes on, and so it does after an answer that was slow.
+            assert_eq!(text(&out).contains("ended early, at a dialog"), !avoid.contains("Ask|Wait"), "{avoid}: {}", text(&out));
+        }
+    }
+}
+
+fn with_pages(electron: &str, page: &str) -> [String; 7] {
+    let app = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/desktop/electron");
+    [electron, app, page, "--no-sandbox", "--force-renderer-accessibility", "--enable-logging=stderr", "--remote-debugging-port=0"].map(String::from)
+}
+
+/// Both are errors in a page, which the app survives, and one does not say where it is. It also needs WebKitGTK for Python.
+#[test]
+fn finds_the_errors_in_a_page_of_webkitgtk() {
+    if ready() {
+        let python = python();
+        let webkit = Command::new(&python).args(["-c", "import gi; gi.require_version('WebKit2', '4.1')"]).output().unwrap();
+        if !webkit.status.success() {
+            assert_ne!(std::env::var("TRIMFUZZ_REQUIRE_TOOLS").as_deref(), Ok("1"), "{}", text(&webkit));
+            return eprintln!("skipped, because WebKitGTK is missing");
+        }
+        let app = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/desktop/webkit.py");
+        finds_all(&format!("command = [{python:?}, {app:?}]"), &["JavaScript RangeError at an unknown place", "JavaScript TypeError at shop.html:4"]);
+    }
+}
+
+/// The variable names the app that `tests/fixtures/phone/build.sh flutter linux` builds.
+#[test]
+fn finds_both_bugs_of_a_flutter_app() {
+    if let Some(app) = framework("TRIMFUZZ_TEST_FLUTTER") {
+        finds_all(&format!("command = [{app:?}]"), &["Dart Bad state at _ShopState._pay (package:shop/main.dart:21:24)", "Dart Bad state at _ShopState._send (package:shop/main.dart:30:21)"]);
+    }
 }
 
 #[test]

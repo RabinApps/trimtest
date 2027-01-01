@@ -1,6 +1,7 @@
 #!/bin/sh
 # Makes an app with the framework's own template, puts the shop in it, and builds it the way `trimfuzz discover` says:
 #   sh build.sh flutter|react-native|expo|capacitor android|ios
+#   sh build.sh flutter linux
 # The app is in out/<framework>-shop. It needs Flutter or Node (24 for Capacitor), and the Android SDK in ANDROID_HOME or a Mac with Xcode.
 set -eu
 cd "$(dirname "$0")"
@@ -30,6 +31,7 @@ flutter)
     case $platform in
     android) set -- apk --target-platform android-x64 ;;
     ios) set -- ios --simulator ;;
+    linux) set -- linux ;;
     esac
     (cd "$app" && flutter build "$@" --debug --dart-define=flutter.inspector.structuredErrors=false)
     ;;
