@@ -192,3 +192,27 @@ fn what_an_example_takes_from_the_repository_around_it_runs_it_in_full() {
     let found = select_after(d.path(), &files, &|d| std::fs::rename(d.join("rules/defs.bzl"), d.join("rules/defs2.bzl")).unwrap());
     assert!(of(&found, "bazel@examples/one").0, "{found:?}");
 }
+
+#[test]
+fn a_target_that_is_gone_from_its_build_file_selects_who_still_uses_it() {
+    let files = [
+        ("WORKSPACE", ""),
+        ("l/BUILD", "cc_library(name = \"k\", srcs = [\"k.cc\"])\ncc_library(name = \"o\", srcs = [\"o.cc\"])\ncc_test(name = \"l_test\", srcs = [\"l_test.cc\"], deps = [\":o\"])\n"),
+        ("l/k.cc", ""),
+        ("l/o.cc", ""),
+        ("l/l_test.cc", ""),
+        ("p/BUILD", "cc_test(name = \"e\", srcs = [\"e.cc\"], deps = [\"//l:k\"])\ncc_test(name = \"n\", srcs = [\"n.cc\"])\n"),
+        ("p/e.cc", ""),
+        ("p/n.cc", ""),
+        ("q/BUILD", "cc_library(name = \"q\", srcs = [\"q.cc\"], deps = [\"//l:k\"])\n"),
+        ("q/q.cc", ""),
+        ("r/BUILD", "cc_test(name = \"g\", srcs = [\"g.cc\"], deps = [\"//q\"])\n"),
+        ("r/g.cc", ""),
+    ];
+    let without = files[1].1.split_once('\n').unwrap().1.to_string();
+    for build in [files[1].1.replace("\"k\"", "\"k2\""), without] {
+        let d = tempfile::tempdir().unwrap();
+        let found = select_after(d.path(), &files, &|d| std::fs::write(d.join("l/BUILD"), &build).unwrap());
+        assert_eq!(of(&found, "bazel"), (false, ["l/l_test.cc", "p/e.cc", "r/g.cc"].map(String::from).to_vec()), "{build}");
+    }
+}

@@ -360,7 +360,9 @@ impl Reader<'_> {
     /// looks like: toolchains, lock files, patches, BUILD files for other repositories.
     fn pointed_at(&self, graph: &mut Graph, text: &dyn Fn(&str) -> String) {
         let mut t = Target::default();
-        let parsed = || graph.workspace.iter().filter_map(|f| Some((self.workspace_of(parent(f)), self.parsed.get(f)?)));
+        // A macro of another repository is called from this workspace, and its labels may mean either.
+        let homes = |f: &str| BTreeSet::from([self.root, self.workspace_of(parent(f))]);
+        let parsed = || graph.workspace.iter().filter_map(|f| Some((f, self.parsed.get(f)?))).flat_map(|(f, p)| homes(f).into_iter().map(move |at| (at, p)));
         for (at, call) in parsed().flat_map(|(at, p)| p.calls.iter().map(move |c| (at, c))) {
             let used = call.function.starts_with("register_");
             for (_, v) in call.args.iter().filter(|(k, _)| !matches!(k.as_deref(), Some("name" | "path"))) {
@@ -664,7 +666,13 @@ impl Reader<'_> {
             // `//a/b:c.txt` where `a/b` has no BUILD file any more, or never had.
             return;
         };
-        if name.contains('*') || self.made_or_near(pkg, &name, t) {
+        if name.contains('*') {
+            return;
+        }
+        // The BUILD file had such a target, or still makes it in a way that can't be seen. Whoever uses it has to run when that
+        // file changes.
+        t.files.extend(BUILD_FILES.iter().map(|n| join(&package, n)).find(|f| self.files.contains(f)));
+        if self.made_or_near(pkg, &name, t) {
             return;
         }
         t.deps.extend(&pkg.unnamed);
