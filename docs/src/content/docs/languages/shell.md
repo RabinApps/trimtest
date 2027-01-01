@@ -63,8 +63,8 @@ tools), or the tests run a compiled program, nearly every change runs every test
 ## Limits
 
 A test can be missed when it uses a file in a way that no script shows: a path that is read from a data file or built by
-a command such as `sed`, or a command of the repository that is installed on the system under another name. The same goes for a build tool that
-trimtest does not know, when it is started in the repository without naming a file.
+a command such as `sed`, or a command of the repository that is installed on the system under another name. The same goes
+for a build tool that trimtest does not know, when it is started in the repository without naming a file.
 
 Not supported: recorded coverage and function-level selection, and tests written for ShellSpec, ZUnit, Urchin, the kernel's
 kselftest or git's `t/` folder, unless their files match the table above.

@@ -161,8 +161,9 @@ impl Files {
             let by_file = |pick: fn(&Uses) -> BTreeSet<String>| -> BTreeMap<String, BTreeSet<String>> {
                 of.iter().filter(|(f, _)| ext(f) != "bats").map(|(f, u)| (f.to_string(), pick(u))).filter(|(_, s)| !s.is_empty()).collect()
             };
-            let leaving = by_file(|u| u.leaving.clone());
+            let ends = of.iter().filter(|(f, u)| ext(f) != "bats" && !u.ends.is_empty()).map(|(f, u)| (f.to_string(), u.ends.clone())).collect();
             let running: BTreeSet<String> = by_file(|u| u.running.clone()).into_values().flatten().collect();
+            let sweeping: BTreeSet<String> = by_file(|u| u.sweeping.clone()).into_values().flatten().collect();
             let loads = of
                 .iter()
                 .filter(|(_, u)| !u.loads.is_empty())
@@ -170,7 +171,9 @@ impl Files {
                 .collect();
             remote = of
                 .iter()
-                .filter(|(_, u)| u.remote || u.here.scripts.iter().any(|p| known.matching(&p.split('/').map(String::from).collect::<Vec<_>>()).iter().any(|f| remote.contains(f))))
+                .filter(|(_, u)| {
+                    u.remote || u.here.scripts.iter().chain(&u.there.scripts).any(|p| known.matching(&p.split('/').map(String::from).collect::<Vec<_>>()).iter().any(|f| remote.contains(f)))
+                })
                 .map(|(f, _)| f.to_string())
                 .collect();
             runners = of.iter().filter(|(_, u)| u.starts_tools).map(|(f, _)| f.to_string()).collect();
@@ -178,11 +181,11 @@ impl Files {
             let wide: BTreeSet<&String> = shell.iter().zip(&found).zip(&scripts).filter(|((_, u), _)| u.widens).flat_map(|(_, s)| &s.funcs).collect();
             let modest_funcs = known.funcs.iter().filter(|f| !wide.contains(f)).cloned().collect();
             let modest = shell.iter().zip(&found).filter(|(_, u)| !u.widens).map(|(f, _)| f.clone()).collect();
-            let new = (leaving, running, modest, modest_funcs, loads);
-            if (&known.leaving, &known.running, &known.modest, &known.modest_funcs, &known.loads) == (&new.0, &new.1, &new.2, &new.3, &new.4) {
+            let new = (ends, running, modest, modest_funcs, loads, sweeping);
+            if (&known.ends, &known.running, &known.modest, &known.modest_funcs, &known.loads, &known.sweeping) == (&new.0, &new.1, &new.2, &new.3, &new.4, &new.5) {
                 break;
             }
-            (known.leaving, known.running, known.modest, known.modest_funcs, known.loads) = new;
+            (known.ends, known.running, known.modest, known.modest_funcs, known.loads, known.sweeping) = new;
         }
         let named = Named::load(repo, &all, &known);
         Files { known, named, shebang, anywhere, anywhere_in, runners, remote, bats }
@@ -224,7 +227,7 @@ impl Files {
         }
         // `test_config.sh` can be either: it is a test when it is run as one, or when nothing sources it.
         let run = self.named.by_build.contains(rel) && !stem.contains("helper");
-        if is_helper(&stem) && !run && (stem.contains("helper") || self.known.loads.values().any(|l| l.contains(rel))) {
+        if is_helper(&stem) && !run && (stem.contains("helper") || self.known.loads.iter().any(|(f, l)| l.contains(rel) && !runs_tests(&self::stem(f)))) {
             return false;
         }
         let runner = is_runner(&stem);
@@ -256,6 +259,11 @@ fn is_helper(stem: &str) -> bool {
 fn is_runner(stem: &str) -> bool {
     static R: OnceLock<Regex> = OnceLock::new();
     re(&R, r"^(?:run|all|ci)(?:[-_.]|tests?$)|^tests?[-_](?:all|runner)$|[-_]runner$").is_match(stem)
+}
+
+/// `run.sh` sources tests to run them, not because they are helpers.
+fn runs_tests(stem: &str) -> bool {
+    is_runner(stem) || matches!(stem, "run" | "all" | "ci" | "test" | "tests")
 }
 
 fn starts_like_test(stem: &str) -> bool {

@@ -69,7 +69,9 @@ impl Shell {
     /// Why this script can use any file. A test starts in the folder of the repository.
     fn any(&self, u: &Uses, is_test: bool) -> Option<String> {
         let f = &self.files;
-        u.any.clone().or_else(|| is_test.then(|| find::from_here(&u.here, &f.known, &f.anywhere, &f.anywhere_in)).flatten())
+        // What it starts in a folder of the repository works on that folder.
+        let there = || find::from_here(&u.there, &f.known, &f.anywhere, &f.anywhere_in);
+        u.any.clone().or_else(there).or_else(|| is_test.then(|| find::from_here(&u.here, &f.known, &f.anywhere, &f.anywhere_in)).flatten())
     }
 
     /// The shell named in the first line, with its options.
@@ -171,7 +173,7 @@ impl Adapter for Shell {
             k.vars,
             k.built,
             k.declared,
-            (&k.leaving, &k.loads),
+            (&k.ends, &k.loads, &k.sweeping, &k.defined),
             k.running,
             k.modest,
             k.modest_funcs,

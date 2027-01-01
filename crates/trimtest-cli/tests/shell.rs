@@ -164,6 +164,27 @@ fn common_ways_to_name_a_file_are_followed() {
         ("cp -rt \"$(mktemp -d)\" \"$ROOT\"", &[], "src/a.c"),
         ("find \"$ROOT\" -iname '*.json' -exec cat {} +", &[], "data/a.JSON"),
         ("grep -q foo install", &[], "install"),
+        // A script that goes back to the repository and starts another one there.
+        ("cd \"$(mktemp -d)\"\n\"$ROOT/bin/tool\"", &[("bin/tool", "#!/bin/sh\ncd \"$(dirname \"$0\")/..\"\n./build.sh\n"), ("build.sh", "#!/bin/sh\nmake\n")], "src/a.c"),
+        ("cd \"$(mktemp -d)\"\n\"$ROOT/bin/tool\"", &[("bin/tool", "#!/bin/sh\ncd \"$(dirname \"$0\")/..\"\n. ./h.sh\nbuild_it\n"), ("h.sh", "build_it() { make; }\n")], "src/a.c"),
+        ("cd \"$(mktemp -d)\"\n\"$ROOT/bin/tool\"", &[("bin/tool", "#!/bin/sh\ncd \"$(dirname \"$0\")/..\"\ncd /tmp\ncd -\nmake\n")], "src/a.c"),
+        (". ./tests/h.sh\ncd \"$(mktemp -d)\"\ngo_root\nmake", &[("tests/h.sh", "go_root() { cd \"$(dirname \"${BASH_SOURCE[0]}\")/..\"; }\n")], "src/a.c"),
+        (". ./tests/h.sh\ncd \"$(mktemp -d)\"\ninto \"$ROOT\"\nmake", &[("tests/h.sh", "into() { cd \"$1\"; }\n")], "src/a.c"),
+        ("into() { cd \"$1\"; }\ncd \"$(mktemp -d)\"\ninto \"$ROOT\"\nmake", &[], "src/a.c"),
+        ("cd \"$(mktemp -d)\"\nfor d in a b; do\n  make\n  cd \"$ROOT\"\ndone", &[], "src/a.c"),
+        ("export SRC=$PWD\ncd \"$(mktemp -d)\"\n\"$SRC/bin/tool\"", &[("bin/tool", "#!/bin/sh\nmake -C \"$SRC\"\n")], "src/a.c"),
+        ("cp -r \"$PWD\" /tmp/x", &[("lib/env.sh", "PWD=/tmp/other\n")], "src/a.c"),
+        // Arguments with an ending.
+        ("check() { cmp \"$1\" \"${1%.in}.out\"; }\nfor i in \"$ROOT\"/cases/*.in; do check \"$i\"; done", &[("cases/a.in", "x\n")], "cases/a.out"),
+        ("check() { cmp \"$1.in\" \"$1.c\"; }\ncheck cases/a", &[("cases/a.in", "x\n")], "cases/a.c"),
+        ("for i in $(ls cases/*.in); do cmp \"$i\" \"${i//in/out}\"; done", &[("cases/a.in", "x\n")], "cases/a.out"),
+        // A folder that is left only now and then.
+        ("t=$(mktemp -d)\n(( n > 0 )) && cd \"$t\"\nmake", &[], "src/a.c"),
+        ("! true && cd \"$(mktemp -d)\"\nmake", &[], "src/a.c"),
+        ("enter() {\n  [ -n \"$CI\" ] || return 0\n  cd \"$(mktemp -d)\"\n}\nenter\nmake", &[], "src/a.c"),
+        // Functions found in a table, or by a helper that looks for them.
+        ("build() { make; }\ndeclare -A m=([b]=build)\n\"${m[$1]}\"", &[], "src/a.c"),
+        (". ./tests/h.sh\nit_builds() { make; }\nrun_all", &[("tests/h.sh", "run_all() { for f in $(compgen -A function it_); do \"$f\"; done; }\n")], "src/a.c"),
     ];
     let missed: Vec<&str> = cases.iter().filter(|(body, files, change)| !reaches("tests/test-a.sh", &format!("#!/bin/bash\n{ROOT}{body}\n"), files, change)).map(|c| c.0).collect();
     assert!(missed.is_empty(), "{missed:#?}");
@@ -178,6 +199,9 @@ fn following_names_does_not_select_everything() {
         (&format!("{TMP}here=$(pwd)\nmake -C \"$here\""), &[]),
         ("t=$(mktemp -d) && cd \"$t\" && make", &[]),
         ("mkdir -p /tmp/x && cd /tmp/x\nmake", &[]),
+        ("into() { cd \"$1\"; }\ninto \"$(mktemp -d)\"\nmake", &[]),
+        ("enter() {\n  t=$(mktemp -d) || return 1\n  cd \"$t\"\n}\nenter\nmake", &[]),
+        ("cd \"$(mktemp -d)\"\n\"$ROOT/bin/tool\"", &[("bin/tool", "#!/bin/sh\n\"$(dirname \"$0\")/build.sh\"\n"), ("bin/build.sh", "#!/bin/sh\nmake\n")]),
         (". ./tests/two.sh\nprepare\nmake", &[("tests/one.sh", "prepare() { :; }\n"), ("tests/two.sh", "prepare() { cd \"$(mktemp -d)\"; }\n")]),
     ];
     for (body, files) in cases {
@@ -202,6 +226,8 @@ fn tests_are_found_by_what_they_are() {
     assert!(reaches("tests/test_utils.sh", t, &[], "x.txt"), "nothing sources it");
     assert!(!reaches("tests/test_utils.sh", t, &[("tests/test-b.sh", "#!/bin/sh\n. tests/test_utils.sh\n")], "x.txt"));
     assert!(reaches("tests/test_init.sh", "#!/bin/sh\ntestA() { cat x.txt; }\n. shunit2\n", &[], "x.txt"));
+    let run = "#!/bin/sh\nfor f in tests/test_*.sh; do . \"$f\"; done\n";
+    assert!(reaches("tests/test_config.sh", t, &[("tests/run.sh", run)], "x.txt"), "a runner sources every test");
     assert!(reaches("lib/b.bats", "@test \"a\" {\n  cat x.txt\n}\n", &[], "x.txt"));
 
     // The only sign of a shell test is its first line.

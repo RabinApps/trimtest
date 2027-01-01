@@ -45,6 +45,8 @@ pub struct Cmd {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Flow {
     Open,
+    /// The same for the commands of a loop.
+    Loop,
     /// The next branch; `last` after `else`, when one of the branches always runs.
     Next {
         last: bool,
@@ -65,7 +67,7 @@ pub struct Script {
 const MAX_DEPTH: usize = 60;
 const KEYWORDS: &[&str] = &["if", "then", "elif", "else", "fi", "while", "until", "do", "done", "{", "}", "!", "time", "esac", "coproc", "always"];
 /// Commands that are expected to work, so that what follows after `&&` runs.
-const SURE: &[&str] = &["cd", "pushd", "mkdir", "mktemp", "rm", "cp", "mv", "ln", "touch", "chmod", "echo", "printf", "cat", "export", "local", "set", "true", ":", "sleep", "pwd", "dirname"];
+const SURE: &[&str] = &["cd", "pushd", "mkdir", "mktemp", "cp", "mv", "ln", "touch", "chmod", "echo", "printf", "export", "local", "set", "true", ":", "sleep", "pwd", "dirname"];
 const DECLARE: &[&str] = &["export", "local", "declare", "typeset", "readonly", "integer"];
 
 pub fn parse(src: &str) -> Script {
@@ -192,6 +194,22 @@ fn assignment(w: &Word) -> Option<(String, Word)> {
     None
 }
 
+/// An array element without its key: `[key]=value`.
+fn element(mut w: Word) -> Word {
+    if !matches!(w.first(), Some(Part::Text(t)) if t.starts_with('[')) {
+        return w;
+    }
+    for k in 0..w.len() {
+        let Part::Text(t) = &w[k] else { continue };
+        if let Some((_, v)) = t.split_once("]=") {
+            let v = Part::Text(v.to_string());
+            w.splice(..=k, [v]);
+            break;
+        }
+    }
+    w
+}
+
 impl Lexer<'_> {
     fn peek(&self, ahead: usize) -> u8 {
         self.b.get(self.i + ahead).copied().unwrap_or(0)
@@ -249,6 +267,8 @@ impl Lexer<'_> {
         }
         // `&&` at the end of a line goes on with the next one.
         let mut joined = false;
+        // `((n > 0))` or `!`, which leave no command, came just before.
+        let mut doubt = false;
         loop {
             if self.end() {
                 self.broken |= until != End::File;
@@ -268,6 +288,7 @@ impl Lexer<'_> {
                         joined &= cmd == Cmd::default();
                         self.finish(&mut cmd, &mut out);
                         if !joined {
+                            doubt = false;
                             settle(&mut maybe, &mut out);
                         }
                     }
@@ -280,7 +301,7 @@ impl Lexer<'_> {
                 b';' => {
                     self.finish(&mut cmd, &mut out);
                     settle(&mut maybe, &mut out);
-                    joined = false;
+                    (joined, doubt) = (false, false);
                     self.i += 1;
                     if cases > 0 && matches!(self.peek(0), b';' | b'&') {
                         while matches!(self.peek(0), b';' | b'&') {
@@ -300,11 +321,12 @@ impl Lexer<'_> {
                         // After `a && cd b || c` the folder is either.
                         settle(&mut maybe, &mut out);
                     }
-                    if !and || !open && !out.last().is_some_and(is_sure) {
+                    if !and || !open && (doubt || !out.last().is_some_and(is_sure)) {
                         out.push(flow(Flow::Open));
                         maybe.pop();
                         maybe.push(true);
                     }
+                    doubt = false;
                 }
                 b'|' => {
                     self.finish(&mut cmd, &mut out);
@@ -314,7 +336,7 @@ impl Lexer<'_> {
                 b'&' => {
                     self.finish(&mut cmd, &mut out);
                     settle(&mut maybe, &mut out);
-                    joined = false;
+                    (joined, doubt) = (false, false);
                     self.i += 1;
                 }
                 b'<' | b'>' if !(self.peek(1) == b'(') => self.redirect(&mut cmd),
@@ -325,7 +347,10 @@ impl Lexer<'_> {
                     }
                 }
                 b'(' => {
-                    if let Some(f) = self.open_paren(&mut cmd, &mut out) {
+                    let before = out.len();
+                    let found = self.open_paren(&mut cmd, &mut out);
+                    doubt |= out.len() == before;
+                    if let Some(f) = found {
                         named = Some(f);
                     } else if let (Some(f), Some(last)) = (named.take(), out.last_mut()) {
                         // `f() ( .. )`.
@@ -377,18 +402,19 @@ impl Lexer<'_> {
                             }
                         }
                         let part = match t {
-                            "if" | "do" => Some(Flow::Open),
+                            "if" => Some(Flow::Open),
+                            "do" => Some(Flow::Loop),
                             "elif" | "else" => Some(Flow::Next { last: t == "else" }),
                             "fi" | "done" | "esac" => Some(Flow::Close),
                             _ => None,
                         };
                         if let Some(part) = part {
-                            if part != Flow::Open {
+                            if !matches!(part, Flow::Open | Flow::Loop) {
                                 settle(&mut maybe, &mut out);
                             }
                             out.push(flow(part));
                             match part {
-                                Flow::Open => maybe.push(false),
+                                Flow::Open | Flow::Loop => maybe.push(false),
                                 Flow::Close if maybe.len() > 1 => {
                                     maybe.pop();
                                 }
@@ -396,6 +422,7 @@ impl Lexer<'_> {
                             }
                         }
                         if KEYWORDS.contains(&t) {
+                            doubt |= t == "!";
                             continue;
                         }
                     }
@@ -696,7 +723,7 @@ impl Lexer<'_> {
                     if self.i == start {
                         self.i += 1;
                     } else {
-                        out.push(w);
+                        out.push(element(w));
                     }
                 }
             }
