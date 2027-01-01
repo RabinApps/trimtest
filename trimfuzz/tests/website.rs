@@ -287,10 +287,12 @@ fn a_site_that_was_not_reached_is_an_error() {
     let path = site.0.path().join("trimfuzz.toml");
     let config = std::fs::read_to_string(&path).unwrap();
     std::fs::write(&path, config.replacen("/\"\nserver", "/none.html\"\nserver", 1)).unwrap();
-    assert!(error(site).contains("status 404"));
+    let said = error(site);
+    assert!(said.contains("status 404"), "{said}");
     let empty =
         Site::with("url = \"http://127.0.0.1:18123/\"\nserver = { command = [\"node\", \"-e\", \"require('http').createServer((q, a) => a.end('<p>Hello')).listen(18123, '127.0.0.1')\"] }", "");
-    assert!(error(empty).contains("nothing to click"));
+    let said = error(empty);
+    assert!(said.contains("nothing to click"), "{said}");
 }
 
 /// Ctrl-C ends the browser, Bombadil and the server, and removes their temporary files.
