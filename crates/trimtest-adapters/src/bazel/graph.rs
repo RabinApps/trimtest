@@ -420,9 +420,8 @@ impl Reader<'_> {
         match below {
             Some(below) => t.deps.extend(self.packages.iter().filter(|(d, _)| under_root(below, d)).flat_map(|(_, p)| &p.all)),
             None if name == "all" => t.deps.extend(self.packages.get(&package).into_iter().flat_map(|p| &p.all)),
-            None => {
-                self.find(&package, &name, t);
-            }
+            None if self.find(&package, &name, t) => {}
+            None => self.without_target(&package, t),
         }
     }
 
@@ -669,14 +668,18 @@ impl Reader<'_> {
         if name.contains('*') {
             return;
         }
-        // The BUILD file had such a target, or still makes it in a way that can't be seen. Whoever uses it has to run when that
-        // file changes.
-        t.files.extend(BUILD_FILES.iter().map(|n| join(&package, n)).find(|f| self.files.contains(f)));
+        self.without_target(&package, t);
         if self.made_or_near(pkg, &name, t) {
             return;
         }
         t.deps.extend(&pkg.unnamed);
         t.deps.extend(pkg.all.iter().filter(|id| self.makes[**id].from == From::Elsewhere));
+    }
+
+    /// The BUILD file of `package` had a target that is asked for, or still makes it in a way that can't be seen. Whoever uses it
+    /// has to run when that file changes.
+    fn without_target(&self, package: &str, t: &mut Target) {
+        t.files.extend(BUILD_FILES.iter().map(|n| join(package, n)).find(|f| self.files.contains(f)));
     }
 
     /// A file that is named but is not there, or would be found if it were.
@@ -762,6 +765,8 @@ impl Reader<'_> {
             t.files.extend(files.cloned());
             found = t.files.len() > before;
             if found {
+                // A target may have had the name of the directory.
+                self.without_target(package, t);
                 t.reads.insert(format!("{}**", trimtest_core::glob::escape(&inside)));
             }
         }
@@ -782,7 +787,10 @@ impl Reader<'_> {
             // `":%s_base" % name`, which another rule of the package may be.
             if let Some(name) = name {
                 let (p, n) = (p.replace('*', name), n.replace('*', name));
-                self.find(if s.starts_with(':') { dir } else { &p }, &n, t);
+                let package = if s.starts_with(':') { dir } else { &p };
+                if !self.find(package, &n, t) {
+                    self.without_target(package, t);
+                }
             } else {
                 // What a function returns.
                 self.find(&p, &n, t);
@@ -792,7 +800,9 @@ impl Reader<'_> {
         if self.find(&p, &n, t) || (s.starts_with(':') && self.find(dir, &n, t)) {
             return;
         }
-        if let Some(pkg) = self.packages.get(if s.starts_with(':') { dir } else { &p }) {
+        let package = if s.starts_with(':') { dir } else { &p };
+        if let Some(pkg) = self.packages.get(package) {
+            self.without_target(package, t);
             self.made_or_near(pkg, &n, t);
         }
     }

@@ -216,3 +216,38 @@ fn a_target_that_is_gone_from_its_build_file_selects_who_still_uses_it() {
         assert_eq!(of(&found, "bazel"), (false, ["l/l_test.cc", "p/e.cc", "r/g.cc"].map(String::from).to_vec()), "{build}");
     }
 }
+
+#[test]
+fn a_target_that_is_gone_counts_however_it_was_found() {
+    let files = [
+        // The directory `l/io` has the name of the target.
+        ("WORKSPACE", "register_toolchains(\"//tc:t\")\n"),
+        ("l/BUILD", "py_library(name = \"io\", srcs = glob([\"io/*.py\"]))\npy_library(name = \"k\", srcs = [\"k.py\"])\npy_library(name = \"e_gen\", srcs = [\"g.py\"])\npy_library(name = \"o\", srcs = [\"o.py\"])\n"),
+        ("l/io/a.py", ""),
+        ("l/k.py", ""),
+        ("l/g.py", ""),
+        ("l/o.py", ""),
+        ("d/BUILD", ""),
+        ("d/defs.bzl", "def my_test(name):\n    native.py_test(name = name, srcs = [name + \".py\"], deps = [\"//l:k\"])\n\ndef gen_test(name):\n    native.py_test(name = name, srcs = [name + \".py\"], deps = [\"//l:%s_gen\" % name])\n"),
+        ("p/BUILD", "py_test(name = \"io_test\", srcs = [\"io_test.py\"], deps = [\"//l:io\"])\n"),
+        ("p/io_test.py", ""),
+        ("q/BUILD", "load(\"//d:defs.bzl\", \"my_test\")\nmy_test(name = \"m\")\n"),
+        ("q/m.py", ""),
+        ("r/BUILD", "load(\"//d:defs.bzl\", \"gen_test\")\ngen_test(name = \"e\")\n"),
+        ("r/e.py", ""),
+        ("s/BUILD", "py_test(name = \"n\", srcs = [\"n.py\"])\n"),
+        ("s/n.py", ""),
+        ("tc/BUILD", "toolchain(name = \"t\")\n"),
+    ];
+    let without = |name: &str| files[1].1.lines().filter(|l| !l.contains(&format!("name = \"{name}\""))).map(|l| format!("{l}\n")).collect::<String>();
+    for (name, test) in [("io", "p/io_test.py"), ("k", "q/m.py"), ("e_gen", "r/e.py")] {
+        for build in [without(name), files[1].1.replace(&format!("name = \"{name}\""), "name = \"other\"")] {
+            let d = tempfile::tempdir().unwrap();
+            let (full, tests) = of(&select_after(d.path(), &files, &|d| std::fs::write(d.join("l/BUILD"), &build).unwrap()), "bazel");
+            assert!(!full && tests.contains(&test.to_string()) && !tests.contains(&"s/n.py".to_string()), "{tests:?}\n{build}");
+        }
+    }
+    let d = tempfile::tempdir().unwrap();
+    let found = select_after(d.path(), &files, &|d| std::fs::write(d.join("tc/BUILD"), "toolchain(name = \"t2\")\n").unwrap());
+    assert!(of(&found, "bazel").0, "{found:?}");
+}
