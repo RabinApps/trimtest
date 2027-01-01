@@ -53,7 +53,8 @@ impl Shop {
         assert_eq!(all.len(), 1, "{all:?}");
         assert!(all[0].0 == kind && all[0].1.contains(signature) && all[0].2, "{all:?}");
         let id = found[0]["id"].as_str().unwrap();
-        let out = self.run(&["minimize", "shop", id]);
+        // A hang takes seconds each time, and the two minutes that are usual are not enough.
+        let out = self.run(&["minimize", "shop", id, "--time", "400"]);
         assert!(out.status.success(), "{}", text(&out));
         let steps = std::fs::read_to_string(self.0.path().join(".trimfuzz/shop/failures").join(id).join("input")).unwrap();
         assert_eq!(steps.lines().count(), shortest, "{steps}");
