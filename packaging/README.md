@@ -27,6 +27,9 @@ runs after every other CI job and fails unless the version is the same everywher
 `changelog.d/`, and every check on the commit passed, the macOS ones included. Any other pull request passes. It does not
 cover the pull request into `main` or the publish: the `release` environment still needs a person's approval.
 
+One approval of that environment publishes to every channel: the publishing jobs all wait until every package is built, so
+GitHub asks for them together. If one package fails and its job is run again, only its channel asks again.
+
 If it says that a check has not finished, run the job again later. To make it binding, add `release-review` to the required
 status checks of the `develop` ruleset. Its tests run with the PyPI ones, in `packaging/pypi`.
 
