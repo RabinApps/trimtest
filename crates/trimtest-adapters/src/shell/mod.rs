@@ -389,8 +389,10 @@ mod tests {
         for other in ["golden:\n\t./tests/test-a.sh --all\n", "# see `./tests/test-a.sh --all`\n", "\t./tests/test-a.sh --update\n"] {
             assert_eq!(argv(&format!("{loops}{other}")), ["bash tests/test-a.sh"], "{other}");
         }
+        // Through the targets that `test` needs or calls. Here `update` is what is tested.
+        assert_eq!(argv("test: unit\nunit:\n\t$(MAKE) -C . one\none:\n\t./tests/test-a.sh install update\n"), ["bash tests/test-a.sh install update"]);
         // Computed in one place: that start is not forgotten.
-        assert_eq!(argv("MODE = a\ntest:\n\t./tests/test-a.sh $(MODE)\n\t./tests/test-a.sh b\n"), ["bash tests/test-a.sh", "bash tests/test-a.sh b"]);
+        assert_eq!(argv("MODE = $(shell ls)\ntest:\n\t./tests/test-a.sh $(MODE)\n\t./tests/test-a.sh b\n"), ["bash tests/test-a.sh", "bash tests/test-a.sh b"]);
     }
 
     #[test]

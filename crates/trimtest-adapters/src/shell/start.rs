@@ -2,7 +2,7 @@
 use super::lex::{self, Cmd, Part, Script};
 use crate::util::re;
 use regex::{Captures, Regex};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
 /// One place where a script is started.
@@ -10,28 +10,43 @@ use std::sync::OnceLock;
 pub struct Start {
     /// The path as written, which may start with a variable.
     pub path: String,
-    /// `None`: computed there, or they make the test rewrite what it expects.
+    /// `None`: computed there.
     pub args: Option<Vec<String>>,
 }
 
 /// A word in the place of a value that is not known.
 const UNKNOWN: &str = "$unknown";
 
-/// The names of the variables that a Makefile gives a value.
-pub fn make_sets(src: &str) -> BTreeSet<String> {
+/// The variables that Makefiles give a value, and the value where it is the same text every time.
+pub fn make_sets<'a>(sources: impl Iterator<Item = &'a str>) -> BTreeMap<String, Option<String>> {
     static SET: OnceLock<Regex> = OnceLock::new();
-    re(&SET, r"(?m)^\s*(?:export\s+|override\s+)?([\w.-]+)\s*[:+?!]{0,2}=[ \t]*\S").captures_iter(&src.replace("\\\n", " ")).map(|c| c[1].to_string()).collect()
+    let mut out = BTreeMap::new();
+    for src in sources {
+        for c in re(&SET, r"(?m)^\s*(?:export\s+|override\s+)?([\w.-]+)\s*[:+?!]{0,2}=[ \t]*(\S.*)$").captures_iter(&src.replace("\\\n", " ")) {
+            let value = Some(c[2].trim().to_string()).filter(|v| !v.contains(['$', '#', '`']));
+            out.entry(c[1].to_string()).and_modify(|v| *v = None).or_insert(value);
+        }
+    }
+    out
 }
 
 /// Recipes of a Makefile as the shell gets them. A variable that no Makefile sets (`$(ARGS)`) is for whoever calls make.
-pub fn of_make(recipes: &str, set: &BTreeSet<String>) -> String {
+pub fn of_make(recipes: &str, set: &BTreeMap<String, Option<String>>) -> String {
     static USE: OnceLock<Regex> = OnceLock::new();
-    // Built in, or from the environment.
-    let known = |n: &str| set.contains(n) || matches!(n, "MAKE" | "SHELL" | "SH" | "BASH" | "ZSH" | "CURDIR" | "HOME" | "PWD" | "CC");
-    let out = re(&USE, r"\$\$|\$\(([\w.-]+)\)|\$\{([\w.-]+)\}|\$[@<^*?%+]").replace_all(recipes, |c: &Captures| match c.get(1).or(c.get(2)) {
-        _ if &c[0] == "$$" => "$".to_string(),
-        Some(n) if !known(n.as_str()) => String::new(),
-        _ => UNKNOWN.to_string(),
+    let out = re(&USE, r"\$\$|\$\(([\w.-]+)\)|\$\{([\w.-]+)\}|\$[@<^*?%+]").replace_all(recipes, |c: &Captures| {
+        let Some(name) = c.get(1).or(c.get(2)) else {
+            return if &c[0] == "$$" { "$" } else { UNKNOWN }.to_string();
+        };
+        let before = &recipes[..c.get(0).unwrap().start()];
+        let first = before[before.rfind('\n').map_or(0, |i| i + 1)..].trim_matches([' ', '\t', '@', '-', '+']).is_empty();
+        match set.get(name.as_str()) {
+            // What starts the test is not needed, only that something does.
+            Some(Some(value)) if !first => value.clone(),
+            Some(_) => UNKNOWN.to_string(),
+            // Built in, or from the environment.
+            None if matches!(name.as_str(), "MAKE" | "SHELL" | "SH" | "BASH" | "ZSH" | "CURDIR" | "HOME" | "PWD" | "CC") => UNKNOWN.to_string(),
+            None => String::new(),
+        }
     });
     without_comments(&out)
 }
@@ -60,10 +75,12 @@ pub fn of_ci(src: &str) -> String {
     re(&EXPRESSION, r"\$\{\{[^}\n]*\}\}").replace_all(&out, |c: &Captures| if c[0].contains("''") { "" } else { UNKNOWN }).into_owned()
 }
 
-/// `--update`, `bless`: with that, a test writes down what it should compare with, and passes.
-fn rewrites(arg: &str) -> bool {
+/// `--update`: with that, a test writes down what it should compare with, and passes. A plain `update` can also be the
+/// command under test, so only CI jobs, which can have any purpose, are judged by it.
+pub fn rewrites(arg: &str, in_ci: bool) -> bool {
     static R: OnceLock<Regex> = OnceLock::new();
-    re(&R, r"(?i)^(?:-u|-{0,2}(?:[a-z]+[-_])*(?:update|bless|accept|approve|overwrite|rewrite|refresh|record|regen|regenerate|generate|write|fix|save)(?:[-_=].*)?)$").is_match(arg)
+    (in_ci || arg.starts_with('-'))
+        && re(&R, r"(?i)^(?:-u|-{0,2}(?:[a-z]+[-_])*(?:update|bless|accept|approve|overwrite|rewrite|refresh|record|regen|regenerate|generate|write|fix|save)(?:[-_=].*)?)$").is_match(arg)
 }
 
 /// Every command in `text` that starts a program by a path or name, alone or through a shell.
@@ -81,7 +98,7 @@ pub fn starts(text: &str) -> Vec<Start> {
         let end = c.get(0).unwrap().end();
         // `2>&1`: the digit belongs to the redirection.
         let args = if text[end..].starts_with('>') { c["args"].trim_end_matches(|d: char| d.is_ascii_digit()) } else { &c["args"] };
-        Start { path: c["path"].to_string(), args: literal(args).filter(|a| !a.iter().any(|a| rewrites(a))) }
+        Start { path: c["path"].to_string(), args: literal(args) }
     };
     r.captures_iter(text).map(one).collect()
 }
@@ -112,20 +129,21 @@ fn literal(args: &str) -> Option<Vec<String>> {
     Some(out)
 }
 
-/// All words of these commands and of the commands inside them, without the functions they define.
-fn words_of<'a>(cmds: &'a [Cmd], out: &mut Vec<&'a lex::Word>) {
+/// These commands and the ones in their words (`$(..)`), without those of the functions they define.
+fn commands_in<'a>(cmds: &'a [Cmd], out: &mut Vec<&'a Cmd>) {
     for c in cmds {
-        for w in c.words.iter().chain(&c.inputs).chain(c.sets.iter().map(|(_, w)| w)) {
-            out.push(w);
-            for p in w {
-                match p {
-                    Part::Run(inner) => words_of(inner, out),
-                    Part::List(l) => out.extend(l),
-                    _ => {}
-                }
+        out.push(c);
+        for p in words_of(c).into_iter().flatten() {
+            if let Part::Run(inner) = p {
+                commands_in(inner, out);
             }
         }
     }
+}
+
+fn words_of(c: &Cmd) -> Vec<&lex::Word> {
+    let words = c.words.iter().chain(&c.inputs).chain(c.sets.iter().map(|(_, w)| w));
+    words.flat_map(|w| w.iter().filter_map(|p| if let Part::List(l) = p { Some(l) } else { None }).flatten().chain([w])).collect()
 }
 
 fn bodies<'a>(cmds: &'a [Cmd], out: &mut Vec<(&'a str, &'a [Cmd])>) {
@@ -145,15 +163,9 @@ pub fn leaves_tests_uncalled(s: &Script) -> bool {
     let mut seen: BTreeSet<&str> = BTreeSet::new();
     let mut todo: Vec<&[Cmd]> = vec![&s.cmds];
     while let Some(cmds) = todo.pop() {
-        let mut words = Vec::new();
-        words_of(cmds, &mut words);
-        for w in words {
-            // `test_$name`
-            if let [Part::Text(t), Part::Var { .. }, ..] = w.as_slice() {
-                if t.starts_with("test_") {
-                    return false;
-                }
-            }
+        let mut run = Vec::new();
+        commands_in(cmds, &mut run);
+        for w in run.iter().flat_map(|c| words_of(c)) {
             for t in w.iter().filter_map(|p| if let Part::Text(t) = p { Some(t.as_str()) } else { None }) {
                 if t == "compgen" || t.contains("shunit2") || w.len() == 1 && t.starts_with("test") && s.funcs.contains(t) {
                     return false;
@@ -163,21 +175,22 @@ pub fn leaves_tests_uncalled(s: &Script) -> bool {
                 }
             }
         }
-        if cmds.iter().any(lists_or_dispatches) {
+        if run.into_iter().any(lists_or_dispatches) {
             return false;
         }
     }
     true
 }
 
-/// `declare -F`, `typeset +f`, or `"$@"` as the command.
+/// `declare -F`, `typeset +f`, or `"$@"` or `test_$name` as the command. `declare -f log` only asks for one function.
 fn lists_or_dispatches(c: &Cmd) -> bool {
     let word = |i: usize| match c.words.get(i).map(|w| w.as_slice()) {
         Some([Part::Text(t)]) => t.as_str(),
         _ => "",
     };
     let dispatches = matches!(c.words.first().map(|w| w.as_slice()), Some([Part::Var { name, .. }]) if name == "@" || name == "*");
-    dispatches || matches!(word(0), "declare" | "typeset" | "functions") && matches!(word(1), "-F" | "-f" | "+f" | "+F")
+    let builds = c.words.iter().any(|w| matches!(w.as_slice(), [Part::Text(t), Part::Var { .. }, ..] if t.starts_with("test_")));
+    dispatches || builds || c.words.len() == 2 && matches!(word(0), "declare" | "typeset" | "functions") && matches!(word(1), "-F" | "-f" | "+f" | "+F")
 }
 
 /// Files that bashunit loads first, and whether it has to be told (`--env file`).
@@ -209,8 +222,8 @@ mod tests {
     #[test]
     fn a_make_variable_without_a_value_is_no_argument() {
         let src = "MODE = fast\nEMPTY =\ntest:\n\t# `t/a.sh --help`\n\t@$(SHELL) t/a.sh $(ARGS) $(EMPTY)   x\n\tt/b.sh $(MODE)\n\tfor i in 1; do $(ZSH) -f t/c.sh \"$$i\"; done\n";
-        let make = of_make(src, &make_sets(src));
-        assert_eq!((args(&make, "a.sh"), args(&make, "b.sh"), args(&make, "c.sh")), (vec![words(&["x"])], vec![None], vec![None]));
+        let make = of_make(src, &make_sets([src].into_iter()));
+        assert_eq!((args(&make, "a.sh"), args(&make, "b.sh"), args(&make, "c.sh")), (vec![words(&["x"])], vec![words(&["fast"])], vec![None]));
     }
 
     #[test]
@@ -226,11 +239,11 @@ mod tests {
     }
 
     #[test]
-    fn a_test_is_not_told_to_rewrite_what_it_expects() {
-        for update in ["--update", "-u", "bless", "--update-golden", "--snapshot-update", "--write=1"] {
-            assert_eq!(args(&format!("t/a.sh {update} x"), "a.sh"), [None], "{update}");
+    fn arguments_that_rewrite_what_a_test_expects() {
+        for option in ["--update", "-u", "--update-golden", "--snapshot-update", "--write=1"] {
+            assert!(rewrites(option, false), "{option}");
         }
-        assert_eq!(args("t/a.sh --prefix writer", "a.sh"), [words(&["--prefix", "writer"])]);
+        assert!(rewrites("bless", true) && !rewrites("update", false) && !rewrites("--prefix", true) && !rewrites("writer", true));
     }
 
     #[test]
@@ -238,7 +251,9 @@ mod tests {
         let left = |src: &str| leaves_tests_uncalled(&lex::parse(src));
         assert!(left("mkdir -p out\nif ! command -v jq; then X=1; fi\nfunction test_a() { assert_same 1 1; }"));
         assert!(left("function test_a() { assert_same 1 1; }\nfunction test_b() { test_a; }\nfunction set_up() { d=$(test_dir); }\nfunction test_dir() { pwd; }"));
+        assert!(left("DB=\"test_$RANDOM\"\ndeclare -f log >/dev/null || source src/log.sh\ntest_a() { :; }"));
         for own in [
+            "test_a() { :; }\nfor t in $(declare -F); do $t; done",
             "main() { test_a; }\ntest_a() { :; }\nmain",
             "test_a() { :; }\nfor t in a b; do test_$t; done",
             "test_a() { :; }\n\"$@\"",

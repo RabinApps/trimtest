@@ -28,7 +28,7 @@ tests (`run-tests.sh`), everything in `fixtures`, `vendor` and similar folders, 
 Name more with [`tests`](/reference/config/), or leave all of it out with `exclude_projects = ["shell"]`.
 
 Each test file runs on its own, from the top folder of the repository, with the arguments that a `Makefile`, `package.json` or CI gives it. Where those are
-computed (`tests/check.sh "$$name"` in a loop), it runs without. To set something up first, give a prefix:
+computed (`tests/check.sh "$$name"` in a loop), it runs without, which may test less than `make` does. To set something up first, give a prefix:
 
 ```toml
 [runner]
