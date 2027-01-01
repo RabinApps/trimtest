@@ -62,7 +62,6 @@ impl Screen {
 
     /// Everything that a person could use now.
     pub fn look(&self) -> Look {
-        let silent = |e: &Error| matches!(e, Error::Timeout { .. });
         let all = match self.0.capture(&CaptureOptions::new().timeout(READ)) {
             Ok(all) => all,
             Err(e) if silent(&e) => return Look::Silent,
@@ -84,6 +83,17 @@ impl Screen {
         let within = modal.map_or_else(|| (0..all.nodes.len()).collect(), |at| all.subtree(at));
         let found = within.into_iter().filter_map(|at| element(&all.nodes[at].element).map(|e| (e, Handle(all.nodes[at].element.clone()))));
         Look::Elements(found.collect())
+    }
+}
+
+/// Whether the app did not answer, or not in time.
+fn silent(error: &Error) -> bool {
+    /// What Windows says about it now and then, and the crate passes on as it is: `ERROR_TIMEOUT` and `UIA_E_TIMEOUT`.
+    const TIMEOUTS: [u32; 2] = [0x8007_05b4, 0x8013_1505];
+    match error {
+        Error::Timeout { .. } => true,
+        Error::Platform { code, .. } => cfg!(windows) && TIMEOUTS.iter().any(|t| i64::from(*t as i32) == *code),
+        _ => false,
     }
 }
 
