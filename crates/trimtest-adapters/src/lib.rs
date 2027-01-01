@@ -789,12 +789,22 @@ pub(crate) fn detect_with(root: &Path, cfg: &trimtest_core::config::Config, ws: 
             // Further Vitest configs have aliases of their own instead of those of the bundler configs here.
             let plain_aliases = || jsconfig::tsconfig_paths(root, dir).aliases.into_iter().chain(aliases[tsconfig.aliases.len()..].iter().cloned());
             let (mut named_vitest, mut unread): (Vec<JsRun>, Vec<String>) = Default::default();
-            let vitest_runs = if vitest { jsrunners::vitest_runs(&pkg) } else { Default::default() };
+            // A member of a workspace whose root has a Vitest project is run from there.
+            let vitest_here = vitest && claim("vitest", dir);
+            let vitest_runs = if vitest_here { jsrunners::vitest_runs(&pkg) } else { Default::default() };
             for config in vitest_runs.iter().flatten() {
                 let rel = join(dir, config);
                 let own = peers.vitest.as_ref().is_some_and(|v| v.files.contains(&rel) || v.unreadable.as_ref() == Some(&rel));
-                // A package below this one runs its own config.
-                let inner = markers.iter().any(|(d, n)| d != dir && under_root(dir, d) && under_root(d, &rel) && n.iter().any(|n| n == "package.json"));
+                // A package below this one that is no member runs its own config.
+                let inner = markers.iter().any(|(d, n)| {
+                    d != dir
+                        && under_root(dir, d)
+                        && under_root(d, &rel)
+                        && !is_member(root, "vitest", dir, d, ws, &mut workspaces.borrow_mut())
+                        && n.iter().any(|n| n == "package.json")
+                        && read(root, d, "package.json").contains("vitest")
+                        && jsdiscovery::vitest_rules(root, d, n).is_some_and(|v| v.files.contains(&rel))
+                });
                 if own || inner || !root.join(&rel).is_file() {
                     continue;
                 }
@@ -845,7 +855,7 @@ pub(crate) fn detect_with(root: &Path, cfg: &trimtest_core::config::Config, ws: 
             })) {
                 // A directory with its own Playwright config is a project even inside a workspace that has one.
                 let own_config = flavor == Flavor::Playwright && !pw_configs.is_empty();
-                if flag && (claim(kind, dir) || own_config) {
+                if flag && (if flavor == Flavor::Vitest { vitest_here } else { claim(kind, dir) } || own_config) {
                     let mut setup_files = rc.setup_files.clone();
                     match flavor {
                         Flavor::Vitest => {

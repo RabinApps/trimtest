@@ -98,6 +98,7 @@ fn only_configs_that_the_test_script_runs_count() {
     for package in [
         r#"{"scripts": {"test": "npm run unit && npm run more", "more": "vitest run --config=./vite.shared.config.ts"}, "devDependencies": {"vitest": "5"}}"#,
         r#"{"scripts": {"test": "run-s unit more", "unit": "vitest run", "more": "vp test --run -c vite.shared.config.ts"}, "devDependencies": {"vite-plus": "1"}}"#,
+        r#"{"scripts": {"test": "npm run vitest", "vitest": "vitest run && vitest run --config vite.shared.config.ts"}, "devDependencies": {"vitest": "5"}}"#,
         r#"{"scripts": {"test": "run-p test:*", "test:unit": "vitest run", "test:more": "./node_modules/.bin/vitest run -c vite.shared.config.ts"}, "devDependencies": {"vitest": "5"}}"#,
         r#"{"scripts": {"test": "concurrently 'npm run unit && echo' 'npm:more'", "unit": "vitest run", "more": "vitest run --config vite.shared.config.ts"}, "devDependencies": {"vitest": "5"}}"#,
     ] {
@@ -172,4 +173,59 @@ fn a_package_below_runs_its_own_config() {
     let (found, _) = select(&files, "packages/a/src/u.ts", "export const z = 1;\n");
     let by: Vec<&str> = found.iter().filter(|(_, _, t)| !t.is_empty()).map(|(n, ..)| n.as_str()).collect();
     assert_eq!(by, ["vitest@packages/a"], "{found:?}");
+}
+
+/// The root runs Vitest for its members, without their `test` scripts. The other runners of a member keep their tests.
+#[test]
+fn a_member_that_the_root_runs_keeps_its_mocha_tests() {
+    let files = [
+        ("package.json", r#"{"workspaces": ["packages/*"], "devDependencies": {"vitest": "3"}}"#),
+        ("vitest.config.ts", "export default { test: { projects: ['packages/*'] } };\n"),
+        ("packages/a/package.json", r#"{"name": "a", "scripts": {"test": "mocha && vitest run -c vitest.shared.config.ts"}, "devDependencies": {"vitest": "3", "mocha": "1"}}"#),
+        ("packages/a/vitest.config.ts", "export default { test: { include: ['src/ui/**/*.test.ts'] } };\n"),
+        ("packages/a/vitest.shared.config.ts", "export default { test: { include: ['test/**/*.test.js'] } };\n"),
+        ("packages/a/src/x.js", "exports.x = 1;\n"),
+        ("packages/a/test/m.test.js", "describe('a', () => {}); require('../src/x');\n"),
+    ];
+    let (found, _) = select(&files, "packages/a/src/x.js", "exports.z = 1;\n");
+    assert_eq!(of(&found, "mocha@packages/a"), v(&["packages/a/test/m.test.js"]), "{found:?}");
+}
+
+#[test]
+fn a_config_kept_in_another_package_that_runs_no_tests_is_read() {
+    let tooling = [
+        ("package.json", r#"{"scripts": {"test": "vitest run --config tools/cfg/vitest.config.ts"}, "devDependencies": {"vitest": "5"}}"#),
+        ("tools/cfg/package.json", r#"{"name": "cfg"}"#),
+        (
+            "tools/cfg/vitest.config.ts",
+            "import { resolve } from 'node:path';\nexport default { resolve: { alias: { '@': resolve(import.meta.dirname, '../../src') } }, test: { include: ['src/**/*.test.ts'] } };\n",
+        ),
+        ("src/x.ts", "export const x = 1;\n"),
+        ("src/x.test.ts", "import { x } from '@/x';\n"),
+    ];
+    let member = [
+        ("package.json", r#"{"workspaces": ["packages/*"], "scripts": {"test": "vitest run && vitest run --config packages/a/vitest.config.ts"}, "devDependencies": {"vitest": "5"}}"#),
+        ("vitest.config.ts", "export default { test: { include: ['root/**/*.test.ts'] } };\n"),
+        ("packages/a/package.json", r#"{"name": "a", "devDependencies": {"vitest": "5"}}"#),
+        ("packages/a/vitest.config.ts", "export default { test: { include: ['packages/a/src/**/*.test.ts'] } };\n"),
+        ("packages/a/src/x.ts", "export const x = 1;\n"),
+        ("packages/a/src/x.test.ts", "import { x } from './x';\n"),
+    ];
+    for (files, changed, test) in [(&tooling[..], "src/x.ts", "src/x.test.ts"), (&member[..], "packages/a/src/x.ts", "packages/a/src/x.test.ts")] {
+        let (found, _) = select(files, changed, "export const z = 1;\n");
+        let by: Vec<&(String, bool, Vec<String>)> = found.iter().filter(|(_, _, t)| !t.is_empty()).collect();
+        assert!(by.len() == 1 && by[0].0.starts_with("vitest#") && by[0].2 == [test], "{found:?}");
+    }
+}
+
+/// A bare `vitest run` would find the tests of the other config by name.
+#[test]
+fn a_full_run_names_the_tests_that_no_config_has() {
+    let t = tempfile::tempdir().unwrap();
+    let mut files = repo(r#"{"scripts": {"test": "vitest run --config vite.shared.config.ts"}, "devDependencies": {"vitest": "5"}}"#);
+    files.retain(|(p, _)| *p != "app/vite.config.ts");
+    files.iter().for_each(|(rel, text)| write(t.path(), rel, text));
+    let o = tm(t.path(), &["run", "--dry-run", "--full"]);
+    let text = String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr);
+    assert!(text.contains("vitest run src/ui/x.test.ts") && text.contains("vitest run --config vite.shared.config.ts"), "{text}");
 }

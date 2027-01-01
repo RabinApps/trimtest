@@ -761,7 +761,8 @@ impl Adapter for Js {
     }
     fn full_run_needs_files(&self) -> bool {
         // A bare `node --test` globs every test-like file, including other runners'.
-        matches!(self.flavor, Flavor::NodeTest | Flavor::NodeScript)
+        // So does a bare `vitest run`, when its tests belong to a run with another config.
+        matches!(self.flavor, Flavor::NodeTest | Flavor::NodeScript) || self.flavor == Flavor::Vitest && self.peers.vitest_only_more && self.peers.vitest_config.is_none()
     }
     fn records_test_file(&self) -> bool {
         !matches!(self.flavor, Flavor::Bun | Flavor::Deno | Flavor::Cypress | Flavor::Wdio | Flavor::Tape | Flavor::ClaudePlugin)

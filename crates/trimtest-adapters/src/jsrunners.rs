@@ -589,8 +589,10 @@ pub fn vitest_runs(pkg: &serde_json::Value) -> BTreeSet<Option<String>> {
                 break;
             }
             let tool = |i: &usize| file_name(&words[*i]) == "vitest" || file_name(&words[*i]) == "vp" && words.get(i + 1).is_some_and(|w| w == "test");
-            let Some(at) = (0..words.len()).find(tool) else {
-                let runs = |w: &String| matches!(file_name(w), "npm" | "pnpm" | "yarn" | "bun" | "npm-run-all" | "run-s" | "run-p" | "concurrently" | "--run");
+            let runs = |w: &String| matches!(file_name(w), "npm" | "pnpm" | "yarn" | "bun" | "npm-run-all" | "run-s" | "run-p" | "concurrently" | "--run");
+            // `npm run vitest` starts the script of that name.
+            let script_named = |i: &usize| *i > 0 && (words[i - 1] == "run" || words[i - 1] == "--run") && !named(&words[*i]).is_empty();
+            let Some(at) = (0..words.len()).find(|i| tool(i) && !script_named(i)) else {
                 let elsewhere = words.iter().any(|w| matches!(w.as_str(), "--cwd" | "--prefix" | "--filter" | "-C" | "-F" | "-w" | "--workspace" | "workspace"));
                 if words.iter().any(runs) && !elsewhere {
                     todo.extend(words.iter().flat_map(|w| named(w)).filter_map(|n| script(&n)));
