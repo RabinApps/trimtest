@@ -32,6 +32,8 @@ pub struct Shell {
     prefix: Vec<String>,
     /// The command that runs bats files.
     bats: Vec<String>,
+    /// The command that runs the tests of bashunit.
+    bashunit: Vec<String>,
     /// Tests of a Bazel `sh_test`. They need the folder that Bazel makes for them, so they are not run from here.
     run_by_bazel: BTreeSet<String>,
 }
@@ -51,9 +53,10 @@ pub fn possible(repo: &Path, markers: &std::collections::BTreeMap<String, Vec<St
 
 impl Shell {
     /// The shell tests of `repo`, if it has any or `forced` says so.
-    pub fn load(repo: &Path, forced: bool, globs: &[String], prefix: Vec<String>, bats: Vec<String>, run_by_bazel: BTreeSet<String>) -> Option<Shell> {
+    pub fn load(repo: &Path, forced: bool, globs: &[String], prefix: Vec<String>, bats: Vec<String>, bashunit: Vec<String>, run_by_bazel: BTreeSet<String>) -> Option<Shell> {
         let files = Files::load(repo);
-        let is_test = |f: &String| globs.iter().any(|g| glob::matches(g, f)) || files.is_test(f, &String::from_utf8_lossy(&std::fs::read(repo.join(f)).unwrap_or_default()));
+        let source = |f: &String| String::from_utf8_lossy(&std::fs::read(repo.join(f)).unwrap_or_default()).into_owned();
+        let is_test = |f: &String| globs.iter().any(|g| glob::matches(g, f)) || files.is_test(f, &source(f));
         if !forced && !files.known.shell.iter().filter(|f| !run_by_bazel.contains(*f)).any(is_test) {
             return None;
         }
@@ -63,7 +66,16 @@ impl Shell {
             Some(b) if bats.is_empty() => vec!["bash".to_string(), b],
             _ => bats.into_iter().chain(["bats".to_string()]).collect(),
         };
-        Some(Shell { files, prefix, bats, run_by_bazel })
+        // `lib/bashunit` is where its installer puts it, often ignored by git.
+        let own = files.known.by_name.get("bashunit").into_iter().flatten().min_by_key(|f| f.len()).cloned().or_else(|| Some("lib/bashunit".to_string()).filter(|f| repo.join(f).is_file()));
+        let bashunit = match own {
+            Some(b) if bashunit.is_empty() => vec!["bash".to_string(), b],
+            _ => bashunit.into_iter().chain(["bashunit".to_string()]).collect(),
+        };
+        for f in files.named.args.keys().filter(|f| files.lacks_arguments(f) && !globs.iter().any(|g| glob::matches(g, f)) && files.looks_like_test(f, &source(f))) {
+            eprintln!("trimtest: warning: {f} is started with arguments that trimtest cannot read, so it is not run as a test");
+        }
+        Some(Shell { files, prefix, bats, bashunit, run_by_bazel })
     }
 
     fn uses(&self, src: &str) -> Uses {
@@ -129,6 +141,11 @@ impl Adapter for Shell {
         let u = self.uses(src);
         let is_test = !self.run_by_bazel.contains(rel) && self.files.is_test(rel, src);
         let mut imports: BTreeSet<String> = u.paths.iter().map(|p| format!("{PATH}{p}")).collect();
+        if self.files.bashunit.contains(rel) {
+            // It loads this file by itself, and in its own repository the functions under test, too.
+            imports.insert(format!("{PATH}tests/bootstrap.sh"));
+            imports.extend(self.bashunit.get(1).filter(|b| self.files.known.shell.contains(*b)).map(|b| format!("{PATH}{b}")));
+        }
         imports.extend(u.trees.iter().map(|t| format!("{TREE}{t}")));
         let reads = if self.any(&u, is_test).is_some() {
             vec![ALL.to_string()]
@@ -156,7 +173,8 @@ impl Adapter for Shell {
         idx.files.iter().filter(|f| is_below(f, &t)).cloned().collect()
     }
     fn full_run_triggers(&self) -> Vec<String> {
-        [".gitmodules", ".bats"].iter().map(|s| s.to_string()).chain(self.files.bats.iter().map(|d| format!("{}/**", glob::escape(d)))).collect()
+        let copies = self.files.bats.iter().map(|d| if file_name(d) == "bashunit" { glob::escape(d) } else { format!("{}/**", glob::escape(d)) });
+        [".gitmodules", ".bats", ".bashunitrc"].iter().map(|s| s.to_string()).chain(copies).collect()
     }
     /// bats runs `setup_suite.bash` around the files beside it, which do not name it.
     fn scope_dir(&self, rel: &str) -> Option<String> {
@@ -187,7 +205,7 @@ impl Adapter for Shell {
             self.files.anywhere_in,
             n.by_build,
             n.by_ci,
-            (&self.files.runners, &self.files.remote),
+            (&self.files.runners, &self.files.remote, &self.files.bashunit, &n.args),
             self.files.shebang
         )
     }
@@ -198,7 +216,14 @@ impl Adapter for Shell {
             out.push(Command { cwd: String::new(), argv: self.bats.iter().cloned().chain(bats.iter().map(|t| safe_arg(t))).collect() });
         }
         for t in plain {
-            out.push(Command { cwd: String::new(), argv: self.prefix.iter().cloned().chain(self.interpreter(t)).chain([safe_arg(t)]).collect() });
+            if self.files.bashunit.contains(t) {
+                out.push(Command { cwd: String::new(), argv: self.bashunit.iter().cloned().chain([safe_arg(t)]).collect() });
+                continue;
+            }
+            let once = BTreeSet::from([Vec::new()]);
+            for args in self.files.named.args.get(t).and_then(|a| a.as_ref()).unwrap_or(&once) {
+                out.push(Command { cwd: String::new(), argv: self.prefix.iter().cloned().chain(self.interpreter(t)).chain([safe_arg(t)]).chain(args.iter().cloned()).collect() });
+            }
         }
         out
     }
@@ -211,8 +236,8 @@ impl Adapter for Shell {
     }
     fn tool_version(&self, _abs_root: &Path) -> String {
         // What a prefix sets (`env MODE=a`) decides what a test opens.
-        let [prefix, bats] = [&self.prefix, &self.bats].map(|c| c.join(" "));
-        format!("{}, {prefix}; {bats}", trace::version())
+        let [prefix, bats, bashunit] = [&self.prefix, &self.bats, &self.bashunit].map(|c| c.join(" "));
+        format!("{}, {prefix}; {bats}; {bashunit}; {:?}", trace::version(), self.files.named.args)
     }
     fn measures_side_by_side(&self) -> bool {
         true
@@ -221,7 +246,7 @@ impl Adapter for Shell {
         // With a prefix, the test may run in a container or on another machine, where nothing is seen from here.
         let mut commands = self.run_commands(&[test.to_string()], false);
         let first = commands.first().and_then(|c| c.argv.first()).map(|p| file_name(p).to_string()).unwrap_or_default();
-        let runs_here = matches!(first.as_str(), "env" | "bats" | "npx" | "timeout" | "nice") || self.interpreter(test).first().is_some_and(|s| *s == first) || first == "bash";
+        let runs_here = matches!(first.as_str(), "env" | "bats" | "bashunit" | "npx" | "timeout" | "nice") || self.interpreter(test).first().is_some_and(|s| *s == first) || first == "bash";
         if commands.len() != 1 || !runs_here || !trace::available() {
             return None;
         }
@@ -268,7 +293,7 @@ mod tests {
             std::fs::create_dir_all(d.path().join(p).parent().unwrap()).unwrap();
             std::fs::write(d.path().join(p), src).unwrap();
         }
-        let s = Shell::load(d.path(), true, &[], vec![], vec![], BTreeSet::new()).unwrap();
+        let s = Shell::load(d.path(), true, &[], vec![], vec![], vec![], BTreeSet::new()).unwrap();
         (d, s)
     }
 
@@ -299,5 +324,49 @@ mod tests {
         assert!(reads(&s, "make", "src/x.c") && !reads(&s, "make", "README.md") && reads(&s, "cat README.md", "README.md"));
         // A file that is gone is still followed by the name it had.
         assert!(reads(&s, "cat conf/gone.toml", "conf/gone.toml"));
+    }
+
+    #[test]
+    fn bashunit_runs_the_files_that_only_define_tests() {
+        let test = "#!/bin/bash\nsource src/a.sh\nfunction set_up() {\n  X=1\n}\nfunction test_a() {\n  assert_same 1 \"$(a)\"\n}\n";
+        let files = [("tests/a_test.sh", test), ("tests/b_test.sh", "#!/bin/bash\ntest_b() { true; }\ntest_b\n"), ("src/a.sh", "a() { echo 1; }\n"), ("tests/bootstrap.sh", "")];
+        let (_d, s) = shell(&[&files[..], &[("Makefile", "test:\n\tbashunit tests\n")]].concat());
+        let argv = |s: &Shell| s.run_commands(&["tests/a_test.sh".into(), "tests/b_test.sh".into()], false).into_iter().map(|c| c.argv.join(" ")).collect::<Vec<_>>();
+        assert_eq!(argv(&s), ["bashunit tests/a_test.sh", "bash tests/b_test.sh"]);
+        assert!(s.extract("tests/a_test.sh", test).imports.contains(&"path:tests/bootstrap.sh".to_string()));
+        // A release in the repository is one file. A change to it runs everything.
+        let (_d, s) = shell(&[&files[..], &[("lib/bashunit", "#!/bin/bash\nfunction assert_same() {\n  :\n}\n")]].concat());
+        assert_eq!(argv(&s)[0], "bash lib/bashunit tests/a_test.sh");
+        assert!(s.full_run_triggers().contains(&"lib/bashunit".to_string()) && !s.owns("lib/bashunit"));
+        // Without a sign of bashunit nothing is assumed.
+        let (_d, s) = shell(&files);
+        assert_eq!(argv(&s)[0], "bash tests/a_test.sh");
+    }
+
+    #[test]
+    fn a_test_gets_the_arguments_that_the_makefile_gives_it() {
+        let make = "test:\n\t@env -i A=b $(SH) -f tests/test-args.sh one \"two\" 2>&1\n\tbash tests/test-args.sh three; \\\n\tfor t in a b; do sh tests/test-loop.sh \"$$t\"; done\n\tshellcheck tests/test-plain.sh tests/test-args.sh\n\t./tests/test-plain.sh && ./tests/test-both.sh -v || ./tests/test-both.sh\n";
+        let (_d, s) = shell(&[
+            ("Makefile", make),
+            ("tests/test-args.sh", ""),
+            ("tests/test-loop.sh", ""),
+            ("tests/test-plain.sh", ""),
+            ("tests/test-both.sh", ""),
+            ("tests/test-ci.sh", ""),
+            (".github/workflows/ci.yml", "      - run: bash tests/test-ci.sh ${{ github.ref == 'x' && '--all' || '' }}\n"),
+        ]);
+        let argv = |t: &str| s.run_commands(&[t.to_string()], false).into_iter().map(|c| c.argv.join(" ")).collect::<Vec<_>>();
+        assert_eq!(argv("tests/test-args.sh"), ["bash tests/test-args.sh one two", "bash tests/test-args.sh three"]);
+        assert_eq!(argv("tests/test-plain.sh"), ["bash tests/test-plain.sh"]);
+        assert_eq!(argv("tests/test-both.sh"), ["bash tests/test-both.sh"]);
+        assert_eq!(argv("tests/test-ci.sh"), ["bash tests/test-ci.sh"]);
+        // What the loop gives it is not known, and without that it would fail.
+        assert!(!s.files.is_test("tests/test-loop.sh", "") && s.files.is_test("tests/test-plain.sh", ""));
+    }
+
+    #[test]
+    fn a_script_that_works_on_tests_is_no_test() {
+        let (_d, s) = shell(&[("tests/edit-failed-tests", "#!/bin/sh\n"), ("tests/add_test.sh", ""), ("tests/git-update-test.sh", "")]);
+        assert!(!s.files.is_test("tests/edit-failed-tests", "") && s.files.is_test("tests/add_test.sh", "") && s.files.is_test("tests/git-update-test.sh", ""));
     }
 }
