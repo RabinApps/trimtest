@@ -575,3 +575,20 @@ fn an_edit_inside_a_conditional_region_reaches_the_users_of_what_it_declares() {
     write(d.path(), "Sources/Lib/Plat.swift", &file(2));
     assert_eq!(selected(d.path(), &[]), set(&["Plat"]));
 }
+
+/// The grammar reads `await(5)` as the keyword, and the compiler may read it as a call.
+#[test]
+fn a_call_of_a_function_named_await_reaches_it() {
+    for call in ["await()", "await(5)", "await(5) + 1", "await().magnitude"] {
+        let d = tempfile::tempdir().unwrap();
+        write(d.path(), "Package.swift", PKG);
+        write(d.path(), "Sources/Lib/Await.swift", "public func await(_ x: Int = 0) -> Int { x }\n");
+        write(d.path(), "Sources/Lib/Runner.swift", &format!("public struct Runner {{\n    public func run() -> Int {{\n        return {call}\n    }}\n}}\n"));
+        write(d.path(), "Tests/LibTests/RunTests.swift", &case("Run", "_ = Runner().run()"));
+        write(d.path(), "Tests/LibTests/DirectTests.swift", &case("Direct", &format!("_ = {call}")));
+        trimtest(d.path(), &["record"]);
+        write(d.path(), "Sources/Lib/Await.swift", "public func await(_ x: Int = 0) -> Int { x + 1 }\n");
+        let got = selected(d.path(), &[]);
+        assert!(got.contains("Run") && got.contains("Direct"), "{call}: {got:?}");
+    }
+}

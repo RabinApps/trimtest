@@ -174,7 +174,8 @@ fn finds_a_page_that_hangs() {
 #[test]
 fn finds_input_in_a_form_that_the_server_cannot_handle() {
     if ready() {
-        let failure = Site::new("rendered", "form-500", "").finds("http", "500 for the page /search");
+        // Away from the form, only one round in six found it, and a slow Mac could miss it in all of them.
+        let failure = Site::new("rendered", "form-500", "avoid = [\"^Tasks$\", \"^Report$\", \"^Add$\"]").finds("http", "500 for the page /search");
         assert!(failure["output"].as_str().unwrap().contains("Invalid regular expression"), "{failure:#}");
     }
 }

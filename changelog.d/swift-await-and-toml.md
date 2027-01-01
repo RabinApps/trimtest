@@ -1,0 +1,2 @@
+- Swift: a call of a function named `await` (`await(x)`, `await { }`) counts as a use of it. The grammar reads it as the keyword, so a change to that function could miss the tests behind the call.
+- Swift: tree-sitter-swift 0.7.8 reads more files without errors, such as `catch` with several patterns and `.success(())`, so their tests are selected by what they use and not word by word.

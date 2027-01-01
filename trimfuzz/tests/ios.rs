@@ -178,6 +178,54 @@ fn a_failure_that_does_not_repeat_is_saved_and_says_so() {
 }
 
 #[test]
+fn a_session_that_breaks_off_is_tried_again() {
+    let p = Project::new("swift", "");
+    p.finds("uncaught", SWIFT);
+    let id = p.fuzz()["failures"][0]["id"].as_str().unwrap().to_string();
+    for args in [&["replay", "shop"][..], &["minimize", "shop", &id]] {
+        p.state("stumbles", "1");
+        let out = p.run(args);
+        assert_eq!(out.status.code(), Some(i32::from(args[0] == "replay")), "{}", text(&out));
+        assert!(!p.path("xcode/stumbles").exists());
+    }
+    // One that never gets to its end is an error.
+    p.state("stumbles", "9");
+    let out = p.run(&["replay", "shop"]);
+    assert_eq!(out.status.code(), Some(2), "{}", text(&out));
+    assert!(text(&out).contains("the test did not end"), "{}", text(&out));
+}
+
+/// A slow Mac must not make a failure look fixed.
+#[test]
+fn a_replay_that_runs_out_of_time_does_not_say_that_the_failure_is_gone() {
+    let p = Project::new("swift", "");
+    p.finds("uncaught", SWIFT);
+    p.state("bug", "no time");
+    let out = p.run(&["replay", "shop"]);
+    assert_eq!(out.status.code(), Some(2), "{}", text(&out));
+    assert!(text(&out).contains("the time was up"), "{}", text(&out));
+    assert!(!text(&out).contains("no failure"), "{}", text(&out));
+}
+
+#[test]
+fn a_replay_of_several_shows_what_it_saw_before_the_time_was_up() {
+    let p = Project::new("swift", "");
+    p.finds("uncaught", SWIFT);
+    p.state("bug", "native");
+    p.fuzz();
+    p.state("bug", "once, then no time");
+    let out = p.run(&["replay", "shop"]);
+    assert_eq!(out.status.code(), Some(2), "{}", text(&out));
+    assert!(text(&out).contains("the time was up") && text(&out).contains(SWIFT), "{}", text(&out));
+}
+
+#[test]
+fn a_failure_that_could_not_be_tried_again_is_still_shown() {
+    let summary = Project::new("swift, then stumbles", "").fuzz();
+    assert_eq!((&summary["failures"][0]["signature"], &summary["failures"][0]["repeats"]), (&SWIFT.into(), &false.into()), "{summary:#}");
+}
+
+#[test]
 fn what_cannot_be_used_is_an_error_that_says_what_to_do() {
     let off = Project::new("none", "");
     off.state("state", "Shutdown");
