@@ -108,6 +108,7 @@ fn an_app_without_a_bug_has_no_failure() {
 
 /// WinForms does not say what it shows while a message box is open that a button opened. That is no hang.
 #[test]
+#[cfg(windows)]
 fn a_message_box_of_winforms_is_no_hang() {
     let shop = Shop::new("");
     let script = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/desktop/shop.ps1");

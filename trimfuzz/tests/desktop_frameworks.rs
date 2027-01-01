@@ -23,12 +23,14 @@ fn text(out: &Output) -> String {
     format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr))
 }
 
-/// Finds failures whose signatures start with these, and no others, with the config that `discover` prints for the app.
-fn finds_all(app: &Path, bugs: &[&str]) {
+/// Finds failures whose signatures start with these, and no others, with the config that `discover` prints for the app. Gives what
+/// the app wrote when they happened.
+fn finds_all(app: &Path, bugs: &[&str]) -> String {
     let config = run(app, &["discover"]);
     assert!(config.status.success(), "{}", text(&config));
     std::fs::write(app.join("trimfuzz.toml"), &config.stdout).unwrap();
     let mut found = BTreeSet::new();
+    let mut wrote = String::new();
     for seed in 1..=12 {
         let out = run(app, &["fuzz", "--json", "--time", "15", "--seed", &seed.to_string()]);
         // A service of the bus on Linux writes a line of its own.
@@ -38,6 +40,7 @@ fn finds_all(app: &Path, bugs: &[&str]) {
         println!("{summary:#}");
         let failures = summary[0]["failures"].as_array().unwrap_or_else(|| panic!("{}", text(&out)));
         found.extend(failures.iter().map(|f| f["signature"].as_str().unwrap().to_string()));
+        wrote.extend(failures.iter().map(|f| f["output"].as_str().unwrap()));
         if bugs.iter().all(|b| found.iter().any(|f| f.starts_with(b))) {
             break;
         }
@@ -46,6 +49,7 @@ fn finds_all(app: &Path, bugs: &[&str]) {
     assert!(missing.is_empty() && found.len() == bugs.len(), "missing {missing:?} in {found:?}");
     let out = run(app, &["replay", "desktop"]);
     assert_eq!(out.status.code(), Some(1), "{}", text(&out));
+    wrote
 }
 
 /// An error in the page, which the app survives, and a crash of the whole app.
@@ -70,6 +74,8 @@ fn flutter() {
 #[cfg(any(windows, target_os = "macos"))]
 fn react_native() {
     if let Some(app) = app("TRIMFUZZ_TEST_REACT_NATIVE_APP") {
-        finds_all(&app, &[if cfg!(windows) { r"output matches (?m)^\w*Error: " } else { "JavaScript TypeError at pay@" }]);
+        let wrote = finds_all(&app, &[if cfg!(windows) { r"output matches (?m)^\w*Error: " } else { "JavaScript TypeError at pay@" }]);
+        // The one of the shop, and not one from the start, such as a script that is missing.
+        assert!(wrote.contains("TypeError"), "{wrote}");
     }
 }

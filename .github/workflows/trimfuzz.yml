@@ -173,7 +173,7 @@ jobs:
           fi
           curl -fsSLo flutter.zip "https://storage.googleapis.com/flutter_infra_release/releases/stable/$archive"
           echo "$sum  flutter.zip" | if [ "$SYSTEM" = macos ]; then shasum -a 256 -c; else sha256sum -c; fi
-          unzip -q flutter.zip
+          if [ "$SYSTEM" = macos ]; then unzip -q flutter.zip; else 7z x -y flutter.zip > /dev/null; fi
           echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
       - run: cargo test --features desktop --locked --test desktop_frameworks --no-run
       - run: sh tests/fixtures/phone/build.sh "${FRAMEWORK/_/-}" "$SYSTEM"

@@ -53,8 +53,10 @@ react_native_windows() {
     (cd "$app" && npm install --no-audit --no-fund react-native-windows@0.85.4 &&
         npx react-native init-windows --overwrite --no-telemetry)
     node log-errors.js "$app/windows/Shop/Shop.cpp"
+    # The template names an older SDK than the newest, which may be the only one there is.
+    sdk=$(ls '/c/Program Files (x86)/Windows Kits/10/Include' | grep '^10\.' | sort -V | tail -1)
     (cd "$app" && npx react-native run-windows --release --arch x64 --no-launch --no-deploy --no-packager --no-telemetry --logging \
-        --msbuildprops WindowsPackageType=None,WindowsAppSDKSelfContained=true)
+        --msbuildprops WindowsPackageType=None,WindowsAppSDKSelfContained=true,WindowsTargetPlatformVersion="$sdk")
     cp -R "$app/windows/Shop/Bundle" "$app/windows/x64/Release/"
 }
 
