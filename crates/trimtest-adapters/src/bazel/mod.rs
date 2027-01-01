@@ -113,6 +113,9 @@ struct Edges<'a> {
     graph: &'a Graph,
     /// The file that stands for each target, if one can.
     stands: Vec<Option<&'a String>>,
+    /// Every string that an edge may lead to, and those of each target by their number: many targets share long lists.
+    names: Vec<String>,
+    own: Vec<Vec<u32>>,
     reach: Reach,
 }
 
@@ -120,12 +123,14 @@ struct Edges<'a> {
 struct Reach {
     words: usize,
     bits: Vec<u64>,
+    /// How many targets each leads to.
+    sizes: Vec<u32>,
 }
 
 impl Reach {
     fn new(targets: &[Target]) -> Reach {
         let words = if targets.len() > MAX_REDUCED { 0 } else { targets.len().div_ceil(64) };
-        let mut r = Reach { words, bits: vec![0; words * targets.len()] };
+        let mut r = Reach { words, bits: vec![0; words * targets.len()], sizes: vec![0; targets.len()] };
         if words == 0 {
             return r;
         }
@@ -144,6 +149,7 @@ impl Reach {
                 old.copy_from_slice(&row);
             }
             if !changed {
+                r.sizes = (0..targets.len()).map(|id| r.row(id).iter().map(|w| w.count_ones()).sum()).collect();
                 return r;
             }
         }
@@ -163,11 +169,8 @@ impl Reach {
         }
         out
     }
-    fn leads(&self, from: usize, to: usize) -> bool {
-        self.words > 0 && self.bits[from * self.words + to / 64] >> (to % 64) & 1 == 1
-    }
-    fn size(&self, id: usize) -> u32 {
-        self.bits[id * self.words..][..self.words].iter().map(|w| w.count_ones()).sum()
+    fn row(&self, id: usize) -> &[u64] {
+        &self.bits[id * self.words..][..self.words]
     }
 }
 
@@ -178,7 +181,18 @@ impl<'a> Edges<'a> {
             *uses.entry(f).or_default() += 1;
         }
         let stands = graph.targets.iter().map(|t| t.files.iter().find(|f| uses[f] == 1 && !graph.loads.contains_key(*f) && !tests.contains_key(*f))).collect();
-        Edges { graph, stands, reach: Reach::new(&graph.targets) }
+        let (mut names, mut numbers, mut own) = (Vec::new(), BTreeMap::new(), Vec::new());
+        for t in &graph.targets {
+            let all = t.files.iter().cloned().chain(graph.packages.get(&t.package).cloned()).chain(t.reads.iter().map(|r| format!("{WOULD_READ}{r}")));
+            let number = |name: String| {
+                *numbers.entry(name).or_insert_with_key(|name| {
+                    names.push(name.clone());
+                    names.len() as u32 - 1
+                })
+            };
+            own.push(all.map(number).collect());
+        }
+        Edges { graph, stands, names, own, reach: Reach::new(&graph.targets) }
     }
 
     /// What target `id` is made of and depends on. What one of these leads to anyway is left out: TensorFlow has millions of
@@ -197,20 +211,25 @@ impl<'a> Edges<'a> {
                 }
             }
         }
-        stood_for.sort_by_cached_key(|d| std::cmp::Reverse(self.reach.size(*d)));
+        stood_for.sort_by_key(|d| std::cmp::Reverse(self.reach.sizes[*d]));
         let mut kept: Vec<usize> = Vec::new();
-        // One that leads back to `id` covers nothing: it may count on `id` for the same file.
-        let covered = |kept: &[usize], t: usize| kept.iter().any(|k| self.reach.leads(*k, t) && !self.reach.leads(*k, id));
+        let mut covered = vec![0u64; self.reach.words];
+        let has = |covered: &[u64], t: usize| covered.get(t / 64).is_some_and(|w| w >> (t % 64) & 1 == 1);
         for d in stood_for {
-            if !covered(&kept, d) {
-                kept.push(d);
+            if has(&covered, d) {
+                continue;
+            }
+            kept.push(d);
+            // One that leads back to `id` covers nothing: it may count on `id` for the same file.
+            let row = self.reach.row(d);
+            if !has(row, id) {
+                covered.iter_mut().zip(row).for_each(|(a, b)| *a |= b);
             }
         }
         let mut out: BTreeSet<String> = kept.iter().filter_map(|d| self.stands[*d]).cloned().collect();
-        for t in open.into_iter().filter(|t| *t == id || !covered(&kept, *t)).map(|t| &targets[t]) {
-            out.extend(t.files.iter().cloned());
-            out.extend(t.reads.iter().map(|r| format!("{WOULD_READ}{r}")));
-            out.extend(self.graph.packages.get(&t.package).cloned());
+        let mut taken = vec![false; self.names.len()];
+        for t in open.into_iter().filter(|t| *t == id || !has(&covered, *t)) {
+            out.extend(self.own[t].iter().filter(|n| !std::mem::replace(&mut taken[**n as usize], true)).map(|n| self.names[*n as usize].clone()));
         }
         out
     }
@@ -347,7 +366,7 @@ impl Adapter for Bazel {
     }
     fn full_run_triggers(&self) -> Vec<String> {
         let own = ["MODULE.bazel.lock", ".bazelrc", ".bazelversion", ".bazelignore", "*.bazelrc", "*.MODULE.bazel"].iter().map(|n| n.to_string());
-        own.chain(WORKSPACE_FILES.iter().map(|n| n.to_string())).chain(self.workspace.iter().map(|f| glob::escape(f))).collect()
+        own.chain(WORKSPACE_FILES.iter().map(|n| n.to_string())).chain(self.workspace.iter().map(|f| if f.contains('/') { glob::escape(f) } else { format!("./{}", glob::escape(f)) })).collect()
     }
     /// One Bazel runs at a time in a workspace, and one command builds what its tests share once.
     fn batch_size(&self) -> Option<usize> {

@@ -1,6 +1,6 @@
 use super::Bazel;
 use std::collections::BTreeSet;
-use trimtest_core::Adapter;
+use trimtest_core::{glob, Adapter};
 
 fn load(files: &[(&str, &str)], taken: &dyn Fn(&str) -> bool) -> Vec<Bazel> {
     let d = tempfile::tempdir().unwrap();
@@ -28,6 +28,10 @@ fn selected<'a>(b: &'a Bazel, file: &str) -> Vec<&'a str> {
         seen.iter().any(|f| *f == file)
     };
     b.tests.keys().filter(|t| reaches(t)).map(String::as_str).collect()
+}
+
+fn runs_all(b: &Bazel, file: &str) -> bool {
+    b.full_run_triggers().iter().any(|g| glob::matches_trigger(g, file))
 }
 
 fn command(b: &Bazel, tests: &[&str]) -> String {
@@ -134,7 +138,7 @@ fn a_build_file_is_no_reason_to_run_everything() {
     assert!(b.traces("lib/BUILD") && b.traces("macros/defs.bzl"));
     assert!(!b.traces("WORKSPACE") && !b.traces("other/BUILD") && !b.traces("lib/lib.cc"));
     let b = read(&[("WORKSPACE", "load(\"//:deps.bzl\", \"deps\")\ndeps()\n"), ("deps.bzl", "def deps():\n    pass\n"), ("BUILD", "sh_test(name = \"a\", srcs = [\"a.sh\"])\n"), ("a.sh", "")]);
-    assert!(!b.traces("deps.bzl") && b.full_run_triggers().contains(&"deps.bzl".to_string()), "it says where other code comes from");
+    assert!(!b.traces("deps.bzl") && runs_all(&b, "deps.bzl") && !runs_all(&b, "x/deps.bzl"), "it says where other code comes from");
     assert_ne!(b.fingerprint("BUILD", "a(\"x\")"), b.fingerprint("BUILD", "a(\"y\")"));
     assert_ne!(b.fingerprint("BUILD", "a(1)"), b.fingerprint("BUILD", "a(2)"));
     assert_ne!(b.fingerprint("x.bzl", "if a:\n    b()\n    c()\n"), b.fingerprint("x.bzl", "if a:\n    b()\nc()\n"));
@@ -383,37 +387,97 @@ fn repositories_inside_this_one_are_found_by_every_name_they_have() {
     assert_eq!((selected(&b, "libs/old/src/o.c"), selected(&b, "p/l.cc")), (vec!["p/p_test.cc"], vec!["p/p_test.cc"]));
     assert_eq!(command(&b, &["libs/inner/x/x_test.cc"]), "bazel test -- @in//x:x_test");
     assert_eq!(command(&b, &[]), "bazel test --build_tests_only //... @in//...");
-    assert!(b.full_run_triggers().contains(&"libs/old.BUILD".to_string()));
+    assert!(runs_all(&b, "libs/old.BUILD"));
 }
 
 #[test]
-fn a_workspace_below_that_is_not_used_runs_on_its_own() {
-    let all = load(
-        &[
-            ("WORKSPACE", ""),
-            ("BUILD", "sh_test(name = \"a\", srcs = [\"a.sh\"])\n"),
-            ("a.sh", ""),
-            ("examples/one/WORKSPACE", ""),
-            ("examples/one/p/BUILD", "sh_test(name = \"b\", srcs = [\"b.sh\"])\n"),
-            ("examples/one/p/b.sh", ""),
-        ],
-        &|_| false,
-    );
-    assert_eq!(
-        all.iter().map(|b| (b.name(), b.tests.keys().map(String::as_str).collect::<Vec<_>>())).collect::<Vec<_>>(),
-        [("bazel".to_string(), vec!["a.sh"]), ("bazel@examples/one".to_string(), vec!["examples/one/p/b.sh"])]
-    );
+fn a_workspace_below_runs_on_its_own_only_when_bazel_ignores_it() {
+    let files = [
+        ("WORKSPACE", ""),
+        (".bazelignore", "examples/one\n"),
+        ("BUILD", "sh_test(name = \"a\", srcs = [\"a.sh\"], data = [\"//examples/two/p:lib\"] + glob([\"ws/**\"]))\n"),
+        ("a.sh", ""),
+        ("ws/MODULE.bazel", ""),
+        ("ws/m.txt", ""),
+        ("examples/one/WORKSPACE", ""),
+        ("examples/one/p/BUILD", "sh_test(name = \"b\", srcs = [\"b.sh\"])\n"),
+        ("examples/one/p/b.sh", ""),
+        ("examples/two/WORKSPACE", ""),
+        ("examples/two/p/BUILD", "sh_library(name = \"lib\", srcs = [\"lib.sh\"])\nsh_test(name = \"c\", srcs = [\"c.sh\"])\n"),
+        ("examples/two/p/lib.sh", ""),
+        ("examples/two/p/c.sh", ""),
+    ];
+    let all = load(&files, &|_| false);
+    let listed: Vec<(String, Vec<&str>)> = all.iter().map(|b| (b.name(), b.tests.keys().map(String::as_str).collect())).collect();
+    assert_eq!(listed, [("bazel".to_string(), vec!["a.sh", "examples/two/p/c.sh"]), ("bazel@examples/one".to_string(), vec!["examples/one/p/b.sh"])]);
     assert_eq!(command(&all[1], &["examples/one/p/b.sh"]), "bazel test -- //p:b");
+    assert_eq!(command(&all[0], &["examples/two/p/c.sh"]), "bazel test -- //examples/two/p:c");
+    for f in ["examples/two/p/lib.sh", "ws/m.txt"] {
+        assert_eq!(selected(&all[0], f), ["a.sh"], "{f}");
+    }
+    assert!(all[0].traces("examples/two/p/BUILD"));
+}
+
+#[test]
+fn repositories_are_found_however_they_are_declared() {
+    let rest = [
+        ("x/vend/WORKSPACE", ""),
+        ("x/vend/BUILD", "cc_library(name = \"l\", srcs = [\"l.cc\"], deps = [\"//p:m\"])\n"),
+        ("x/vend/l.cc", ""),
+        ("x/vend/d.bzl", "def my_test(name, srcs):\n    native.cc_test(name = name, srcs = srcs)\n"),
+        ("x/vend/p/BUILD", "cc_library(name = \"m\", srcs = [\"m.cc\"])\n"),
+        ("x/vend/p/m.cc", ""),
+        ("BUILD", "load(\"@v//:d.bzl\", \"my_test\")\nmy_test(name = \"a_test\", srcs = [\"a_test.cc\"], deps = [\"@v//:l\"])\n"),
+        ("a_test.cc", ""),
+    ];
+    for (workspace, bzl) in [
+        ("local_repository(name = \"v\", path = \"x/vend\")\n", ""),
+        ("vendored(name = \"v\", path = \"x/vend\")\n", ""),
+        ("load(\"//:w.bzl\", \"w\")\nw()\n", "def w():\n    native.local_repository(name = \"v\", path = \"x/vend\")\n"),
+        ("load(\"//:w.bzl\", \"w\")\nw()\n", "def w():\n    if True:\n        tf_vendored(name = \"v\", path = \"x/vend\")\n"),
+    ] {
+        let files: Vec<(&str, &str)> = [("WORKSPACE", workspace), ("w.bzl", bzl)].into_iter().chain(rest).collect();
+        let b = read(&files);
+        for f in ["x/vend/l.cc", "x/vend/p/m.cc", "x/vend/d.bzl"] {
+            assert_eq!(selected(&b, f), ["a_test.cc"], "{f} {workspace}{bzl}");
+        }
+    }
+}
+
+#[test]
+fn what_macros_and_functions_name_counts_like_what_a_build_file_names() {
+    let b = read(&[
+        ("WORKSPACE", ""),
+        ("t.bzl", "def my_test(name, srcs):\n    native.py_test(name = name, srcs = srcs + [name + \"_more.py\"], data = [\"//l:golden.cc\", \"here.cc\", \"tool\"])\n\ndef plugins():\n    return [\"//p/%s:l\" % n for n in [\"x\"]]\n"),
+        ("l/BUILD", "exports_files([\"golden.cc\"])\n"),
+        ("l/golden.cc", ""),
+        ("p/x/BUILD", "cc_library(name = \"l\", srcs = [\"x.cc\"])\n"),
+        ("p/x/x.cc", ""),
+        ("q/BUILD", "load(\"//:t.bzl\", \"my_test\", \"plugins\")\nmy_test(name = \"a_test\", srcs = [\"a_test.py\"])\ncc_test(name = \"b_test\", srcs = [\"b_test.cc\"] + [n + \"_part.cc\" for n in f()], deps = plugins())\n"),
+        ("q/a_test.py", ""),
+        ("q/b_test.cc", ""),
+        ("q/here.cc", ""),
+        ("q/tool", ""),
+    ]);
+    for f in ["l/golden.cc", "q/here.cc"] {
+        assert_ne!(b.fingerprint(f, "int a;"), b.fingerprint(f, "int a;  // why"), "{f}");
+    }
+    for (file, want) in [("l/golden.cc", "q/a_test.py"), ("q/here.cc", "q/a_test.py"), ("q/tool", "q/a_test.py"), ("p/x/x.cc", "q/b_test.cc")] {
+        assert_eq!(selected(&b, file), [want], "{file}");
+    }
+    assert_eq!(selected_when_gone(&b, "q/a_test_more.py"), ["q/a_test.py"]);
+    assert_eq!(selected_when_gone(&b, "q/one_part.cc"), ["q/b_test.cc"]);
 }
 
 #[test]
 fn what_the_workspace_files_point_at_runs_everything() {
     let b = read(&[
-        ("MODULE.bazel", "register_toolchains(\"//tc:all\")\npip.parse(name = \"pip\", lock = \"//:requirements.txt\")\n"),
+        ("MODULE.bazel", "include(\"//:more.MODULE.bazel\")\npip.parse(name = \"pip\", lock = \"//:requirements.txt\")\n"),
         ("WORKSPACE", "load(\"//:deps.bzl\", \"deps\")\n"),
+        ("more.MODULE.bazel", "register_toolchains(\"//tc:all\")\n"),
         ("deps.bzl", "def deps():\n    http_archive(name = \"z\", patches = [\"//patches:z.patch\"])\n"),
         (".bazelrc", "# no/such.sh\nimport %workspace%/tools/ci.rc\n"),
-        ("tools/ci.rc", "build --workspace_status_command=tools/status.sh\nbuild --platforms=//plat:arm\n"),
+        ("tools/ci.rc", "build --workspace_status_command=tools/status.sh\nbuild --platforms //plat:arm\n"),
         ("tools/status.sh", ""),
         ("requirements.txt", ""),
         ("patches/BUILD", ""),
@@ -425,11 +489,10 @@ fn what_the_workspace_files_point_at_runs_everything() {
         ("BUILD", "sh_test(name = \"a\", srcs = [\"a.sh\"])\n"),
         ("a.sh", ""),
     ]);
-    let all = b.full_run_triggers();
     for f in ["requirements.txt", "deps.bzl", "patches/z.patch", "tools/ci.rc", "tools/status.sh", "plat/BUILD", "tc/BUILD", "tc/run.sh"] {
-        assert!(all.contains(&f.to_string()) && !b.traces(f), "{f}: {all:?}");
+        assert!(runs_all(&b, f) && !b.traces(f), "{f}");
     }
-    assert!(!all.contains(&"patches/other.patch".to_string()) && !all.contains(&"a.sh".to_string()), "{all:?}");
+    assert!(!runs_all(&b, "patches/other.patch") && !runs_all(&b, "a.sh"));
 }
 
 #[test]

@@ -329,10 +329,19 @@ impl Call {
     }
 }
 
+/// A call that gives a directory a name, wherever it stands: `local_repository(name = "x", path = "libs/x")`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Located {
+    pub function: String,
+    pub name: String,
+    pub path: String,
+}
+
 /// What a BUILD or `.bzl` file says.
 #[derive(Clone, Debug, Default)]
 pub struct File {
     pub calls: Vec<Call>,
+    pub located: Vec<Located>,
     /// `load`ed names: what each is called in the file it comes from, and that file's label.
     pub loads: BTreeMap<String, (String, String)>,
     /// Labels of every file that is loaded, also by `use_extension`.
@@ -350,6 +359,7 @@ pub struct File {
 pub fn read(src: &str) -> File {
     let mut f = File::default();
     for st in statements(src) {
+        f.located.extend(located(&st));
         match st.as_slice() {
             [Tok::Ident(d), Tok::Ident(name), body @ ..] if d == "def" => f.defined.entry(name.clone()).or_default().add(&Value::read(body)),
             [Tok::Ident(name), Tok::Punct('='), rest @ ..] if rest.first() != Some(&Tok::Punct('=')) => {
@@ -392,6 +402,32 @@ impl File {
         self.changed.insert(name.to_string());
         self.defined.entry(name.to_string()).or_default().add(&Value::read(more));
     }
+}
+
+fn located(toks: &[Tok]) -> Vec<Located> {
+    let mut out = Vec::new();
+    // The functions whose brackets are open, each with what it was given so far.
+    let mut open: Vec<Located> = Vec::new();
+    for (i, t) in toks.iter().enumerate() {
+        match t {
+            Tok::Punct('(' | '[' | '{') => {
+                let function = if let Some(Tok::Ident(n)) = i.checked_sub(1).map(|p| &toks[p]) { n.clone() } else { String::new() };
+                open.push(Located { function, name: String::new(), path: String::new() });
+            }
+            Tok::Punct(')' | ']' | '}') => out.extend(open.pop().filter(|l| !l.name.is_empty() && !l.path.is_empty())),
+            Tok::Ident(key) => {
+                if let (Some([Tok::Punct('='), Tok::Str(s)]), Some(l)) = (toks.get(i + 1..i + 3), open.last_mut()) {
+                    match key.as_str() {
+                        "name" | "module_name" => l.name = s.clone(),
+                        "path" => l.path = s.clone(),
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
 }
 
 fn calls(toks: &[Tok], around: &Value, f: &mut File) {
