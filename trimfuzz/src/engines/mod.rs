@@ -9,7 +9,7 @@ use std::time::Duration;
 
 pub mod android;
 pub mod api;
-mod app_errors;
+pub(crate) mod app_errors;
 pub mod cargo_fuzz;
 pub mod command;
 pub mod desktop;
