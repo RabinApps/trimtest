@@ -483,7 +483,8 @@ goes on after it), an app that is stuck, and too much memory (`memory_mb`).
 - On a Mac, allow your terminal under System Settings, Privacy & Security, Accessibility. macOS 26 also wants Screen Recording.
   Name the program inside the app, as in `Shop.app/Contents/MacOS/Shop`. trimfuzz leaves the menu bar alone, because the
   menu that shuts down the Mac is there.
-- **The app gets an empty home folder** for every session, so it does not see or change your settings. On Windows
+- **The app gets an empty home folder** for every session, so it does not see or change your settings. On a Mac, an app with the App
+  Sandbox, which the templates of Flutter and react-native-macos switch on, keeps using its own folder in `~/Library/Containers`. On Windows
   that holds only for apps that look for their folders in the environment: many ask Windows itself, and use your real settings. Let an Electron app use the argument `--user-data-dir`. Anywhere, it can still change
   other files that you can. On Linux it can also talk to the services on the session bus, and `dbus-run-session` gives it a bus of its own.
 - **A failure is a list of steps**, such as `press button "Pay"`. `replay` does them again, and `minimize` leaves out those that
