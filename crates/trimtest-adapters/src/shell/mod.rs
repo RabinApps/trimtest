@@ -17,7 +17,7 @@ use find::Files;
 use reach::{ends_in, is_below, uses, Uses};
 use std::collections::BTreeSet;
 use std::path::Path;
-use trimtest_core::adapter::{join, parent};
+use trimtest_core::adapter::{join, normalize, parent};
 use trimtest_core::{glob, hash_str, Adapter, Command, CoverageRun, Covered, Extracted, Index};
 
 /// Prefix of an import: the end of the path of a script, which may hold `*`.
@@ -35,6 +35,8 @@ pub struct Shell {
     bats: Vec<String>,
     /// The command that runs the tests of bashunit.
     bashunit: Vec<String>,
+    /// The copy of it that is used.
+    bashunit_copy: Option<String>,
     /// Tests of a Bazel `sh_test`. They need the folder that Bazel makes for them, so they are not run from here.
     run_by_bazel: BTreeSet<String>,
 }
@@ -69,12 +71,13 @@ impl Shell {
         };
         // `lib/bashunit` is where its installer puts it, often ignored by git.
         let own = files.known.by_name.get("bashunit").into_iter().flatten().min_by_key(|f| f.len()).cloned().or_else(|| Some("lib/bashunit".to_string()).filter(|f| repo.join(f).is_file()));
-        let bashunit = match own {
-            Some(b) if bashunit.is_empty() => vec!["bash".to_string(), b],
+        let own = own.filter(|_| bashunit.first().is_none_or(|p| p != "npx"));
+        let bashunit: Vec<String> = match &own {
+            Some(b) => bashunit.into_iter().chain(["bash".to_string(), b.clone()]).collect(),
             _ => bashunit.into_iter().chain(["bashunit".to_string()]).collect(),
         };
-        let bashunit = bashunit.into_iter().chain(files.named.bootstraps.iter().filter(|(_, told)| *told).take(1).flat_map(|(f, _)| ["--env".to_string(), f.clone()])).collect();
-        Some(Shell { files, prefix, bats, bashunit, run_by_bazel })
+        let bashunit: Vec<String> = bashunit.into_iter().chain(files.named.bootstraps.iter().filter(|(_, told)| *told).take(1).flat_map(|(f, _)| ["--env".to_string(), f.clone()])).collect();
+        Some(Shell { files, prefix, bats, bashunit, bashunit_copy: own, run_by_bazel })
     }
 
     fn uses(&self, src: &str) -> Uses {
@@ -144,15 +147,24 @@ impl Adapter for Shell {
             // It loads this file by itself, and in its own repository the functions under test, too.
             imports.insert(format!("{PATH}tests/bootstrap.sh"));
             imports.extend(self.files.named.bootstraps.iter().map(|(b, _)| format!("{PATH}{b}")));
-            imports.extend(self.bashunit.get(1).filter(|b| self.files.known.shell.contains(*b)).map(|b| format!("{PATH}{b}")));
+            imports.extend(self.bashunit_copy.iter().filter(|b| self.files.known.shell.contains(*b)).map(|b| format!("{PATH}{b}")));
         }
         imports.extend(u.trees.iter().map(|t| format!("{TREE}{t}")));
+        // `tests/check.sh cases/one`
+        let given: BTreeSet<String> = self.files.named.args.get(rel).into_iter().flatten().flatten().filter_map(|a| normalize(a.rsplit('=').next().unwrap_or(a))).filter(|a| !a.is_empty()).collect();
+        imports.extend(given.iter().filter(|g| self.files.known.shell.contains(*g)).map(|g| format!("{PATH}{g}")));
         let reads = if self.any(&u, is_test).is_some() {
             vec![ALL.to_string()]
         } else {
             // The edges to scripts are enough for a name that only scripts have.
             let scripts = |p: &&String| p.contains('*') || !self.files.only_scripts(p);
-            u.paths.iter().filter(scripts).flat_map(|p| to_globs(p)).chain(u.trees.iter().flat_map(|t| to_globs(t)).map(|t| format!("{t}/**"))).collect()
+            u.paths
+                .iter()
+                .filter(scripts)
+                .flat_map(|p| to_globs(p))
+                .chain(u.trees.iter().flat_map(|t| to_globs(t)).map(|t| format!("{t}/**")))
+                .chain(given.iter().map(|g| glob::escape(g)).flat_map(|g| [format!("{g}/**"), g]))
+                .collect()
         };
         Extracted { imports: imports.into_iter().collect(), provides: vec![format!("{PATH}{}", file_name(rel))], is_test, reads }
     }
@@ -221,7 +233,7 @@ impl Adapter for Shell {
                 continue;
             }
             let once = BTreeSet::from([Vec::new()]);
-            for args in self.files.named.args.get(t).filter(|a| !a.is_empty()).unwrap_or(&once) {
+            for args in self.files.named.args.get(t).unwrap_or(&once) {
                 out.push(Command { cwd: String::new(), argv: self.prefix.iter().cloned().chain(self.interpreter(t)).chain([safe_arg(t)]).chain(args.iter().cloned()).collect() });
             }
         }
@@ -260,7 +272,7 @@ impl Adapter for Shell {
         let git: Vec<_> = ["--git-dir", "--git-common-dir"].into_iter().filter_map(git).collect();
         let own = root.join(".trimtest");
         // Installed by a script and ignored by git: as little a part of the repository as an installed bats.
-        let framework = self.bashunit.get(1).filter(|b| !self.files.known.by_name.get("bashunit").is_some_and(|f| f.contains(b))).map(|b| root.join(b));
+        let framework = self.bashunit_copy.as_ref().filter(|b| !self.files.known.by_name.get("bashunit").is_some_and(|f| f.contains(b))).map(|b| root.join(b));
         let builds = self.files.known.declared.clone();
         static BEGAN: std::sync::OnceLock<std::time::SystemTime> = std::sync::OnceLock::new();
         let began = *BEGAN.get_or_init(std::time::SystemTime::now);
@@ -365,6 +377,26 @@ mod tests {
         // What the loop gives it is not known. It may do without, and if not, that is seen.
         assert_eq!(argv("tests/test-loop.sh"), ["bash tests/test-loop.sh"]);
         assert!(s.files.is_test("tests/test-plain.sh", ""));
+    }
+
+    #[test]
+    fn a_test_is_not_run_as_another_target_starts_it() {
+        let loops = "test:\n\tfor t in tests/test-*.sh; do bash $$t || exit 1; done\n";
+        let argv = |make: &str| {
+            let (_d, s) = shell(&[("tests/test-a.sh", "diff a b\n"), ("Makefile", make)]);
+            s.run_commands(&["tests/test-a.sh".to_string()], false).into_iter().map(|c| c.argv.join(" ")).collect::<Vec<_>>()
+        };
+        for other in ["golden:\n\t./tests/test-a.sh --all\n", "# see `./tests/test-a.sh --all`\n", "\t./tests/test-a.sh --update\n"] {
+            assert_eq!(argv(&format!("{loops}{other}")), ["bash tests/test-a.sh"], "{other}");
+        }
+        // Computed in one place: that start is not forgotten.
+        assert_eq!(argv("MODE = a\ntest:\n\t./tests/test-a.sh $(MODE)\n\t./tests/test-a.sh b\n"), ["bash tests/test-a.sh", "bash tests/test-a.sh b"]);
+    }
+
+    #[test]
+    fn a_file_in_the_arguments_is_used() {
+        let (_d, s) = shell(&[("tests/test-a.sh", "grep -q ok \"$1\"\n"), ("cases/one", "ok"), ("Makefile", "test:\n\t./tests/test-a.sh ./cases/one\n")]);
+        assert!(s.extract("tests/test-a.sh", "grep -q ok \"$1\"\n").reads.contains(&"cases/one".to_string()));
     }
 
     #[test]
