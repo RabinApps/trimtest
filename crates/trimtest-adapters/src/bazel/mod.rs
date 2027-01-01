@@ -25,6 +25,8 @@ pub struct Bazel {
     launcher: Vec<String>,
     /// Test file -> what runs it, as `//package:name`.
     tests: BTreeMap<String, BTreeSet<String>>,
+    /// Test files among them that an `sh_test` runs.
+    scripts: BTreeSet<String>,
     /// Every file of the repository at the time, to tell one that is gone.
     files: BTreeSet<String>,
     /// Code that is only compiled, so that comments do not matter.
@@ -244,9 +246,9 @@ impl<'a> Edges<'a> {
 }
 
 impl Bazel {
-    /// The test files that Bazel runs, as paths in the repository.
-    pub fn test_files(&self) -> impl Iterator<Item = &String> {
-        self.tests.keys()
+    /// The scripts that an `sh_test` runs, as paths in the repository.
+    pub fn scripts(&self) -> &BTreeSet<String> {
+        &self.scripts
     }
 
     /// The workspace at `root`, and those below it that it does not use. `taken` says whether another runner already has a file as a test.
@@ -271,6 +273,7 @@ impl Bazel {
         let mut by_target: Vec<(usize, Vec<String>)> = Vec::new();
         let mut inner = BTreeSet::new();
         let mut without_file = 0;
+        let mut scripts = BTreeSet::new();
         let mut known: BTreeMap<String, bool> = BTreeMap::new();
         for (id, t) in graph.targets.iter().enumerate().filter(|(_, t)| t.test && under_root(root, &t.package) && !is_vendored(strip_root(root, &t.package))) {
             let units = unit_files(t, &graph.targets);
@@ -288,6 +291,10 @@ impl Bazel {
                 inner.insert(repository.clone());
             }
             let label = format!("{repository}//{}:{}", strip_root(at, &t.package), t.name.as_deref().unwrap_or("all"));
+            // With more than one source, which of them runs is not known.
+            if t.runs_script && t.sources.len() == 1 {
+                scripts.extend(units.iter().filter(|u| t.sources.contains(*u)).cloned());
+            }
             for u in &units {
                 tests.entry(u.clone()).or_default().insert(label.clone());
             }
@@ -327,6 +334,7 @@ impl Bazel {
             root: root.to_string(),
             launcher,
             tests,
+            scripts,
             edges,
             workspace: graph.workspace,
             without_file,

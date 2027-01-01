@@ -84,6 +84,8 @@ pub struct Target {
     pub name: Option<String>,
     /// A test rule that a plain `bazel test //...` runs.
     pub test: bool,
+    /// An `sh_test`, which runs its source. Other test rules may only check the scripts they name.
+    pub runs_script: bool,
     /// Files it is made of.
     pub files: BTreeSet<String>,
     /// Files among them that its `srcs` or `main` name.
@@ -459,7 +461,7 @@ impl Reader<'_> {
                 }
                 pkg.all.push(id);
                 let manual = call.arg("tags").is_some_and(|t| t.strings.contains("manual"));
-                graph.targets.push(Target { package: dir.clone(), name, test: is_test_rule(&call.function) && !manual, ..Target::default() });
+                graph.targets.push(Target { package: dir.clone(), name, test: is_test_rule(&call.function) && !manual, runs_script: call.function == "sh_test", ..Target::default() });
                 made.push((id, file.clone(), call.clone()));
             }
         }

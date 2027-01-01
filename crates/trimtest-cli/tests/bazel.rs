@@ -271,3 +271,19 @@ fn a_script_that_bazel_runs_is_not_run_by_its_shell_too() {
     assert_eq!(of(&found, "bazel"), (false, vec!["tests/a_test.sh".to_string()]), "{found:?}");
     assert_eq!(of(&found, "shell"), (false, vec!["tests/b_test.sh".to_string()]), "{found:?}");
 }
+
+/// `shellcheck_test` and its like read a script without running it.
+#[test]
+fn a_script_that_bazel_only_checks_is_still_run_by_its_shell() {
+    let sources = [
+        "shellcheck_test(name = \"lint\", data = [\"a_test.sh\"])\n",
+        "shellcheck_test(name = \"lint\", srcs = glob([\"*.sh\"]))\n",
+        "shellcheck_test(name = \"lint\", srcs = [\"a_test.sh\"])\nsh_test(name = \"a_test\", srcs = [\"a_test.sh\"], tags = [\"manual\"])\n",
+        "sh_test(name = \"other\", srcs = [\"@far//:run.sh\"], data = [\"a_test.sh\"])\n",
+    ];
+    for build in sources {
+        let files = [("WORKSPACE", ""), ("tests/BUILD", build), ("tests/a_test.sh", "#!/bin/bash\n. lib/x.sh\n"), ("lib/x.sh", "x=1\n")];
+        let found = select(&files, "lib/x.sh", "x=2\n");
+        assert_eq!(of(&found, "shell"), (false, vec!["tests/a_test.sh".to_string()]), "{build}: {found:?}");
+    }
+}

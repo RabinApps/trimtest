@@ -1080,7 +1080,7 @@ pub(crate) fn detect_with(root: &Path, cfg: &trimtest_core::config::Config, ws: 
         let launcher = Some(runner_prefix(cfg, &["bazel"], root, &dir, &[])).filter(|p| !p.is_empty()).unwrap_or_else(|| vec!["bazel".into()]);
         for b in bazel::Bazel::load(root, &dir, launcher, &taken) {
             if claim("bazel", b.root()) {
-                run_by_bazel.extend(b.test_files().cloned());
+                run_by_bazel.extend(b.scripts().iter().cloned());
                 out.push(Box::new(b));
             }
         }

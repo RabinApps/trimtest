@@ -145,8 +145,9 @@ rules: `cc_test`, `py_test`, `go_test`, `sh_test` and every other rule or macro 
   all of them.
 - The unit is a whole target, as it is for Bazel. In a project whose targets depend on a few very large ones, most changes still
   select many tests: in TensorFlow a change in the C++ or Python code often selects between 1,500 and 2,700 of 3,469 test files.
-- A test that another runner already has, such as a `go test` or pytest file, stays with that runner. A script of an `sh_test` is run by Bazel
-  only, as it needs the folder that Bazel makes for it.
+- A test that another runner already has, such as a `go test` or pytest file, stays with that runner. The script of an `sh_test` is run by
+  Bazel only, as it needs the folder that Bazel makes for it, unless `tests` in `trimtest.toml` names it. A script that a rule
+  such as `shellcheck_test` only checks is still run by its shell.
 - Tests tagged `manual` and tests in vendored directories such as `third_party` are left out.
 - A target whose name is computed by a macro can't be called by name, so the whole package is run as `//package:all`.
 - Files that `MODULE.bazel`, `WORKSPACE` or `.bazelrc` point at (toolchains, lock files, patches) also run everything.
