@@ -788,25 +788,30 @@ pub(crate) fn detect_with(root: &Path, cfg: &trimtest_core::config::Config, ws: 
             peers.vitest = if vitest { jsdiscovery::vitest_rules(root, dir, names) } else { None };
             // Further Vitest configs have aliases of their own instead of those of the bundler configs here.
             let plain_aliases = || jsconfig::tsconfig_paths(root, dir).aliases.into_iter().chain(aliases[tsconfig.aliases.len()..].iter().cloned());
-            let mut named_vitest: Vec<JsRun> = Vec::new();
-            for config in if vitest { jsrunners::named_vitest_configs(&pkg) } else { vec![] } {
-                let rel = join(dir, &config);
-                let known = peers.vitest.as_ref().is_some_and(|v| v.files.contains(&rel) || v.unreadable.as_ref() == Some(&rel));
-                if known || !root.join(&rel).is_file() {
+            let (mut named_vitest, mut unread): (Vec<JsRun>, Vec<String>) = Default::default();
+            let vitest_runs = if vitest { jsrunners::vitest_runs(&pkg) } else { Default::default() };
+            for config in vitest_runs.iter().flatten() {
+                let rel = join(dir, config);
+                let own = peers.vitest.as_ref().is_some_and(|v| v.files.contains(&rel) || v.unreadable.as_ref() == Some(&rel));
+                // A package below this one runs its own config.
+                let inner = markers.iter().any(|(d, n)| d != dir && under_root(dir, d) && under_root(d, &rel) && n.iter().any(|n| n == "package.json"));
+                if own || inner || !root.join(&rel).is_file() {
                     continue;
                 }
                 let Some(rules) = jsdiscovery::named_vitest_rules(root, dir, &rel) else {
-                    eprintln!("trimtest: warning: cannot read which tests `{rel}` includes; tests that only run with it are not listed");
+                    unread.push(rel);
                     continue;
                 };
-                let label = Some(jsdiscovery::vitest_label(&config)).filter(|l| !l.is_empty() && named_vitest.iter().all(|r| r.peers.vitest_main.as_ref().is_none_or(|v| v.label != *l)));
-                let main = jsrunners::NamedVitest { label: label.unwrap_or_else(|| config.clone()), config, main: peers.vitest.clone() };
+                let label = Some(jsdiscovery::vitest_label(config)).filter(|l| !l.is_empty() && named_vitest.iter().all(|r| r.peers.vitest_config.as_ref().is_none_or(|c| c.1 != *l)));
                 named_vitest.push(JsRun {
                     aliases: plain_aliases().chain(rules.aliases.iter().cloned()).collect(),
                     setup_files: rules.setup_files.clone(),
-                    peers: jsrunners::Peers { vitest: Some(rules), vitest_main: Some(main), ..peers.clone() },
+                    peers: jsrunners::Peers { vitest: Some(rules), vitest_config: Some((config.clone(), label.unwrap_or_else(|| config.clone()))), ..peers.clone() },
                 });
             }
+            let own_runs = vitest_runs.iter().any(|c| c.as_ref().is_none_or(|c| peers.vitest.as_ref().is_some_and(|v| v.files.contains(&join(dir, c)))));
+            peers.vitest_only_more = !named_vitest.is_empty() && !own_runs;
+            peers.vitest_more = named_vitest.iter().flat_map(|r| r.peers.vitest.clone()).collect();
             aliases.extend(peers.vitest.iter().flat_map(|v| v.aliases.iter().cloned()));
             let (deno_aliases, mut exact_imports) = jsrunners::deno_imports(root, dir, names);
             exact_imports.extend(jsreach::worker_main(root, dir, names).map(|main| ("cloudflare:test".to_string(), main)));
@@ -867,8 +872,11 @@ pub(crate) fn detect_with(root: &Path, cfg: &trimtest_core::config::Config, ws: 
                     let launcher_lock: &[(&str, &[&str])] = if matches!(flavor, Flavor::NodeTest | Flavor::NodeScript | Flavor::ClaudePlugin | Flavor::Bun | Flavor::Deno) { &[] } else { lockfiles };
                     let variants: Vec<Option<jsdiscovery::PwRules>> = if own_config { pw_configs.iter().cloned().map(Some).collect() } else { vec![None] };
                     let named = if flavor == Flavor::Vitest { std::mem::take(&mut named_vitest) } else { vec![] };
-                    // Which runners there are is only known by now.
-                    let named = named.into_iter().map(|r| JsRun { peers: jsrunners::Peers { flavors: peers.flavors.clone(), ..r.peers }, ..r });
+                    for config in unread.iter().filter(|_| flavor == Flavor::Vitest) {
+                        eprintln!("trimtest: warning: cannot read which tests `{config}` includes, so Vitest is not run with it");
+                    }
+                    // Which runners and configs there are is only known by now.
+                    let named = named.into_iter().map(|r| JsRun { peers: jsrunners::Peers { vitest: r.peers.vitest, vitest_config: r.peers.vitest_config, ..peers.clone() }, ..r });
                     let mut runs: Vec<JsRun> = Vec::new();
                     for playwright in variants {
                         // A Playwright config over `node:test` files only: Playwright has nothing to run.

@@ -83,8 +83,10 @@ does a value named by a constant that a config function shadows.
 
 When the `test` script in `package.json`, or a script that it starts, runs Vitest again with another config
 (`vitest run --config vite.shared.config.ts`), that config is a runner of its own: `vitest@app#shared`. It has the tests that
-the project's own config leaves out, and its own aliases and setup files. A config that only other scripts name
+its config includes, and its own aliases and setup files. A test that two configs include runs with both, as it does in
+`npm test`. A config that only other scripts name
 (`test:integration`) is not read, as such tests often need a database or a browser. trimtest warns when it can't read the config.
+In a workspace whose root has a Vitest project, only the root's `test` script counts.
 
 ## Static graph
 

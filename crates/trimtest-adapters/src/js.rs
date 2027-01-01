@@ -604,7 +604,7 @@ impl Adapter for Js {
         let name = if self.root.is_empty() { f.to_string() } else { format!("{f}@{}", self.root) };
         match (self.flavor, &self.peers.playwright) {
             (Flavor::Playwright, Some(pw)) if !pw.default => format!("{name}#{}", pw.label),
-            (Flavor::Vitest, _) => self.peers.vitest_main.iter().fold(name, |n, v| format!("{n}#{}", v.label)),
+            (Flavor::Vitest, _) => self.peers.vitest_config.iter().fold(name, |n, (_, label)| format!("{n}#{label}")),
             _ => name,
         }
     }
@@ -674,13 +674,6 @@ impl Adapter for Js {
             loose.contains(rel)
         } else if let (Flavor::Playwright, Some(pw)) = (self.flavor, &self.peers.playwright) {
             under_root(&self.root, rel) && pw.matches(rel) && !crate::jsrunners::runs_outside_playwright(&self.peers, rel, src)
-        } else if let (Flavor::Vitest, Some(named)) = (self.flavor, &self.peers.vitest_main) {
-            let main = match &named.main {
-                Some(v) => v.matches(rel),
-                None => is_test_candidate(rel, self.flavor),
-            };
-            let others = self.peer_unit_runner && !uses_vitest(src) || self.peers.any_new() && crate::jsrunners::owner(&self.peers, &self.root, rel, src, false, &[]) != Some(Flavor::Vitest);
-            candidate && !main && !others
         } else if self.peers.any_new() {
             // Another runner than Jest/Vitest/Playwright is configured here: one owner per source. The owner
             // matches globs only, so a Jest `testRegex` match counts for Jest even when another runner's config
@@ -697,6 +690,10 @@ impl Adapter for Js {
                 _ => candidate && !skip_e2e,
             }
         };
+        // Vitest runs once for each config, and each run has the tests of that config.
+        let by_other_config =
+            self.flavor == Flavor::Vitest && self.peers.vitest_more.iter().any(|v| v.matches(rel)) && (!candidate || self.peers.vitest_config.is_none() && self.peers.vitest_only_more);
+        let is_test = is_test && !by_other_config;
         if is_test {
             if let Some(pw) = self.peers.playwright.as_ref().filter(|_| self.flavor == Flavor::Playwright) {
                 imports.extend(pw.app.entries.iter().map(|p| format!("{SERVER_SPEC}{p}")));
@@ -956,8 +953,8 @@ impl Adapter for Js {
                 argv.extend(["-c".to_string(), pw.config.clone()]);
             }
         }
-        if let Some(v) = self.peers.vitest_main.as_ref().filter(|_| self.flavor == Flavor::Vitest) {
-            argv.extend(["--config".to_string(), v.config.clone()]);
+        if let Some(v) = self.peers.vitest_config.as_ref().filter(|_| self.flavor == Flavor::Vitest) {
+            argv.extend(["--config".to_string(), v.0.clone()]);
         }
         if !all {
             if self.flavor == Flavor::Jest {

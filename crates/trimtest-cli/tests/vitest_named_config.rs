@@ -78,14 +78,14 @@ fn the_tests_of_a_second_config_are_selected_with_its_own_aliases() {
 }
 
 #[test]
-fn a_test_of_both_configs_stays_with_the_first() {
+fn a_test_of_both_configs_runs_with_both_as_the_script_does() {
     let (found, _) = select(&repo(PACKAGE), "app/src/shared/y.ts", "export const z = 1;\n");
-    assert_eq!((of(&found, "vitest@app#shared"), of(&found, "vitest@app")), (v(&["app/src/shared/y.test.ts"]), v(&["app/src/shared/both.test.ts"])));
+    assert_eq!((of(&found, "vitest@app#shared"), of(&found, "vitest@app")), (v(&["app/src/shared/both.test.ts", "app/src/shared/y.test.ts"]), v(&["app/src/shared/both.test.ts"])));
 }
 
 #[test]
 fn setup_files_and_the_config_itself_select_its_tests() {
-    let all = ["app/src/shared/x.test.ts", "app/src/shared/y.test.ts"];
+    let all = ["app/src/shared/both.test.ts", "app/src/shared/x.test.ts", "app/src/shared/y.test.ts"];
     let (found, _) = select(&repo(PACKAGE), "app/src/shared/setup.js", "globalThis.b = 1;\n");
     assert_eq!((of(&found, "vitest@app#shared").1, of(&found, "vitest@app").1), (v(&all).1, vec![]));
     let (found, _) = select(&repo(PACKAGE), "app/vite.shared.config.ts", "export const a = 1;\n");
@@ -98,6 +98,8 @@ fn only_configs_that_the_test_script_runs_count() {
     for package in [
         r#"{"scripts": {"test": "npm run unit && npm run more", "more": "vitest run --config=./vite.shared.config.ts"}, "devDependencies": {"vitest": "5"}}"#,
         r#"{"scripts": {"test": "run-s unit more", "unit": "vitest run", "more": "vp test --run -c vite.shared.config.ts"}, "devDependencies": {"vite-plus": "1"}}"#,
+        r#"{"scripts": {"test": "run-p test:*", "test:unit": "vitest run", "test:more": "./node_modules/.bin/vitest run -c vite.shared.config.ts"}, "devDependencies": {"vitest": "5"}}"#,
+        r#"{"scripts": {"test": "concurrently 'npm run unit && echo' 'npm:more'", "unit": "vitest run", "more": "vitest run --config vite.shared.config.ts"}, "devDependencies": {"vitest": "5"}}"#,
     ] {
         assert!(named(package), "{package}");
     }
@@ -126,4 +128,48 @@ fn its_tests_are_run_with_the_config() {
     let o = tm(t.path(), &["run", "--dry-run", "--full"]);
     let text = String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr);
     assert!(text.contains("vitest run --config vite.shared.config.ts"), "{text}");
+}
+
+#[test]
+fn a_config_that_is_the_only_one_to_run_has_its_tests_to_itself() {
+    let package = r#"{"scripts": {"test": "vitest run --config vite.shared.config.ts"}, "devDependencies": {"vitest": "5"}}"#;
+    for own_config in [false, true] {
+        let mut files = repo(package);
+        files.retain(|(p, _)| own_config || *p != "app/vite.config.ts");
+        let (found, _) = select(&files, "app/src/shared/x.ts", "export const z = 1;\n");
+        assert_eq!(of(&found, "vitest@app#shared"), v(&["app/src/shared/x.test.ts"]), "{found:?}");
+        let (found, _) = select(&files, "app/src/shared/y.ts", "export const z = 1;\n");
+        assert_eq!((of(&found, "vitest@app#shared"), of(&found, "vitest@app")), (v(&["app/src/shared/both.test.ts", "app/src/shared/y.test.ts"]), v(&[])));
+        // A test that no config names is still listed, as before.
+        assert_eq!(of(&select(&files, "app/src/ui/x.test.ts", "export const z = 1;\n").0, "vitest@app"), v(&["app/src/ui/x.test.ts"]));
+    }
+}
+
+/// Other runners take files by name. A test of the second config is not theirs.
+#[test]
+fn no_other_runner_starts_its_tests() {
+    for (script, dependency) in [("node --test", "vitest"), ("mocha", "mocha"), ("bun test ./bunt", "vitest")] {
+        let package = format!(r#"{{"scripts": {{"test": "{script} && vitest run && vitest run --config vite.shared.config.ts"}}, "devDependencies": {{"vitest": "5", "{dependency}": "9"}}}}"#);
+        let mut files = repo(Box::leak(package.into_boxed_str()));
+        files.iter_mut().filter(|(p, _)| *p == "app/src/shared/x.test.ts").for_each(|f| f.1 = "import { test } from 'vitest';\nimport { x } from '@/x';\n");
+        files.push(("app/test/n.test.js", "const test = require('node:test');\n"));
+        let (found, _) = select(&files, "app/src/shared/x.test.ts", "test('x', () => {});\n");
+        let by: Vec<&str> = found.iter().filter(|(_, _, t)| t.iter().any(|t| t == "app/src/shared/x.test.ts")).map(|(n, ..)| n.as_str()).collect();
+        assert_eq!(by, ["vitest@app#shared"], "{script}: {found:?}");
+    }
+}
+
+#[test]
+fn a_package_below_runs_its_own_config() {
+    let files = [
+        ("package.json", r#"{"scripts": {"test": "vitest run && vitest run --config packages/a/vitest.config.ts"}, "devDependencies": {"vitest": "5"}}"#),
+        ("vitest.config.ts", "export default { test: { include: ['root/**/*.test.ts'] } };\n"),
+        ("packages/a/package.json", r#"{"devDependencies": {"vitest": "5"}}"#),
+        ("packages/a/vitest.config.ts", "export default { test: { globals: true } };\n"),
+        ("packages/a/src/u.ts", "export const u = 1;\n"),
+        ("packages/a/src/u.test.ts", "import './u';\n"),
+    ];
+    let (found, _) = select(&files, "packages/a/src/u.ts", "export const z = 1;\n");
+    let by: Vec<&str> = found.iter().filter(|(_, _, t)| !t.is_empty()).map(|(n, ..)| n.as_str()).collect();
+    assert_eq!(by, ["vitest@packages/a"], "{found:?}");
 }
