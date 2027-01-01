@@ -1,0 +1,167 @@
+---
+title: "We ran trimtest on the 100 most-starred GitHub repositories. Here are all the results"
+description: "How many test files trimtest would have skipped on recent commits, where it saved nothing, where it failed, and whether the skipped tests mattered."
+template: splash
+lastUpdated: 2027-01-01
+prev: false
+next: false
+---
+
+import Top100 from '../../../components/Top100.astro';
+
+[← Blog](/blog/)
+
+*Written by Alex Rabin · 2027-01-01 · measured with trimtest 0.1.16, except where the text says otherwise*
+
+I'm Alex Rabin, the founder and creator of Rabin Apps LLC.
+
+## Why I build a tool that runs fewer tests
+
+My first iOS app was called Let's Do This. I made it in high school with my friend Jade. My career then took me to Flutter and React Native, and my
+own project [kinhin](https://kinhin.dev) brought me back to Swift. kinhin runs CI jobs on your own Mac or Linux machine.
+
+I'm all in on the Mac, but it has its limits in a business. Apps for Apple's platforms have to be built on one, Apple allows only two macOS virtual
+machines at a time on each, and when the jobs pile up, the answer is a Mac with more cores.
+
+The other answer is to give it less to do. [trimtest](/start/quick-start/) is a free command-line tool that looks at what you changed and runs only the
+tests that change can affect. kinhin's own CI uses it.
+
+That only helps if the tests it skips really didn't matter, so I [promised](/blog/design-for-selective-tests/) to publish all the results, including the projects
+where trimtest saves nothing. None of the projects below was set up for it.
+
+## The short version
+
+We took the 100 repositories with the most stars on GitHub on 2026-12-30 and fixed the list and the exact commits before measuring anything.
+
+- **It found tests in 71 of the 100.** In the other 29 it found none, and 25 of those really have none.
+- **The median project skipped 41.9% of its test files**, over the 72 projects that gave a result.
+- **For 799 of 3,028 commits it ran everything.** In 3 projects it did so on every commit.
+- **In two projects it skipped tests that it should have run:** golang/go and langchain. Both are fixed in 0.1.17. With that version,
+  golang/go skips almost nothing.
+- **We broke the code of 8 projects on purpose, 161 times.** The projects' own tests caught 90 of the changes, and trimtest had selected a failing test every
+  time. Only 70 of those 90 could have shown a miss.
+
+We ran everything twice. The first run, with 0.1.14, crashed on one project and did not finish on 8. We fixed that and measured the same commits
+again with 0.1.16. Both runs are in the [tables below](#all-the-results).
+
+## A quarter of the list has nothing to test
+
+The most-starred repositories are not a sample of ordinary software. 25 of them have no tests at all in the newest version: they are lists of links, courses, prompt
+collections and templates. One of the 25, TradingAgents, had tests until its newest version removed them, so its older commits still count
+below. That is why there are 72 results from 71 projects with tests.
+
+**4 more do have tests, and trimtest does not see them:** agency-agents (shell scripts), airbnb/javascript (tape), claude-code (its own test module)
+and taste-skill (plain Node scripts).
+
+It can also miss a part of a project. In the Linux kernel it sees 45 Python test files and none of the kernel's own tests. In tensorflow it sees the TensorFlow Lite
+tests and a few dozen Python tests, but not the thousands that Bazel runs. The percentages below are shares of the tests it found, not of all the tests there are.
+
+## How much it skipped
+
+For each project we went back through its 50 newest commits on the main branch. For every commit we checked out the code as if we had just pulled it, and asked trimtest which
+test files it would run. It had no configuration and no recorded coverage, only the imports. That is the least favourable way to use it.
+
+<Top100 view="spread" />
+
+31 of the 72 projects skipped at least half of their test files. 14 skipped less than 10%.
+
+The two ends need a warning. The two projects at the top, 996.ICU and public-apis, have 3 and 2 test files, and none of the 50 commits touched the code they test, so their
+100% means very little. In the projects where every commit ran everything, trimtest is of no use as it stands: transformers, youtube-dl and excalidraw.
+
+16 projects are so large that we ran out of time before all 50 commits. Without them the median is 44.4%.
+
+### Why it ran everything
+
+799 commits selected every test file. These are the reasons:
+
+| Reason | Commits |
+|---|---|
+| The imports really connect the change to every test | 336 |
+| A dependency file changed, such as `package.json` or a lockfile | 250 |
+| A CI workflow changed | 125 |
+| Something else that can affect every test, such as a Makefile or a deleted file | 88 |
+
+The first row is about how a project is built, and the [previous post](/blog/design-for-selective-tests/) is about what you can do there. The next two are caution: a new lockfile can change
+any dependency. At the other end, 463 commits selected no test at all.
+
+### These are not minutes
+
+A share of test files is not a share of time. One slow file can outweigh fifty fast ones, and we did not measure how long the
+suites take.
+
+trimtest also takes time itself. In these runs it started from nothing for every commit, on four cores that were busy with other runs. It needed less than 10 seconds
+per commit in 49 projects, but more than a minute in 10: openclaw, n8n, deepseek-harness, kubernetes, PowerToys, orca, next.js, vscode, hermes-agent and langflow. That can cost more than it saves.
+
+## Would the skipped tests have mattered?
+
+This check was made with 0.1.14.
+
+Skipping tests is easy. The question is whether a skipped test would have failed. For 8 projects we installed everything, changed one operator at a time in the
+project's own code, such as `==` to `!=`, and ran the whole suite after each change. Then we compared the failures with what trimtest had selected.
+
+| Repository | Changes | Caught by a test | Missed by trimtest | Could have shown a miss | No test failed |
+|---|---|---|---|---|---|
+| trekhleb/javascript-algorithms | 25 | 23 | 0 | 23 | 2 |
+| vuejs/vue | 22 | 17 | 0 | 17 | 5 |
+| Panniantong/Agent-Reach | 25 | 13 | 0 | 0 | 11 |
+| JuliusBrussee/caveman | 19 | 12 | 0 | 12 | 7 |
+| vinta/awesome-python | 15 | 10 | 0 | 10 | 5 |
+| DietrichGebert/ponytail | 15 | 8 | 0 | 8 | 7 |
+| yt-dlp/yt-dlp | 25 | 4 | 0 | 0 | 21 |
+| ytdl-org/youtube-dl | 15 | 3 | 0 | 0 | 12 |
+| **Total** | **161** | **90** | **0** | **70** | **70** |
+
+One change in Agent-Reach has no verdict, because the suite timed out.
+
+Zero misses sounds better than it is. Where trimtest had selected every test file, a miss was impossible, which leaves 70 changes. In only 35 of those had it selected less than half
+of the files, and they come from two projects. We also chose the 8 projects because their suites could be run on our machine, so they are not a
+random pick.
+
+We repeated the check with recorded coverage, which selects from what each test really ran. 7 of the 8 projects could be recorded. It missed none of the 77 caught changes we repeated.
+
+**70 changes made no test fail at all**, not even in a full run. 33 of them are in youtube-dl and yt-dlp, where we left out the download tests because
+they need the internet. No tool that selects tests can help with a test that is missing.
+
+## Where trimtest failed, and what we fixed
+
+**It skipped tests it should have run.** This is the failure that matters most, and none of our planted changes showed it. We found it in the second run, but 0.1.14 has both mistakes too.
+
+| Repository | What trimtest did not see | Skipped by 0.1.16 | Skipped by 0.1.17 |
+|---|---|---|---|
+| golang/go | packages of Go's standard library that import each other | 70.7% | 1.7% |
+| langchain-ai/langchain | packages that use another folder of the same repository, such as `../core` | 84.2% | 49.6% |
+
+Your project can be affected if it has several packages that point to each other by folder. That was missing for Python, Rust, JavaScript, PHP, Ruby, Gradle,
+Swift, Elixir and Zig. 0.1.17 fixes this, so please update. We ran the same commits again with the fixes: 33 repositories that have such packages, or are a standard library
+themselves. Only these two changed by more than one commit; in firecrawl, one commit now selects 12 more files. With the fixes, the median over all 72 projects is 40.8%.
+
+**It can still miss browser tests.** Playwright tests open an app, and often nothing in the code links the two. trimtest prints a warning when it sees that, and it did for
+AutoGPT, freeCodeCamp, langflow, llama.cpp, next.js, react and vscode.
+
+**It crashed or did not finish.** 0.1.14 crashed on rustdesk. It needed more than 15 minutes only to find the tests of PowerToys, vscode, n8n, deepseek-harness, hermes-agent, next.js, orca and
+openclaw, because it read the same files again for every package. 0.1.16 finds them on all of these, but it is still slow there, and one commit of orca took longer than our limit of 10 minutes.
+
+**It did not see some tests.** 0.1.14 found nothing in public-apis, Python-100-Days, ohmyzsh, tech-interview-handbook and tensorflow. 0.1.16 finds tests in all five.
+
+## All the results
+
+An asterisk means that we ran out of time before all the commits. Repositories in which trimtest found no tests on any
+commit are not in the table. A dagger (†) marks the results that are too high, because trimtest skipped tests it should have run, as explained [above](#where-trimtest-failed-and-what-we-fixed).
+
+<Top100 view="table" />
+
+The same numbers for every repository, every commit and every planted change are in
+[`bench/top-100`](https://github.com/RabinApps/trimtest/tree/main/bench/top-100), with the pinned commits and what we left out.
+
+## Try it on your own history
+
+Star counts say nothing about your project. This runs no tests and needs no setup once trimtest is [installed](/start/install/):
+
+```bash
+trimtest select --base HEAD~1
+```
+
+Try a few ordinary commits. If it selects everything for most of them, start with the
+[previous post](/blog/design-for-selective-tests/) or try [recorded coverage](/concepts/tiers/). If that does not help either, leave it out. If it does help, keep a scheduled full run anyway.
+
+If trimtest ever skips a test it should have run, please [open an issue](https://github.com/RabinApps/trimtest/issues/new/choose) with the change and the test.

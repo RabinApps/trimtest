@@ -1,0 +1,162 @@
+repo,file,line,before,after,verdict,suite_crashed,selected,failing_test_files,recorded_verdict,recorded_selected
+vinta/awesome-python,website/build.py,922,"page_dir.mkdir(parents=True, exist_ok=True)","page_dir.mkdir(parents=False, exist_ok=True)",caught,,5,1,caught,5
+vinta/awesome-python,website/build.py,755,"if not repo_key and entry.get(""source_type"") == BUILTIN_FILTER:","if not repo_key and entry.get(""source_type"") != BUILTIN_FILTER:",untested,,5,0,,
+vinta/awesome-python,website/readme_parser.py,259,"entry_count = len(entries) + sum(len(e[""also_see""]) for e in entries)","entry_count = len(entries) - sum(len(e[""also_see""]) for e in entries)",caught,,6,1,caught,6
+vinta/awesome-python,website/build.py,523,"mapped[-1] = (mapped[-1][0], end + offset)","mapped[-1] = (mapped[-1][0], end - offset)",untested,,5,0,,
+vinta/awesome-python,website/fetch_pypi_downloads_via_pepy.py,36,if not key and ENV_FILE.exists():,if not key or ENV_FILE.exists():,untested,,5,0,,
+vinta/awesome-python,website/build.py,368,"return head + marker + ""\n"".join(lines)","return head - marker + ""\n"".join(lines)",caught,,5,1,caught,5
+vinta/awesome-python,website/readme_parser.py,361,"elif in_sponsors and node.type == ""bullet_list"":","elif in_sponsors or node.type == ""bullet_list"":",caught,,6,2,caught,6
+vinta/awesome-python,website/fetch_pypi_downloads_via_pepy.py,39,"if sep and name.strip() == ""PEPY_TECH_API_KEY"":","if sep or name.strip() == ""PEPY_TECH_API_KEY"":",untested,,5,0,,
+vinta/awesome-python,website/build.py,393,"if token.type == ""inline"" and token.level == 1 and token.content == ""How to choose:"" and i + 2 < len(tokens) and tokens[i + 2].type == ""bullet_list_open"":","if token.type == ""inline"" and token.level == 1 and token.content == ""How to choose:"" and i + 2 >= len(tokens) and tokens[i + 2].type == ""bullet_list_open"":",caught,,5,1,caught,5
+vinta/awesome-python,website/build.py,316,"names = entry_names[0] if len(entry_names) == 1 else f""{', '.join(entry_names[:-1])}{',' if len(entry_names) > 2 else ''} and {entry_names[-1]}""","names = entry_names[0] if len(entry_names) != 1 else f""{', '.join(entry_names[:-1])}{',' if len(entry_names) > 2 else ''} and {entry_names[-1]}""",caught,,5,1,caught,5
+vinta/awesome-python,website/fetch_pypi_downloads_via_clickpy.py,87,"if __name__ == ""__main__"":","if __name__ != ""__main__"":",untested,,5,0,,
+vinta/awesome-python,website/build.py,516,if hunks[i].end > start:,if hunks[i].end <= start:,caught,,5,1,caught,5
+vinta/awesome-python,website/readme_parser.py,387,cat_nodes = children[projects_idx + 1 : cat_end_idx or len(children)],cat_nodes = children[projects_idx - 1 : cat_end_idx or len(children)],caught,,6,3,caught,6
+vinta/awesome-python,website/build.py,345,"return """".join(parts) + pick[pos:]","return """".join(parts) - pick[pos:]",caught,,5,1,caught,5
+vinta/awesome-python,website/build.py,341,"pos, i = start + len(span), j","pos, i = start - len(span), j",caught,,5,1,caught,5
+DietrichGebert/ponytail,hooks/ponytail-band-import.js,162,const reply = r => r.type === 'assistant' && r.message && r.message.model && r.message.model !== '<synthetic>';,const reply = r => r.type !== 'assistant' && r.message && r.message.model && r.message.model !== '<synthetic>';,caught,,20,4,caught,16
+DietrichGebert/ponytail,hooks/ponytail-band-import.js,1770,"if (row.saved === undefined && row.sharedPrice > 0) row.stats.cost = row.base + Math.max(0, row.sharedPrice - row.covered);","if (row.saved !== undefined && row.sharedPrice > 0) row.stats.cost = row.base + Math.max(0, row.sharedPrice - row.covered);",caught,,20,1,caught,16
+DietrichGebert/ponytail,hooks/band/board.ts,536,if (item.kind === 'agent' && !item.rows.length) text = 'Separate usage is unavailable for this subagent.',if (item.kind === 'agent' || !item.rows.length) text = 'Separate usage is unavailable for this subagent.',untested,,20,0,,
+DietrichGebert/ponytail,hooks/band/board.ts,434,var message = state.node.kind === 'agent' && !state.node.rows.length ? 'No separate usage recorded' : 'No activity in this period',var message = state.node.kind !== 'agent' && !state.node.rows.length ? 'No separate usage recorded' : 'No activity in this period',untested,,20,0,,
+DietrichGebert/ponytail,hooks/band/board.ts,314,"if (item.owner ? active.has(item.owner) || inDays(item.rows, keys).length : item.rows.some(function (t) { return active.has(t) })) return true","if (item.owner ? active.has(item.owner) || inDays(item.rows, keys).length : item.rows.some(function (t) { return active.has(t) })) return false",untested,,20,0,,
+DietrichGebert/ponytail,hooks/ponytail-band-import.js,790,if (turn === worker.leading && owner?.log === worker && owner.turn !== turn) continue;,if (turn === worker.leading || owner?.log === worker && owner.turn !== turn) continue;,caught,,20,1,caught,16
+DietrichGebert/ponytail,hooks/ponytail-band-import.js,590,} else if (last && r.agentId && r.agentId !== agent && toolResult(r)) {,} else if (last || r.agentId && r.agentId !== agent && toolResult(r)) {,untested,,20,0,,
+DietrichGebert/ponytail,hooks/band/threads.js,490,"&& { claimed: new Map(booked.claimed), traces: booked.traces.slice() };","|| { claimed: new Map(booked.claimed), traces: booked.traces.slice() };",caught,,20,2,caught,16
+DietrichGebert/ponytail,hooks/band/metrics.ts,223,const pickedUp = b.turns === 0 || turns > b.turns,const pickedUp = b.turns !== 0 || turns > b.turns,untested,,20,0,,
+DietrichGebert/ponytail,hooks/ponytail-band-import.js,662,"const later = end === undefined ? ranges?.length && ranges.every(([, to]) => time > to) : time > end;","const later = end === undefined ? ranges?.length && ranges.every(([, to]) => time <= to) : time > end;",caught,,20,1,caught,16
+DietrichGebert/ponytail,hooks/ponytail-band-import.js,1042,if (legacyCopies.length && turns) {,if (legacyCopies.length || turns) {,untested,,20,0,,
+DietrichGebert/ponytail,hooks/band/board.ts,336,if (item.kind === 'project') {,if (item.kind !== 'project') {,untested,,20,0,,
+DietrichGebert/ponytail,hooks/ponytail-band-import.js,1219,if (b && a[0] === b[0]) {,if (b || a[0] === b[0]) {,caught,,20,2,caught,16
+DietrichGebert/ponytail,hooks/ponytail-band-import.js,1521,if (!totals || tokens > totals.tokens || output > totals.output) return;,if (!totals || tokens <= totals.tokens || output > totals.output) return;,caught,,20,1,caught,16
+DietrichGebert/ponytail,hooks/ponytail-band-import.js,257,if (dropped?.has(r.message.id)) { copiedMain = true; continue; },if (dropped?.has(r.message.id)) { copiedMain = false; continue; },caught,,20,1,caught,16
+yt-dlp/yt-dlp,yt_dlp/extractor/twentymin.py,40,"'skip_download': True,","'skip_download': False,",untested,,39,0,,
+yt-dlp/yt-dlp,yt_dlp/extractor/mlssoccer.py,51,"'only_matching': True,","'only_matching': False,",untested,,39,0,,
+yt-dlp/yt-dlp,yt_dlp/postprocessor/ffmpeg.py,1055,"destination, opts = self._ffmpeg_args_for_chapter(idx + 1, chapter, info)","destination, opts = self._ffmpeg_args_for_chapter(idx - 1, chapter, info)",untested,,39,0,,
+yt-dlp/yt-dlp,yt_dlp/extractor/common.py,1085,"def _parse_json(self, json_string, video_id, transform_source=None, fatal=True, errnote=None, **parser_kwargs):","def _parse_json(self, json_string, video_id, transform_source=None, fatal=False, errnote=None, **parser_kwargs):",untested,,39,0,,
+yt-dlp/yt-dlp,yt_dlp/extractor/xhamster.py,56,s = self._s = (s + 0x697d0bb7) & self._M32,s = self._s = (s - 0x697d0bb7) & self._M32,untested,,39,0,,
+yt-dlp/yt-dlp,yt_dlp/extractor/iwara.py,33,"impersonate = kwargs.pop('impersonate', True)","impersonate = kwargs.pop('impersonate', False)",untested,,39,0,,
+yt-dlp/yt-dlp,yt_dlp/extractor/ninecninemedia.py,33,"and try_get(content_package, lambda x: x['Constraints']['Security']['Type'])):","or try_get(content_package, lambda x: x['Constraints']['Security']['Type'])):",untested,,39,0,,
+yt-dlp/yt-dlp,yt_dlp/extractor/twitcasting.py,67,"'skip_download': True,","'skip_download': False,",untested,,39,0,,
+yt-dlp/yt-dlp,yt_dlp/extractor/mailru.py,289,t = next(t for t in music_data if t.get('File') == audio_id),t = next(t for t in music_data if t.get('File') != audio_id),untested,,39,0,,
+yt-dlp/yt-dlp,yt_dlp/extractor/fivetv.py,60,"'only_matching': True,","'only_matching': False,",untested,,39,0,,
+yt-dlp/yt-dlp,yt_dlp/webvtt.py,173,while True:,while False:,untested,,39,0,,
+yt-dlp/yt-dlp,yt_dlp/extractor/bilibili.py,2147,"'body', lambda _, l: l['content'] and l['from'] and l['to']))))","'body', lambda _, l: l['content'] or l['from'] and l['to']))))",untested,,39,0,,
+yt-dlp/yt-dlp,yt_dlp/extractor/daum.py,236,"'only_matching': True,","'only_matching': False,",untested,,39,0,,
+yt-dlp/yt-dlp,yt_dlp/extractor/twentythreevideo.py,47,f_path = photo_data.get(f_base + 'download'),f_path = photo_data.get(f_base - 'download'),untested,,39,0,,
+yt-dlp/yt-dlp,yt_dlp/extractor/gamedevtv.py,74,"raise ExtractorError('Invalid username/password', expected=True)","raise ExtractorError('Invalid username/password', expected=False)",untested,,39,0,,
+yt-dlp/yt-dlp,yt_dlp/cookies.py,1137,if file == filename:,if file != filename:,untested,,39,0,,
+yt-dlp/yt-dlp,yt_dlp/cookies.py,639,elif num_bytes < 0:,elif num_bytes >= 0:,caught,,39,1,caught,39
+yt-dlp/yt-dlp,yt_dlp/cookies.py,117,if browser_name == 'firefox':,if browser_name != 'firefox':,untested,,39,0,,
+yt-dlp/yt-dlp,yt_dlp/cookies.py,542,"self._logger.warning('cannot decrypt v10 cookies: no key found', only_once=True)","self._logger.warning('cannot decrypt v10 cookies: no key found', only_once=False)",untested,,39,0,,
+yt-dlp/yt-dlp,yt_dlp/cookies.py,806,elif part == 'Pantheon':,elif part != 'Pantheon':,caught,,39,1,caught,39
+yt-dlp/yt-dlp,yt_dlp/cookies.py,1169,_LEGAL_KEY_CHARS = r'\w\d' + re.escape('!#$%&\'*+-.:^_`|~'),_LEGAL_KEY_CHARS = r'\w\d' - re.escape('!#$%&\'*+-.:^_`|~'),caught,yes,39,0,,
+yt-dlp/yt-dlp,yt_dlp/extractor/digitalconcerthall.py,187,"f'for this site. {self._LOGIN_HINT}, {self._REFRESH_HINT}', expected=True)","f'for this site. {self._LOGIN_HINT}, {self._REFRESH_HINT}', expected=False)",untested,,39,0,,
+yt-dlp/yt-dlp,yt_dlp/cookies.py,61,if time.time() - self._timer > self._DELAY:,if time.time() - self._timer <= self._DELAY:,untested,,39,0,,
+yt-dlp/yt-dlp,yt_dlp/cookies.py,631,if c == b'\x00':,if c != b'\x00':,caught,,39,1,caught,39
+yt-dlp/yt-dlp,yt_dlp/extractor/digitalconcerthall.py,252,"} for chapter in item['cuepoints']] if item.get('cuepoints') and type_ == 'concert' else None,","} for chapter in item['cuepoints']] if item.get('cuepoints') or type_ == 'concert' else None,",untested,,39,0,,
+vuejs/vue,src/v3/reactivity/reactive.ts,135,type === 'Map' || type === 'WeakMap' || type === 'Set' || type === 'WeakSet',type !== 'Map' || type === 'WeakMap' || type === 'Set' || type === 'WeakSet',caught,,126,1,caught,126
+vuejs/vue,src/platforms/web/util/attrs.ts,32,key === 'contenteditable' && isValidContentEditableValue(value),key !== 'contenteditable' && isValidContentEditableValue(value),caught,,126,1,caught,126
+vuejs/vue,src/platforms/web/util/index.ts,11,if (typeof el === 'string') {,if (typeof el !== 'string') {,caught,,126,12,caught,126
+vuejs/vue,src/core/vdom/helpers/normalize-children.ts,65,res[lastIndex] = createTextVNode(last.text + c[0].text),res[lastIndex] = createTextVNode(last.text - c[0].text),caught,,126,2,caught,126
+vuejs/vue,src/compiler/error-detector.ts,75,if (keywordMatch && stripped.charAt(keywordMatch.index - 1) !== '$') {,if (keywordMatch || stripped.charAt(keywordMatch.index - 1) !== '$') {,caught,,126,17,caught,126
+vuejs/vue,packages/server-renderer/src/create-renderer.ts,142,} else if (typeof template === 'function') {,} else if (typeof template !== 'function') {,untested,,126,0,,
+vuejs/vue,packages/server-renderer/src/bundle-renderer/create-bundle-runner.ts,104,resolve(typeof res === 'function' ? res(userContext) : res),resolve(typeof res !== 'function' ? res(userContext) : res),untested,,126,0,,
+vuejs/vue,packages/compiler-sfc/src/compileScript.ts,873,"s.remove(node.start! + startOffset, node.end! + startOffset)","s.remove(node.start! - startOffset, node.end! + startOffset)",caught,,126,1,caught,126
+vuejs/vue,src/compiler/parser/index.ts,987,if (_el.for && _el.alias === value) {,if (_el.for || _el.alias === value) {,caught,,126,4,caught,126
+vuejs/vue,src/platforms/web/runtime/modules/transition.ts,317,return (fn._length || fn.length) > 1,return (fn._length || fn.length) <= 1,untested,,126,0,,
+vuejs/vue,src/platforms/web/runtime/modules/transition.ts,295,return typeof val === 'number' && !isNaN(val),return typeof val !== 'number' && !isNaN(val),untested,,126,0,,
+vuejs/vue,packages/compiler-sfc/src/prefixIdentifiers.ts,66,if (node.type === 'WithStatement') {,if (node.type !== 'WithStatement') {,caught,,126,3,caught,126
+vuejs/vue,src/compiler/codegen/index.ts,503,? el.if && isLegacySyntax,? el.if || isLegacySyntax,caught,,126,3,caught,126
+vuejs/vue,src/core/instance/lifecycle.ts,404,setContext && setCurrentInstance(vm),setContext || setCurrentInstance(vm),caught,,126,1,caught,126
+vuejs/vue,src/core/observer/index.ts,289,if (isArray(target) && isValidArrayIndex(key)) {,if (isArray(target) || isValidArrayIndex(key)) {,caught,,126,2,caught,126
+vuejs/vue,src/core/instance/proxy.ts,52,return true,return false,caught,,126,1,caught,126
+vuejs/vue,src/core/instance/proxy.ts,37,const hasProxy = typeof Proxy !== 'undefined' && isNative(Proxy),const hasProxy = typeof Proxy !== 'undefined' || isNative(Proxy),untested,,126,0,,
+vuejs/vue,src/core/instance/proxy.ts,63,(typeof key === 'string' &&,(typeof key !== 'string' &&,caught,,126,1,caught,126
+vuejs/vue,src/core/instance/proxy.ts,64,key.charAt(0) === '_' &&,key.charAt(0) !== '_' &&,caught,,126,1,caught,126
+vuejs/vue,src/core/instance/proxy.ts,76,if (typeof key === 'string' && !(key in target)) {,if (typeof key === 'string' || !(key in target)) {,caught,,126,1,caught,126
+vuejs/vue,src/core/instance/proxy.ts,89,options.render && options.render._withStripped ? getHandler : hasHandler,options.render || options.render._withStripped ? getHandler : hasHandler,caught,,126,76,caught,126
+vuejs/vue,src/core/instance/proxy.ts,66,if (!has && !isAllowed) {,if (!has || !isAllowed) {,caught,,126,56,caught,126
+trekhleb/javascript-algorithms,src/algorithms/math/fourier-transform/fastFourierTransform.js,56,for (let signalId = blockStart; signalId < (blockStart + blockLength / 2); signalId += 1) {,for (let signalId = blockStart; signalId < (blockStart - blockLength / 2); signalId += 1) {,caught,,1,1,caught,1
+trekhleb/javascript-algorithms,src/algorithms/graph/bridges/graphBridges.js,49,if (previousVertex === null) {,if (previousVertex !== null) {,caught,,2,2,caught,2
+trekhleb/javascript-algorithms,src/algorithms/sorting/selection-sort/SelectionSort.js,25,if (minIndex !== i) {,if (minIndex === i) {,caught,,1,1,caught,1
+trekhleb/javascript-algorithms,src/algorithms/uncategorized/jump-game/dpBottomUpJumpGame.js,34,const nextIndex = cellIndex + jumpLength;,const nextIndex = cellIndex - jumpLength;,caught,,1,1,caught,1
+trekhleb/javascript-algorithms,src/data-structures/disjoint-set/DisjointSet.js,95,return rootKeyA === rootKeyB;,return rootKeyA !== rootKeyB;,caught,,3,3,caught,3
+trekhleb/javascript-algorithms,src/algorithms/string/longest-common-substring/longestCommonSubstring.js,53,if (longestSubstringLength === 0) {,if (longestSubstringLength !== 0) {,caught,,1,1,caught,1
+trekhleb/javascript-algorithms,src/algorithms/cryptography/rail-fence-cipher/railFenceCipher.js,102,"currentRail: currentRail + nextDirection,","currentRail: currentRail - nextDirection,",caught,,1,1,caught,1
+trekhleb/javascript-algorithms,src/algorithms/search/interpolation-search/interpolationSearch.js,42,if (sortedArray[middleIndex] < seekElement) {,if (sortedArray[middleIndex] >= seekElement) {,caught,,1,1,caught,1
+trekhleb/javascript-algorithms,src/algorithms/math/matrix/Matrix.js,192,for (let i = 0; i < recM.length; i += 1) {,for (let i = 0; i >= recM.length; i += 1) {,caught,,5,4,caught,4
+trekhleb/javascript-algorithms,src/algorithms/uncategorized/hanoi-tower/hanoiTower.js,73,for (let discSize = numberOfDiscs; discSize > 0; discSize -= 1) {,for (let discSize = numberOfDiscs; discSize <= 0; discSize -= 1) {,caught,,1,1,caught,1
+trekhleb/javascript-algorithms,src/algorithms/string/levenshtein-distance/levenshteinDistance.js,31,"distanceMatrix[j - 1][i - 1] + indicator, // substitution","distanceMatrix[j - 1][i - 1] - indicator, // substitution",caught,,1,1,caught,1
+trekhleb/javascript-algorithms,src/algorithms/string/regular-expression-matching/regularExpressionMatching.js,87,if (matchMatrix[rowIndex][columnIndex - 2] === true) {,if (matchMatrix[rowIndex][columnIndex - 2] !== true) {,caught,,1,1,caught,1
+trekhleb/javascript-algorithms,src/algorithms/sorting/SortTester.js,50,if (a.length === b.length) {,if (a.length !== b.length) {,caught,,12,4,caught,4
+trekhleb/javascript-algorithms,src/data-structures/heap/MaxHeapAdhoc.js,54,this.hasLeftChild(nodeIndex) && this.heap[nodeIndex] < this.leftChild(nodeIndex),this.hasLeftChild(nodeIndex) || this.heap[nodeIndex] < this.leftChild(nodeIndex),untested,,1,0,,
+trekhleb/javascript-algorithms,src/algorithms/image-processing/seam-carving/resizeImageWidth.js,103,"const right = (x + 1) < w ? getPixel(img, { x: x + 1, y }) : null;","const right = (x + 1) >= w ? getPixel(img, { x: x + 1, y }) : null;",untested,,1,0,,
+trekhleb/javascript-algorithms,src/algorithms/cryptography/rail-fence-cipher/railFenceCipher.js,130,const shouldGoNextRail = currentColumn === strLen - 1;,const shouldGoNextRail = currentColumn !== strLen - 1;,caught,,1,1,caught,1
+trekhleb/javascript-algorithms,src/algorithms/cryptography/polynomial-hash/SimplePolynomialHash.js,26,for (let charIndex = 0; charIndex < word.length; charIndex += 1) {,for (let charIndex = 0; charIndex >= word.length; charIndex += 1) {,caught,,1,1,caught,1
+trekhleb/javascript-algorithms,src/algorithms/cryptography/rail-fence-cipher/railFenceCipher.js,138,"shouldGoNextRail ? 0 : currentRail + nextDirection,","shouldGoNextRail ? 0 : currentRail - nextDirection,",caught,,1,1,caught,1
+trekhleb/javascript-algorithms,src/algorithms/cryptography/hill-cipher/hillCipher.js,76,for (let row = 0; row < cipherVector.length; row += 1) {,for (let row = 0; row >= cipherVector.length; row += 1) {,caught,,1,1,caught,1
+trekhleb/javascript-algorithms,src/algorithms/cryptography/rail-fence-cipher/railFenceCipher.js,142,const shouldAddChar = currentRail === targetRail;,const shouldAddChar = currentRail !== targetRail;,caught,,1,1,caught,1
+trekhleb/javascript-algorithms,src/algorithms/cryptography/caesar-cipher/caesarCipher.js,20,if (encryptedCharIndex < 0) {,if (encryptedCharIndex >= 0) {,caught,,1,1,caught,1
+trekhleb/javascript-algorithms,src/algorithms/cryptography/rail-fence-cipher/railFenceCipher.js,62,return currentRail === targetRailIndex,return currentRail !== targetRailIndex,caught,,1,1,caught,1
+trekhleb/javascript-algorithms,src/algorithms/cryptography/rail-fence-cipher/railFenceCipher.js,189,"currentRail: currentRail + nextDirection,","currentRail: currentRail - nextDirection,",caught,,1,1,caught,1
+trekhleb/javascript-algorithms,src/algorithms/cryptography/rail-fence-cipher/railFenceCipher.js,125,if (chars.length === 0) {,if (chars.length !== 0) {,caught,,1,1,caught,1
+trekhleb/javascript-algorithms,src/algorithms/cryptography/polynomial-hash/PolynomialHash.js,82,if (surrogate !== undefined) {,if (surrogate === undefined) {,caught,,2,2,caught,2
+ytdl-org/youtube-dl,youtube_dl/extractor/pornhub.py,214,"'only_matching': True,","'only_matching': False,",untested,,32,0,,
+ytdl-org/youtube-dl,youtube_dl/extractor/mediasite.py,160,expected=True),expected=False),untested,,32,0,,
+ytdl-org/youtube-dl,youtube_dl/extractor/gedidigital.py,88,"'only_matching': True,","'only_matching': False,",untested,,32,0,,
+ytdl-org/youtube-dl,youtube_dl/extractor/srgssr.py,62,query = {'onlyChapters': True} if media_type == 'video' else {},query = {'onlyChapters': True} if media_type != 'video' else {},untested,,32,0,,
+ytdl-org/youtube-dl,youtube_dl/extractor/soundcloud.py,372,protocol = 'm3u8' if ext == 'aac' else 'm3u8_native',protocol = 'm3u8' if ext != 'aac' else 'm3u8_native',untested,,32,0,,
+ytdl-org/youtube-dl,youtube_dl/compat.py,3627,if len(args) > 6 or 'opener' in kwargs:,if len(args) <= 6 or 'opener' in kwargs:,untested,,32,0,,
+ytdl-org/youtube-dl,youtube_dl/extractor/npo.py,95,"'skip_download': True,","'skip_download': False,",untested,,32,0,,
+ytdl-org/youtube-dl,youtube_dl/jsinterp.py,1324,if index < 0:,if index >= 0:,caught,,32,1,caught,32
+ytdl-org/youtube-dl,youtube_dl/extractor/epidemicsound.py,67,f['preference'] = -1 if f['format'] == 'full' else -2,f['preference'] = -1 if f['format'] != 'full' else -2,untested,,32,0,,
+ytdl-org/youtube-dl,youtube_dl/extractor/nba.py,401,_VALID_URL = NBABaseIE._VALID_URL_BASE + '(?:%s)/(?P<id>[^/?#&]+)' % NBABaseIE._CHANNEL_PATH_REGEX,_VALID_URL = NBABaseIE._VALID_URL_BASE - '(?:%s)/(?P<id>[^/?#&]+)' % NBABaseIE._CHANNEL_PATH_REGEX,caught,,32,16,caught,32
+ytdl-org/youtube-dl,youtube_dl/extractor/bbc.py,1233,if name == 'media-experience':,if name != 'media-experience':,untested,,32,0,,
+ytdl-org/youtube-dl,youtube_dl/YoutubeDL.py,850,"def extract_info(self, url, download=True, ie_key=None, extra_info={},","def extract_info(self, url, download=False, ie_key=None, extra_info={},",caught,,32,1,caught,32
+ytdl-org/youtube-dl,youtube_dl/compat.py,3605,"if platform.python_implementation() == 'PyPy' and sys.pypy_version_info < (5, 4, 0):","if platform.python_implementation() == 'PyPy' and sys.pypy_version_info >= (5, 4, 0):",untested,,32,0,,
+ytdl-org/youtube-dl,youtube_dl/extractor/corus.py,71,"'only_matching': True,","'only_matching': False,",untested,,32,0,,
+ytdl-org/youtube-dl,youtube_dl/extractor/vidme.py,171,if format_type == 'dash':,if format_type != 'dash':,untested,,32,0,,
+Panniantong/Agent-Reach,agent_reach/channels/bilibili.py,162,"if data.get(""code"") != 0:","if data.get(""code"") == 0:",untested,,37,0,,
+Panniantong/Agent-Reach,agent_reach/runtime/cli.py,281,"if _SHOW_NOTICE and not out[""ok""]:","if _SHOW_NOTICE or not out[""ok""]:",untested,,37,0,,
+Panniantong/Agent-Reach,agent_reach/runtime/browser.py,915,"found = wait_for(lambda: result.update(bind()) or result[""status""] != ""waiting_for_extension"", _STORE_WAIT)","found = wait_for(lambda: result.update(bind()) or result[""status""] == ""waiting_for_extension"", _STORE_WAIT)",untested,,37,0,,
+Panniantong/Agent-Reach,agent_reach/runtime/cdp.py,38,while len(buf) < 2:,while len(buf) >= 2:,untested,,37,0,,
+Panniantong/Agent-Reach,agent_reach/runtime/manage.py,169,"passed = bool(out[""ok""] and out[""items""])","passed = bool(out[""ok""] or out[""items""])",caught,,37,2,caught,37
+Panniantong/Agent-Reach,agent_reach/runtime/browser.py,556,"backup = browser_root() / (""profile-before-cloak-"" + str(time.time_ns()))","backup = browser_root() / (""profile-before-cloak-"" - str(time.time_ns()))",caught,,37,1,caught,37
+Panniantong/Agent-Reach,agent_reach/channels/web.py,154,"for block in re.split(r""\n(?=Title: )"", ""\n"" + text.strip()):","for block in re.split(r""\n(?=Title: )"", ""\n"" - text.strip()):",caught,,37,3,caught,37
+Panniantong/Agent-Reach,agent_reach/runtime/browser.py,293,if target != root and root not in target.parents:,if target == root and root not in target.parents:,untested,,37,0,,
+Panniantong/Agent-Reach,agent_reach/runtime/cdp.py,161,"threading.Thread(target=self._read_loop, name=""cdp-pipe"", daemon=True).start()","threading.Thread(target=self._read_loop, name=""cdp-pipe"", daemon=False).start()",untested,,37,0,,
+Panniantong/Agent-Reach,agent_reach/runtime/browser.py,301,if mode & 0o111 and not info.is_dir():,if mode & 0o111 or not info.is_dir():,untested,,37,0,,
+Panniantong/Agent-Reach,agent_reach/runtime/browser_watcher.py,133,return conn.closed.is_set() or (proc is not None and proc.poll() is not None),return conn.closed.is_set() or (proc is not None or proc.poll() is not None),timeout,,37,0,,
+Panniantong/Agent-Reach,agent_reach/runtime/manage.py,51,return True,return False,caught,,37,4,caught,37
+Panniantong/Agent-Reach,agent_reach/runtime/browser_watcher.py,71,"print(f""Extensions.loadUnpacked failed: {reply.get('error')}"", file=sys.stderr, flush=True)","print(f""Extensions.loadUnpacked failed: {reply.get('error')}"", file=sys.stderr, flush=False)",untested,,37,0,,
+Panniantong/Agent-Reach,agent_reach/runtime/onboarding.py,150,"lines += ['', '已测通过：' + names + '。其余还没逐项联网测试。']","lines += ['', '已测通过：' - names + '。其余还没逐项联网测试。']",untested,,37,0,,
+Panniantong/Agent-Reach,agent_reach/runtime/manage.py,179,"if err and err[""code""] in {""PLATFORM_BLOCKED"", ""RATE_LIMITED"", ""NEED_LOGIN""}:","if err or err[""code""] in {""PLATFORM_BLOCKED"", ""RATE_LIMITED"", ""NEED_LOGIN""}:",caught,,37,3,caught,37
+Panniantong/Agent-Reach,agent_reach/runtime/sessions.py,79,"shutil.copytree(src, target / name, dirs_exist_ok=True)","shutil.copytree(src, target / name, dirs_exist_ok=False)",untested,,37,0,,
+Panniantong/Agent-Reach,agent_reach/runtime/session_reuse.py,127,"rollback = [{**c, ""value"": """", ""expires"": 1} for c in cookies if key(c) not in old] + previous","rollback = [{**c, ""value"": """", ""expires"": 1} for c in cookies if key(c) not in old] - previous",caught,,37,1,caught,37
+Panniantong/Agent-Reach,agent_reach/runtime/sessions.py,26,"if path.exists() and not state.owned_path(path) and state.load()[""tools""].get(tool, {}).get(""owner"") != ""agent-reach"":","if path.exists() and not state.owned_path(path) and state.load()[""tools""].get(tool, {}).get(""owner"") == ""agent-reach"":",caught,,37,1,caught,37
+Panniantong/Agent-Reach,agent_reach/runtime/session_reuse.py,26,"if not isinstance(expires, (int, float)) or (0 < expires <= time.time()):","if not isinstance(expires, (int, float)) or (0 >= expires <= time.time()):",caught,,37,1,caught,37
+Panniantong/Agent-Reach,agent_reach/runtime/session_reuse.py,101,"if not force and (record.get(""blocked"") or record.get(""source"") == ""manual""","if not force or (record.get(""blocked"") or record.get(""source"") == ""manual""",caught,,37,2,caught,37
+Panniantong/Agent-Reach,agent_reach/runtime/session_reuse.py,49,"if record.get(""blocked"") or record.get(""source"") == ""manual""}","if record.get(""blocked"") or record.get(""source"") != ""manual""}",caught,,37,1,caught,37
+Panniantong/Agent-Reach,agent_reach/runtime/session_reuse.py,102,"or (record.get(""cookie_snapshot"") == 1 and record.get(""copied_cookies"", 0) > 0)):","or (record.get(""cookie_snapshot"") == 1 or record.get(""copied_cookies"", 0) > 0)):",untested,,37,0,,
+Panniantong/Agent-Reach,agent_reach/runtime/sessions.py,57,"return isinstance(sessdata, str) and bool(sessdata.strip())","return isinstance(sessdata, str) or bool(sessdata.strip())",caught,,37,1,caught,37
+Panniantong/Agent-Reach,agent_reach/runtime/sessions.py,49,"if tool == ""bili-cli"":","if tool != ""bili-cli"":",caught,,37,2,caught,37
+Panniantong/Agent-Reach,agent_reach/runtime/session_reuse.py,82,"source = state.root() / ""sessions"" / (channel + ""-cloak"") / ""profile"" / ""reach-session.json""","source = state.root() / ""sessions"" / (channel - ""-cloak"") / ""profile"" / ""reach-session.json""",caught,,37,3,caught,37
+JuliusBrussee/caveman,installer/lib/settings.js,41,while (i < n) {,while (i >= n) {,caught,,180,6,,
+JuliusBrussee/caveman,installer/lib/settings.js,433,if (settings.statusLine && typeof settings.statusLine.command === 'string',if (settings.statusLine && typeof settings.statusLine.command !== 'string',caught,,180,1,,
+JuliusBrussee/caveman,src/hooks/caveman-stats.js,503,if (compressed && compressed.count > 0) {,if (compressed && compressed.count <= 0) {,untested,,180,0,,
+JuliusBrussee/caveman,installer/lib/openclaw.js,266,while (i < text.length) {,while (i >= text.length) {,caught,,180,3,,
+JuliusBrussee/caveman,installer/lib/settings.js,401,if (host.isAbsolute(tok) !== path.win32.isAbsolute(tok)) return false;,if (host.isAbsolute(tok) === path.win32.isAbsolute(tok)) return false;,caught,,180,1,,
+JuliusBrussee/caveman,installer/lib/openclaw.js,349,return { changed: true };,return { changed: false };,caught,,180,1,,
+JuliusBrussee/caveman,src/hooks/caveman-parse.js,194,if (arg === 'status') return { action: 'status' };,if (arg !== 'status') return { action: 'status' };,caught,,179,2,,
+JuliusBrussee/caveman,src/hooks/cavecrew-model-overrides.js,144,tmp = agentPath + '.caveman-tmp-' + process.pid;,tmp = agentPath - '.caveman-tmp-' + process.pid;,untested,,179,0,,
+JuliusBrussee/caveman,src/hooks/cavecrew-model-overrides.js,74,if (patched === fmRaw) return content;            // already identical,if (patched !== fmRaw) return content;            // already identical,untested,,179,0,,
+JuliusBrussee/caveman,src/hooks/caveman-stats.js,104,"if (!best || st.mtimeMs > best.mtime) best = { file: p, mtime: st.mtimeMs };","if (!best || st.mtimeMs <= best.mtime) best = { file: p, mtime: st.mtimeMs };",untested,,180,0,,
+JuliusBrussee/caveman,src/plugins/opencode/plugin.js,185,while (end > 0 && text.charCodeAt(end - 1) === 10) end--;,while (end <= 0 && text.charCodeAt(end - 1) === 10) end--;,caught,,179,1,,
+JuliusBrussee/caveman,installer/lib/openclaw.js,385,"ensureRealDirectory(skillDir, true);","ensureRealDirectory(skillDir, false);",caught,,180,2,,
+JuliusBrussee/caveman,src/hooks/caveman-parse.js,165,while ((m = re.exec(text)) !== null) {,while ((m = re.exec(text)) === null) {,caught,,179,3,,
+JuliusBrussee/caveman,src/hooks/caveman-stats.js,204,if (response.cacheReadTokens === null && isTokenCount(usage.cache_read_input_tokens)) {,if (response.cacheReadTokens === null || isTokenCount(usage.cache_read_input_tokens)) {,untested,,180,0,,
+JuliusBrussee/caveman,src/hooks/caveman-stats.js,381,"else if (prefixMode !== undefined) add(prefixMode || 'none', m.outputTokens);","else if (prefixMode === undefined) add(prefixMode || 'none', m.outputTokens);",untested,,180,0,,
+JuliusBrussee/caveman,src/hooks/caveman-host-session-start.js,70,done = true;,done = false;,untested,,179,0,,
+JuliusBrussee/caveman,src/hooks/caveman-host-session-start.js,50,return rulesetBanner(mode) + '\n\n' + ruleset.trimEnd();,return rulesetBanner(mode) - '\n\n' + ruleset.trimEnd();,caught,,179,3,,
+JuliusBrussee/caveman,src/hooks/caveman-host-session-start.js,35,.find((value) => typeof value === 'string' && value) || process.cwd();,.find((value) => typeof value !== 'string' && value) || process.cwd();,caught,,179,1,,
+JuliusBrussee/caveman,src/hooks/caveman-host-session-start.js,57,const text = key && sessionContext(payload);,const text = key || sessionContext(payload);,caught,,179,3,,

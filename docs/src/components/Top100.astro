@@ -1,0 +1,89 @@
+---
+// The figures of the post on the 100 most-starred repositories, drawn from src/data/top-100.json, which bench/top-100/report.py
+// writes. Plain HTML, no script, and every value is printed as text, so nothing depends on colour or hovering.
+import data from '../data/top-100.json';
+const { view } = Astro.props as { view: 'spread' | 'table' };
+
+type Row = (typeof data.repos)[number];
+const measured = (data.repos as Row[]).filter((r) => r.skipped_percent !== '');
+const released = measured.filter((r) => r.trimtest === '0.1.16');
+const earlier = measured.filter((r) => r.trimtest !== '0.1.16');
+// Results that the fixes made after this release change by at least a point.
+const wrong = new Set(data.corrected.filter((c) => c['skipped_percent_0.1.16'] - c.skipped_percent_fixed >= 1).map((c) => c.repo));
+const skipped = (r: Row) => Number(r.skipped_percent);
+
+const bins = Array.from({ length: 10 }, (_, i) => {
+	const count = released.filter((r) => Math.min(9, Math.floor(skipped(r) / 10)) === i).length;
+	return { label: `${i * 10}–${i * 10 + 10}%`, count };
+});
+const most = Math.max(...bins.map((b) => b.count));
+const groups = [
+	{ title: 'Measured with trimtest 0.1.16', rows: released },
+	{ title: 'The first run, with trimtest 0.1.14', rows: earlier },
+].map((g) => ({ ...g, rows: g.rows.sort((a, b) => skipped(b) - skipped(a)) }));
+---
+
+{view === 'spread' && (
+	<figure class="fig not-content">
+		<figcaption>
+			<strong>How many test files trimtest skipped</strong>
+			<span>{released.length} repositories, by the share of test files skipped over their newest commits. Imports only, trimtest 0.1.16.</span>
+		</figcaption>
+		<ul class="spread">
+			{bins.map((b) => (
+				<li>
+					<span>{b.label}</span>
+					<span class="track"><i style={{ width: `${(100 * b.count) / most}%` }} /></span>
+					<b>{b.count}<span class="sr-only"> repositories</span></b>
+				</li>
+			))}
+		</ul>
+	</figure>
+)}
+
+{view === 'table' && groups.filter((g) => g.rows.length > 0).map((g) => (
+	<figure class="fig not-content">
+		<figcaption><strong>{g.title}</strong></figcaption>
+		<div class="scroll" tabindex="0" role="region" aria-label={g.title}>
+			<table>
+				<thead>
+					<tr><th scope="col">Repository</th><th scope="col">Test files skipped</th><th scope="col">Commits</th><th scope="col">Ran everything</th><th scope="col">Seconds per commit</th></tr>
+				</thead>
+				<tbody>
+					{g.rows.map((r) => (
+						<tr>
+							<th scope="row"><a href={`https://github.com/${r.repo}`}>{r.repo}</a></th>
+							<td><span class="share"><span class="track"><i style={{ width: `${skipped(r)}%` }} /></span>{skipped(r).toFixed(1)}%{wrong.has(r.repo) && '†'}</span></td>
+							<td>{r.commits}{r.out_of_time && '*'}</td>
+							<td>{r.whole_suite}</td>
+							<td>{r.median_seconds}</td>
+						</tr>
+					))}
+				</tbody>
+			</table>
+		</div>
+	</figure>
+))}
+
+<style>
+	.fig { --on: #257de0; --off: #dfe2e7; margin: 2rem 0; padding: 1.25rem; border: 1px solid var(--sl-color-gray-5); border-radius: 0.5rem; font-size: var(--sl-text-sm); }
+	:global([data-theme='dark']) .fig { --on: #338ced; --off: #33373f; }
+	figcaption { display: grid; gap: 0.2rem; margin-bottom: 1.1rem; }
+	figcaption strong { color: var(--sl-color-white); font-size: var(--sl-text-base); }
+	figcaption span { color: var(--sl-color-gray-2); }
+	.track { display: block; height: 12px; }
+	.track i { display: block; height: 100%; background: var(--on); border-radius: 0 3px 3px 0; }
+	.spread { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.45rem; }
+	.spread li { display: grid; grid-template-columns: 5.5rem 1fr 2rem; gap: 0.75rem; align-items: center; font-variant-numeric: tabular-nums; }
+	.spread b { color: var(--sl-color-white); font-weight: 600; }
+	.scroll { overflow-x: auto; }
+	table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+	th, td { padding: 0.35rem 0.6rem; text-align: end; border-bottom: 1px solid var(--sl-color-gray-5); white-space: nowrap; }
+	th:first-child { text-align: start; padding-inline-start: 0; }
+	thead th { color: var(--sl-color-gray-2); font-weight: 500; }
+	tbody th { font-weight: 400; }
+	.share { display: grid; grid-template-columns: 7rem 3.5rem; gap: 0.5rem; align-items: center; justify-content: end; }
+	.share .track { background: var(--off); border-radius: 3px; }
+	.share .track i { border-radius: 3px; }
+	.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+</style>

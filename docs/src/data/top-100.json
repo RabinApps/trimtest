@@ -1,0 +1,2500 @@
+{
+ "detection": {
+  "no tests found": 29,
+  "tests found": 71
+ },
+ "results": 72,
+ "median": 41.9,
+ "median_corrected": 40.8,
+ "corrected": [
+  {
+   "repo": "firecrawl/firecrawl",
+   "commits": 50,
+   "total": 22486,
+   "selected_0.1.16": 13091,
+   "skipped_percent_0.1.16": 41.8,
+   "selected_fixed": 13103,
+   "skipped_percent_fixed": 41.7
+  },
+  {
+   "repo": "langchain-ai/langchain",
+   "commits": 50,
+   "total": 32098,
+   "selected_0.1.16": 5060,
+   "skipped_percent_0.1.16": 84.2,
+   "selected_fixed": 16162,
+   "skipped_percent_fixed": 49.6
+  },
+  {
+   "repo": "golang/go",
+   "commits": 28,
+   "total": 70292,
+   "selected_0.1.16": 20595,
+   "skipped_percent_0.1.16": 70.7,
+   "selected_fixed": 69099,
+   "skipped_percent_fixed": 1.7
+  }
+ ],
+ "median_all_commits": 44.4,
+ "out_of_time": 16,
+ "median_first": 43.7,
+ "commits": 3028,
+ "whole_suite": 799,
+ "nothing": 463,
+ "causes": {
+  "imports": 336,
+  "dependency file": 250,
+  "CI workflow": 125,
+  "other": 88
+ },
+ "faults": [
+  {
+   "repo": "vinta/awesome-python",
+   "tests": 8,
+   "changes": 15,
+   "caught": 10,
+   "missed": 0,
+   "could_miss": 10,
+   "under_half": 0,
+   "unnoticed": 5,
+   "no_verdict": 0,
+   "median_selected": 5.0,
+   "recorded": 10,
+   "recorded_missed": 0
+  },
+  {
+   "repo": "DietrichGebert/ponytail",
+   "tests": 31,
+   "changes": 15,
+   "caught": 8,
+   "missed": 0,
+   "could_miss": 8,
+   "under_half": 0,
+   "unnoticed": 7,
+   "no_verdict": 0,
+   "median_selected": 20.0,
+   "recorded": 8,
+   "recorded_missed": 0
+  },
+  {
+   "repo": "yt-dlp/yt-dlp",
+   "tests": 39,
+   "changes": 25,
+   "caught": 4,
+   "missed": 0,
+   "could_miss": 0,
+   "under_half": 0,
+   "unnoticed": 21,
+   "no_verdict": 0,
+   "median_selected": 39.0,
+   "recorded": 3,
+   "recorded_missed": 0
+  },
+  {
+   "repo": "vuejs/vue",
+   "tests": 134,
+   "changes": 22,
+   "caught": 17,
+   "missed": 0,
+   "could_miss": 17,
+   "under_half": 0,
+   "unnoticed": 5,
+   "no_verdict": 0,
+   "median_selected": 126,
+   "recorded": 17,
+   "recorded_missed": 0
+  },
+  {
+   "repo": "trekhleb/javascript-algorithms",
+   "tests": 178,
+   "changes": 25,
+   "caught": 23,
+   "missed": 0,
+   "could_miss": 23,
+   "under_half": 23,
+   "unnoticed": 2,
+   "no_verdict": 0,
+   "median_selected": 1,
+   "recorded": 23,
+   "recorded_missed": 0
+  },
+  {
+   "repo": "ytdl-org/youtube-dl",
+   "tests": 32,
+   "changes": 15,
+   "caught": 3,
+   "missed": 0,
+   "could_miss": 0,
+   "under_half": 0,
+   "unnoticed": 12,
+   "no_verdict": 0,
+   "median_selected": 32,
+   "recorded": 3,
+   "recorded_missed": 0
+  },
+  {
+   "repo": "Panniantong/Agent-Reach",
+   "tests": 37,
+   "changes": 25,
+   "caught": 13,
+   "missed": 0,
+   "could_miss": 0,
+   "under_half": 0,
+   "unnoticed": 11,
+   "no_verdict": 1,
+   "median_selected": 37,
+   "recorded": 13,
+   "recorded_missed": 0
+  },
+  {
+   "repo": "JuliusBrussee/caveman",
+   "tests": 700,
+   "changes": 19,
+   "caught": 12,
+   "missed": 0,
+   "could_miss": 12,
+   "under_half": 12,
+   "unnoticed": 7,
+   "no_verdict": 0,
+   "median_selected": 179.5,
+   "recorded": 0,
+   "recorded_missed": 0
+  }
+ ],
+ "fault_totals": {
+  "changes": 161,
+  "caught": 90,
+  "missed": 0,
+  "could_miss": 70,
+  "under_half": 35,
+  "unnoticed": 70,
+  "no_verdict": 1,
+  "recorded": 77,
+  "recorded_missed": 0
+ },
+ "speed": [
+  {
+   "repo": "morluto/rea",
+   "0.1.15": 41.08,
+   "0.1.14": 77.93
+  },
+  {
+   "repo": "freeCodeCamp/freeCodeCamp",
+   "0.1.15": 6.5,
+   "0.1.14": 35.48
+  },
+  {
+   "repo": "openclaw/openclaw",
+   "0.1.15": 511.66
+  },
+  {
+   "repo": "obra/superpowers",
+   "0.1.15": 0.17,
+   "0.1.14": 0.21
+  },
+  {
+   "repo": "vinta/awesome-python",
+   "0.1.15": 0.15,
+   "0.1.14": 0.22
+  },
+  {
+   "repo": "affaan-m/ECC",
+   "0.1.15": 9.12,
+   "0.1.14": 14.95
+  },
+  {
+   "repo": "deepseek-ai/deepseek-harness",
+   "0.1.15": 210.46
+  },
+  {
+   "repo": "NousResearch/hermes-agent",
+   "0.1.15": 142.82
+  },
+  {
+   "repo": "996icu/996.ICU",
+   "0.1.15": 0.08,
+   "0.1.14": 0.1
+  },
+  {
+   "repo": "torvalds/linux",
+   "0.1.15": 2.75,
+   "0.1.14": 2.83
+  },
+  {
+   "repo": "react/react",
+   "0.1.15": 14.66,
+   "0.1.14": 152.29
+  },
+  {
+   "repo": "anomalyco/opencode",
+   "0.1.15": 49.8,
+   "0.1.14": 124.89
+  },
+  {
+   "repo": "TheAlgorithms/Python",
+   "0.1.15": 1.33,
+   "0.1.14": 2.48
+  },
+  {
+   "repo": "firecrawl/firecrawl",
+   "0.1.15": 3.48,
+   "0.1.14": 5.71
+  },
+  {
+   "repo": "stablyai/orca",
+   "0.1.15": 162.49
+  },
+  {
+   "repo": "DietrichGebert/ponytail",
+   "0.1.15": 0.41,
+   "0.1.14": 0.76
+  },
+  {
+   "repo": "yt-dlp/yt-dlp",
+   "0.1.15": 3.83,
+   "0.1.14": 6.92
+  },
+  {
+   "repo": "n8n-io/n8n",
+   "0.1.15": 240.93
+  },
+  {
+   "repo": "vuejs/vue",
+   "0.1.15": 0.89,
+   "0.1.14": 1.71
+  },
+  {
+   "repo": "microsoft/markitdown",
+   "0.1.15": 0.46,
+   "0.1.14": 0.82
+  },
+  {
+   "repo": "avelino/awesome-go",
+   "0.1.15": 0.11,
+   "0.1.14": 0.11
+  },
+  {
+   "repo": "trekhleb/javascript-algorithms",
+   "0.1.15": 0.35,
+   "0.1.14": 0.6
+  },
+  {
+   "repo": "microsoft/vscode",
+   "0.1.15": 127.94
+  },
+  {
+   "repo": "ultraworkers/claw-code",
+   "0.1.15": 1.73,
+   "0.1.14": 2.78
+  },
+  {
+   "repo": "ollama/ollama",
+   "0.1.15": 6.35,
+   "0.1.14": 7.23
+  },
+  {
+   "repo": "Significant-Gravitas/AutoGPT",
+   "0.1.15": 51.06,
+   "0.1.14": 132.73
+  },
+  {
+   "repo": "CyC2018/CS-Notes",
+   "0.1.15": 0.58,
+   "0.1.14": 0.85
+  },
+  {
+   "repo": "flutter/flutter",
+   "0.1.15": 45.44,
+   "0.1.14": 64.0
+  },
+  {
+   "repo": "f/prompts.chat",
+   "0.1.15": 2.22,
+   "0.1.14": 4.61
+  },
+  {
+   "repo": "nextlevelbuilder/ui-ux-pro-max-skill",
+   "0.1.15": 1.6,
+   "0.1.14": 0.8
+  },
+  {
+   "repo": "twbs/bootstrap",
+   "0.1.15": 0.82,
+   "0.1.14": 1.5
+  },
+  {
+   "repo": "huggingface/transformers",
+   "0.1.15": 28.91,
+   "0.1.14": 54.02
+  },
+  {
+   "repo": "clash-verge-rev/clash-verge-rev",
+   "0.1.15": 1.39,
+   "0.1.14": 2.27
+  },
+  {
+   "repo": "Graphify-Labs/graphify",
+   "0.1.15": 6.5,
+   "0.1.14": 12.01
+  },
+  {
+   "repo": "AUTOMATIC1111/stable-diffusion-webui",
+   "0.1.15": 0.83,
+   "0.1.14": 1.71
+  },
+  {
+   "repo": "farion1231/cc-switch",
+   "0.1.15": 9.84,
+   "0.1.14": 19.36
+  },
+  {
+   "repo": "langgenius/dify",
+   "0.1.15": 71.81,
+   "0.1.14": 373.89
+  },
+  {
+   "repo": "open-webui/open-webui",
+   "0.1.15": 6.41,
+   "0.1.14": 11.83
+  },
+  {
+   "repo": "Snailclimb/JavaGuide",
+   "0.1.15": 0.13,
+   "0.1.14": 0.16
+  },
+  {
+   "repo": "Genymobile/scrcpy",
+   "0.1.15": 0.21,
+   "0.1.14": 0.15
+  },
+  {
+   "repo": "github/spec-kit",
+   "0.1.15": 5.31,
+   "0.1.14": 10.12
+  },
+  {
+   "repo": "langflow-ai/langflow",
+   "0.1.15": 61.98,
+   "0.1.14": 122.46
+  },
+  {
+   "repo": "Comfy-Org/ComfyUI",
+   "0.1.15": 6.85,
+   "0.1.14": 12.38
+  },
+  {
+   "repo": "harry0703/MoneyPrinterTurbo",
+   "0.1.15": 2.58,
+   "0.1.14": 4.97
+  },
+  {
+   "repo": "langchain-ai/langchain",
+   "0.1.15": 6.44,
+   "0.1.14": 10.68
+  },
+  {
+   "repo": "Shubhamsaboo/awesome-llm-apps",
+   "0.1.15": 2.85,
+   "0.1.14": 2.7
+  },
+  {
+   "repo": "iptv-org/iptv",
+   "0.1.15": 0.2,
+   "0.1.14": 0.25
+  },
+  {
+   "repo": "garrytan/gstack",
+   "0.1.15": 21.1,
+   "0.1.14": 61.62
+  },
+  {
+   "repo": "vercel/next.js",
+   "0.1.15": 104.08
+  },
+  {
+   "repo": "microsoft/PowerToys",
+   "0.1.15": 102.16
+  },
+  {
+   "repo": "ytdl-org/youtube-dl",
+   "0.1.15": 2.44,
+   "0.1.14": 4.23
+  },
+  {
+   "repo": "ggml-org/llama.cpp",
+   "0.1.15": 6.89,
+   "0.1.14": 10.44
+  },
+  {
+   "repo": "openai/codex",
+   "0.1.15": 30.7,
+   "0.1.14": 55.23
+  },
+  {
+   "repo": "golang/go",
+   "0.1.15": 44.27,
+   "0.1.14": 67.5
+  },
+  {
+   "repo": "rustdesk/rustdesk",
+   "0.1.15": 3.98
+  },
+  {
+   "repo": "excalidraw/excalidraw",
+   "0.1.15": 3.67,
+   "0.1.14": 7.32
+  },
+  {
+   "repo": "debpalash/VoiceStudio",
+   "0.1.15": 19.98,
+   "0.1.14": 43.16
+  },
+  {
+   "repo": "pbakaus/impeccable",
+   "0.1.15": 15.47,
+   "0.1.14": 36.9
+  },
+  {
+   "repo": "krahets/hello-algo",
+   "0.1.15": 3.26,
+   "0.1.14": 4.46
+  },
+  {
+   "repo": "shadcn-ui/ui",
+   "0.1.15": 9.47,
+   "0.1.14": 34.65
+  },
+  {
+   "repo": "Panniantong/Agent-Reach",
+   "0.1.15": 0.39,
+   "0.1.14": 0.68
+  },
+  {
+   "repo": "earendil-works/pi",
+   "0.1.15": 44.38,
+   "0.1.14": 186.56
+  },
+  {
+   "repo": "JuliusBrussee/caveman",
+   "0.1.15": 11.0,
+   "0.1.14": 17.21
+  },
+  {
+   "repo": "kubernetes/kubernetes",
+   "0.1.15": 110.9,
+   "0.1.14": 163.93
+  },
+  {
+   "repo": "TauricResearch/TradingAgents",
+   "0.1.15": 0.56,
+   "0.1.14": 1.06
+  },
+  {
+   "repo": "addyosmani/agent-skills",
+   "0.1.15": 0.04,
+   "0.1.14": 0.04
+  }
+ ],
+ "repos": [
+  {
+   "repo": "codecrafters-io/build-your-own-x",
+   "trimtest": "0.1.14",
+   "detection": "no tests found",
+   "commits": 0,
+   "whole_suite": 0,
+   "skipped_percent": "",
+   "median_seconds": "",
+   "out_of_time": ""
+  },
+  {
+   "repo": "codecrafters-io/build-your-own-x",
+   "trimtest": "0.1.16",
+   "detection": "no tests found",
+   "commits": 0,
+   "whole_suite": 0,
+   "skipped_percent": "",
+   "median_seconds": "",
+   "out_of_time": ""
+  },
+  {
+   "repo": "sindresorhus/awesome",
+   "trimtest": "0.1.14",
+   "detection": "no tests found",
+   "commits": 0,
+   "whole_suite": 0,
+   "skipped_percent": "",
+   "median_seconds": "",
+   "out_of_time": ""
+  },
+  {
+   "repo": "sindresorhus/awesome",
+   "trimtest": "0.1.16",
+   "detection": "no tests found",
+   "commits": 0,
+   "whole_suite": 0,
+   "skipped_percent": "",
+   "median_seconds": "",
+   "out_of_time": ""
+  },
+  {
+   "repo": "morluto/rea",
+   "trimtest": "0.1.14",
+   "detection": "tests found",
+   "commits": 12,
+   "whole_suite": 0,
+   "skipped_percent": 0.0,
+   "median_seconds": 101.9,
+   "out_of_time": "yes"
+  },
+  {
+   "repo": "morluto/rea",
+   "trimtest": "0.1.16",
+   "detection": "tests found",
+   "commits": 50,
+   "whole_suite": 0,
+   "skipped_percent": 0.5,
+   "median_seconds": 14.9,
+   "out_of_time": ""
+  },
+  {
+   "repo": "public-apis/public-apis",
+   "trimtest": "0.1.14",
+   "detection": "no tests found",
+   "commits": 0,
+   "whole_suite": 0,
+   "skipped_percent": "",
+   "median_seconds": "",
+   "out_of_time": ""
+  },
+  {
+   "repo": "public-apis/public-apis",
+   "trimtest": "0.1.16",
+   "detection": "tests found",
+   "commits": 50,
+   "whole_suite": 0,
+   "skipped_percent": 100.0,
+   "median_seconds": 0.1,
+   "out_of_time": ""
+  },
+  {
+   "repo": "freeCodeCamp/freeCodeCamp",
+   "trimtest": "0.1.14",
+   "detection": "tests found",
+   "commits": 28,
+   "whole_suite": 13,
+   "skipped_percent": 43.0,
+   "median_seconds": 43.9,
+   "out_of_time": "yes"
+  },
+  {
+   "repo": "freeCodeCamp/freeCodeCamp",
+   "trimtest": "0.1.16",
+   "detection": "tests found",
+   "commits": 50,
+   "whole_suite": 26,
+   "skipped_percent": 38.5,
+   "median_seconds": 2.2,
+   "out_of_time": ""
+  },
+  {
+   "repo": "EbookFoundation/free-programming-books",
+   "trimtest": "0.1.14",
+   "detection": "no tests found",
+   "commits": 0,
+   "whole_suite": 0,
+   "skipped_percent": "",
+   "median_seconds": "",
+   "out_of_time": ""
+  },
+  {
+   "repo": "EbookFoundation/free-programming-books",
+   "trimtest": "0.1.16",
+   "detection": "no tests found",
+   "commits": 0,
+   "whole_suite": 0,
+   "skipped_percent": "",
+   "median_seconds": "",
+   "out_of_time": ""
+  },
+  {
+   "repo": "openclaw/openclaw",
+   "trimtest": "0.1.14",
+   "detection": "timed out",
+   "commits": 0,
+   "whole_suite": 0,
+   "skipped_percent": "",
+   "median_seconds": "",
+   "out_of_time": "yes"
+  },
+  {
+   "repo": "openclaw/openclaw",
+   "trimtest": "0.1.16",
+   "detection": "tests found",
+   "commits": 5,
+   "whole_suite": 0,
+   "skipped_percent": 4.3,
+   "median_seconds": 280.8,
+   "out_of_time": "yes"
+  },
+  {
+   "repo": "donnemartin/system-design-primer",
+   "trimtest": "0.1.14",
+   "detection": "no tests found",
+   "commits": 0,
+   "whole_suite": 0,
+   "skipped_percent": "",
+   "median_seconds": "",
+   "out_of_time": ""
+  },
+  {
+   "repo": "donnemartin/system-design-primer",
+   "trimtest": "0.1.16",
+   "detection": "no tests found",
+   "commits": 0,
+   "whole_suite": 0,
+   "skipped_percent": "",
+   "median_seconds": "",
+   "out_of_time": ""
+  },
+  {
+   "repo": "nilbuild/developer-roadmap",
+   "trimtest": "0.1.14",
+   "detection": "no tests found",
+   "commits": 0,
+   "whole_suite": 0,
+   "skipped_percent": "",
+   "median_seconds": "",
+   "out_of_time": ""
+  },
+  {
+   "repo": "nilbuild/developer-roadmap",
+   "trimtest": "0.1.16",
+   "detection": "no tests found",
+   "commits": 0,
+   "whole_suite": 0,
+   "skipped_percent": "",
+   "median_seconds": "",
+   "out_of_time": ""
+  },
+  {
+   "repo": "jwasham/coding-interview-university",
+   "trimtest": "0.1.14",
+   "detection": "no tests found",
+   "commits": 0,
+   "whole_suite": 0,
+   "skipped_percent": "",
+   "median_seconds": "",
+   "out_of_time": ""
+  },
+  {
+   "repo": "jwasham/coding-interview-university",
+   "trimtest": "0.1.16",
+   "detection": "no tests found",
+   "commits": 0,
+   "whole_suite": 0,
+   "skipped_percent": "",
+   "median_seconds": "",
+   "out_of_time": ""
+  },
+  {
+   "repo": "mattpocock/skills",
+   "trimtest": "0.1.14",
+   "detection": "no tests found",
+   "commits": 0,
+   "whole_suite": 0,
+   "skipped_percent": "",
+   "median_seconds": "",
+   "out_of_time": ""
+  },
+  {
+   "repo": "mattpocock/skills",
+   "trimtest": "0.1.16",
+   "detection": "no tests found",
+   "commits": 0,
+   "whole_suite": 0,
+   "skipped_percent": "",
+   "median_seconds": "",
+   "out_of_time": ""
+  },
+  {
+   "repo": "awesome-selfhosted/awesome-selfhosted",
+   "trimtest": "0.1.14",
+   "detection": "no tests found",
+   "commits": 0,
+   "whole_suite": 0,
+   "skipped_percent": "",
+   "median_seconds": "",
+   "out_of_time": ""
+  },
+  {
+   "repo": "awesome-selfhosted/awesome-selfhosted",
+   "trimtest": "0.1.16",
+   "detection": "no tests found",
+   "commits": 0,
+   "whole_suite": 0,
+   "skipped_percent": "",
+   "median_seconds": "",
+   "out_of_time": ""
+  },
+  {
+   "repo": "obra/superpowers",
+   "trimtest": "0.1.14",
+   "detection": "tests found",
+   "commits": 50,
+   "whole_suite": 15,
+   "skipped_percent": 53.0,
+   "median_seconds": 0.2,
+   "out_of_time": ""
+  },
+  {
+   "repo": "obra/superpowers",
+   "trimtest": "0.1.16",
+   "detection": "tests found",
+   "commits": 50,
+   "whole_suite": 15,
+   "skipped_percent": 53.0,
+   "median_seconds": 0.1,
+   "out_of_time": ""
+  },
+  {
+   "repo": "vinta/awesome-python",
+   "trimtest": "0.1.14",
+   "detection": "tests found",
+   "commits": 50,
+   "whole_suite": 9,
+   "skipped_percent": 35.4,
+   "median_seconds": 0.3,
+   "out_of_time": ""
+  },
+  {
+   "repo": "vinta/awesome-python",
+   "trimtest": "0.1.16",
+   "detection": "tests found",
+   "commits": 50,
+   "whole_suite": 9,
+   "skipped_percent": 35.4,
+   "median_seconds": 0.1,
+   "out_of_time": ""
+  },
+  {
+   "repo": "affaan-m/ECC",
+   "trimtest": "0.1.14",
+   "detection": "tests found",
+   "commits": 50,
+   "whole_suite": 3,
+   "skipped_percent": 58.2,
+   "median_seconds": 28.9,
+   "out_of_time": ""
+  },
+  {
+   "repo": "affaan-m/ECC",
+   "trimtest": "0.1.16",
+   "detection": "tests found",
+   "commits": 50,
+   "whole_suite": 3,
+   "skipped_percent": 58.2,
+   "median_seconds": 4.2,
+   "out_of_time": ""
+  },
+  {
+   "repo": "deepseek-ai/deepseek-harness",
+   "trimtest": "0.1.14",
+   "detection": "timed out",
+   "commits": 0,
+   "whole_suite": 0,
+   "skipped_percent": "",
+   "median_seconds": "",
+   "out_of_time": "yes"
+  },
+  {
+   "repo": "deepseek-ai/deepseek-harness",
+   "trimtest": "0.1.16",
+   "detection": "tests found",
+   "commits": 6,
+   "whole_suite": 4,
+   "skipped_percent": 0.6,
+   "median_seconds": 187.0,
+   "out_of_time": "yes"
+  },
+  {
+   "repo": "practical-tutorials/project-based-learning",
+   "trimtest": "0.1.14",
+   "detection": "no tests found",
+   "commits": 0,
+   "whole_suite": 0,
+   "skipped_percent": "",
+   "median_seconds": "",
+   "out_of_time": ""
+  },
+  {
+   "repo": "practical-tutorials/project-based-learning",
+   "trimtest": "0.1.16",
+   "detection": "no tests found",
+   "commits": 0,
+   "whole_suite": 0,
+   "skipped_percent": "",
+   "median_seconds": "",
+   "out_of_time": ""
+  },
+  {
+   "repo": "NousResearch/hermes-agent",
+   "trimtest": "0.1.14",
+   "detection": "timed out",
+   "commits": 0,
+   "whole_suite": 0,
+   "skipped_percent": "",
+   "median_seconds": "",
+   "out_of_time": "yes"
+  },
+  {
+   "repo": "NousResearch/hermes-agent",
+   "trimtest": "0.1.16",
+   "detection": "tests found",
+   "commits": 15,
+   "whole_suite": 0,
+   "skipped_percent": 27.3,
+   "median_seconds": 74.6,
+   "out_of_time": "yes"
+  },
+  {
+   "repo": "996icu/996.ICU",
+   "trimtest": "0.1.14",
+   "detection": "tests found",
+   "commits": 50,
+   "whole_suite": 0,
+   "skipped_percent": 100.0,
+   "median_seconds": 2.0,
+   "out_of_time": ""
+  },
+  {
+   "repo": "996icu/996.ICU",
+   "trimtest": "0.1.16",
+   "detection": "tests found",
+   "commits": 50,
+   "whole_suite": 0,
+   "skipped_percent": 100.0,
+   "median_seconds": 1.0,
+   "out_of_time": ""
+  },
+  {
+   "repo": "trimstray/the-book-of-secret-knowledge",
+   "trimtest": "0.1.14",
+   "detection": "no tests found",
+   "commits": 0,
+   "whole_suite": 0,
+   "skipped_percent": "",
+   "median_seconds": "",
+   "out_of_time": ""
+  },
+  {
+   "repo": "trimstray/the-book-of-secret-knowledge",
+   "trimtest": "0.1.16",
+   "detection": "no tests found",
+   "commits": 0,
+   "whole_suite": 0,
+   "skipped_percent": "",
+   "median_seconds": "",
+   "out_of_time": ""
+  },
+  {
+   "repo": "torvalds/linux",
+   "trimtest": "0.1.14",
+   "detection": "tests found",
+   "commits": 50,
+   "whole_suite": 22,
+   "skipped_percent": 50.9,
+   "median_seconds": 3.7,
+   "out_of_time": ""
+  },
+  {
+   "repo": "torvalds/linux",
+   "trimtest": "0.1.16",
+   "detection": "tests found",
+   "commits": 50,
+   "whole_suite": 22,
+   "skipped_percent": 50.1,
+   "median_seconds": 3.5,
+   "out_of_time": ""
+  },
+  {
+   "repo": "react/react",
+   "trimtest": "0.1.14",
+   "detection": "tests found",
+   "commits": 7,
+   "whole_suite": 1,
+   "skipped_percent": 66.8,
+   "median_seconds": 172.8,
+   "out_of_time": "yes"
+  },
+  {
+   "repo": "react/react",
+   "trimtest": "0.1.16",
+   "detection": "tests found",
+   "commits": 50,
+   "whole_suite": 2,
+   "skipped_percent": 69.1,
+   "median_seconds": 12.3,
+   "out_of_time": ""
+  },
+  {
+   "repo": "multica-ai/andrej-karpathy-skills",
+   "trimtest": "0.1.14",
+   "detection": "no tests found",
+   "commits": 0,
+   "whole_suite": 0,
+   "skipped_percent": "",
+   "median_seconds": "",
+   "out_of_time": ""
+  },
+  {
+   "repo": "multica-ai/andrej-karpathy-skills",
+   "trimtest": "0.1.16",
+   "detection": "no tests found",
+   "commits": 0,
+   "whole_suite": 0,
+   "skipped_percent": "",
+   "median_seconds": "",
+   "out_of_time": ""
+  },
+  {
+   "repo": "anomalyco/opencode",
+   "trimtest": "0.1.14",
+   "detection": "tests found",
+   "commits": 9,
+   "whole_suite": 0,
+   "skipped_percent": 43.7,
+   "median_seconds": 143.6,
+   "out_of_time": "yes"
+  },
+  {
+   "repo": "anomalyco/opencode",
+   "trimtest": "0.1.16",
+   "detection": "tests found",
+   "commits": 38,
+   "whole_suite": 0,
+   "skipped_percent": 52.4,
+   "median_seconds": 30.8,
+   "out_of_time": "yes"
+  },
+  {
+   "repo": "TheAlgorithms/Python",
+   "trimtest": "0.1.14",
+   "detection": "tests found",
+   "commits": 50,
+   "whole_suite": 5,
+   "skipped_percent": 89.2,
+   "median_seconds": 3.9,
+   "out_of_time": ""
+  },
+  {
+   "repo": "TheAlgorithms/Python",
+   "trimtest": "0.1.16",
+   "detection": "tests found",
+   "commits": 50,
+   "whole_suite": 5,
+   "skipped_percent": 89.2,
+   "median_seconds": 1.0,
+   "out_of_time": ""
+  },
+  {
+   "repo": "firecrawl/firecrawl",
+   "trimtest": "0.1.14",
+   "detection": "tests found",
+   "commits": 50,
+   "whole_suite": 11,
+   "skipped_percent": 41.8,
+   "median_seconds": 15.5,
+   "out_of_time": ""
+  },
+  {
+   "repo": "firecrawl/firecrawl",
+   "trimtest": "0.1.16",
+   "detection": "tests found",
+   "commits": 50,
+   "whole_suite": 11,
+   "skipped_percent": 41.8,
+   "median_seconds": 2.1,
+   "out_of_time": ""
+  },
+  {
+   "repo": "stablyai/orca",
+   "trimtest": "0.1.14",
+   "detection": "timed out",
+   "commits": 0,
+   "whole_suite": 0,
+   "skipped_percent": "",
+   "median_seconds": "",
+   "out_of_time": "yes"
+  },
+  {
+   "repo": "stablyai/orca",
+   "trimtest": "0.1.16",
+   "detection": "tests found",
+   "commits": 5,
+   "whole_suite": 0,
+   "skipped_percent": 19.4,
+   "median_seconds": 122.3,
+   "out_of_time": "yes"
+  },
+  {
+   "repo": "DietrichGebert/ponytail",
+   "trimtest": "0.1.14",
+   "detection": "tests found",
+   "commits": 50,
+   "whole_suite": 8,
+   "skipped_percent": 43.7,
+   "median_seconds": 0.5,
+   "out_of_time": ""
+  },
+  {
+   "repo": "DietrichGebert/ponytail",
+   "trimtest": "0.1.16",
+   "detection": "tests found",
+   "commits": 50,
+   "whole_suite": 8,
+   "skipped_percent": 43.7,
+   "median_seconds": 0.1,
+   "out_of_time": ""
+  },
+  {
+   "repo": "yt-dlp/yt-dlp",
+   "trimtest": "0.1.14",
+   "detection": "tests found",
+   "commits": 50,
+   "whole_suite": 49,
+   "skipped_percent": 2.0,
+   "median_seconds": 10.1,
+   "out_of_time": ""
+  },
+  {
+   "repo": "yt-dlp/yt-dlp",
+   "trimtest": "0.1.16",
+   "detection": "tests found",
+   "commits": 50,
+   "whole_suite": 49,
+   "skipped_percent": 2.0,
+   "median_seconds": 1.5,
+   "out_of_time": ""
+  },
+  {
+   "repo": "n8n-io/n8n",
+   "trimtest": "0.1.14",
+   "detection": "timed out",
+   "commits": 0,
+   "whole_suite": 0,
+   "skipped_percent": "",
+   "median_seconds": "",
+   "out_of_time": "yes"
+  },
+  {
+   "repo": "n8n-io/n8n",
+   "trimtest": "0.1.16",
+   "detection": "tests found",
+   "commits": 6,
+   "whole_suite": 0,
+   "skipped_percent": 0.4,
+   "median_seconds": 196.3,
+   "out_of_time": "yes"
+  },
+  {
+   "repo": "ossu/computer-science",
+   "trimtest": "0.1.14",
+   "detection": "no tests found",
+   "commits": 0,
+   "whole_suite": 0,
+   "skipped_percent": "",
+   "median_seconds": "",
+   "out_of_time": ""
+  },
+  {
+   "repo": "ossu/computer-science",
+   "trimtest": "0.1.16",
+   "detection": "no tests found",
+   "commits": 0,
+   "whole_suite": 0,
+   "skipped_percent": "",
+   "median_seconds": "",
+   "out_of_time": ""
+  },
+  {
+   "repo": "anthropics/skills",
+   "trimtest": "0.1.14",
+   "detection": "no tests found",
+   "commits": 0,
+   "whole_suite": 0,
+   "skipped_percent": "",
+   "median_seconds": "",
+   "out_of_time": ""
+  },
+  {
+   "repo": "anthropics/skills",
+   "trimtest": "0.1.16",
+   "detection": "no tests found",
+   "commits": 0,
+   "whole_suite": 0,
+   "skipped_percent": "",
+   "median_seconds": "",
+   "out_of_time": ""
+  },
+  {
+   "repo": "DigitalPlatDev/FreeDomain",
+   "trimtest": "0.1.14",
+   "detection": "no tests found",
+   "commits": 0,
+   "whole_suite": 0,
+   "skipped_percent": "",
+   "median_seconds": "",
+   "out_of_time": ""
+  },
+  {
+   "repo": "DigitalPlatDev/FreeDomain",
+   "trimtest": "0.1.16",
+   "detection": "no tests found",
+   "commits": 0,
+   "whole_suite": 0,
+   "skipped_percent": "",
+   "median_seconds": "",
+   "out_of_time": ""
+  },
+  {
+   "repo": "vuejs/vue",
+   "trimtest": "0.1.14",
+   "detection": "tests found",
+   "commits": 50,
+   "whole_suite": 14,
+   "skipped_percent": 19.1,
+   "median_seconds": 2.4,
+   "out_of_time": ""
+  },
+  {
+   "repo": "vuejs/vue",
+   "trimtest": "0.1.16",
+   "detection": "tests found",
+   "commits": 50,
+   "whole_suite": 14,
+   "skipped_percent": 19.1,
+   "median_seconds": 0.3,
+   "out_of_time": ""
+  },
+  {
+   "repo": "microsoft/markitdown",
+   "trimtest": "0.1.14",
+   "detection": "tests found",
+   "commits": 50,
+   "whole_suite": 14,
+   "skipped_percent": 22.4,
+   "median_seconds": 0.9,
+   "out_of_time": ""
+  },
+  {
+   "repo": "microsoft/markitdown",
+   "trimtest": "0.1.16",
+   "detection": "tests found",
+   "commits": 50,
+   "whole_suite": 14,
+   "skipped_percent": 22.4,
+   "median_seconds": 0.2,
+   "out_of_time": ""
+  },
+  {
+   "repo": "massgravel/Microsoft-Activation-Scripts",
+   "trimtest": "0.1.14",
+   "detection": "no tests found",
+   "commits": 0,
+   "whole_suite": 0,
+   "skipped_percent": "",
+   "median_seconds": "",
+   "out_of_time": ""
+  },
+  {
+   "repo": "massgravel/Microsoft-Activation-Scripts",
+   "trimtest": "0.1.16",
+   "detection": "no tests found",
+   "commits": 0,
+   "whole_suite": 0,
+   "skipped_percent": "",
+   "median_seconds": "",
+   "out_of_time": ""
+  },
+  {
+   "repo": "avelino/awesome-go",
+   "trimtest": "0.1.14",
+   "detection": "tests found",
+   "commits": 50,
+   "whole_suite": 4,
+   "skipped_percent": 72.1,
+   "median_seconds": 0.2,
+   "out_of_time": ""
+  },
+  {
+   "repo": "avelino/awesome-go",
+   "trimtest": "0.1.16",
+   "detection": "tests found",
+   "commits": 50,
+   "whole_suite": 4,
+   "skipped_percent": 72.1,
+   "median_seconds": 0.1,
+   "out_of_time": ""
+  },
+  {
+   "repo": "tensorflow/tensorflow",
+   "trimtest": "0.1.14",
+   "detection": "no tests found",
+   "commits": 0,
+   "whole_suite": 0,
+   "skipped_percent": "",
+   "median_seconds": "",
+   "out_of_time": ""
+  },
+  {
+   "repo": "tensorflow/tensorflow",
+   "trimtest": "0.1.16",
+   "detection": "tests found",
+   "commits": 50,
+   "whole_suite": 0,
+   "skipped_percent": 82.3,
+   "median_seconds": 14.7,
+   "out_of_time": ""
+  },
+  {
+   "repo": "521xueweihan/HelloGitHub",
+   "trimtest": "0.1.14",
+   "detection": "no tests found",
+   "commits": 0,
+   "whole_suite": 0,
+   "skipped_percent": "",
+   "median_seconds": "",
+   "out_of_time": ""
+  },
+  {
+   "repo": "521xueweihan/HelloGitHub",
+   "trimtest": "0.1.16",
+   "detection": "no tests found",
+   "commits": 0,
+   "whole_suite": 0,
+   "skipped_percent": "",
+   "median_seconds": "",
+   "out_of_time": ""
+  },
+  {
+   "repo": "trekhleb/javascript-algorithms",
+   "trimtest": "0.1.14",
+   "detection": "tests found",
+   "commits": 50,
+   "whole_suite": 25,
+   "skipped_percent": 48.8,
+   "median_seconds": 0.8,
+   "out_of_time": ""
+  },
+  {
+   "repo": "trekhleb/javascript-algorithms",
+   "trimtest": "0.1.16",
+   "detection": "tests found",
+   "commits": 50,
+   "whole_suite": 25,
+   "skipped_percent": 48.8,
+   "median_seconds": 0.1,
+   "out_of_time": ""
+  },
+  {
+   "repo": "microsoft/vscode",
+   "trimtest": "0.1.14",
+   "detection": "timed out",
+   "commits": 0,
+   "whole_suite": 0,
+   "skipped_percent": "",
+   "median_seconds": "",
+   "out_of_time": "yes"
+  },
+  {
+   "repo": "microsoft/vscode",
+   "trimtest": "0.1.16",
+   "detection": "tests found",
+   "commits": 12,
+   "whole_suite": 3,
+   "skipped_percent": 37.9,
+   "median_seconds": 104.7,
+   "out_of_time": "yes"
+  },
+  {
+   "repo": "ultraworkers/claw-code",
+   "trimtest": "0.1.14",
+   "detection": "tests found",
+   "commits": 50,
+   "whole_suite": 0,
+   "skipped_percent": 34.1,
+   "median_seconds": 4.2,
+   "out_of_time": ""
+  },
+  {
+   "repo": "ultraworkers/claw-code",
+   "trimtest": "0.1.16",
+   "detection": "tests found",
+   "commits": 50,
+   "whole_suite": 0,
+   "skipped_percent": 35.8,
+   "median_seconds": 1.6,
+   "out_of_time": ""
+  },
+  {
+   "repo": "ollama/ollama",
+   "trimtest": "0.1.14",
+   "detection": "tests found",
+   "commits": 50,
+   "whole_suite": 5,
+   "skipped_percent": 32.7,
+   "median_seconds": 18.7,
+   "out_of_time": ""
+  },
+  {
+   "repo": "ollama/ollama",
+   "trimtest": "0.1.16",
+   "detection": "tests found",
+   "commits": 50,
+   "whole_suite": 4,
+   "skipped_percent": 32.8,
+   "median_seconds": 3.9,
+   "out_of_time": ""
+  },
+  {
+   "repo": "ohmyzsh/ohmyzsh",
+   "trimtest": "0.1.14",
+   "detection": "no tests found",
+   "commits": 0,
+   "whole_suite": 0,
+   "skipped_percent": "",
+   "median_seconds": "",
+   "out_of_time": ""
+  },
+  {
+   "repo": "ohmyzsh/ohmyzsh",
+   "trimtest": "0.1.16",
+   "detection": "tests found",
+   "commits": 50,
+   "whole_suite": 14,
+   "skipped_percent": 72.0,
+   "median_seconds": 0.1,
+   "out_of_time": ""
+  },
+  {
+   "repo": "Significant-Gravitas/AutoGPT",
+   "trimtest": "0.1.14",
+   "detection": "tests found",
+   "commits": 7,
+   "whole_suite": 0,
+   "skipped_percent": 29.6,
+   "median_seconds": 190.1,
+   "out_of_time": "yes"
+  },
+  {
+   "repo": "Significant-Gravitas/AutoGPT",
+   "trimtest": "0.1.16",
+   "detection": "tests found",
+   "commits": 37,
+   "whole_suite": 1,
+   "skipped_percent": 38.1,
+   "median_seconds": 32.8,
+   "out_of_time": "yes"
+  },
+  {
+   "repo": "jackfrued/Python-100-Days",
+   "trimtest": "0.1.14",
+   "detection": "no tests found",
+   "commits": 0,
+   "whole_suite": 0,
+   "skipped_percent": "",
+   "median_seconds": "",
+   "out_of_time": ""
+  },
+  {
+   "repo": "jackfrued/Python-100-Days",
+   "trimtest": "0.1.16",
+   "detection": "tests found",
+   "commits": 50,
+   "whole_suite": 3,
+   "skipped_percent": 94.0,
+   "median_seconds": 1.1,
+   "out_of_time": ""
+  },
+  {
+   "repo": "CyC2018/CS-Notes",
+   "trimtest": "0.1.14",
+   "detection": "tests found",
+   "commits": 50,
+   "whole_suite": 1,
+   "skipped_percent": 66.7,
+   "median_seconds": 4.9,
+   "out_of_time": ""
+  },
+  {
+   "repo": "CyC2018/CS-Notes",
+   "trimtest": "0.1.16",
+   "detection": "tests found",
+   "commits": 50,
+   "whole_suite": 1,
+   "skipped_percent": 58.4,
+   "median_seconds": 1.6,
+   "out_of_time": ""
+  },
+  {
+   "repo": "getify/You-Dont-Know-JS",
+   "trimtest": "0.1.14",
+   "detection": "no tests found",
+   "commits": 0,
+   "whole_suite": 0,
+   "skipped_percent": "",
+   "median_seconds": "",
+   "out_of_time": ""
+  },
+  {
+   "repo": "getify/You-Dont-Know-JS",
+   "trimtest": "0.1.16",
+   "detection": "no tests found",
+   "commits": 0,
+   "whole_suite": 0,
+   "skipped_percent": "",
+   "median_seconds": "",
+   "out_of_time": ""
+  },
+  {
+   "repo": "flutter/flutter",
+   "trimtest": "0.1.14",
+   "detection": "tests found",
+   "commits": 14,
+   "whole_suite": 2,
+   "skipped_percent": 48.9,
+   "median_seconds": 93.2,
+   "out_of_time": "yes"
+  },
+  {
+   "repo": "flutter/flutter",
+   "trimtest": "0.1.16",
+   "detection": "tests found",
+   "commits": 43,
+   "whole_suite": 2,
+   "skipped_percent": 64.4,
+   "median_seconds": 28.2,
+   "out_of_time": "yes"
+  },
+  {
+   "repo": "f/prompts.chat",
+   "trimtest": "0.1.14",
+   "detection": "tests found",
+   "commits": 50,
+   "whole_suite": 3,
+   "skipped_percent": 86.3,
+   "median_seconds": 6.5,
+   "out_of_time": ""
+  },
+  {
+   "repo": "f/prompts.chat",
+   "trimtest": "0.1.16",
+   "detection": "tests found",
+   "commits": 50,
+   "whole_suite": 3,
+   "skipped_percent": 86.3,
+   "median_seconds": 2.3,
+   "out_of_time": ""
+  },
+  {
+   "repo": "msitarzewski/agency-agents",
+   "trimtest": "0.1.14",
+   "detection": "no tests found",
+   "commits": 0,
+   "whole_suite": 0,
+   "skipped_percent": "",
+   "median_seconds": "",
+   "out_of_time": ""
+  },
+  {
+   "repo": "msitarzewski/agency-agents",
+   "trimtest": "0.1.16",
+   "detection": "no tests found",
+   "commits": 0,
+   "whole_suite": 0,
+   "skipped_percent": "",
+   "median_seconds": "",
+   "out_of_time": ""
+  },
+  {
+   "repo": "github/gitignore",
+   "trimtest": "0.1.14",
+   "detection": "no tests found",
+   "commits": 0,
+   "whole_suite": 0,
+   "skipped_percent": "",
+   "median_seconds": "",
+   "out_of_time": ""
+  },
+  {
+   "repo": "github/gitignore",
+   "trimtest": "0.1.16",
+   "detection": "no tests found",
+   "commits": 0,
+   "whole_suite": 0,
+   "skipped_percent": "",
+   "median_seconds": "",
+   "out_of_time": ""
+  },
+  {
+   "repo": "nextlevelbuilder/ui-ux-pro-max-skill",
+   "trimtest": "0.1.14",
+   "detection": "tests found",
+   "commits": 50,
+   "whole_suite": 1,
+   "skipped_percent": 36.0,
+   "median_seconds": 1.2,
+   "out_of_time": ""
+  },
+  {
+   "repo": "nextlevelbuilder/ui-ux-pro-max-skill",
+   "trimtest": "0.1.16",
+   "detection": "tests found",
+   "commits": 50,
+   "whole_suite": 1,
+   "skipped_percent": 74.7,
+   "median_seconds": 1.1,
+   "out_of_time": ""
+  },
+  {
+   "repo": "twbs/bootstrap",
+   "trimtest": "0.1.14",
+   "detection": "tests found",
+   "commits": 50,
+   "whole_suite": 13,
+   "skipped_percent": 69.9,
+   "median_seconds": 4.4,
+   "out_of_time": ""
+  },
+  {
+   "repo": "twbs/bootstrap",
+   "trimtest": "0.1.16",
+   "detection": "tests found",
+   "commits": 50,
+   "whole_suite": 13,
+   "skipped_percent": 69.9,
+   "median_seconds": 0.6,
+   "out_of_time": ""
+  },
+  {
+   "repo": "huggingface/transformers",
+   "trimtest": "0.1.14",
+   "detection": "tests found",
+   "commits": 19,
+   "whole_suite": 19,
+   "skipped_percent": 0.0,
+   "median_seconds": 65.3,
+   "out_of_time": "yes"
+  },
+  {
+   "repo": "huggingface/transformers",
+   "trimtest": "0.1.16",
+   "detection": "tests found",
+   "commits": 50,
+   "whole_suite": 50,
+   "skipped_percent": 0.0,
+   "median_seconds": 10.4,
+   "out_of_time": ""
+  },
+  {
+   "repo": "clash-verge-rev/clash-verge-rev",
+   "trimtest": "0.1.14",
+   "detection": "tests found",
+   "commits": 50,
+   "whole_suite": 35,
+   "skipped_percent": 20.8,
+   "median_seconds": 7.8,
+   "out_of_time": ""
+  },
+  {
+   "repo": "clash-verge-rev/clash-verge-rev",
+   "trimtest": "0.1.16",
+   "detection": "tests found",
+   "commits": 50,
+   "whole_suite": 35,
+   "skipped_percent": 20.9,
+   "median_seconds": 1.0,
+   "out_of_time": ""
+  },
+  {
+   "repo": "Graphify-Labs/graphify",
+   "trimtest": "0.1.14",
+   "detection": "tests found",
+   "commits": 50,
+   "whole_suite": 7,
+   "skipped_percent": 10.0,
+   "median_seconds": 38.9,
+   "out_of_time": ""
+  },
+  {
+   "repo": "Graphify-Labs/graphify",
+   "trimtest": "0.1.16",
+   "detection": "tests found",
+   "commits": 50,
+   "whole_suite": 7,
+   "skipped_percent": 10.0,
+   "median_seconds": 2.8,
+   "out_of_time": ""
+  },
+  {
+   "repo": "AUTOMATIC1111/stable-diffusion-webui",
+   "trimtest": "0.1.14",
+   "detection": "tests found",
+   "commits": 50,
+   "whole_suite": 39,
+   "skipped_percent": 20.7,
+   "median_seconds": 2.7,
+   "out_of_time": ""
+  },
+  {
+   "repo": "AUTOMATIC1111/stable-diffusion-webui",
+   "trimtest": "0.1.16",
+   "detection": "tests found",
+   "commits": 50,
+   "whole_suite": 39,
+   "skipped_percent": 20.7,
+   "median_seconds": 0.3,
+   "out_of_time": ""
+  },
+  {
+   "repo": "farion1231/cc-switch",
+   "trimtest": "0.1.14",
+   "detection": "tests found",
+   "commits": 30,
+   "whole_suite": 1,
+   "skipped_percent": 60.2,
+   "median_seconds": 40.6,
+   "out_of_time": "yes"
+  },
+  {
+   "repo": "farion1231/cc-switch",
+   "trimtest": "0.1.16",
+   "detection": "tests found",
+   "commits": 50,
+   "whole_suite": 1,
+   "skipped_percent": 67.7,
+   "median_seconds": 5.8,
+   "out_of_time": ""
+  },
+  {
+   "repo": "langgenius/dify",
+   "trimtest": "0.1.14",
+   "detection": "tests found",
+   "commits": 3,
+   "whole_suite": 0,
+   "skipped_percent": 67.0,
+   "median_seconds": 466.5,
+   "out_of_time": "yes"
+  },
+  {
+   "repo": "langgenius/dify",
+   "trimtest": "0.1.16",
+   "detection": "tests found",
+   "commits": 29,
+   "whole_suite": 0,
+   "skipped_percent": 61.7,
+   "median_seconds": 40.2,
+   "out_of_time": "yes"
+  },
+  {
+   "repo": "jlevy/the-art-of-command-line",
+   "trimtest": "0.1.14",
+   "detection": "no tests found",
+   "commits": 0,
+   "whole_suite": 0,
+   "skipped_percent": "",
+   "median_seconds": "",
+   "out_of_time": ""
+  },
+  {
+   "repo": "jlevy/the-art-of-command-line",
+   "trimtest": "0.1.16",
+   "detection": "no tests found",
+   "commits": 0,
+   "whole_suite": 0,
+   "skipped_percent": "",
+   "median_seconds": "",
+   "out_of_time": ""
+  },
+  {
+   "repo": "open-webui/open-webui",
+   "trimtest": "0.1.14",
+   "detection": "tests found",
+   "commits": 42,
+   "whole_suite": 38,
+   "skipped_percent": 7.0,
+   "median_seconds": 10.2,
+   "out_of_time": ""
+  },
+  {
+   "repo": "open-webui/open-webui",
+   "trimtest": "0.1.16",
+   "detection": "tests found",
+   "commits": 42,
+   "whole_suite": 38,
+   "skipped_percent": 7.0,
+   "median_seconds": 2.7,
+   "out_of_time": ""
+  },
+  {
+   "repo": "anthropics/claude-code",
+   "trimtest": "0.1.14",
+   "detection": "no tests found",
+   "commits": 0,
+   "whole_suite": 0,
+   "skipped_percent": "",
+   "median_seconds": "",
+   "out_of_time": ""
+  },
+  {
+   "repo": "anthropics/claude-code",
+   "trimtest": "0.1.16",
+   "detection": "no tests found",
+   "commits": 0,
+   "whole_suite": 0,
+   "skipped_percent": "",
+   "median_seconds": "",
+   "out_of_time": ""
+  },
+  {
+   "repo": "Snailclimb/JavaGuide",
+   "trimtest": "0.1.14",
+   "detection": "tests found",
+   "commits": 24,
+   "whole_suite": 2,
+   "skipped_percent": 91.7,
+   "median_seconds": 1.1,
+   "out_of_time": ""
+  },
+  {
+   "repo": "Snailclimb/JavaGuide",
+   "trimtest": "0.1.16",
+   "detection": "tests found",
+   "commits": 24,
+   "whole_suite": 2,
+   "skipped_percent": 91.7,
+   "median_seconds": 0.2,
+   "out_of_time": ""
+  },
+  {
+   "repo": "Genymobile/scrcpy",
+   "trimtest": "0.1.14",
+   "detection": "tests found",
+   "commits": 50,
+   "whole_suite": 10,
+   "skipped_percent": 76.0,
+   "median_seconds": 0.2,
+   "out_of_time": ""
+  },
+  {
+   "repo": "Genymobile/scrcpy",
+   "trimtest": "0.1.16",
+   "detection": "tests found",
+   "commits": 50,
+   "whole_suite": 9,
+   "skipped_percent": 72.9,
+   "median_seconds": 0.2,
+   "out_of_time": ""
+  },
+  {
+   "repo": "github/spec-kit",
+   "trimtest": "0.1.14",
+   "detection": "tests found",
+   "commits": 50,
+   "whole_suite": 14,
+   "skipped_percent": 55.4,
+   "median_seconds": 26.3,
+   "out_of_time": ""
+  },
+  {
+   "repo": "github/spec-kit",
+   "trimtest": "0.1.16",
+   "detection": "tests found",
+   "commits": 50,
+   "whole_suite": 14,
+   "skipped_percent": 55.4,
+   "median_seconds": 3.0,
+   "out_of_time": ""
+  },
+  {
+   "repo": "langflow-ai/langflow",
+   "trimtest": "0.1.14",
+   "detection": "tests found",
+   "commits": 8,
+   "whole_suite": 8,
+   "skipped_percent": 0.0,
+   "median_seconds": 142.7,
+   "out_of_time": "yes"
+  },
+  {
+   "repo": "langflow-ai/langflow",
+   "trimtest": "0.1.16",
+   "detection": "tests found",
+   "commits": 11,
+   "whole_suite": 10,
+   "skipped_percent": 3.8,
+   "median_seconds": 64.6,
+   "out_of_time": "yes"
+  },
+  {
+   "repo": "Comfy-Org/ComfyUI",
+   "trimtest": "0.1.14",
+   "detection": "tests found",
+   "commits": 39,
+   "whole_suite": 6,
+   "skipped_percent": 45.4,
+   "median_seconds": 30.4,
+   "out_of_time": "yes"
+  },
+  {
+   "repo": "Comfy-Org/ComfyUI",
+   "trimtest": "0.1.16",
+   "detection": "tests found",
+   "commits": 50,
+   "whole_suite": 7,
+   "skipped_percent": 45.0,
+   "median_seconds": 2.8,
+   "out_of_time": ""
+  },
+  {
+   "repo": "harry0703/MoneyPrinterTurbo",
+   "trimtest": "0.1.14",
+   "detection": "tests found",
+   "commits": 50,
+   "whole_suite": 3,
+   "skipped_percent": 6.5,
+   "median_seconds": 8.2,
+   "out_of_time": ""
+  },
+  {
+   "repo": "harry0703/MoneyPrinterTurbo",
+   "trimtest": "0.1.16",
+   "detection": "tests found",
+   "commits": 50,
+   "whole_suite": 3,
+   "skipped_percent": 6.5,
+   "median_seconds": 3.7,
+   "out_of_time": ""
+  },
+  {
+   "repo": "langchain-ai/langchain",
+   "trimtest": "0.1.14",
+   "detection": "tests found",
+   "commits": 50,
+   "whole_suite": 22,
+   "skipped_percent": 50.5,
+   "median_seconds": 14.1,
+   "out_of_time": ""
+  },
+  {
+   "repo": "langchain-ai/langchain",
+   "trimtest": "0.1.16",
+   "detection": "tests found",
+   "commits": 50,
+   "whole_suite": 2,
+   "skipped_percent": 84.2,
+   "median_seconds": 3.3,
+   "out_of_time": ""
+  },
+  {
+   "repo": "Shubhamsaboo/awesome-llm-apps",
+   "trimtest": "0.1.14",
+   "detection": "tests found",
+   "commits": 50,
+   "whole_suite": 10,
+   "skipped_percent": 76.0,
+   "median_seconds": 6.8,
+   "out_of_time": ""
+  },
+  {
+   "repo": "Shubhamsaboo/awesome-llm-apps",
+   "trimtest": "0.1.16",
+   "detection": "tests found",
+   "commits": 50,
+   "whole_suite": 7,
+   "skipped_percent": 79.6,
+   "median_seconds": 1.4,
+   "out_of_time": ""
+  },
+  {
+   "repo": "VoltAgent/awesome-design-md",
+   "trimtest": "0.1.14",
+   "detection": "no tests found",
+   "commits": 0,
+   "whole_suite": 0,
+   "skipped_percent": "",
+   "median_seconds": "",
+   "out_of_time": ""
+  },
+  {
+   "repo": "VoltAgent/awesome-design-md",
+   "trimtest": "0.1.16",
+   "detection": "no tests found",
+   "commits": 0,
+   "whole_suite": 0,
+   "skipped_percent": "",
+   "median_seconds": "",
+   "out_of_time": ""
+  },
+  {
+   "repo": "iptv-org/iptv",
+   "trimtest": "0.1.14",
+   "detection": "tests found",
+   "commits": 50,
+   "whole_suite": 4,
+   "skipped_percent": 85.6,
+   "median_seconds": 0.3,
+   "out_of_time": ""
+  },
+  {
+   "repo": "iptv-org/iptv",
+   "trimtest": "0.1.16",
+   "detection": "tests found",
+   "commits": 50,
+   "whole_suite": 4,
+   "skipped_percent": 85.6,
+   "median_seconds": 0.1,
+   "out_of_time": ""
+  },
+  {
+   "repo": "airbnb/javascript",
+   "trimtest": "0.1.14",
+   "detection": "no tests found",
+   "commits": 0,
+   "whole_suite": 0,
+   "skipped_percent": "",
+   "median_seconds": "",
+   "out_of_time": ""
+  },
+  {
+   "repo": "airbnb/javascript",
+   "trimtest": "0.1.16",
+   "detection": "no tests found",
+   "commits": 0,
+   "whole_suite": 0,
+   "skipped_percent": "",
+   "median_seconds": "",
+   "out_of_time": ""
+  },
+  {
+   "repo": "ripienaar/free-for-dev",
+   "trimtest": "0.1.14",
+   "detection": "no tests found",
+   "commits": 0,
+   "whole_suite": 0,
+   "skipped_percent": "",
+   "median_seconds": "",
+   "out_of_time": ""
+  },
+  {
+   "repo": "ripienaar/free-for-dev",
+   "trimtest": "0.1.16",
+   "detection": "no tests found",
+   "commits": 0,
+   "whole_suite": 0,
+   "skipped_percent": "",
+   "median_seconds": "",
+   "out_of_time": ""
+  },
+  {
+   "repo": "garrytan/gstack",
+   "trimtest": "0.1.14",
+   "detection": "tests found",
+   "commits": 9,
+   "whole_suite": 2,
+   "skipped_percent": 19.6,
+   "median_seconds": 132.3,
+   "out_of_time": "yes"
+  },
+  {
+   "repo": "garrytan/gstack",
+   "trimtest": "0.1.16",
+   "detection": "tests found",
+   "commits": 50,
+   "whole_suite": 8,
+   "skipped_percent": 10.0,
+   "median_seconds": 12.3,
+   "out_of_time": ""
+  },
+  {
+   "repo": "x1xhlol/system-prompts-and-models-of-ai-tools",
+   "trimtest": "0.1.14",
+   "detection": "no tests found",
+   "commits": 0,
+   "whole_suite": 0,
+   "skipped_percent": "",
+   "median_seconds": "",
+   "out_of_time": ""
+  },
+  {
+   "repo": "x1xhlol/system-prompts-and-models-of-ai-tools",
+   "trimtest": "0.1.16",
+   "detection": "no tests found",
+   "commits": 0,
+   "whole_suite": 0,
+   "skipped_percent": "",
+   "median_seconds": "",
+   "out_of_time": ""
+  },
+  {
+   "repo": "yangshun/tech-interview-handbook",
+   "trimtest": "0.1.14",
+   "detection": "no tests found",
+   "commits": 0,
+   "whole_suite": 0,
+   "skipped_percent": "",
+   "median_seconds": "",
+   "out_of_time": ""
+  },
+  {
+   "repo": "yangshun/tech-interview-handbook",
+   "trimtest": "0.1.16",
+   "detection": "tests found",
+   "commits": 14,
+   "whole_suite": 8,
+   "skipped_percent": 42.3,
+   "median_seconds": 0.4,
+   "out_of_time": ""
+  },
+  {
+   "repo": "vercel/next.js",
+   "trimtest": "0.1.14",
+   "detection": "timed out",
+   "commits": 0,
+   "whole_suite": 0,
+   "skipped_percent": "",
+   "median_seconds": "",
+   "out_of_time": "yes"
+  },
+  {
+   "repo": "vercel/next.js",
+   "trimtest": "0.1.16",
+   "detection": "tests found",
+   "commits": 9,
+   "whole_suite": 1,
+   "skipped_percent": 8.7,
+   "median_seconds": 105.4,
+   "out_of_time": "yes"
+  },
+  {
+   "repo": "microsoft/PowerToys",
+   "trimtest": "0.1.14",
+   "detection": "timed out",
+   "commits": 0,
+   "whole_suite": 0,
+   "skipped_percent": "",
+   "median_seconds": "",
+   "out_of_time": "yes"
+  },
+  {
+   "repo": "microsoft/PowerToys",
+   "trimtest": "0.1.16",
+   "detection": "tests found",
+   "commits": 9,
+   "whole_suite": 3,
+   "skipped_percent": 0.3,
+   "median_seconds": 145.8,
+   "out_of_time": "yes"
+  },
+  {
+   "repo": "ytdl-org/youtube-dl",
+   "trimtest": "0.1.14",
+   "detection": "tests found",
+   "commits": 50,
+   "whole_suite": 50,
+   "skipped_percent": 0.0,
+   "median_seconds": 13.2,
+   "out_of_time": ""
+  },
+  {
+   "repo": "ytdl-org/youtube-dl",
+   "trimtest": "0.1.16",
+   "detection": "tests found",
+   "commits": 50,
+   "whole_suite": 50,
+   "skipped_percent": 0.0,
+   "median_seconds": 0.9,
+   "out_of_time": ""
+  },
+  {
+   "repo": "ggml-org/llama.cpp",
+   "trimtest": "0.1.14",
+   "detection": "tests found",
+   "commits": 50,
+   "whole_suite": 6,
+   "skipped_percent": 80.8,
+   "median_seconds": 13.5,
+   "out_of_time": ""
+  },
+  {
+   "repo": "ggml-org/llama.cpp",
+   "trimtest": "0.1.16",
+   "detection": "tests found",
+   "commits": 50,
+   "whole_suite": 6,
+   "skipped_percent": 68.8,
+   "median_seconds": 6.0,
+   "out_of_time": ""
+  },
+  {
+   "repo": "openai/codex",
+   "trimtest": "0.1.14",
+   "detection": "tests found",
+   "commits": 16,
+   "whole_suite": 0,
+   "skipped_percent": 77.3,
+   "median_seconds": 78.2,
+   "out_of_time": "yes"
+  },
+  {
+   "repo": "openai/codex",
+   "trimtest": "0.1.16",
+   "detection": "tests found",
+   "commits": 45,
+   "whole_suite": 0,
+   "skipped_percent": 85.3,
+   "median_seconds": 24.7,
+   "out_of_time": "yes"
+  },
+  {
+   "repo": "golang/go",
+   "trimtest": "0.1.14",
+   "detection": "tests found",
+   "commits": 13,
+   "whole_suite": 0,
+   "skipped_percent": 75.2,
+   "median_seconds": 95.2,
+   "out_of_time": "yes"
+  },
+  {
+   "repo": "golang/go",
+   "trimtest": "0.1.16",
+   "detection": "tests found",
+   "commits": 28,
+   "whole_suite": 0,
+   "skipped_percent": 70.7,
+   "median_seconds": 46.0,
+   "out_of_time": "yes"
+  },
+  {
+   "repo": "rustdesk/rustdesk",
+   "trimtest": "0.1.14",
+   "detection": "crashed",
+   "commits": 0,
+   "whole_suite": 0,
+   "skipped_percent": "",
+   "median_seconds": "",
+   "out_of_time": ""
+  },
+  {
+   "repo": "rustdesk/rustdesk",
+   "trimtest": "0.1.16",
+   "detection": "tests found",
+   "commits": 50,
+   "whole_suite": 11,
+   "skipped_percent": 38.4,
+   "median_seconds": 2.5,
+   "out_of_time": ""
+  },
+  {
+   "repo": "excalidraw/excalidraw",
+   "trimtest": "0.1.14",
+   "detection": "tests found",
+   "commits": 50,
+   "whole_suite": 50,
+   "skipped_percent": 0.0,
+   "median_seconds": 17.4,
+   "out_of_time": ""
+  },
+  {
+   "repo": "excalidraw/excalidraw",
+   "trimtest": "0.1.16",
+   "detection": "tests found",
+   "commits": 50,
+   "whole_suite": 50,
+   "skipped_percent": 0.0,
+   "median_seconds": 2.7,
+   "out_of_time": ""
+  },
+  {
+   "repo": "debpalash/VoiceStudio",
+   "trimtest": "0.1.14",
+   "detection": "tests found",
+   "commits": 12,
+   "whole_suite": 4,
+   "skipped_percent": 25.8,
+   "median_seconds": 97.7,
+   "out_of_time": "yes"
+  },
+  {
+   "repo": "debpalash/VoiceStudio",
+   "trimtest": "0.1.16",
+   "detection": "tests found",
+   "commits": 50,
+   "whole_suite": 8,
+   "skipped_percent": 27.0,
+   "median_seconds": 10.1,
+   "out_of_time": ""
+  },
+  {
+   "repo": "labuladong/fucking-algorithm",
+   "trimtest": "0.1.14",
+   "detection": "no tests found",
+   "commits": 0,
+   "whole_suite": 0,
+   "skipped_percent": "",
+   "median_seconds": "",
+   "out_of_time": ""
+  },
+  {
+   "repo": "labuladong/fucking-algorithm",
+   "trimtest": "0.1.16",
+   "detection": "no tests found",
+   "commits": 0,
+   "whole_suite": 0,
+   "skipped_percent": "",
+   "median_seconds": "",
+   "out_of_time": ""
+  },
+  {
+   "repo": "Leonxlnx/taste-skill",
+   "trimtest": "0.1.14",
+   "detection": "no tests found",
+   "commits": 0,
+   "whole_suite": 0,
+   "skipped_percent": "",
+   "median_seconds": "",
+   "out_of_time": ""
+  },
+  {
+   "repo": "Leonxlnx/taste-skill",
+   "trimtest": "0.1.16",
+   "detection": "no tests found",
+   "commits": 0,
+   "whole_suite": 0,
+   "skipped_percent": "",
+   "median_seconds": "",
+   "out_of_time": ""
+  },
+  {
+   "repo": "pbakaus/impeccable",
+   "trimtest": "0.1.14",
+   "detection": "tests found",
+   "commits": 26,
+   "whole_suite": 2,
+   "skipped_percent": 49.1,
+   "median_seconds": 45.4,
+   "out_of_time": "yes"
+  },
+  {
+   "repo": "pbakaus/impeccable",
+   "trimtest": "0.1.16",
+   "detection": "tests found",
+   "commits": 50,
+   "whole_suite": 5,
+   "skipped_percent": 39.9,
+   "median_seconds": 8.8,
+   "out_of_time": ""
+  },
+  {
+   "repo": "krahets/hello-algo",
+   "trimtest": "0.1.14",
+   "detection": "tests found",
+   "commits": 50,
+   "whole_suite": 3,
+   "skipped_percent": 89.5,
+   "median_seconds": 7.1,
+   "out_of_time": ""
+  },
+  {
+   "repo": "krahets/hello-algo",
+   "trimtest": "0.1.16",
+   "detection": "tests found",
+   "commits": 50,
+   "whole_suite": 3,
+   "skipped_percent": 89.5,
+   "median_seconds": 4.2,
+   "out_of_time": ""
+  },
+  {
+   "repo": "shadcn-ui/ui",
+   "trimtest": "0.1.14",
+   "detection": "tests found",
+   "commits": 25,
+   "whole_suite": 25,
+   "skipped_percent": 0.0,
+   "median_seconds": 65.6,
+   "out_of_time": "yes"
+  },
+  {
+   "repo": "shadcn-ui/ui",
+   "trimtest": "0.1.16",
+   "detection": "tests found",
+   "commits": 50,
+   "whole_suite": 48,
+   "skipped_percent": 0.0,
+   "median_seconds": 4.3,
+   "out_of_time": ""
+  },
+  {
+   "repo": "Panniantong/Agent-Reach",
+   "trimtest": "0.1.14",
+   "detection": "tests found",
+   "commits": 50,
+   "whole_suite": 37,
+   "skipped_percent": 20.2,
+   "median_seconds": 0.9,
+   "out_of_time": ""
+  },
+  {
+   "repo": "Panniantong/Agent-Reach",
+   "trimtest": "0.1.16",
+   "detection": "tests found",
+   "commits": 50,
+   "whole_suite": 37,
+   "skipped_percent": 20.2,
+   "median_seconds": 0.2,
+   "out_of_time": ""
+  },
+  {
+   "repo": "earendil-works/pi",
+   "trimtest": "0.1.14",
+   "detection": "tests found",
+   "commits": 3,
+   "whole_suite": 0,
+   "skipped_percent": 4.6,
+   "median_seconds": 385.5,
+   "out_of_time": "yes"
+  },
+  {
+   "repo": "earendil-works/pi",
+   "trimtest": "0.1.16",
+   "detection": "tests found",
+   "commits": 50,
+   "whole_suite": 3,
+   "skipped_percent": 10.5,
+   "median_seconds": 20.8,
+   "out_of_time": ""
+  },
+  {
+   "repo": "Chalarangelo/30-seconds-of-code",
+   "trimtest": "0.1.14",
+   "detection": "tests found",
+   "commits": 50,
+   "whole_suite": 29,
+   "skipped_percent": 42.0,
+   "median_seconds": 2.6,
+   "out_of_time": ""
+  },
+  {
+   "repo": "Chalarangelo/30-seconds-of-code",
+   "trimtest": "0.1.16",
+   "detection": "tests found",
+   "commits": 50,
+   "whole_suite": 29,
+   "skipped_percent": 42.0,
+   "median_seconds": 2.0,
+   "out_of_time": ""
+  },
+  {
+   "repo": "Hack-with-Github/Awesome-Hacking",
+   "trimtest": "0.1.14",
+   "detection": "no tests found",
+   "commits": 0,
+   "whole_suite": 0,
+   "skipped_percent": "",
+   "median_seconds": "",
+   "out_of_time": ""
+  },
+  {
+   "repo": "Hack-with-Github/Awesome-Hacking",
+   "trimtest": "0.1.16",
+   "detection": "no tests found",
+   "commits": 0,
+   "whole_suite": 0,
+   "skipped_percent": "",
+   "median_seconds": "",
+   "out_of_time": ""
+  },
+  {
+   "repo": "JuliusBrussee/caveman",
+   "trimtest": "0.1.14",
+   "detection": "tests found",
+   "commits": 50,
+   "whole_suite": 13,
+   "skipped_percent": 50.2,
+   "median_seconds": 50.9,
+   "out_of_time": ""
+  },
+  {
+   "repo": "JuliusBrussee/caveman",
+   "trimtest": "0.1.16",
+   "detection": "tests found",
+   "commits": 50,
+   "whole_suite": 13,
+   "skipped_percent": 50.9,
+   "median_seconds": 5.2,
+   "out_of_time": ""
+  },
+  {
+   "repo": "kubernetes/kubernetes",
+   "trimtest": "0.1.14",
+   "detection": "tests found",
+   "commits": 7,
+   "whole_suite": 1,
+   "skipped_percent": 32.8,
+   "median_seconds": 191.7,
+   "out_of_time": "yes"
+  },
+  {
+   "repo": "kubernetes/kubernetes",
+   "trimtest": "0.1.16",
+   "detection": "tests found",
+   "commits": 7,
+   "whole_suite": 1,
+   "skipped_percent": 32.9,
+   "median_seconds": 170.8,
+   "out_of_time": "yes"
+  },
+  {
+   "repo": "TauricResearch/TradingAgents",
+   "trimtest": "0.1.14",
+   "detection": "no tests found",
+   "commits": 43,
+   "whole_suite": 20,
+   "skipped_percent": 38.3,
+   "median_seconds": 0.6,
+   "out_of_time": ""
+  },
+  {
+   "repo": "TauricResearch/TradingAgents",
+   "trimtest": "0.1.16",
+   "detection": "no tests found",
+   "commits": 43,
+   "whole_suite": 20,
+   "skipped_percent": 38.3,
+   "median_seconds": 0.1,
+   "out_of_time": ""
+  },
+  {
+   "repo": "addyosmani/agent-skills",
+   "trimtest": "0.1.14",
+   "detection": "tests found",
+   "commits": 50,
+   "whole_suite": 11,
+   "skipped_percent": 78.0,
+   "median_seconds": 0.1,
+   "out_of_time": ""
+  },
+  {
+   "repo": "addyosmani/agent-skills",
+   "trimtest": "0.1.16",
+   "detection": "tests found",
+   "commits": 50,
+   "whole_suite": 11,
+   "skipped_percent": 78.0,
+   "median_seconds": 0.1,
+   "out_of_time": ""
+  }
+ ]
+}
