@@ -25,11 +25,16 @@ const CURRENT: char = '\u{3}';
 const MAYBE: char = '\u{4}';
 /// Starts an argument of the script or function.
 const GIVEN: char = '\u{5}';
-const MARKS: [char; 5] = [OUTSIDE, HERE, CURRENT, MAYBE, GIVEN];
+/// Starts a path below a folder that was the current one when a variable got its name (`root=$(pwd)`), as far as is
+/// known the one the script was started in.
+const SAVED: char = '\u{6}';
+const MARKS: [char; 6] = [OUTSIDE, HERE, CURRENT, MAYBE, GIVEN, SAVED];
 /// More possible values than this count as unknown.
 const MAX_VALUES: usize = 64;
-/// How deep `eval`, `bash -c`, function calls and variables in variables are followed.
-const MAX_DEPTH: usize = 8;
+/// How deep `eval`, `bash -c` and function calls are followed. What goes deeper counts as using any file.
+const MAX_DEPTH: usize = 24;
+/// All values of one word together are no longer than this.
+const MAX_TEXT: usize = 1 << 20;
 /// A script that takes more steps than this to follow counts as using any file. In 18 popular
 /// projects no script took more than 170,000.
 const MAX_STEPS: usize = 1_000_000;
@@ -46,8 +51,12 @@ pub struct Known {
     /// Shell scripts.
     pub shell: BTreeSet<String>,
     pub funcs: BTreeSet<String>,
-    /// See [`Uses::leaving`].
-    pub leaving: BTreeSet<String>,
+    /// See [`Uses::leaving`], for each script that has such functions.
+    pub leaving: BTreeMap<String, BTreeSet<String>>,
+    /// The scripts that define a function.
+    pub defined: BTreeMap<String, Vec<String>>,
+    /// The scripts that a script sources.
+    pub loads: BTreeMap<String, BTreeSet<String>>,
     /// See [`Uses::running`].
     pub running: BTreeSet<String>,
     /// Scripts that are not [`Uses::widens`], by path, and functions that only such scripts define.
@@ -84,6 +93,17 @@ impl Known {
         }
         out
     }
+
+    /// The scripts that `from` names and all that those source.
+    fn loaded(&self, from: &BTreeSet<String>) -> BTreeSet<String> {
+        let mut out = BTreeSet::new();
+        let mut next: Vec<String> = from.iter().flat_map(|p| self.matching(&p.split('/').map(String::from).collect::<Vec<_>>()).iter().cloned().collect::<Vec<_>>()).collect();
+        while let Some(f) = next.pop() {
+            next.extend(self.loads.get(&f).into_iter().flatten().filter(|l| !out.contains(*l)).cloned());
+            out.insert(f);
+        }
+        out
+    }
 }
 
 #[derive(Debug, Default, Clone, PartialEq)]
@@ -94,6 +114,8 @@ pub struct Uses {
     pub trees: BTreeSet<String>,
     /// Path endings of the files it sources or hands to a shell, which are shell scripts whatever they are called.
     pub scripts: BTreeSet<String>,
+    /// Those that it sources.
+    pub loads: BTreeSet<String>,
     /// Why the script can use any file, worded to follow its name.
     pub any: Option<String>,
     /// What it does in the folder it is started in.
@@ -137,6 +159,13 @@ pub fn uses(script: &lex::Script, known: &Known) -> Uses {
         return r.out;
     }
     r.whole(&script.cmds);
+    if !r.noted.is_empty() && r.steps.get() <= MAX_STEPS {
+        // Now it is known where the current folder was when a variable kept it.
+        let noted = std::mem::take(&mut r.noted);
+        r = Reader::new(script, known);
+        r.saved = noted;
+        r.whole(&script.cmds);
+    }
     if r.steps.get() > MAX_STEPS {
         r.any("which is too long to follow");
     }
@@ -165,7 +194,7 @@ fn each<'a>(cmds: &'a [Cmd], f: &mut dyn FnMut(&'a Cmd)) {
 }
 
 /// Where the current folder is.
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 enum Place {
     /// Where the script was started.
     Start,
@@ -180,6 +209,16 @@ impl Place {
     fn or(self, other: Place) -> Place {
         [Place::Repository, Place::Start, Place::Given].into_iter().find(|p| [self, other].contains(p)).unwrap_or(Place::Outside)
     }
+}
+
+/// A function called while the current folder is a certain one.
+type Call = (String, Place);
+
+/// What a function does when it is called that way, without the functions of this script that it calls in turn.
+struct Done {
+    end: Place,
+    here: Here,
+    calls: BTreeSet<Call>,
 }
 
 /// An `if`, `case` or loop that is being read.
@@ -279,11 +318,12 @@ fn blur(text: &str) -> String {
                     i += 1;
                 }
             }
-            '{' if close(i, '}').is_some_and(|e| b[i..e].contains(&',')) => {
+            // `{a,b}`, `{1..9}`, and the `{}` of `xargs` and `find`.
+            '{' if close(i, '}').is_some_and(|e| e == i + 1 || b[i..e].contains(&',') || b[i..e].windows(2).any(|w| w == ['.', '.'])) => {
                 out.push('*');
                 i = close(i, '}').unwrap_or(i);
             }
-            '[' if close(i, ']').is_some_and(|e| e > i + 1) && i > 0 && !b[i - 1].is_whitespace() => {
+            '[' if close(i, ']').is_some_and(|e| e > i + 1) => {
                 out.push('*');
                 i = close(i, ']').unwrap_or(i);
             }
@@ -316,7 +356,7 @@ fn is_outside(t: &str) -> bool {
 
 /// Is the value only a folder mark, perhaps with `..`, and no name?
 fn is_folder(v: &str) -> bool {
-    v.starts_with([HERE, CURRENT, GIVEN]) && v[1..].split('/').all(|c| matches!(c, "" | "." | "..")) || !v.is_empty() && v.split('/').all(|c| matches!(c, "." | ".."))
+    v.starts_with([HERE, CURRENT, GIVEN, SAVED]) && v[1..].split('/').all(|c| matches!(c, "" | "." | "..")) || !v.is_empty() && v.split('/').all(|c| matches!(c, "." | ".."))
 }
 
 struct Reader<'a> {
@@ -330,8 +370,15 @@ struct Reader<'a> {
     /// Values worked out so far.
     memo: RefCell<HashMap<String, Vec<String>>>,
     place: Place,
-    /// Functions already read, each with the place it was called in and the place it ends in.
-    called: HashMap<(String, u8), Place>,
+    /// Functions already read.
+    called: BTreeMap<Call, Done>,
+    /// Functions of this script that are called by what is being read.
+    calls: BTreeSet<Call>,
+    /// Where the current folder was when a variable got it as its value: from an earlier reading, and from this one.
+    saved: HashMap<String, Place>,
+    noted: HashMap<String, Place>,
+    /// Functions that are being read, one in the other.
+    within: usize,
     /// The script that is started right now does not look for more files in a folder it is given.
     modest: bool,
     /// Work done so far, see [`MAX_STEPS`].
@@ -362,7 +409,23 @@ impl<'a> Reader<'a> {
                 }
             }
         });
-        Reader { known, funcs: &script.funcs, bodies, tests, own, memo: RefCell::default(), place: Place::Start, called: HashMap::new(), modest: false, steps: Cell::new(0), out: Uses::default() }
+        Reader {
+            known,
+            funcs: &script.funcs,
+            bodies,
+            tests,
+            own,
+            memo: RefCell::default(),
+            place: Place::Start,
+            called: BTreeMap::new(),
+            calls: BTreeSet::new(),
+            saved: HashMap::new(),
+            noted: HashMap::new(),
+            within: 0,
+            modest: false,
+            steps: Cell::new(0),
+            out: Uses::default(),
+        }
     }
 
     /// The whole script: what runs when it starts, then its tests, then the functions nothing here calls.
@@ -375,7 +438,7 @@ impl<'a> Reader<'a> {
             let before = self.place;
             if self.bodies.contains_key(n) {
                 self.function(n, 0);
-            } else if tests && self.known.funcs.contains(n) {
+            } else if tests && self.defined_by(n, true).next().is_some() {
                 // From a file that this one loads.
                 self.call(n, 0);
             }
@@ -394,19 +457,25 @@ impl<'a> Reader<'a> {
             self.place = ready;
             self.commands(b, 0);
         }
-        let all: Vec<&'a str> = self.bodies.keys().copied().collect();
+        let calls = std::mem::take(&mut self.calls);
         let here = std::mem::take(&mut self.out.here);
-        for n in all {
-            let quiet = self.called.keys().any(|(c, _)| c == n).then(|| self.out.clone());
-            let called = std::mem::take(&mut self.called);
+        let here = self.with_calls(here, &calls);
+        let seen: HashSet<String> = self.called.keys().map(|(n, _)| n.clone()).collect();
+        // Those that are called above come last: what they use was noted there. Elsewhere it says nothing about this
+        // script, and only what others get when they call them is of interest.
+        let (again, new): (Vec<&'a str>, Vec<&'a str>) = self.bodies.keys().copied().partition(|n| seen.contains(*n));
+        for n in new.iter().chain(&again).copied() {
+            let quiet = seen.contains(n).then(|| {
+                let fresh = Uses { running: self.out.running.clone(), loads: self.out.loads.clone(), ..Uses::default() };
+                std::mem::replace(&mut self.out, fresh)
+            });
             self.place = Place::Start;
             self.function(n, 0);
-            self.called = called;
-            let at = std::mem::take(&mut self.out.here);
-            // It was read where it is called. Elsewhere it says nothing about this script.
+            self.calls.clear();
             if let Some(out) = quiet {
                 self.out = out;
             }
+            let at = self.with_calls(Here::default(), &BTreeSet::from([(n.to_string(), Place::Start)]));
             self.out.funcs.insert(n.to_string(), at);
             if self.place == Place::Outside {
                 self.out.leaving.insert(n.to_string());
@@ -426,6 +495,23 @@ impl<'a> Reader<'a> {
         self.place = place;
     }
 
+    /// `here` with all that the functions in `calls` add to it.
+    fn with_calls(&self, mut here: Here, calls: &BTreeSet<Call>) -> Here {
+        let (mut next, mut seen) = (calls.iter().collect::<Vec<_>>(), BTreeSet::new());
+        while let Some(c) = next.pop() {
+            let Some(done) = self.called.get(c).filter(|_| seen.insert(c)) else { continue };
+            self.steps.set(self.steps.get() + 8);
+            if self.steps.get() > MAX_STEPS {
+                break;
+            }
+            here.any = here.any.or_else(|| done.here.any.clone());
+            here.scripts.extend(done.here.scripts.iter().cloned());
+            here.funcs.extend(done.here.funcs.iter().cloned());
+            next.extend(&done.calls);
+        }
+        here
+    }
+
     fn any(&mut self, why: impl Into<String>) {
         if self.out.any.is_none() {
             self.out.any = Some(why.into());
@@ -442,8 +528,15 @@ impl<'a> Reader<'a> {
         match self.place {
             Place::Repository => self.any(why),
             Place::Given => self.out.widens = true,
-            Place::Start if self.out.here.any.is_none() => self.out.here.any = Some(why.into()),
-            _ => {}
+            Place::Start => self.at_start(why),
+            Place::Outside => {}
+        }
+    }
+
+    /// Any file below the folder the script was started in can be used.
+    fn at_start(&mut self, why: impl Into<String>) {
+        if self.out.here.any.is_none() {
+            self.out.here.any = Some(why.into());
         }
     }
 
@@ -452,6 +545,7 @@ impl<'a> Reader<'a> {
         match value.chars().next() {
             Some(HERE | MAYBE) => self.any(why),
             Some(GIVEN) => self.out.widens = true,
+            Some(SAVED) => self.at_start(why),
             Some(OUTSIDE | '*' | '/') | None => {}
             _ => self.current(why),
         }
@@ -476,7 +570,13 @@ impl<'a> Reader<'a> {
                 self.memo.borrow_mut().insert(name.to_string(), if starts.is_empty() { vec![self.unset_value(name)] } else { starts.into_iter().collect() });
                 out.extend(again.iter().flat_map(|w| self.eval(w, depth + 1)));
             }
-            let out = limited(out);
+            let then = match self.saved.get(name) {
+                Some(Place::Repository) => HERE,
+                Some(Place::Outside) => OUTSIDE,
+                Some(Place::Given) => GIVEN,
+                Some(Place::Start) | None => SAVED,
+            };
+            let out = limited(out.into_iter().map(|v| if v.starts_with(CURRENT) { v.replacen(CURRENT, &then.to_string(), 1) } else { v }).collect());
             self.memo.borrow_mut().insert(name.to_string(), out.clone());
             return out;
         }
@@ -494,7 +594,8 @@ impl<'a> Reader<'a> {
         }
         match name {
             "0" | "BASH_SOURCE" | "BATS_TEST_DIRNAME" | "BATS_TEST_FILENAME" | "BATS_CWD" | "ZSH_SCRIPT" | "ZSH_ARGZERO" | "funcsourcetrace" | "funcfiletrace" => HERE.to_string(),
-            "PWD" | "OLDPWD" => CURRENT.to_string(),
+            "PWD" => CURRENT.to_string(),
+            "OLDPWD" => SAVED.to_string(),
             n if is_argument(n) => GIVEN.to_string(),
             n if SHELL_VARS.contains(&n) => "*".to_string(),
             // Set by whoever runs the tests: it can be the repository.
@@ -524,9 +625,9 @@ impl<'a> Reader<'a> {
                         self.values_of(name, depth)
                     };
                     if *edited {
-                        // What is cut from a path still starts where it did.
-                        let starts: BTreeSet<String> = v.iter().map(|v| v.chars().next().filter(|c| MARKS.contains(c)).unwrap_or('*').to_string()).collect();
-                        v = starts.into_iter().collect();
+                        let how = other.as_ref().and_then(literal);
+                        let all: BTreeSet<String> = v.iter().flat_map(|v| cut(v, how.as_deref())).collect();
+                        v = all.into_iter().collect();
                     } else if let Some(o) = other {
                         v.extend(self.eval(o, depth + 1));
                     }
@@ -538,6 +639,12 @@ impl<'a> Reader<'a> {
                 out.iter_mut().for_each(|o| o.push_str(&mark));
             } else if !values.is_empty() {
                 out = out.iter().flat_map(|o| values.iter().map(move |v| if o.is_empty() { v.clone() } else { format!("{o}{}", inner_mark(o, v)) })).collect();
+            }
+            let size = out.iter().map(String::len).sum::<usize>();
+            self.steps.set(self.steps.get() + size / 64);
+            if size > MAX_TEXT {
+                self.steps.set(MAX_STEPS + 1);
+                return vec![MAYBE.to_string()];
             }
         }
         out.sort();
@@ -582,7 +689,7 @@ impl<'a> Reader<'a> {
             }
         }
         // `cd "$(dirname "$0")/.." && pwd` starts at the script, though `pwd` alone is the current folder.
-        [HERE, CURRENT, MAYBE, GIVEN, OUTSIDE].iter().find(|m| starts.contains(m)).map_or("*".to_string(), |m| m.to_string())
+        [HERE, SAVED, CURRENT, MAYBE, GIVEN, OUTSIDE].iter().find(|m| starts.contains(m)).map_or("*".to_string(), |m| m.to_string())
     }
 
     // ---- commands
@@ -628,32 +735,75 @@ impl<'a> Reader<'a> {
         if self.inside() {
             self.out.here.funcs.insert(name.to_string());
         }
-        if self.known.leaving.contains(name) {
-            self.place = Place::Outside;
+        // The one that this script loads, or else any: then all of them have to leave.
+        let leaves = |f: &String| self.known.leaving.get(f).is_some_and(|l| l.contains(name));
+        if self.known.leaving.values().any(|l| l.contains(name)) {
+            let loaded: Vec<String> = self.defined_by(name, true).collect();
+            let left = if loaded.is_empty() { self.defined_by(name, false).all(|f| leaves(&f)) } else { loaded.iter().all(leaves) };
+            if left {
+                self.place = Place::Outside;
+            }
         }
+    }
+
+    /// The scripts that define the function `name`; `loaded`: only those that this script sources.
+    fn defined_by(&self, name: &str, loaded: bool) -> impl Iterator<Item = String> {
+        let all = self.known.defined.get(name).cloned().unwrap_or_default();
+        let by = if loaded && !all.is_empty() { self.known.loaded(&self.out.loads) } else { BTreeSet::new() };
+        all.into_iter().filter(move |f| !loaded || by.contains(f))
+    }
+
+    /// Call every function whose name can be `name`: `"cmd_$1"`, or `"$t"` after `compgen -A function`.
+    fn dispatch(&mut self, name: &str, depth: usize) {
+        let pattern = name.replace(MARKS, "*");
+        let named = pattern.chars().any(|c| c.is_alphanumeric());
+        // What a function is given to run is looked at where it is called.
+        if !named && self.within > 0 && name.starts_with(GIVEN) {
+            return;
+        }
+        let mut called: BTreeSet<String> = self.funcs.iter().filter(|f| component(&pattern, f)).cloned().collect();
+        if named {
+            called.extend(self.known.funcs.iter().filter(|f| component(&pattern, f)).cloned());
+        }
+        let (before, mut end) = (self.place, self.place);
+        for f in called {
+            self.place = before;
+            self.call(&f, depth);
+            end = end.or(self.place);
+        }
+        self.place = end;
     }
 
     /// Call a function of this script.
     fn function(&mut self, name: &str, depth: usize) {
         let Some(bodies) = self.bodies.get(name).cloned() else { return };
-        let key = (name.to_string(), self.place as u8);
-        if let Some(end) = self.called.get(&key) {
-            self.place = *end;
+        let key = (name.to_string(), self.place);
+        self.calls.insert(key.clone());
+        if let Some(done) = self.called.get(&key) {
+            self.place = done.end;
             return;
         }
         if depth > MAX_DEPTH {
-            return;
+            return self.too_deep();
         }
+        self.within += 1;
+        let (calls, here) = (std::mem::take(&mut self.calls), std::mem::take(&mut self.out.here));
         // A function that calls itself ends where it began.
-        self.called.insert(key.clone(), self.place);
+        self.called.insert(key.clone(), Done { end: self.place, here: Here::default(), calls: BTreeSet::new() });
         let (start, mut end) = (self.place, None::<Place>);
         for b in bodies {
             self.place = start;
             self.commands(b, depth + 1);
             end = Some(end.map_or(self.place, |e| e.or(self.place)));
         }
+        self.within -= 1;
         self.place = end.unwrap_or(start);
-        self.called.insert(key, self.place);
+        let (calls, here) = (std::mem::replace(&mut self.calls, calls), std::mem::replace(&mut self.out.here, here));
+        self.called.insert(key, Done { end: self.place, here, calls });
+    }
+
+    fn too_deep(&mut self) {
+        self.any("which is nested too deep to follow");
     }
 
     /// The commands inside the words of this one. They cannot change its folder.
@@ -681,7 +831,12 @@ impl<'a> Reader<'a> {
             }
             // A file in a variable is used, whatever happens to the value later. A folder counts where it is used.
             let items: Vec<&Word> = w.iter().filter_map(|p| if let Part::List(l) = p { Some(l) } else { None }).flatten().chain([w]).collect();
-            for v in items.into_iter().flat_map(|w| self.eval(w, 0)).collect::<Vec<_>>() {
+            let values: Vec<String> = items.into_iter().flat_map(|w| self.eval(w, 0)).collect();
+            if values.iter().any(|v| v.starts_with(CURRENT)) {
+                let at = self.noted.get(name).map_or(self.place, |p| p.or(self.place));
+                self.noted.insert(name.clone(), at);
+            }
+            for v in values {
                 self.mention(&v, How::Name, false);
             }
         }
@@ -690,8 +845,11 @@ impl<'a> Reader<'a> {
         for w in c.inputs.iter().chain(c.words.iter().filter(|_| printed)) {
             for v in self.eval(w, 0) {
                 self.mention(&v, if v.contains('\n') || printed { How::Run } else { How::Read }, true);
+                if !printed {
+                    self.computed(&v);
+                }
                 let text = v.trim_start();
-                if text.lines().next().is_some_and(super::find::is_shell_line) && depth < MAX_DEPTH {
+                if text.lines().next().is_some_and(super::find::is_shell_line) {
                     // It is started somewhere else, and what it defines stays there.
                     let place = std::mem::replace(&mut self.place, Place::Given);
                     self.script(text, depth);
@@ -705,9 +863,16 @@ impl<'a> Reader<'a> {
             return;
         }
         let names = self.eval(name_word, 0);
-        let args: Vec<Word> = c.words[at + 1..].to_vec();
+        let mut args: Vec<Word> = c.words[at + 1..].to_vec();
+        if let Some(mark) = placeholder(&c.words[..at]) {
+            args.iter_mut().flatten().for_each(|p| {
+                if let Part::Text(t) = p {
+                    *t = t.replace(&mark, "*");
+                }
+            });
+        }
         if source {
-            self.sourced(name_word, &names, c.words.first().and_then(literal).as_deref() == Some("load"));
+            self.sourced(name_word, &names, matches!(c.words.first().and_then(literal).as_deref(), Some("load" | "bats_load_library")));
             self.arguments("", &args);
             return;
         }
@@ -726,7 +891,7 @@ impl<'a> Reader<'a> {
         let mut at = 0;
         loop {
             let t = text(at);
-            if matches!(t.as_str(), "." | "source" | "load" | "Include") && at + 1 < c.words.len() {
+            if matches!(t.as_str(), "." | "source" | "load" | "bats_load_library" | "Include") && at + 1 < c.words.len() {
                 return (at + 1, true);
             }
             // `command -v x` only asks.
@@ -779,11 +944,14 @@ impl<'a> Reader<'a> {
                     l.push_str(".bash");
                 }
                 ends.push(c);
+                // A library for `bats_load_library` is a folder with this file.
+                ends.push(comps.iter().cloned().chain(["load.bash".to_string()]).collect());
             }
             let missing = found.is_empty() && ends.iter().all(|c| self.known.matching(c).is_empty());
             for c in &ends {
                 self.out.paths.insert(c.join("/"));
                 self.out.scripts.insert(c.join("/"));
+                self.out.loads.insert(c.join("/"));
                 if self.inside() {
                     self.out.here.scripts.insert(c.join("/"));
                 }
@@ -808,14 +976,15 @@ impl<'a> Reader<'a> {
     /// A command called `name`.
     fn start(&mut self, name: &str, word: &Word, args: &[Word], c: &Cmd, depth: usize) {
         // `$SUDO make`, with nothing in the variable: the next word is the command.
-        if name.is_empty() && !args.is_empty() && depth < MAX_DEPTH {
+        if name.is_empty() && !args.is_empty() {
+            if depth >= MAX_DEPTH {
+                return self.too_deep();
+            }
             return self.command(&Cmd { words: args.to_vec(), ..Cmd::default() }, depth + 1);
         }
         // A command kept in one string: `CLI="node cli.js"; $CLI x`.
         if name.trim().contains(char::is_whitespace) {
-            if depth < MAX_DEPTH {
-                self.script(name, depth);
-            }
+            self.script(name, depth);
             self.arguments("", args);
             return;
         }
@@ -838,9 +1007,15 @@ impl<'a> Reader<'a> {
             } else {
                 self.ran(&comps, &found);
             }
+            // These build the project they lie in.
+            if let Some(tool) = comps.last().filter(|c| matches!(c.as_str(), "gradlew" | "mvnw" | "configure")) {
+                self.out.starts_tools = true;
+                self.below(if name.contains(MARKS) { name } else { "./" }, format!("which runs {tool}"));
+            }
             return self.arguments("", args);
         }
         if name.contains('*') || name.starts_with(MARKS) {
+            self.dispatch(name, depth);
             let comps = known_end(name);
             if !comps.is_empty() {
                 let found = self.known.matching(&comps);
@@ -860,6 +1035,17 @@ impl<'a> Reader<'a> {
         if own || self.known.funcs.contains(name) {
             self.arguments(name, args);
             self.call(name, depth);
+            // `command name` and the like, or a function that is not loaded here: then it is the program.
+            let wrapped = c.words.first().and_then(literal).is_some_and(|f| f != name && !matches!(f.as_str(), "run" | "assert" | "refute" | "bats_pipe"));
+            if own && !wrapped || self.known.matching(&[name.to_string()]).is_empty() && !is_system(name) {
+                return;
+            }
+        }
+        if name == "autoload" {
+            for w in args.iter().filter(|w| !literal(w).is_some_and(|t| t.starts_with(['-', '+']))) {
+                let names = self.eval(w, 0);
+                self.sourced(w, &names, true);
+            }
             return;
         }
         self.out.remote |= matches!(name, "ssh" | "scp");
@@ -891,12 +1077,10 @@ impl<'a> Reader<'a> {
             "eval" | "trap" => {
                 let code = if name == "trap" { args.len().min(1) } else { args.len() };
                 let text = args[..code].iter().flat_map(|w| self.eval(w, 0)).collect::<Vec<_>>();
-                if depth < MAX_DEPTH {
-                    let place = self.place;
-                    text.iter().for_each(|t| self.script(t, depth));
-                    if name == "trap" {
-                        self.place = place;
-                    }
+                let place = self.place;
+                text.iter().for_each(|t| self.script(t, depth));
+                if name == "trap" {
+                    self.place = place;
                 }
             }
             "git" => self.git(args),
@@ -924,12 +1108,14 @@ impl<'a> Reader<'a> {
 
     /// A build or test tool works on the project in the current folder, or on the one it is given.
     fn tool(&mut self, name: &str, args: &[Word]) {
-        if matches!(args.first().and_then(literal).as_deref(), Some("version" | "--version" | "-V" | "--help" | "help")) {
+        if matches!(args.first().and_then(literal).as_deref(), Some("version" | "--version" | "-version" | "-V" | "--help" | "help")) {
             return;
         }
         let given = args.iter().flat_map(|w| self.eval(w, 0)).any(|v| v.contains([HERE, MAYBE, GIVEN]));
         if given {
             self.any(format!("which runs {name} on the repository"));
+        } else if args.iter().flat_map(|w| self.eval(w, 0)).any(|v| v.contains(SAVED)) {
+            self.at_start(format!("which runs {name} on the folder it is started in"));
         } else {
             self.current(format!("which runs {name}"));
         }
@@ -944,7 +1130,7 @@ impl<'a> Reader<'a> {
                     Place::Outside
                 } else if t.starts_with([HERE, MAYBE]) {
                     Place::Repository
-                } else if t == "-" {
+                } else if t == "-" || t.starts_with(SAVED) {
                     Place::Start
                 } else if t.starts_with(['*', GIVEN]) || t.is_empty() {
                     Place::Given
@@ -961,10 +1147,13 @@ impl<'a> Reader<'a> {
     fn lookup(&mut self, args: &[Word]) {
         for v in args.iter().flat_map(|w| self.eval(w, 0)).collect::<Vec<_>>() {
             let name = v.as_str();
-            if name.is_empty() || name.starts_with('-') || is_outside(name) || BUILDERS.contains(&name) || self.funcs.contains(name) || self.known.funcs.contains(name) {
+            if name.is_empty() || name.starts_with('-') || is_outside(name) || BUILDERS.contains(&name) {
                 continue;
             }
             self.mention(name, How::Run, false);
+            if self.funcs.contains(name) {
+                continue;
+            }
             if self.known.declared.contains(name) && !is_system(name) && !self.known.by_name.contains_key(name) {
                 self.any(format!("which looks for {name}"));
             }
@@ -973,13 +1162,16 @@ impl<'a> Reader<'a> {
 
     /// Shell code in a string.
     fn script(&mut self, text: &str, depth: usize) {
+        if depth >= MAX_DEPTH {
+            return self.too_deep();
+        }
         // Where its paths start is lost in the text, so they are noted here.
-        for t in text.split(|c: char| c.is_whitespace() || "\"';()=".contains(c)).filter(|t| t.contains('/') && t.contains([HERE, CURRENT])) {
+        for t in text.split(|c: char| c.is_whitespace() || "\"';()=".contains(c)).filter(|t| t.contains('/') && t.contains([HERE, CURRENT, SAVED])) {
             if known_end(t).is_empty() && blur(t).ends_with('*') {
                 self.below(t, "which uses a file whose path is computed");
             }
         }
-        let inner = lex::parse(&text.replace(OUTSIDE, "/tmp/x").replace([HERE, MAYBE], "$BATS_TEST_DIRNAME").replace(CURRENT, "$PWD"));
+        let inner = lex::parse(&text.replace(OUTSIDE, "/tmp/x").replace([HERE, MAYBE], "$BATS_TEST_DIRNAME").replace(CURRENT, "$PWD").replace(SAVED, "$OLDPWD"));
         // Part of a command line, such as the start of a pipe, is no error here: its words were seen.
         self.commands(&inner.cmds, depth + 1);
         for c in &inner.cmds {
@@ -994,7 +1186,7 @@ impl<'a> Reader<'a> {
         let place = self.place;
         for i in &c.inputs {
             for t in self.eval(i, 0) {
-                if depth < MAX_DEPTH && t.contains(char::is_whitespace) {
+                if t.contains(char::is_whitespace) {
                     self.script(&t, depth);
                     self.place = place;
                 }
@@ -1005,11 +1197,9 @@ impl<'a> Reader<'a> {
             let t = literal(w).unwrap_or_default();
             if t.starts_with('-') && !t.starts_with("--") && t.contains('c') {
                 let texts = args.get(k + 1).map(|w| self.eval(w, 0)).unwrap_or_default();
-                if depth < MAX_DEPTH {
-                    for t in texts {
-                        self.script(&t, depth);
-                        self.place = place;
-                    }
+                for t in texts {
+                    self.script(&t, depth);
+                    self.place = place;
                 }
                 return self.arguments("", &args[(k + 2).min(args.len())..]);
             }
@@ -1060,7 +1250,7 @@ impl<'a> Reader<'a> {
         let why = format!("which runs {}, a file that is not in the repository", comps.join("/"));
         if self.known.built.contains(name) && !value.starts_with('*') {
             self.any(why);
-        } else if value.starts_with(HERE) || comps.len() > 1 {
+        } else if value.starts_with([HERE, '.']) || comps.len() > 1 {
             self.below(value, why);
         }
     }
@@ -1124,6 +1314,9 @@ impl<'a> Reader<'a> {
         if text.contains(HERE) && text.split(|c: char| !(MARKS.contains(&c) || c.is_alphanumeric() || "_-./*".contains(c))).any(is_folder) {
             self.any("which runs code on the repository");
         }
+        if text.contains(SAVED) {
+            self.at_start("which runs code on the folder it is started in");
+        }
         let word = |c: char| !(c.is_alphanumeric() || "_-./*".contains(c));
         let loads = |line: &str| ["import", "require", "load", "use ", "include"].iter().any(|k| line.contains(k));
         for (t, loads) in text.lines().flat_map(|l| l.split(word).map(move |t| (t, loads(l)))).filter(|(t, _)| !t.is_empty()) {
@@ -1164,8 +1357,14 @@ impl<'a> Reader<'a> {
                 None => self.current(why),
             }
         }
+        // `git hello` is the command `git-hello`.
+        let own = [format!("git-{sub}")];
+        let found = self.known.matching(&own);
+        if !sub.is_empty() && !found.is_empty() {
+            self.ran(&own, &found);
+        }
         if sub == "clone" {
-            let from: Vec<String> = args[k + 1..].iter().flat_map(|w| self.eval(w, 0)).filter(|v| is_folder(v) || v.starts_with(MAYBE)).collect();
+            let from: Vec<String> = args[k + 1..].iter().flat_map(|w| self.eval(w, 0)).map(|v| v.trim_start_matches("file://").to_string()).filter(|v| is_folder(v) || v.starts_with(MAYBE)).collect();
             from.iter().for_each(|v| self.below(v, "which clones the repository"));
         }
     }
@@ -1180,7 +1379,7 @@ impl<'a> Reader<'a> {
         }
         // `find "$ROOT" -name '*.md'` uses only what has such a name, and the name is followed like any other.
         let words: Vec<String> = args.iter().flat_map(|w| self.eval(w, 0)).collect();
-        let pattern = words.iter().zip(words.iter().skip(1)).any(|(a, b)| matches!(a.as_str(), "-name" | "-iname" | "-path") && !known_end(b).is_empty());
+        let pattern = words.iter().zip(words.iter().skip(1)).any(|(a, b)| matches!(a.as_str(), "-name" | "-path") && !known_end(b).is_empty());
         if name == "find" && pattern && !words.iter().any(|t| matches!(t.as_str(), "!" | "-not" | "-o" | "-or")) {
             return;
         }
@@ -1192,8 +1391,12 @@ impl<'a> Reader<'a> {
         if name == "for" {
             paths.drain(..paths.len().min(2));
         }
-        // The last argument is where the files go.
-        if matches!(name, "cp" | "mv" | "ln" | "rsync" | "scp") && paths.len() > 1 {
+        // The last argument is where the files go, but for `-t folder`.
+        let into = args.iter().position(|w| literal(w).is_some_and(|t| t.starts_with("--target-directory") || t.starts_with('-') && !t.starts_with("--") && t.ends_with('t')));
+        if let Some(i) = into.filter(|_| matches!(name, "cp" | "mv" | "ln")) {
+            let takes = args.get(i).and_then(literal).is_some_and(|t| !t.contains('='));
+            paths.retain(|w| !takes || !args.get(i + 1).is_some_and(|a| std::ptr::eq(a, *w)));
+        } else if matches!(name, "cp" | "mv" | "ln" | "rsync" | "scp") && paths.len() > 1 {
             paths.pop();
         }
         // The first is what to look for, not where.
@@ -1260,13 +1463,19 @@ impl<'a> Reader<'a> {
                 if how == How::Run && is_folder(&v) && !(is_system(name) && !ours) && !modest {
                     self.below(&v, "which hands over the folder of the repository");
                 }
-                // `"$ROOT/$x"`: the name of the file is not in this word.
-                let one = !v.contains(char::is_whitespace);
-                if one && v.contains('/') && !is_outside(&v) && known_end(&v).is_empty() && blur(&v).ends_with('*') || v == "*" && matches!(w.as_slice(), [Part::Text(_)]) && name != "expr" {
-                    let value = if v == "*" { "./*" } else { v.as_str() };
-                    self.below(value, "which uses a file whose path is computed");
+                if v == "*" && matches!(w.as_slice(), [Part::Text(_)]) && name != "expr" {
+                    self.below("./*", "which uses a file whose path is computed");
                 }
+                self.computed(&v);
             }
+        }
+    }
+
+    /// `"$ROOT/$x"`: the name of the file is not in this word.
+    fn computed(&mut self, v: &str) {
+        let path = v.contains('/') || v.starts_with([HERE, CURRENT, SAVED]) && v.len() > 1;
+        if path && !v.contains(char::is_whitespace) && !is_outside(v) && known_end(v).is_empty() && blur(v).ends_with('*') {
+            self.below(v, "which uses a file whose path is computed");
         }
     }
 
@@ -1303,7 +1512,7 @@ impl<'a> Reader<'a> {
             if bare && letters < 2 {
                 continue;
             }
-            if bare && matches!(t.as_str(), "run" | "test" | "load" | "install" | "setup") && how != How::Run {
+            if bare && matches!(t.as_str(), "run" | "test" | "load" | "install" | "setup") && (how == How::Name || found.is_empty()) {
                 continue;
             }
             self.out.paths.insert(comps.join("/"));
@@ -1325,9 +1534,105 @@ fn is_argument(name: &str) -> bool {
     matches!(name, "@" | "*") || !name.is_empty() && name != "0" && name.bytes().all(|c| c.is_ascii_digit())
 }
 
+/// What `xargs -I%` and the like replace with each line of their input.
+fn placeholder(words: &[Word]) -> Option<String> {
+    let text = |i: usize| words.get(i).and_then(literal).unwrap_or_default();
+    let at = (0..words.len()).find(|i| text(*i) == "xargs")?;
+    (at + 1..words.len())
+        .find_map(|i| match text(i).strip_prefix("-I") {
+            Some("") => Some(text(i + 1)),
+            Some(mark) => Some(mark.to_string()),
+            None => None,
+        })
+        .filter(|m| !m.is_empty())
+}
+
+/// What `${x%.in}`, `${x/a/b}` and the like make of the value `v`. `how` is what stands after the name, when that is
+/// plain text. A `*` in the value stands for text that can hold what is looked for.
+fn cut(v: &str, how: Option<&str>) -> Vec<String> {
+    let mark = v.chars().next().filter(|c| MARKS.contains(c)).map(String::from).unwrap_or_default();
+    let body = &v[mark.len()..];
+    let whole = || v.to_string();
+    if body.split('/').all(|c| matches!(c, "" | "." | ".." | "*")) || v.starts_with([OUTSIDE, MAYBE, GIVEN]) {
+        return vec![if mark.is_empty() { "*".to_string() } else { mark }];
+    }
+    let unknown = || match v.chars().next() {
+        Some(HERE | SAVED | CURRENT) => vec![mark.clone(), format!("{mark}*")],
+        _ if body.contains('/') => vec![format!("{CURRENT}*")],
+        _ => vec!["*".to_string()],
+    };
+    let Some(how) = how else { return unknown() };
+    let plain = |p: &str| !p.is_empty() && !p.contains(['*', '?', '[', '\\', '(']);
+    // Can `p` begin or end inside what a `*` stands for?
+    let across = |p: &str| {
+        let parts: Vec<&str> = body.split('*').collect();
+        let splits = || p.char_indices().skip(1).map(|(i, _)| p.split_at(i));
+        parts.len() > 1
+            && splits().any(|(a, b)| {
+                parts[1..].iter().any(|t| t.starts_with(b) || b.starts_with(t) && !t.is_empty()) || parts[..parts.len() - 1].iter().any(|t| t.ends_with(a) || a.ends_with(t) && !t.is_empty())
+            })
+    };
+    // zsh: `${x:A:h}`.
+    if let Some(steps) = how.strip_prefix(':').filter(|s| s.split(':').all(|m| matches!(m, "a" | "A" | "P" | "h" | "t" | "r"))) {
+        return steps.split(':').fold(vec![whole()], |all, m| match m {
+            "h" => all.iter().flat_map(|v| cut(v, Some("%/*"))).collect(),
+            "t" => all.iter().flat_map(|v| cut(v, Some("##*/"))).collect(),
+            "r" => all.iter().flat_map(|v| cut(v, Some("%.*"))).collect(),
+            _ => all,
+        });
+    }
+    if how == "%/*" {
+        let Some((folder, name)) = body.rsplit_once('/') else { return vec![whole()] };
+        let mut out = vec![format!("{mark}{folder}")];
+        if name.contains('*') {
+            out.push(whole());
+        }
+        return out;
+    }
+    if how == "##*/" {
+        return vec![file_name(body).to_string()];
+    }
+    if how == "%.*" {
+        let at = body.len() - file_name(body).len();
+        return match body[at..].rfind('.') {
+            Some(i) if i > 0 => vec![format!("{mark}{}", &body[..at + i])],
+            _ if body.contains('*') => vec![whole()],
+            _ => unknown(),
+        };
+    }
+    if let Some(p) = how.strip_prefix("%%").or_else(|| how.strip_prefix('%')).filter(|p| plain(p)) {
+        return match body.strip_suffix(p) {
+            Some(b) => vec![format!("{mark}{b}")],
+            None if body.ends_with('*') || !across(p) => vec![whole()],
+            None => unknown(),
+        };
+    }
+    if let Some(p) = how.strip_prefix("##").or_else(|| how.strip_prefix('#')).filter(|p| plain(p) && mark.is_empty() && !body.starts_with('*')) {
+        return match body.strip_prefix(p) {
+            Some(b) => vec![b.to_string()],
+            None if !across(p) => vec![whole()],
+            None => unknown(),
+        };
+    }
+    if let Some(rest) = how.strip_prefix('/') {
+        let (all, rest) = rest.strip_prefix('/').map_or((false, rest), |r| (true, r));
+        let (p, with) = rest.split_once('/').unwrap_or((rest, ""));
+        if plain(p) && !p.starts_with(['#', '%']) && !with.contains(['&', '\\']) && !across(p) {
+            let new = if all { body.replace(p, with) } else { body.replacen(p, with, 1) };
+            let mut out = vec![format!("{mark}{new}")];
+            // It can stand earlier in the path, where it is not seen.
+            if !mark.is_empty() || body.contains('*') {
+                out.push(whole());
+            }
+            return out;
+        }
+    }
+    unknown()
+}
+
 /// Where a value starts when there are too many to list.
 fn mark_of(values: &[String]) -> String {
-    [HERE, MAYBE, CURRENT, GIVEN]
+    [HERE, MAYBE, SAVED, CURRENT, GIVEN]
         .iter()
         .find(|m| values.iter().any(|v| v.starts_with(**m)))
         .map_or_else(|| if values.iter().all(|v| v.starts_with(OUTSIDE)) { OUTSIDE.to_string() } else { "*".to_string() }, |m| m.to_string())
@@ -1344,7 +1649,7 @@ fn limited(values: BTreeSet<String>) -> Vec<String> {
 
 /// `v` as it stands after `before`: a mark counts only at the start of a word.
 fn inner_mark(before: &str, v: &str) -> String {
-    if before.ends_with(|c: char| c.is_whitespace() || "=:\"',(".contains(c)) {
+    if before.ends_with("file://") || before.ends_with(|c: char| c.is_whitespace() || "=:\"',(".contains(c)) {
         v.to_string()
     } else {
         v.replacen(MARKS, "*", 1)

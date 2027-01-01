@@ -64,6 +64,8 @@ pub struct Script {
 /// Nesting deeper than this is given up on.
 const MAX_DEPTH: usize = 60;
 const KEYWORDS: &[&str] = &["if", "then", "elif", "else", "fi", "while", "until", "do", "done", "{", "}", "!", "time", "esac", "coproc", "always"];
+/// Commands that are expected to work, so that what follows after `&&` runs.
+const SURE: &[&str] = &["cd", "pushd", "mkdir", "mktemp", "rm", "cp", "mv", "ln", "touch", "chmod", "echo", "printf", "cat", "export", "local", "set", "true", ":", "sleep", "pwd", "dirname"];
 const DECLARE: &[&str] = &["export", "local", "declare", "typeset", "readonly", "integer"];
 
 pub fn parse(src: &str) -> Script {
@@ -86,6 +88,18 @@ pub fn literal(w: &Word) -> Option<String> {
         }
     }
     Some(out)
+}
+
+/// Does this command work whenever the script does? `[ -n "$CI" ]` may well not.
+fn is_sure(c: &Cmd) -> bool {
+    if c.body.is_some() || c.flow.is_some() {
+        return false;
+    }
+    match c.words.first() {
+        Some(w) => literal(w)
+            .is_some_and(|t| SURE.contains(&t.as_str()) || t == "git" && c.words.get(1).and_then(literal).is_some_and(|s| matches!(s.as_str(), "init" | "clone" | "add" | "commit" | "config"))),
+        None => c.sets.iter().all(|(_, w)| w.iter().all(|p| !matches!(p, Part::Run(r) if !r.iter().all(is_sure)))),
+    }
 }
 
 /// What closes a list of commands.
@@ -224,6 +238,17 @@ impl Lexer<'_> {
         let mut out = Vec::new();
         let mut cmd = Cmd::default();
         let mut cases = 0usize;
+        // For each group, `if`, loop or `case` that is open: does the command run only if those before it, joined by
+        // `&&` or `||`, went a certain way? That stands as a branch of its own in `out`.
+        let mut maybe = vec![false];
+        let flow = |f: Flow| Cmd { flow: Some(f), ..Cmd::default() };
+        fn settle(maybe: &mut [bool], out: &mut Vec<Cmd>) {
+            if maybe.last_mut().is_some_and(std::mem::take) {
+                out.push(Cmd { flow: Some(Flow::Close), ..Cmd::default() });
+            }
+        }
+        // `&&` at the end of a line goes on with the next one.
+        let mut joined = false;
         loop {
             if self.end() {
                 self.broken |= until != End::File;
@@ -240,7 +265,11 @@ impl Lexer<'_> {
                         cmd = Cmd::default();
                     }
                     if !test {
+                        joined &= cmd == Cmd::default();
                         self.finish(&mut cmd, &mut out);
+                        if !joined {
+                            settle(&mut maybe, &mut out);
+                        }
                     }
                     self.here_documents(&mut out);
                 }
@@ -250,6 +279,8 @@ impl Lexer<'_> {
                 b'|' | b'&' | b'(' | b')' | b'<' | b'>' | b';' if test => self.i += 1,
                 b';' => {
                     self.finish(&mut cmd, &mut out);
+                    settle(&mut maybe, &mut out);
+                    joined = false;
                     self.i += 1;
                     if cases > 0 && matches!(self.peek(0), b';' | b'&') {
                         while matches!(self.peek(0), b';' | b'&') {
@@ -259,6 +290,22 @@ impl Lexer<'_> {
                         self.case_pattern();
                     }
                 }
+                b'|' | b'&' if self.peek(1) == self.b[self.i] => {
+                    let and = self.b[self.i] == b'&';
+                    self.finish(&mut cmd, &mut out);
+                    self.i += 2;
+                    joined = true;
+                    let open = maybe.last().copied().unwrap_or(false);
+                    if !and {
+                        // After `a && cd b || c` the folder is either.
+                        settle(&mut maybe, &mut out);
+                    }
+                    if !and || !open && !out.last().is_some_and(is_sure) {
+                        out.push(flow(Flow::Open));
+                        maybe.pop();
+                        maybe.push(true);
+                    }
+                }
                 b'|' => {
                     self.finish(&mut cmd, &mut out);
                     self.i += 1;
@@ -266,6 +313,8 @@ impl Lexer<'_> {
                 b'&' if self.peek(1) == b'>' => self.redirect(&mut cmd),
                 b'&' => {
                     self.finish(&mut cmd, &mut out);
+                    settle(&mut maybe, &mut out);
+                    joined = false;
                     self.i += 1;
                 }
                 b'<' | b'>' if !(self.peek(1) == b'(') => self.redirect(&mut cmd),
@@ -310,7 +359,10 @@ impl Lexer<'_> {
                                     let body = self.nested(End::Brace);
                                     out.push(Cmd { body: Some((f, body)), ..Cmd::default() });
                                 }
-                                None => groups += 1,
+                                None => {
+                                    groups += 1;
+                                    maybe.push(false);
+                                }
                             }
                             continue;
                         }
@@ -318,16 +370,30 @@ impl Lexer<'_> {
                             if groups == 0 && until == End::Brace {
                                 break;
                             }
-                            groups = groups.saturating_sub(1);
+                            settle(&mut maybe, &mut out);
+                            if groups > 0 {
+                                groups -= 1;
+                                maybe.pop();
+                            }
                         }
-                        let flow = match t {
+                        let part = match t {
                             "if" | "do" => Some(Flow::Open),
                             "elif" | "else" => Some(Flow::Next { last: t == "else" }),
                             "fi" | "done" | "esac" => Some(Flow::Close),
                             _ => None,
                         };
-                        if flow.is_some() {
-                            out.push(Cmd { flow, ..Cmd::default() });
+                        if let Some(part) = part {
+                            if part != Flow::Open {
+                                settle(&mut maybe, &mut out);
+                            }
+                            out.push(flow(part));
+                            match part {
+                                Flow::Open => maybe.push(false),
+                                Flow::Close if maybe.len() > 1 => {
+                                    maybe.pop();
+                                }
+                                _ => {}
+                            }
                         }
                         if KEYWORDS.contains(&t) {
                             continue;
@@ -351,12 +417,15 @@ impl Lexer<'_> {
                         }
                         groups -= 1;
                         self.finish(&mut cmd, &mut out);
+                        settle(&mut maybe, &mut out);
+                        maybe.pop();
                         continue;
                     }
                     cmd.words.push(w);
                     if text.as_deref() == Some("in") && cmd.words.len() == 3 && literal(&cmd.words[0]).as_deref() == Some("case") {
                         self.finish(&mut cmd, &mut out);
                         cases += 1;
+                        maybe.push(false);
                         out.push(Cmd { flow: Some(Flow::Open), ..Cmd::default() });
                         self.case_pattern();
                     }
@@ -364,6 +433,7 @@ impl Lexer<'_> {
             }
         }
         self.finish(&mut cmd, &mut out);
+        settle(&mut maybe, &mut out);
         out
     }
 

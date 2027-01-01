@@ -13,27 +13,10 @@ const SHELL_EXT: &[&str] = &["sh", "bash", "zsh", "ksh", "bats"];
 /// Folders of somebody else's code.
 const VENDORED: &[&str] =
     &["vendor", "vendored", "third_party", "third-party", "thirdparty", "external", "extern", "submodules", "node_modules", "bats-core", "bats-support", "bats-assert", "bats-file", "bats-mock"];
-/// Folders with scripts that tests work on.
-const SUPPORT: &[&str] = &[
-    "fixture",
-    "fixtures",
-    "__fixtures__",
-    "testdata",
-    "test_data",
-    "test-data",
-    "golden",
-    "snapshots",
-    "mocks",
-    "stubs",
-    "helpers",
-    "helper",
-    "support",
-    "lib",
-    "libs",
-    "libexec",
-    "manual",
-    "templates",
-];
+/// Folders with files that tests work on.
+const DATA_DIRS: &[&str] = &["fixture", "fixtures", "__fixtures__", "testdata", "test_data", "test-data", "golden", "snapshots", "mocks", "stubs"];
+/// Folders with scripts that tests use. A bats file there is still a test.
+const SUPPORT: &[&str] = &["helpers", "helper", "support", "lib", "libs", "libexec", "manual", "templates"];
 const TEST_DIRS: &[&str] = &["test", "tests", "__tests__", "spec", "specs"];
 
 /// What the repository says about its shell tests, apart from the scripts themselves.
@@ -67,12 +50,22 @@ pub fn is_shell_line(line: &str) -> bool {
     re(&R, r"^#!.*[/ ](?:ba|z|da|k|a|mk)?sh\b|^#!.*[/ ]bats\b").is_match(line)
 }
 
-/// Can a file with this name be a script without saying so in its extension?
-fn may_be_script(name: &str) -> bool {
-    !name.starts_with('.') && (!name.contains('.') || matches!(ext(name), "test" | "command" | "run" | "t" | "in"))
+/// Files that are no script, whatever sources or names them.
+fn is_data(name: &str) -> bool {
+    const DATA: &[&str] = &[
+        "md", "mdx", "rst", "txt", "adoc", "html", "htm", "css", "scss", "less", "svg", "png", "jpg", "jpeg", "gif", "ico", "webp", "pdf", "json", "jsonl", "json5", "yml", "yaml", "toml", "xml",
+        "csv", "tsv", "sql", "lock", "snap", "log", "diff", "patch", "map", "zip", "gz", "tar", "tgz", "xz", "bz2", "jar", "wasm", "so", "a", "o", "exe", "dll", "dylib", "woff", "woff2", "ttf",
+        "otf", "eot", "mp3", "mp4", "webm", "wav", "bin", "po", "mo", "pot", "ipynb", "proto", "graphql",
+    ];
+    DATA.contains(&ext(name).to_ascii_lowercase().as_str()) || trimtest_core::select::CODE_EXT.contains(&ext(name))
 }
 
-fn first_line(path: &Path) -> String {
+/// Can a file with this name be a script without saying so in its extension?
+fn may_be_script(name: &str) -> bool {
+    !name.starts_with('.') && (!name.contains('.') || !is_data(name))
+}
+
+pub fn first_line(path: &Path) -> String {
     use std::io::Read;
     let mut buf = [0u8; 160];
     let n = std::fs::File::open(path).and_then(|mut f| f.read(&mut buf)).unwrap_or(0);
@@ -134,13 +127,7 @@ impl Files {
             let before = known.shell.len();
             for p in named.into_iter().flatten().filter(|p| !p.is_empty()) {
                 let found = known.matching(&p.split('/').map(String::from).collect::<Vec<_>>());
-                known.shell.extend(
-                    found
-                        .iter()
-                        .filter(|f| !known.programs.contains(*f) && matches!(ext(f), "" | "inc" | "env" | "conf" | "in" | "fun" | "func" | "funcs" | "lib" | "test"))
-                        .cloned()
-                        .collect::<Vec<_>>(),
-                );
+                known.shell.extend(found.iter().filter(|f| !known.programs.contains(*f) && !is_data(f)).cloned().collect::<Vec<_>>());
             }
             scripts.extend(new.into_iter().zip(parsed));
             if known.shell.len() == before {
@@ -152,6 +139,11 @@ impl Files {
         let mut remote: BTreeSet<String> = BTreeSet::new();
         let (mut runners, mut anywhere, mut anywhere_in): (BTreeSet<String>, BTreeMap<String, String>, BTreeMap<String, String>) = Default::default();
         known.funcs = scripts.iter().flat_map(|s| s.funcs.iter().cloned()).collect();
+        for (f, s) in shell.iter().zip(&scripts).filter(|(f, _)| ext(f) != "bats") {
+            for n in &s.funcs {
+                known.defined.entry(n.clone()).or_default().push(f.clone());
+            }
+        }
         let vars = trimtest_core::select::in_parallel(&scripts, |s| variables(s, &known));
         for v in vars {
             for (name, values) in v {
@@ -166,11 +158,16 @@ impl Files {
             // taken for granted at first, and every round adds what the one before has shown.
             let found = trimtest_core::select::in_parallel(&scripts, |s| uses(s, &known));
             let of: BTreeMap<&String, &Uses> = shell.iter().zip(&found).collect();
-            let (leaving, running) = shell.iter().zip(&found).filter(|(f, _)| ext(f) != "bats").map(|(_, u)| u).fold((BTreeSet::new(), BTreeSet::new()), |(mut l, mut r), u| {
-                l.extend(u.leaving.iter().cloned());
-                r.extend(u.running.iter().cloned());
-                (l, r)
-            });
+            let by_file = |pick: fn(&Uses) -> BTreeSet<String>| -> BTreeMap<String, BTreeSet<String>> {
+                of.iter().filter(|(f, _)| ext(f) != "bats").map(|(f, u)| (f.to_string(), pick(u))).filter(|(_, s)| !s.is_empty()).collect()
+            };
+            let leaving = by_file(|u| u.leaving.clone());
+            let running: BTreeSet<String> = by_file(|u| u.running.clone()).into_values().flatten().collect();
+            let loads = of
+                .iter()
+                .filter(|(_, u)| !u.loads.is_empty())
+                .map(|(f, u)| (f.to_string(), u.loads.iter().flat_map(|p| known.matching(&p.split('/').map(String::from).collect::<Vec<_>>()).iter().cloned().collect::<Vec<_>>()).collect()))
+                .collect();
             remote = of
                 .iter()
                 .filter(|(_, u)| u.remote || u.here.scripts.iter().any(|p| known.matching(&p.split('/').map(String::from).collect::<Vec<_>>()).iter().any(|f| remote.contains(f))))
@@ -181,11 +178,11 @@ impl Files {
             let wide: BTreeSet<&String> = shell.iter().zip(&found).zip(&scripts).filter(|((_, u), _)| u.widens).flat_map(|(_, s)| &s.funcs).collect();
             let modest_funcs = known.funcs.iter().filter(|f| !wide.contains(f)).cloned().collect();
             let modest = shell.iter().zip(&found).filter(|(_, u)| !u.widens).map(|(f, _)| f.clone()).collect();
-            let new = (leaving, running, modest, modest_funcs);
-            if (&known.leaving, &known.running, &known.modest, &known.modest_funcs) == (&new.0, &new.1, &new.2, &new.3) {
+            let new = (leaving, running, modest, modest_funcs, loads);
+            if (&known.leaving, &known.running, &known.modest, &known.modest_funcs, &known.loads) == (&new.0, &new.1, &new.2, &new.3, &new.4) {
                 break;
             }
-            (known.leaving, known.running, known.modest, known.modest_funcs) = new;
+            (known.leaving, known.running, known.modest, known.modest_funcs, known.loads) = new;
         }
         let named = Named::load(repo, &all, &known);
         Files { known, named, shebang, anywhere, anywhere_in, runners, remote, bats }
@@ -209,18 +206,26 @@ impl Files {
     /// Is this script a test that runs on its own?
     pub fn is_test(&self, rel: &str, src: &str) -> bool {
         let dirs: Vec<&str> = parent(rel).split('/').filter(|c| !c.is_empty()).collect();
-        if !self.known.shell.contains(rel) || self.vendored(rel) || dirs.iter().any(|d| SUPPORT.contains(d)) {
+        if !self.known.shell.contains(rel) || self.vendored(rel) || dirs.iter().any(|d| DATA_DIRS.contains(d)) {
             return false;
         }
         if self.is_bats(rel) {
             return true;
         }
+        if dirs.iter().any(|d| SUPPORT.contains(d)) {
+            return false;
+        }
         let stem = stem(rel);
-        if is_helper(&stem) || file_name(rel) == "shunit2" {
+        if file_name(rel) == "shunit2" {
             return false;
         }
         if is_shunit2(src) {
             return true;
+        }
+        // `test_config.sh` can be either: it is a test when it is run as one, or when nothing sources it.
+        let run = self.named.by_build.contains(rel) && !stem.contains("helper");
+        if is_helper(&stem) && !run && (stem.contains("helper") || self.known.loads.values().any(|l| l.contains(rel))) {
+            return false;
         }
         let runner = is_runner(&stem);
         let prepares = ["setup", "install", "build", "start", "prepare"].iter().any(|p| stem.starts_with(p));

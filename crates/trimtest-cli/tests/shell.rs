@@ -96,6 +96,130 @@ fn a_test_that_runs_a_program_runs_for_every_change() {
 }
 
 /// The shell project covers the whole repository, which must not hide that a file belongs to no other project.
+/// Paths with their text.
+type Files<'a> = &'a [(&'a str, &'a str)];
+
+/// Is the script `name`, with the text `body`, selected after a change to `change`?
+fn reaches(name: &str, body: &str, files: Files, change: &str) -> bool {
+    let d = tempfile::tempdir().unwrap();
+    write(d.path(), "data/unused.txt", "x\n");
+    write(d.path(), "tests/test-other.sh", "#!/bin/sh\ntrue\n");
+    write(d.path(), change, "x\n");
+    for (p, c) in files {
+        write(d.path(), p, c);
+    }
+    write(d.path(), name, body);
+    let out = trimtest(d.path(), &["record"]);
+    assert!(out.status.success(), "{body}: {}", String::from_utf8_lossy(&out.stderr));
+    let old = std::fs::read_to_string(d.path().join(change)).unwrap();
+    write(d.path(), change, &format!("{old}# changed\n"));
+    selected(&d).contains(name)
+}
+
+/// The first line of a test that knows the folder of the repository.
+const ROOT: &str = "ROOT=$(cd \"$(dirname \"$0\")/..\" && pwd)\n";
+const TMP: &str = "cd \"$(mktemp -d)\"\n";
+
+/// Nearly all of these were missed once.
+#[test]
+fn common_ways_to_name_a_file_are_followed() {
+    let tool = "#!/bin/bash\n";
+    let cases: &[(&str, Files, &str)] = &[
+        // A program on the search path, though some script has a function of that name.
+        ("PATH=\"$ROOT/bin:$PATH\"\ngreet", &[("bin/greet", "#!/bin/sh\ngreet() { echo hi; }\ngreet\n")], "bin/greet"),
+        ("make", &[("lib/fake.sh", "make() { :; }\n")], "src/a.c"),
+        // The name of the expected output comes from that of the input.
+        ("for i in \"$ROOT\"/cases/*.in; do cmp \"$i\" \"${i%.in}.out\"; done", &[("cases/a.in", "x\n")], "cases/a.out"),
+        ("for i in \"$ROOT\"/cases/*.in; do cmp \"$i\" \"${i/.in/.out}\"; done", &[("cases/a.in", "x\n")], "cases/a.out"),
+        ("for i in cases/*/input.txt; do cmp \"$i\" \"${i/input/expected}\"; done", &[("cases/a/input.txt", "x\n")], "cases/a/expected.txt"),
+        ("for i in \"$ROOT\"/cases/*/input; do cmp \"$i\" \"${i%/*}/expected\"; done", &[("cases/a/input", "x\n")], "cases/a/expected"),
+        ("for i in cases/*.in; do cat \"${i//[ab]/c}\"; done", &[("cases/a.in", "x\n")], "cases/c.in"),
+        // The folder it was started in, kept in a variable.
+        ("top=$(pwd)\ncd \"$(mktemp -d)\"\ncp -r \"$top/.\" .\n./run", &[], "src/a.c"),
+        ("top=$PWD\ncd \"$(mktemp -d)\"\nmake -C \"$top\"", &[], "src/a.c"),
+        ("cd /tmp\ncd \"$OLDPWD\"\nmake", &[], "src/a.c"),
+        // Functions that are called by a name put together.
+        ("bin/tool build", &[("bin/tool", "#!/bin/bash\ncmd_build() { make; }\n\"cmd_$1\"\n")], "src/a.c"),
+        ("it_builds() { make; }\nfor t in $(compgen -A function it_); do \"$t\"; done", &[], "src/a.c"),
+        // Only one of two functions with the same name leaves the repository.
+        (". ./tests/one.sh\nprepare\nmake", &[("tests/one.sh", "prepare() { :; }\n"), ("tests/two.sh", "prepare() { cd \"$(mktemp -d)\"; }\n")], "src/a.c"),
+        // `cd` that may not happen.
+        ("[ -n \"$CI\" ] && cd \"$(mktemp -d)\"\nmake", &[], "src/a.c"),
+        ("[ -z \"$CI\" ] || cd \"$(mktemp -d)\"\nmake", &[], "src/a.c"),
+        // Build tools, and what a build leaves behind.
+        ("./gradlew test", &[("gradlew", tool)], "src/A.java"),
+        ("java -cp build Main", &[], "src/Main.java"),
+        ("dune build", &[], "src/a.ml"),
+        ("./hello | grep -q hi", &[("build.sh", "#!/bin/sh\ncc -o hello hello.c\n")], "hello.c"),
+        // Scripts that are not called like one.
+        (". ./conf/a.cfg", &[("conf/a.cfg", "cat templates/hi.txt\n")], "templates/hi.txt"),
+        ("cgi/hi.cgi", &[("cgi/hi.cgi", "#!/bin/bash\ncat templates/hi.txt\n")], "templates/hi.txt"),
+        ("fpath=(\"$ROOT/functions\" $fpath)\nautoload -Uz greet\ngreet", &[("functions/greet", "cat \"$ROOT/templates/hi.txt\"\n")], "templates/hi.txt"),
+        // Names with a range or a placeholder.
+        ("cat data/file{1..3}.txt", &[], "data/file2.txt"),
+        ("seq 3 | xargs -I{} cat data/case{}.txt", &[], "data/case2.txt"),
+        ("seq 3 | xargs -I% cat data/case%.txt", &[], "data/case2.txt"),
+        ("git hello", &[("bin/git-hello", tool)], "bin/git-hello"),
+        ("git clone \"file://$ROOT\" \"$(mktemp -d)/x\"", &[], "src/a.c"),
+        ("cp -rt \"$(mktemp -d)\" \"$ROOT\"", &[], "src/a.c"),
+        ("find \"$ROOT\" -iname '*.json' -exec cat {} +", &[], "data/a.JSON"),
+        ("grep -q foo install", &[], "install"),
+    ];
+    let missed: Vec<&str> = cases.iter().filter(|(body, files, change)| !reaches("tests/test-a.sh", &format!("#!/bin/bash\n{ROOT}{body}\n"), files, change)).map(|c| c.0).collect();
+    assert!(missed.is_empty(), "{missed:#?}");
+}
+
+/// The same forms, where the change has nothing to do with the test.
+#[test]
+fn following_names_does_not_select_everything() {
+    let cases: &[(&str, Files)] = &[
+        ("for i in \"$ROOT\"/cases/*.in; do cmp \"$i\" \"${i%.in}.out\"; done", &[("cases/a.in", "x\n"), ("cases/a.out", "x\n")]),
+        ("for i in \"$ROOT\"/cases/*.in; do cmp \"$i\" \"${i/.in/.out}\"; done", &[("cases/a.in", "x\n"), ("cases/a.out", "x\n")]),
+        (&format!("{TMP}here=$(pwd)\nmake -C \"$here\""), &[]),
+        ("t=$(mktemp -d) && cd \"$t\" && make", &[]),
+        ("mkdir -p /tmp/x && cd /tmp/x\nmake", &[]),
+        (". ./tests/two.sh\nprepare\nmake", &[("tests/one.sh", "prepare() { :; }\n"), ("tests/two.sh", "prepare() { cd \"$(mktemp -d)\"; }\n")]),
+    ];
+    for (body, files) in cases {
+        assert!(!reaches("tests/test-a.sh", &format!("#!/bin/bash\n{ROOT}{body}\n"), files, "data/other.txt"), "{body}");
+    }
+}
+
+#[test]
+fn bats_files_load_libraries_and_their_own_setup() {
+    let t = "@test \"a\" {\n  run make\n}\n";
+    assert!(reaches("tests/a.bats", t, &[("tests/h.bash", "setup() { cd \"$BATS_TEST_TMPDIR\"; }\n")], "src/a.c"), "a setup that it does not load");
+    assert!(!reaches("tests/a.bats", &format!("load h\n{t}"), &[("tests/h.bash", "setup() { cd \"$BATS_TEST_TMPDIR\"; }\n")], "src/a.c"));
+    let t = "setup() {\n  export BATS_LIB_PATH=\"$BATS_TEST_DIRNAME/libs\"\n  bats_load_library greet\n}\n@test \"a\" {\n  greet\n}\n";
+    assert!(reaches("tests/a.bats", t, &[], "tests/libs/greet/load.bash"));
+}
+
+/// A name that helpers often have does not hide a test.
+#[test]
+fn tests_are_found_by_what_they_are() {
+    let t = "#!/bin/sh\ncat x.txt\n";
+    assert!(reaches("tests/test_config.sh", t, &[("Makefile", "test:\n\tsh tests/test_config.sh\n"), ("tests/test-b.sh", "#!/bin/sh\n. tests/test_config.sh\n")], "x.txt"));
+    assert!(reaches("tests/test_utils.sh", t, &[], "x.txt"), "nothing sources it");
+    assert!(!reaches("tests/test_utils.sh", t, &[("tests/test-b.sh", "#!/bin/sh\n. tests/test_utils.sh\n")], "x.txt"));
+    assert!(reaches("tests/test_init.sh", "#!/bin/sh\ntestA() { cat x.txt; }\n. shunit2\n", &[], "x.txt"));
+    assert!(reaches("lib/b.bats", "@test \"a\" {\n  cat x.txt\n}\n", &[], "x.txt"));
+
+    // The only sign of a shell test is its first line.
+    let d = tempfile::tempdir().unwrap();
+    write(d.path(), "checks/b", "#!/usr/bin/env bats\n@test \"a\" {\n  true\n}\n");
+    let out = trimtest(d.path(), &["detect"]);
+    assert!(String::from_utf8_lossy(&out.stdout).contains("shell"), "{}", String::from_utf8_lossy(&out.stderr));
+}
+
+/// Values that double with every variable neither fill the memory nor hide a file.
+#[test]
+fn a_script_that_is_too_much_to_follow_counts_as_using_any_file() {
+    let chain: String = (0..60).map(|i| format!("v{i}=\"$v{} $v{}\"\n", i + 1, i + 1)).collect();
+    assert!(reaches("tests/test-a.sh", &format!("#!/bin/sh\n{chain}v60=x.txt\ncat $v0\n"), &[], "src/a.c"));
+    let calls: String = (0..1000).map(|i| format!("f{i}() {{ f{}; f{}; }}\n", i + 1, i * 7 % 1000)).collect();
+    assert!(reaches("tests/test-a.sh", &format!("#!/bin/sh\n{calls}f0\ncat x.txt\n"), &[], "x.txt"));
+}
+
 #[test]
 fn a_build_file_outside_every_project_still_runs_them_all() {
     let py = [("py/pyproject.toml", "[tool.pytest.ini_options]\n"), ("py/tests/test_a.py", "def test_a():\n    pass\n"), ("docker/Dockerfile", "FROM a\n")];

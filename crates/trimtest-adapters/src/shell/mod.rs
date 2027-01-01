@@ -39,8 +39,10 @@ pub fn read(text: &str) {
 }
 
 /// Could the repository have shell tests? Cheap, so that other repositories are not read a second time.
-pub fn possible(markers: &std::collections::BTreeMap<String, Vec<String>>) -> bool {
-    markers.values().flatten().any(|n| matches!(ext(n), "sh" | "bash" | "zsh" | "ksh" | "bats" | "test") || !n.contains('.') && n.contains("test"))
+pub fn possible(repo: &Path, markers: &std::collections::BTreeMap<String, Vec<String>>) -> bool {
+    let named = |n: &String| matches!(ext(n), "sh" | "bash" | "zsh" | "ksh" | "bats" | "test") || !n.contains('.') && n.contains("test");
+    // A bats file without an extension says what it is in its first line.
+    markers.values().flatten().any(named) || markers.iter().any(|(d, names)| names.iter().any(|n| !n.contains('.') && find::is_shell_line(&find::first_line(&repo.join(d).join(n)))))
 }
 
 impl Shell {
@@ -169,7 +171,7 @@ impl Adapter for Shell {
             k.vars,
             k.built,
             k.declared,
-            k.leaving,
+            (&k.leaving, &k.loads),
             k.running,
             k.modest,
             k.modest_funcs,

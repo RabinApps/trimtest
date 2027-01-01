@@ -975,7 +975,7 @@ pub(crate) fn detect_with(root: &Path, cfg: &trimtest_core::config::Config, ws: 
     }
     // Shell scripts: bats, shunit2 and plain test scripts, in one project for the whole repository.
     let asked = cfg.project.iter().any(|p| p.kind == "shell");
-    if asked || shell::possible(&markers) {
+    if asked || shell::possible(root, &markers) {
         let npm = read(root, "", "package.json").contains("\"bats\"");
         let bats = match js_runner_prefix(cfg, &["bats"], root, "", if npm { JS_LOCKFILES } else { &[] }) {
             p if p.is_empty() && npm => vec!["npx".to_string()],
