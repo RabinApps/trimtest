@@ -28,6 +28,8 @@ echo "$bugs" | while read -r bug; do
 done
 # The shop in the web view logs an error that it has handled.
 if grep -F 'JavaScript SyntaxError' found.json; then echo "not a bug"; exit 1; fi
+# It read all that the app wrote.
+if grep -F 'may have gone unseen' found.json; then exit 1; fi
 failed=0
 trimfuzz replay com-acme-shop-ios || failed=$?
 test "$failed" = 1

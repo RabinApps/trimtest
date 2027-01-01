@@ -178,6 +178,9 @@ jobs:
         uses: actions/setup-node@v7
         with:
           node-version: 24
+      # Capacitor is compiled for it.
+      - if: matrix.framework == 'capacitor'
+        run: echo "JAVA_HOME=$JAVA_HOME_21_X64" >> "$GITHUB_ENV"
       # Gradle may have to add a platform to the SDK.
       - run: sudo chown -R "$USER" "$ANDROID_HOME"
       - run: sh tests/fixtures/phone/build.sh ${{ matrix.framework }} android
