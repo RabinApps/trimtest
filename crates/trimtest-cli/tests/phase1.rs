@@ -193,7 +193,7 @@ fn git_paths_with_spaces_and_unicode_survive() {
 }
 
 #[test]
-fn tracked_but_ignored_paths_force_a_full_run_in_git_mode() {
+fn tracked_but_ignored_paths_are_traced_in_git_mode() {
     let d = tempfile::tempdir().unwrap();
     let p = d.path();
     for (f, c) in PY {
@@ -201,13 +201,13 @@ fn tracked_but_ignored_paths_force_a_full_run_in_git_mode() {
     }
     write(p, ".gitignore", "gen/\n");
     write(p, "gen/data.py", "X = 1\n");
+    write(p, "gen/test_gen.py", "from gen.data import X\n\ndef test_x():\n    assert X\n");
     git(p, &["init", "-q"]);
     git(p, &["add", "-A"]);
-    git(p, &["add", "-f", "gen/data.py"]);
+    git(p, &["add", "-f", "gen"]);
     git(p, &["commit", "-qm", "init"]);
     write(p, "gen/data.py", "X = 2\n");
-    // git reports a change we do not track: be conservative.
-    assert_eq!(select_args(p, &["--base", "HEAD"]), set(&["tests/test_a.py", "tests/test_b.py"]));
+    assert_eq!(select_args(p, &["--base", "HEAD"]), set(&["gen/test_gen.py"]), "a tracked file is traced like any other");
 }
 
 #[test]

@@ -33,7 +33,7 @@ Files matched by `ignore` globs are never traced: they are not part of the depen
 content is fingerprinted when the map is recorded (up to 20,000 files; beyond that nothing is stored and every
 map-based `select` reports `(ignored paths too many to track)`), so against the map baseline an edit, addition or
 deletion of one is reported as `unobserved` (and `--strict` or `on_unobserved = "full"` runs everything). Files that
-are gitignored (when `respect_gitignore` is on) and directories such as `node_modules`, `target`, build output and
+are gitignored and not tracked by git (when `respect_gitignore` is on) and directories such as `node_modules`, `target`, build output and
 virtualenvs are not hashed at all, since they are large and are not source: an edit there is invisible to the map
 baseline. With a git baseline the changed files come from `git diff` (tracked files) plus
 `git ls-files --others --exclude-standard`, so an untracked file that `.gitignore` matches never appears in the changes

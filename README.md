@@ -20,6 +20,7 @@ language-agnostic core and one adapter per ecosystem. See how it compares with
 | Python | unittest, nose2, behave | same | Beta (unittest benched on one repo; nose2 and behave ran against the real tool, not benched) |
 | JS/TS | Jest, Vitest, Playwright (Chromium) | tree-sitter imports/`require`/`import()`/`jest.mock`, tsconfig `paths`, barrels | Stable |
 | JS/TS | Mocha, `node:test`, Deno, Bun | same | Beta (one small repo each; the Bun repo has a single source file) |
+| JS/TS | tape, tests run as plain `node file.js` | same | Beta (one repo each) |
 | JS/TS | Cypress, WebdriverIO, Detox | same, plus `[map]` for E2E | Experimental |
 | Rust | cargo test | `mod`/`use`/`crate::` paths, workspace crate names, inline `#[cfg(test)]` tests | Stable |
 | Go | go test | package = directory, module-path imports | Stable |

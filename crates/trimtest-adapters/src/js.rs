@@ -17,6 +17,9 @@ pub enum Flavor {
     Deno,
     Cypress,
     Wdio,
+    Tape,
+    /// A test file run as a plain program: `node tests/a.test.js`.
+    NodeScript,
 }
 
 pub struct Js {
@@ -342,7 +345,7 @@ fn place_callbacks(flavor: Flavor, root: &Path, rel: &str, names: &mut FuncNames
     // Vitest wraps a module in one more function and puts a getter for each export first. Node runs a file as it is.
     let (depth, getters) = match flavor {
         Flavor::Vitest => (2, true),
-        Flavor::Mocha | Flavor::NodeTest if matches!(ext(rel), "js" | "mjs" | "cjs") => (1, false),
+        Flavor::Mocha | Flavor::NodeTest | Flavor::NodeScript if matches!(ext(rel), "js" | "mjs" | "cjs") => (1, false),
         _ => return,
     };
     let Some(module) = Lang::from_path(rel).zip(std::fs::read_to_string(root.join(rel)).ok()).and_then(|(l, src)| js_module_functions(l, &src)) else { return };
@@ -402,7 +405,7 @@ impl Js {
         use crate::util::safe_glob_arg;
         let launcher: Vec<String> = if !self.prefix.is_empty() {
             self.prefix.clone()
-        } else if matches!(self.flavor, Flavor::Mocha | Flavor::Cypress | Flavor::Wdio) {
+        } else if matches!(self.flavor, Flavor::Mocha | Flavor::Cypress | Flavor::Wdio | Flavor::Tape) {
             vec!["npx".to_string()]
         } else {
             vec![]
@@ -420,6 +423,12 @@ impl Js {
             Flavor::NodeTest => {
                 // `node --test` treats arguments as globs.
                 argv.extend(["node".to_string(), "--test".to_string()]);
+                if let Some(loose) = &self.peers.loose {
+                    // Without a package there is no suite to call: every run names its files, from the repository root.
+                    let files: Vec<&String> = if all { loose.iter().collect() } else { tests.iter().collect() };
+                    argv.extend(files.into_iter().map(|t| safe_arg(&glob_escape(t))));
+                    return vec![Command { cwd: String::new(), argv }];
+                }
                 if !all {
                     // Node reads a leading-`-` argument as an option (`bad option: -x.test.js`) even
                     // with a `./` prefix, so such a file is passed by its absolute path instead. It is
@@ -484,6 +493,16 @@ impl Js {
                         argv.extend(["--spec".to_string(), safe_glob_arg(glob_escape(t))]);
                     }
                 }
+            }
+            Flavor::Tape => {
+                argv.extend(self.peers.tape.iter().cloned());
+                // tape takes globs, and has no default: a full run names what the script does.
+                let files = if all { self.peers.tape_globs(&self.root) } else { rel.iter().map(|t| glob_escape(t)).collect() };
+                argv.extend(files.iter().map(|t| safe_arg(t)));
+            }
+            Flavor::NodeScript => {
+                let wanted = self.peers.scripts.iter().filter(|s| all || tests.contains(&s.rel));
+                return wanted.map(|s| s.command(&argv)).collect();
             }
             _ => unreachable!("not a new-style runner"),
         }
@@ -571,6 +590,8 @@ impl Adapter for Js {
             Flavor::Deno => "deno",
             Flavor::Cypress => "cypress",
             Flavor::Wdio => "wdio",
+            Flavor::Tape => "tape",
+            Flavor::NodeScript => "node-script",
         };
         let name = if self.root.is_empty() { f.to_string() } else { format!("{f}@{}", self.root) };
         match (self.flavor, &self.peers.playwright) {
@@ -619,7 +640,11 @@ impl Adapter for Js {
             };
         // An explicit Vitest `include` says what runs, wherever it lies.
         let skip_e2e = !(self.flavor == Flavor::Vitest && self.peers.vitest.is_some()) && self.in_e2e(rel);
-        let is_test = if let (Flavor::Playwright, Some(pw)) = (self.flavor, &self.peers.playwright) {
+        let is_test = if self.flavor == Flavor::NodeScript {
+            self.peers.scripts.iter().any(|s| s.rel == rel)
+        } else if let (Flavor::NodeTest, Some(loose)) = (self.flavor, &self.peers.loose) {
+            loose.contains(rel)
+        } else if let (Flavor::Playwright, Some(pw)) = (self.flavor, &self.peers.playwright) {
             under_root(&self.root, rel) && pw.matches(rel) && !crate::jsrunners::runs_outside_playwright(&self.peers, rel, src)
         } else if self.peers.any_new() {
             // Another runner than Jest/Vitest/Playwright is configured here: one owner per source. The owner
@@ -669,7 +694,7 @@ impl Adapter for Js {
     }
     fn units(&self, rel: &str, src: &str) -> Option<Vec<Unit>> {
         let by_function = self.flavor == Flavor::Playwright && self.by_function;
-        if !by_function && !matches!(self.flavor, Flavor::Jest | Flavor::Vitest | Flavor::Mocha | Flavor::NodeTest) {
+        if !by_function && !matches!(self.flavor, Flavor::Jest | Flavor::Vitest | Flavor::Mocha | Flavor::NodeTest | Flavor::NodeScript) {
             return None;
         }
         Some(js_units(Lang::from_path(rel)?, src)?.into_iter().map(crate::util::raw_unit).collect())
@@ -704,10 +729,10 @@ impl Adapter for Js {
     }
     fn full_run_needs_files(&self) -> bool {
         // A bare `node --test` globs every test-like file, including other runners'.
-        self.flavor == Flavor::NodeTest
+        matches!(self.flavor, Flavor::NodeTest | Flavor::NodeScript)
     }
     fn records_test_file(&self) -> bool {
-        !matches!(self.flavor, Flavor::Bun | Flavor::Deno | Flavor::Cypress | Flavor::Wdio)
+        !matches!(self.flavor, Flavor::Bun | Flavor::Deno | Flavor::Cypress | Flavor::Wdio | Flavor::Tape)
     }
     fn tool_version(&self, abs_root: &Path) -> String {
         let tool: &[&str] = match self.flavor {
@@ -909,14 +934,15 @@ impl Adapter for Js {
         vec![Command { cwd: self.root.clone(), argv }]
     }
     fn measures_side_by_side(&self) -> bool {
-        matches!(self.flavor, Flavor::Jest | Flavor::Vitest | Flavor::Mocha | Flavor::NodeTest)
+        matches!(self.flavor, Flavor::Jest | Flavor::Vitest | Flavor::Mocha | Flavor::NodeTest | Flavor::NodeScript)
     }
     fn coverage(&self, test: &str, abs_root: &Path, scratch: &Path) -> Option<CoverageRun> {
         // Bun and Deno report lcov, not V8 coverage; Cypress and WebdriverIO have no recording here.
         if matches!(self.flavor, Flavor::Bun | Flavor::Deno) {
             return self.lcov_coverage(test, abs_root, scratch);
         }
-        if matches!(self.flavor, Flavor::Cypress | Flavor::Wdio) {
+        // `babel-tape-runner` compiles what it runs, so V8 reports code that no source file holds.
+        if matches!(self.flavor, Flavor::Cypress | Flavor::Wdio | Flavor::Tape) {
             return None;
         }
         if self.flavor == Flavor::Playwright {
@@ -1293,6 +1319,41 @@ mod tests {
     fn node_test_args_escape_globs() {
         let n = runner(Flavor::NodeTest, "", all_peers(&[Flavor::NodeTest]));
         assert_eq!(argv(&n, &["test/b[1].js", "-x.js"], false), vec![v(&["node", "--test", "test/b[[]1?.js", "/repo/-x.js"])]);
+    }
+
+    #[test]
+    fn plain_scripts_run_one_by_one_as_the_project_starts_them() {
+        let script = |rel: &str, args: &[&str]| crate::nodescripts::NodeScript { rel: rel.into(), cwd: "pkg".into(), env: vec![], flags: v(&["--no-warnings"]), args: v(args) };
+        let mut peers = all_peers(&[Flavor::NodeScript]);
+        peers.scripts = vec![script("pkg/tests/a.js", &["--fast"]), script("pkg/-b.test.js", &[])];
+        let j = runner(Flavor::NodeScript, "pkg", peers);
+        assert_eq!(argv(&j, &["pkg/tests/a.js"], false), vec![v(&["node", "--no-warnings", "tests/a.js", "--fast"])]);
+        assert_eq!(argv(&j, &[], true), vec![v(&["node", "--no-warnings", "tests/a.js", "--fast"]), v(&["node", "--no-warnings", "./-b.test.js"])]);
+        assert!(j.extract("pkg/tests/a.js", "require('../src');").is_test && !j.extract("pkg/tests/c.test.js", "").is_test, "only what something starts");
+    }
+
+    #[test]
+    fn node_test_files_without_a_package_run_from_the_repository_root() {
+        let mut peers = all_peers(&[Flavor::NodeTest]);
+        peers.loose = Some([".github/scripts/a.test.mjs".to_string()].into());
+        let j = runner(Flavor::NodeTest, ".github", peers);
+        let c = j.run_commands(&[".github/scripts/a.test.mjs".to_string()], false);
+        assert_eq!((c[0].cwd.as_str(), c[0].argv.clone()), ("", v(&["node", "--test", ".github/scripts/a.test.mjs"])));
+        assert_eq!(j.run_commands(&[], true), c, "a full run names the files as well");
+    }
+
+    #[test]
+    fn tape_runs_the_files_its_script_names_with_the_same_program() {
+        let d = tempfile::tempdir().unwrap();
+        let pkg = serde_json::json!({"scripts": {"test": "babel-tape-runner -r ./hook.js ./test/test-*.js | tap-spec"}});
+        let peers = crate::jsrunners::detect(d.path(), "pkg", &["package.json".to_string()], &pkg, &[], true, &Default::default());
+        assert_eq!(peers.flavors, [Flavor::Tape]);
+        let j = runner(Flavor::Tape, "pkg", peers);
+        assert!(j.extract("pkg/test/test-base.js", "import test from 'tape';").is_test && !j.extract("pkg/test/requires.js", "").is_test);
+        assert_eq!(argv(&j, &["pkg/test/test-base.js"], false), vec![v(&["npx", "babel-tape-runner", "-r", "./hook.js", "test/test-base.js"])]);
+        assert_eq!(argv(&j, &[], true), vec![v(&["npx", "babel-tape-runner", "-r", "./hook.js", "test/test-*.js"])]);
+        let none = crate::jsrunners::detect(d.path(), "pkg", &["package.json".to_string()], &serde_json::json!({"scripts": {"test": "node x.js | tape-run"}}), &[], true, &Default::default());
+        assert!(none.flavors.is_empty(), "{:?}", none.flavors);
     }
 
     #[test]
