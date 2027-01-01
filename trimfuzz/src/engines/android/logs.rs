@@ -9,7 +9,8 @@
 //!   gives the same text to monkey
 //! - React Native: `ExceptionsManagerModule.kt` and `JSStackTrace.kt`
 //! - Flutter: `runtime/dart_vm_initializer.cc` in the engine, and `foundation/assertions.dart` in the framework
-use super::super::app_errors::{dart_errors, javascript, seen, Seen};
+//! - Capacitor: `BridgeWebChromeClient.java`, `onConsoleMessage`
+use super::super::app_errors::{android_page_errors, dart_errors, javascript, seen, Seen};
 use crate::oracle::{steady, Kind};
 use regex::Regex;
 use std::collections::HashSet;
@@ -62,6 +63,7 @@ pub fn failures(monkey: &str, log: &str, package: &str) -> Vec<Seen> {
     all.extend(or(monkey.native, log.native()));
     all.extend(or(monkey.anr, log.anr()));
     all.extend(log.dart());
+    all.extend(log.pages());
     let mut known = HashSet::new();
     all.retain(|s| known.insert(s.failure.signature.clone()));
     all
@@ -160,20 +162,36 @@ impl<'a> Log<'a> {
         reports.iter().map(|r| (name(r), r)).filter(|(name, _)| is_app(name, self.package)).map(|(name, r)| anr(r, &name)).collect()
     }
 
-    /// Errors in Dart that the app did not handle. Flutter goes on after one, so monkey does not see them.
-    fn dart(&self) -> Vec<Seen> {
-        let ours: HashSet<&str> = self
-            .lines
+    /// The app's processes, as far as the log says that they started.
+    fn processes(&self) -> HashSet<&'a str> {
+        self.lines
             .iter()
             .filter(|l| l.tag == "ActivityManager")
             .filter_map(|l| STARTED.captures(l.message))
             .filter(|c| is_app(&c[2], self.package))
             .filter_map(|c| c.get(1))
             .map(|m| m.as_str())
-            .collect();
+            .collect()
+    }
+
+    /// Errors in Dart that the app did not handle. Flutter goes on after one, so monkey does not see them.
+    fn dart(&self) -> Vec<Seen> {
+        let ours = self.processes();
         // Without a known process, every Flutter line counts: monkey keeps other apps from starting.
         let lines: Vec<&str> = self.lines.iter().filter(|l| l.tag == "flutter" && (ours.is_empty() || ours.contains(l.process))).map(|l| l.message).collect();
         dart_errors(&lines)
+    }
+
+    /// Errors in JavaScript that nothing handled in the app's web views, which go on after one too.
+    fn pages(&self) -> Vec<Seen> {
+        let ours = self.processes();
+        // Other programs on the device have web views as well, so only a known process counts for what Chromium writes.
+        let counts = |l: &&LogLine| match l.tag {
+            "Capacitor/Console" => ours.is_empty() || ours.contains(l.process),
+            "chromium" => ours.contains(l.process),
+            _ => false,
+        };
+        android_page_errors(&self.lines.iter().filter(counts).map(|l| l.message).collect::<Vec<_>>())
     }
 }
 
@@ -340,5 +358,21 @@ mod tests {
         let caught = "══╡ EXCEPTION CAUGHT BY GESTURE ╞═══════════════════\nThe following StateError was thrown while handling a gesture:\nBad state: No element\n\nWhen the exception was thrown, this was the stack:\n#0      List.first (dart:core-patch/growable_array.dart:344:5)\n#1      _CartState._pay (package:shop/cart.dart:42:17)\n#2      _InkResponseState.handleTap (package:flutter/src/material/ink_well.dart:1185:21)\n\nHandler: \"onTap\"\n════════════════════";
         assert_eq!(signatures("", &(started.clone() + &log(4321, "flutter", 'I', caught)))[0].1, "Dart StateError at _CartState._pay (package:shop/cart.dart:42:17)");
         assert_eq!(signatures("", &(started + &log(4321, "flutter", 'I', "an ordinary line\n#0 is a number"))), []);
+    }
+
+    /// After Capacitor 9.2.1 and the web view's own code.
+    #[test]
+    fn errors_in_a_web_view_come_from_the_log_unless_the_app_handled_them() {
+        let started = log(600, "ActivityManager", 'I', "Start proc 4321:com.acme.shop/u0a190 for next-top-activity {com.acme.shop/com.acme.shop.MainActivity}");
+        let uncaught = "File: https://localhost/shop.js - Line 8 - Msg: Uncaught TypeError: Cannot read properties of undefined (reading 'price')\nFile: https://localhost/shop.js - Line 13 - Msg: Uncaught (in promise) RangeError: nothing to send";
+        let want = ["JavaScript TypeError at shop.js:8", "JavaScript RangeError at shop.js:13"].map(|s| (Kind::Uncaught, s.to_string()));
+        assert_eq!(signatures("", &(started.clone() + &log(4321, "Capacitor/Console", 'E', uncaught))), want);
+        assert_eq!(signatures("", &(started.clone() + &log(5000, "Capacitor/Console", 'E', uncaught))), [], "another app");
+        // A debug build of Capacitor also logs the error that it did not handle, without the `Uncaught`.
+        let logged = "File: https://localhost/shop.js - Line 22 - Msg: SyntaxError: handled\nFile: https://localhost/ - Line 1 - Msg: [object Object]";
+        assert_eq!(signatures("", &(started.clone() + &log(4321, "Capacitor/Console", 'E', logged))), []);
+        let plain = "[INFO:CONSOLE(8)] \"Uncaught TypeError: x\", source: file:///android_asset/shop.js?v=2 (8)\n[INFO:CONSOLE(9)] \"TypeError: handled\", source: file:///android_asset/shop.js (9)";
+        assert_eq!(signatures("", &(started.clone() + &log(4321, "chromium", 'I', plain))), want[..1]);
+        assert_eq!(signatures("", &log(4321, "chromium", 'I', plain)), [], "no one knows whose it is");
     }
 }

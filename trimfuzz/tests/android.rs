@@ -21,6 +21,8 @@ enum Bug {
     Late,
     /// In the log only, long after monkey has ended.
     Dart,
+    /// In the log only, and once more as an error that the app handled.
+    Page,
     Native,
     Anr,
     /// Fails the first time and never again.
@@ -261,6 +263,10 @@ impl Device {
                 state.log += &log_lines(4321, "flutter", "[ERROR:flutter/runtime/dart_vm_initializer.cc(40)] Unhandled Exception: Bad state: No element\n#0      List.first (dart:core-patch/growable_array.dart:344:5)\n#1      Cart.total (package:shop/cart.dart:42:17)");
                 return false;
             }
+            Bug::Page => {
+                state.log += &log_lines(4321, "Capacitor/Console", "File: https://localhost/shop.js - Line 22 - Msg: SyntaxError: handled\nFile: https://localhost/shop.js - Line 8 - Msg: Uncaught TypeError: Cannot read properties of undefined (reading 'price')");
+                return false;
+            }
         }
         true
     }
@@ -403,6 +409,7 @@ fn finds_and_replays_a_crash_of_every_kind() {
     Project::new(Device::with(Bug::Native), "").finds("crash", "SIGSEGV at libcart.so (total)");
     Project::new(Device::with(Bug::Anr), "").finds("hang", "not responding at com.acme.shop.Sync.now(Sync.kt:9)");
     Project::new(Device::with(Bug::Dart), "").finds("uncaught", "Dart Bad state at Cart.total (package:shop/cart.dart:42:17)");
+    Project::new(Device::with(Bug::Page), "").finds("uncaught", "JavaScript TypeError at shop.js:8");
 }
 
 #[test]

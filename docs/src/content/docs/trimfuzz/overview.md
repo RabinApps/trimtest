@@ -83,6 +83,7 @@ yours. The build matters: with the wrong one, the framework hides its errors fro
 | [Flutter](#flutter) | Yes | Yes | Linux |
 | [React Native](#react-native) | Yes | Yes | Not yet |
 | [Expo](#expo) | Yes | Yes | Does not apply |
+| [Capacitor](#capacitor) | New, not tried on an emulator yet | New, not tried on a simulator yet | Does not apply |
 | [Electron](#electron) | Does not apply | Does not apply | Linux. Not tried on Windows |
 | Tauri | Not tried | Not tried | Linux, without `discover` |
 
@@ -125,6 +126,18 @@ npx expo prebuild -p ios                                                  # iOS,
 
 The app needs an `android.package` and an `ios.bundleIdentifier` in `app.json`.
 
+### Capacitor
+
+Build the web app, copy it into the native project, and build that for debugging:
+
+```bash
+npx cap sync android && cd android && ./gradlew assembleDebug   # Android
+npx cap sync ios                                                # iOS, then run the command that `trimfuzz discover` prints
+```
+
+A release build keeps the errors in the web view to itself, and so does `loggingBehavior: 'none'` in the config of Capacitor.
+Leave the web app unminified, so that errors in different places have different lines.
+
 ### Electron
 
 Start the app with three options, which `trimfuzz discover` adds. Without them trimfuzz sees neither its window, nor its errors, nor a
@@ -153,6 +166,7 @@ dbus-run-session -- xvfb-run -a trimfuzz fuzz shop --time 600
 - **Not every failure repeats**, above all on phones, where timing matters. trimfuzz marks the ones that did not.
 - It does not work on a physical iPhone, and a physical Android device needs `allow_physical = true`. It has never been
   tried on one.
-- An error in JavaScript inside a web view, as in a Capacitor app, is not found in an iOS app unless it ends the app.
+- On iOS, an error in JavaScript inside a web view is found only in Capacitor apps, and only when it was thrown: a promise that
+  is rejected and not handled is not.
 
 Each page lists the limits of its kind, and [safety and limits](/trimfuzz/limits/) has those of all.

@@ -177,6 +177,11 @@ pub fn dart_errors(messages: &str) -> Vec<Seen> {
     app_errors::dart_errors(&lines)
 }
 
+/// Errors in the web view of a Capacitor app that nothing handled, in what the app printed. It goes on after one.
+pub fn page_errors(printed: &str) -> Vec<Seen> {
+    app_errors::ios_page_errors(&printed.lines().collect::<Vec<_>>())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
