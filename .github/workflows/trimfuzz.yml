@@ -96,6 +96,9 @@ jobs:
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - run: cargo build --locked
       - run: sh tests/fixtures/android/app/build.sh
+      - run: |
+          sudo chown -R "$USER" "$ANDROID_HOME"
+          sh tests/fixtures/android/sdk.sh 34
       - uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 34
@@ -135,6 +138,9 @@ jobs:
         with:
           node-version: 24
       - run: sh tests/fixtures/phone/build.sh ${{ matrix.framework }}
+      - run: |
+          sudo chown -R "$USER" "$ANDROID_HOME"
+          sh tests/fixtures/android/sdk.sh 34
       - uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 34
