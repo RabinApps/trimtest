@@ -1,5 +1,8 @@
 import React, { useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+
+// On Windows and on a Mac a button offers assistive technology an action only when it has this. On a phone it needs nothing.
+const desktop = ['windows', 'macos'].includes(Platform.OS);
 
 // A shop with one bug: paying for an empty cart. For React Native and for Expo.
 export default function App() {
@@ -25,7 +28,12 @@ export default function App() {
 
 function Button({ label, action }) {
   return (
-    <Pressable accessibilityRole="button" accessibilityLabel={label} style={styles.button} onPress={action}>
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      style={styles.button}
+      onPress={action}
+      {...(desktop && { onAccessibilityTap: action })}>
       <Text>{label}</Text>
     </Pressable>
   );

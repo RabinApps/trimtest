@@ -1,13 +1,18 @@
 #!/bin/sh
 # Makes an app with the framework's own template, puts the shop in it, and builds it the way `trimfuzz discover` says:
 #   sh build.sh flutter|react-native|expo android|ios
-#   sh build.sh flutter linux
-# The app is in out/<framework>-shop. It needs Flutter or Node, and the Android SDK in ANDROID_HOME or a Mac with Xcode.
+#   sh build.sh flutter linux|windows|macos
+#   sh build.sh react-native windows|macos
+#   sh build.sh electron linux|windows|macos
+# The app is in out/<framework>-shop. It needs Flutter or Node, and the Android SDK in ANDROID_HOME, a Mac with Xcode, or
+# Visual Studio on Windows, where it runs in the shell of Git.
 set -eu
 cd "$(dirname "$0")"
 framework=$1
 platform=$2
 app=$PWD/out/$framework-shop
+# Programs of Windows do not know the paths of Git's shell.
+if [ "$platform" = windows ]; then app=$(pwd -W)/out/$framework-shop; fi
 rm -rf "$app"
 mkdir -p out
 export CI=1 EXPO_NO_TELEMETRY=1
@@ -24,18 +29,57 @@ xcode() {
             -derivedDataPath ios/build ARCHS="$(uname -m)" -quiet build)
 }
 
+# React Native for the desktop comes in packages of its own, each for one version of React Native. The project is called after
+# `name` in package.json, which has to be the name that index.js registers, so there is no --package-name.
+desktop() {
+    npx --yes @react-native-community/cli@20.0.0 init Shop --version "$1" --directory "$app" --skip-git-init --install-pods false
+    rm "$app/App.tsx"
+    cp App.js "$app/App.js"
+}
+
+# 0.81 is the last version of react-native-macos that can build without the new architecture, and with it no view has an
+# action for assistive technology, so nothing could be pressed.
+react_native_macos() {
+    desktop 0.81.6
+    (cd "$app" && npx --yes react-native-macos-init@2.1.3 --version 0.81.13 --overwrite &&
+        cd macos && RCT_NEW_ARCH_ENABLED=0 pod install &&
+        RCT_NEW_ARCH_ENABLED=0 xcodebuild -workspace Shop.xcworkspace -scheme Shop-macOS -configuration Release \
+            -derivedDataPath build ARCHS="$(uname -m)" -quiet build)
+}
+
+# The app runs as a plain program, not as an installed package, and then the script of the app has to be beside it.
+react_native_windows() {
+    desktop 0.85.3
+    (cd "$app" && npm install --no-audit --no-fund react-native-windows@0.85.4 &&
+        npx react-native init-windows --overwrite --no-telemetry)
+    node log-errors.js "$app/windows/Shop/Shop.cpp"
+    (cd "$app" && npx react-native run-windows --release --arch x64 --no-launch --no-deploy --no-packager --no-telemetry --logging \
+        --msbuildprops WindowsPackageType=None,WindowsAppSDKSelfContained=true)
+    cp -R "$app/windows/Shop/Bundle" "$app/windows/x64/Release/"
+}
+
 case $framework in
+electron)
+    cp -R ../desktop/electron "$app"
+    (cd "$app" && npm install --ignore-scripts --no-audit --no-fund && node node_modules/electron/install.js)
+    ;;
 flutter)
     flutter create --empty --platforms "$platform" --org com.acme --project-name shop "$app"
     cp main.dart "$app/lib/main.dart"
     case $platform in
     android) set -- apk --target-platform android-x64 ;;
     ios) set -- ios --simulator ;;
-    linux) set -- linux ;;
+    *) set -- "$platform" ;;
     esac
     (cd "$app" && flutter build "$@" --debug --dart-define=flutter.inspector.structuredErrors=false)
     ;;
 react-native)
+    case $platform in
+    macos | windows)
+        "react_native_$platform"
+        exit
+        ;;
+    esac
     npx --yes @react-native-community/cli@21.1.2 init Shop --version 0.89.1 --package-name com.acme.shop \
         --directory "$app" --skip-git-init --install-pods false
     rm "$app/App.tsx"
