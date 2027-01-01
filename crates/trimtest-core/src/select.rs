@@ -1363,7 +1363,7 @@ impl<'a> Pass<'a> {
     fn valid_rec(&self, t: &str) -> Option<&'a RecEntry> {
         self.rec
             .and_then(|r| r.get(t))
-            .filter(|e| self.graph.get(t).map(|g| g.fp == e.fp).unwrap_or(false) && (e.tool.is_empty() || e.tool == self.cur_tool))
+            .filter(|e| self.graph.get(t).map(|g| g.fp == e.fp).unwrap_or(false) && e.made_with(self.a, &self.cur_tool))
             .filter(|e| !(e.unbuilt && self.broad.get(t) == Some(&true)))
             .filter(|e| e.stop_at == stop_globs(self.ch.cfg, &self.a.name()) && e.by_function == function_globs(self.ch.cfg, &self.a.name()))
     }

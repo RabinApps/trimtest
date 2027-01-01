@@ -412,7 +412,14 @@ impl Adapter for Dart {
         crate::util::re(&RE, r"\bProcess\.(run|runSync|start)\b|\bIsolate\.spawnUri\b").is_match(&blank_comments(src))
     }
     fn tool_version(&self, abs_root: &Path) -> String {
-        tool_output(&[if self.flutter { "flutter" } else { "dart" }, "--version"], &abs_root.join(&self.root))
+        let version = tool_output(&[if self.flutter { "flutter" } else { "dart" }, "--version"], &abs_root.join(&self.root));
+        // Recordings made before the files that `flutter test --coverage` never lists were kept apart can miss tests: the
+        // suffix retires them. `dart test` lists what it loads, so its recordings are sound.
+        if self.flutter {
+            format!("{version} (unmeasured files apart)")
+        } else {
+            version
+        }
     }
     fn coverage(&self, test: &str, abs_root: &Path, scratch: &Path) -> Option<CoverageRun> {
         if !test.ends_with("_test.dart") {
@@ -498,6 +505,7 @@ impl Adapter for Dart {
                                 if let Ok(r) = p.strip_prefix(&root) {
                                     let r = r.to_string_lossy().replace('\\', "/");
                                     if !seen.contains(&r) {
+                                        cov.unmeasured.insert(r.clone());
                                         cov.opaque.insert(r);
                                     }
                                 }

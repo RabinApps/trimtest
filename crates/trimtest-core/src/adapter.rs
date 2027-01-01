@@ -171,6 +171,10 @@ pub struct Covered {
     /// helpers outside the measured classes). Selection treats the ones a test statically
     /// depends on as executed.
     pub opaque: BTreeSet<String>,
+    /// Files the report leaves out whatever runs in them (test helpers, macros that run in the compiler). That none of
+    /// their functions is listed says nothing, so any change to one counts for a test that depends on it. Only for
+    /// files that are in `opaque`, or that `extends_static` keeps.
+    pub unmeasured: BTreeSet<String>,
     /// Functions (unit keys) of opaque files that certainly did not run. What only they do, such as starting a
     /// process, says nothing about the test; every change to the file still does.
     pub idle: BTreeMap<String, BTreeSet<String>>,
@@ -411,6 +415,11 @@ pub trait Adapter: Send + Sync {
     /// tool invalidates it, since the files it reports may differ.
     fn tool_version(&self, _abs_root: &std::path::Path) -> String {
         String::new()
+    }
+    /// Did recordings of this adapter carry no version before, and can those miss files or functions? Then a recording
+    /// without one is not used. Otherwise it is trusted.
+    fn retires_unversioned_recordings(&self) -> bool {
+        false
     }
     /// Can several units be measured at the same time? Only when a measurement writes nowhere but to its own scratch
     /// directory and the runner's own caches allow it: no build directory or report file that two would share.

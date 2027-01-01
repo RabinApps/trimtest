@@ -352,6 +352,25 @@ pub fn expand_use(tree: &str) -> Vec<String> {
     out
 }
 
+/// Makes `cargo llvm-cov` report the files of `left_out_by_default` too.
+const REPORT_ALL: &str = "--no-default-ignore-filename-regex";
+
+/// Does the installed `cargo llvm-cov` know `REPORT_ALL` (0.7 and later)? It refuses an option it does not know.
+fn can_report_all() -> bool {
+    static KNOWN: OnceLock<bool> = OnceLock::new();
+    *KNOWN.get_or_init(|| {
+        let argv = ["cargo", "llvm-cov", REPORT_ALL, "--version"].map(String::from);
+        trimtest_core::proc::output_with_timeout(&mut trimtest_core::proc::command(&argv, Path::new(".")), std::time::Duration::from_secs(30)).is_ok_and(|o| o.status.success())
+    })
+}
+
+/// Files that `cargo llvm-cov` leaves out of its report by default, whatever runs in them: everything below a `tests`,
+/// `benches` or `examples` directory, and files named `tests.rs`, `*_tests.rs` or `*-tests.rs`.
+fn left_out_by_default(rel: &str) -> bool {
+    let (dirs, file) = rel.rsplit_once('/').unwrap_or(("", rel));
+    dirs.split('/').any(|c| matches!(c, "tests" | "benches" | "examples")) || file == "tests.rs" || file.ends_with("_tests.rs") || file.ends_with("-tests.rs")
+}
+
 impl Rust {
     /// Is this the workspace of the standard library itself? An ordinary project can have a crate called `core`.
     fn holds_std(&self) -> bool {
@@ -362,7 +381,7 @@ impl Rust {
     }
 
     /// Files coverage cannot vouch for: constants/statics and macros are folded into callers, and
-    /// `cargo llvm-cov` leaves out `tests/`, `benches/` and `examples/` helpers entirely.
+    /// `cargo llvm-cov` leaves some files out unless told otherwise (see `left_out_by_default`).
     fn opaque_files(&self, abs_root: &Path) -> Arc<BTreeSet<String>> {
         self.opaque
             .get_or_init(|| {
@@ -382,8 +401,7 @@ impl Rust {
                     if !rel.ends_with(".rs") {
                         continue;
                     }
-                    let helper = rel.split('/').any(|c| matches!(c, "tests" | "benches" | "examples"));
-                    if helper || pm_dirs.iter().any(|d| under_root(d, &rel)) || std::fs::read_to_string(e.path()).map(|t| re.is_match(&t)).unwrap_or(false) {
+                    if left_out_by_default(&rel) || pm_dirs.iter().any(|d| under_root(d, &rel)) || std::fs::read_to_string(e.path()).map(|t| re.is_match(&t)).unwrap_or(false) {
                         set.insert(rel);
                     }
                 }
@@ -752,7 +770,8 @@ impl Adapter for Rust {
             && re(&RE, r#"(?i)\bcargo\b|target[/\\]|\bcurrent_exe\b|\bdeps[/\\]|CARGO_TARGET_DIR|Command::new\(\s*[^"\s)]"#).is_match(src)
     }
     fn tool_version(&self, abs_root: &Path) -> String {
-        crate::util::tool_output(&["cargo", "llvm-cov", "--version"], &abs_root.join(&self.root))
+        // Recordings made before the files of `left_out_by_default` were measured can miss tests: the suffix retires them.
+        format!("{} (all files)", crate::util::tool_output(&["cargo", "llvm-cov", "--version"], &abs_root.join(&self.root)))
     }
     fn coverage(&self, test: &str, abs_root: &Path, scratch: &Path) -> Option<CoverageRun> {
         let (cdir, info) = self.crate_of(test)?;
@@ -771,6 +790,8 @@ impl Adapter for Rust {
         let out = scratch.join("cov.json");
         let mut argv: Vec<String> = ["cargo", "llvm-cov", "--json", "--output-path"].iter().map(|s| s.to_string()).collect();
         argv.push(out.display().to_string());
+        let report_all = can_report_all();
+        argv.extend(report_all.then(|| REPORT_ALL.to_string()));
         argv.extend(["-p".to_string(), name.clone()]);
         if let Some((target, features)) = self.test_target(test) {
             argv.extend(["--test".to_string(), target]);
@@ -798,9 +819,12 @@ impl Adapter for Rust {
         }
         let root = abs_root.to_path_buf();
         let opaque_static = self.opaque_files(abs_root);
+        // A procedural macro runs in the compiler, where nothing is measured.
+        let macro_dirs: Vec<String> = self.crates.iter().filter(|(_, c)| c.proc_macro).map(|(d, _)| d.clone()).collect();
         // The JSON export above has no per-line data; the same profile re-exported as lcov has.
         let lcov = scratch.join("cov.lcov");
-        let report: Vec<String> = ["cargo", "llvm-cov", "report", "--lcov", "--output-path"].iter().map(|s| s.to_string()).chain([lcov.display().to_string()]).collect();
+        let report: Vec<String> =
+            ["cargo", "llvm-cov", "report", "--lcov", "--output-path"].iter().map(|s| s.to_string()).chain([lcov.display().to_string()]).chain(report_all.then(|| REPORT_ALL.to_string())).collect();
         Some(CoverageRun {
             before: Box::new(|| {}),
             steps: vec![(Command { cwd: self.root.clone(), argv }, vec![]), (Command { cwd: self.root.clone(), argv: report }, vec![])],
@@ -809,8 +833,10 @@ impl Adapter for Rust {
                 let mut cov = Covered::default();
                 cov.opaque.extend(opaque_static.iter().cloned());
                 cov.extends_static = doctests_too;
+                cov.unmeasured = opaque_static.iter().filter(|f| (!report_all && left_out_by_default(f)) || macro_dirs.iter().any(|d| under_root(d, f))).cloned().collect();
                 for (f, covered, count) in crate::cov::llvm_cov_files(&text)? {
                     let Some(rel) = crate::cov::to_repo_rel(&root, &root, &f) else { continue };
+                    cov.unmeasured.remove(&rel);
                     if covered > 0 {
                         cov.files.insert(rel.clone());
                     }
@@ -818,8 +844,9 @@ impl Adapter for Rust {
                         cov.opaque.insert(rel);
                     }
                 }
-                // Executed lines enable function-level selection. A file without them stays file-level.
-                if let Ok(text) = std::fs::read_to_string(&lcov) {
+                // Executed lines enable function-level selection. A file without them stays file-level. So does everything
+                // when there are doctests: which functions those ran is not known.
+                if let Some(text) = (!doctests_too).then(|| std::fs::read_to_string(&lcov).ok()).flatten() {
                     for (f, covered, _) in crate::cov::lcov_files(&text) {
                         let Some(rel) = crate::cov::to_repo_rel(&root, &root, &f) else { continue };
                         if !covered.is_empty() {
@@ -1160,6 +1187,32 @@ mod tests {
         assert_eq!(none.run_commands(&["a.rs".to_string()], false)[0].argv, s(&["cargo", "test", "--workspace"]));
     }
 
+    /// Without `REPORT_ALL` (an older `cargo llvm-cov`) the left-out files are known to be used, not which functions ran.
+    #[test]
+    fn files_left_out_of_the_report_are_unmeasured_unless_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        let scratch = tempfile::tempdir().unwrap();
+        for p in ["src/lib.rs", "src/m/tests.rs", "src/unit_tests.rs", "src/latests.rs", "tests/common/mod.rs", "tests/it.rs", "mac/src/lib.rs"] {
+            let f = dir.path().join(p);
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(f, "pub struct S;\n#[test] fn t() {}\n").unwrap();
+        }
+        let r = rs("", &[("", "[package]\nname = \"app\"\n"), ("mac", "[package]\nname = \"mac\"\n[lib]\nproc-macro = true\n")]);
+        let parse = |files: &[&str]| {
+            let files: Vec<_> = files.iter().map(|f| serde_json::json!({ "filename": dir.path().join(f), "summary": { "lines": { "count": 1, "covered": 1 } } })).collect();
+            std::fs::write(scratch.path().join("cov.json"), serde_json::json!({ "data": [{ "files": files }] }).to_string()).unwrap();
+            (r.coverage("tests/it.rs", dir.path(), scratch.path()).unwrap().parse)().unwrap().unmeasured.into_iter().collect::<Vec<_>>()
+        };
+        let mut want = vec!["mac/src/lib.rs"];
+        if !can_report_all() {
+            want.extend(["src/m/tests.rs", "src/unit_tests.rs", "tests/common/mod.rs", "tests/it.rs"]);
+        }
+        assert_eq!(parse(&["src/lib.rs"]), want);
+        want.retain(|f| *f != "mac/src/lib.rs");
+        assert_eq!(parse(&["src/lib.rs", "mac/src/lib.rs"]), want, "the macro crate's own tests do measure it");
+        assert!(left_out_by_default("tests.rs") && left_out_by_default("a/b-tests.rs") && !left_out_by_default("src/latests.rs") && !left_out_by_default("src/tests_a.rs"));
+    }
+
     #[test]
     fn coverage_argv_targets_the_harness_that_owns_the_test() {
         let dir = tempfile::tempdir().unwrap();
@@ -1178,7 +1231,7 @@ mod tests {
         w("src/doc_only.rs", "/// ```\n/// 1;\n/// ```\npub fn f() {}\n");
         let manifest = "[package]\nname = \"my-app\"\n[[test]]\nname = \"slow\"\npath = \"it/slow.rs\"\nrequired-features = [\"big\", \"x\"]\n";
         let r = rs("", &[("", manifest)]);
-        let argv = |t: &str| -> Vec<String> { r.coverage(t, dir.path(), scratch.path()).unwrap().steps[0].0.argv.clone() };
+        let argv = |t: &str| -> Vec<String> { r.coverage(t, dir.path(), scratch.path()).unwrap().steps[0].0.argv.iter().filter(|a| *a != REPORT_ALL).cloned().collect() };
         let tail = |t: &str| argv(t)[5..].to_vec();
         let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
         assert_eq!(&argv("src/lib.rs")[..3], &["cargo", "llvm-cov", "--json"]);
