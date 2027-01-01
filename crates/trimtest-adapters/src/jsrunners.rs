@@ -36,6 +36,12 @@ pub struct Peers {
     pub vite_plus: bool,
     /// What the Vitest config includes (`None` without a config file).
     pub vitest: Option<crate::jsdiscovery::VitestRules>,
+    /// The further configs that the `test` script runs Vitest with, for every runner of the project: their tests are Vitest's.
+    pub vitest_more: Vec<crate::jsdiscovery::VitestRules>,
+    /// Does the `test` script only run Vitest with such configs, never with the project's own?
+    pub vitest_only_more: bool,
+    /// The config that this adapter runs Vitest with, if it is one of those: (path in the project, label).
+    pub vitest_config: Option<(String, String)>,
     /// The Playwright config of this adapter, or of a directory's unit runners (`None` without one).
     pub playwright: Option<crate::jsdiscovery::PwRules>,
     /// Claude Code plugins inside this one, which run on their own.
@@ -176,10 +182,7 @@ fn candidate(p: &Peers, f: Flavor, root: &str, rel: &str, in_e2e: bool, test_glo
     let r = trimtest_core::adapter::strip_root(root, rel);
     match f {
         Flavor::Jest => !in_e2e && (suffix || r.starts_with("__tests__/") || r.contains("/__tests__/") || test_globs.iter().any(|g| crate::js::test_glob_matches(g, rel, None))),
-        Flavor::Vitest => match &p.vitest {
-            Some(v) => v.matches(rel),
-            None => !in_e2e && suffix,
-        },
+        Flavor::Vitest => p.vitest_more.iter().any(|v| v.matches(rel)) || p.vitest.as_ref().map_or(!in_e2e && suffix, |v| v.matches(rel)),
         Flavor::Playwright => in_e2e && (suffix || test_globs.iter().any(|g| trimtest_core::glob::matches(g, rel))),
         Flavor::Bun => !in_e2e && (suffix || stem.ends_with("_test") || stem.ends_with("_spec") || p.matches_config(f, rel)),
         Flavor::Deno => {
@@ -561,6 +564,70 @@ fn scan_imports(root: &Path, dir: &str, packages: &BTreeSet<String>) -> (bool, b
         }
     }
     (node, bun)
+}
+
+/// The Vitest runs of the package's `test` script: the config each names (`vitest run --config x.ts`), relative to the
+/// package, or `None` for the project's own. Scripts that only others start are left out: those often need a database or
+/// a browser.
+pub fn vitest_runs(pkg: &serde_json::Value) -> BTreeSet<Option<String>> {
+    let script = |name: &str| pkg["scripts"][name].as_str().map(String::from);
+    let names: Vec<String> = pkg["scripts"].as_object().map(|o| o.keys().cloned().collect()).unwrap_or_default();
+    // `test:*` of `run-s`, where a star stops at a colon.
+    let named = |w: &str| {
+        let w = w.strip_prefix("npm:").unwrap_or(w);
+        let pattern = w.replace(':', "/");
+        names.iter().filter(|n| *n == w || w.contains('*') && trimtest_core::glob::matches(&pattern, &n.replace(':', "/"))).cloned().collect::<Vec<_>>()
+    };
+    let (mut seen, mut todo, mut out) = (BTreeSet::new(), Vec::from_iter(script("test")), BTreeSet::new());
+    while let Some(text) = todo.pop() {
+        if !seen.insert(text.clone()) {
+            continue;
+        }
+        for words in commands(&text) {
+            // What runs elsewhere is not this package's.
+            if words.first().is_some_and(|w| w == "cd") {
+                break;
+            }
+            let tool = |i: &usize| file_name(&words[*i]) == "vitest" || file_name(&words[*i]) == "vp" && words.get(i + 1).is_some_and(|w| w == "test");
+            let runs = |w: &String| matches!(file_name(w), "npm" | "pnpm" | "yarn" | "bun" | "npm-run-all" | "run-s" | "run-p" | "concurrently" | "--run");
+            // `npm run vitest` starts the script of that name.
+            let script_named = |i: &usize| *i > 0 && (words[i - 1] == "run" || words[i - 1] == "--run") && !named(&words[*i]).is_empty();
+            let Some(at) = (0..words.len()).find(|i| tool(i) && !script_named(i)) else {
+                let elsewhere = words.iter().any(|w| matches!(w.as_str(), "--cwd" | "--prefix" | "--filter" | "-C" | "-F" | "-w" | "--workspace" | "workspace"));
+                if words.iter().any(runs) && !elsewhere {
+                    todo.extend(words.iter().flat_map(|w| named(w)).filter_map(|n| script(&n)));
+                    // `concurrently "npm run a" "npm run b"`
+                    todo.extend(words.iter().filter(|w| w.contains(' ')).cloned());
+                }
+                continue;
+            };
+            let args = &words[at + 1..];
+            if args.iter().any(|a| ["--root", "-r", "--dir"].iter().any(|f| a == f || a.starts_with(&format!("{f}=")))) {
+                continue;
+            }
+            let value = |(i, a): (usize, &String)| if a == "--config" || a == "-c" { args.get(i + 1).cloned() } else { a.strip_prefix("--config=").map(String::from) };
+            match args.iter().enumerate().find_map(value) {
+                None => out.extend([None]),
+                Some(v) => out.extend(normalize(&v).filter(|v| !v.starts_with("..") && !v.starts_with('/')).map(Some)),
+            }
+        }
+    }
+    out
+}
+
+/// The words of each command of a script. A separator inside quotes belongs to a word.
+fn commands(script: &str) -> Vec<Vec<String>> {
+    let (mut parts, mut quote) = (vec![String::new()], None);
+    for c in script.chars() {
+        match quote {
+            None if matches!(c, '&' | ';' | '|') => parts.push(String::new()),
+            _ => {
+                quote = if quote == Some(c) { None } else { quote.or(Some(c).filter(|c| matches!(c, '"' | '\''))) };
+                parts.last_mut().unwrap().push(c);
+            }
+        }
+    }
+    parts.iter().map(|p| shell_words(p)).filter(|w| !w.is_empty()).collect()
 }
 
 /// Does a script of this package run its tests with Vite+ (`vp test`)?

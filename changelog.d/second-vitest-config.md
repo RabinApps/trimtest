@@ -1,0 +1,1 @@
+- Vitest: when the `test` script runs Vitest again with another config (`vitest run --config vite.shared.config.ts`), the tests of that config are found and run with it. Aliases written as a pattern (`/^@\//`) or with a template string are read in such a config and in configs built from other files.

@@ -21,7 +21,7 @@ pub fn discover(root: &Path) -> Result<String> {
         let app = Some(relative(folder)).filter(|f| !f.is_empty()).unwrap_or_else(|| ".".into());
         let name: String = format!("desktop-{app}").chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
         found += &format!(
-            "# Only on Linux so far. It presses every button it finds: make sure that the app uses a test account.\n\
+            "# Only on Linux and Windows so far. It presses every button it finds: make sure that the app uses a test account.\n\
              # Build it first: trimfuzz does not. Without the two options, its windows and its errors cannot be seen.\n\
              [[desktop]]\nname = {}\ncommand = {}\n\n",
             json!(name.trim_end_matches('-')),

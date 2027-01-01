@@ -67,6 +67,7 @@ pattern!(PYTHON_PLACE, r#"(?m)^  File "(.+?)", line (\d+), in .*$"#);
 pattern!(PYTHON_ERROR, r"(?m)^\w[\w.]*(?:Error|Exception|Interrupt|Exit|Warning)\b.*$");
 pattern!(NODE, r"(?m)^(?:Uncaught )?(\w*Error)\b.*\n(?:.*\n)*?\s+at (.+)$");
 pattern!(JAVA, r#"(?m)^Exception in thread ".*?" ([\w.$]+).*(?:\n\s+at (.+)$)?"#);
+pattern!(DOTNET, r"(?m)^Unhandled (?:exception\. |Exception: )([\w+`]+(?:\.[\w+`]+)+|[\w+`]+:).*(?:\n(?:.*\n)*?\s+at (\S+\(.*?\))(?: in .*)?\r?$)?");
 pattern!(VARIES, r#"0x[0-9a-fA-F]+|\d+|'[^']*'|"[^"]*"|`[^`]*`"#);
 
 impl Oracle {
@@ -155,6 +156,9 @@ pub fn uncaught(err: &str) -> Option<String> {
     if let Some(c) = JAVA.captures(err) {
         return Some(format!("{} at {}", &c[1], c.get(2).map_or("", |m| m.as_str())));
     }
+    if let Some(c) = DOTNET.captures(err) {
+        return Some(format!("{} at {}", c[1].trim_end_matches(':'), c.get(2).map_or("", |m| m.as_str())));
+    }
     NODE.captures(err).map(|c| format!("{} at {}", &c[1], file_name(c[2].trim_end_matches(')'))))
 }
 
@@ -174,7 +178,9 @@ pub fn uncaught_while_running(err: &str) -> Vec<String> {
             from = None;
         }
     }
-    pieces.into_iter().filter_map(uncaught).collect()
+    // What Rust says after a panic in a function that C called, such as one for a click. It ends the program.
+    let follows = |piece: &str| piece.contains("panic in a function that cannot unwind");
+    pieces.iter().enumerate().filter(|(i, p)| *i == 0 || !follows(p)).filter_map(|(_, p)| uncaught(p)).collect()
 }
 
 /// The place in a dependency or in Rust itself, without the folder that differs between computers.
@@ -221,14 +227,31 @@ fn crashed(status: std::process::ExitStatus) -> Option<String> {
 
 #[cfg(not(unix))]
 fn crashed(status: std::process::ExitStatus) -> Option<String> {
-    let code = status.code()? as u32;
+    let code = match status.code()? as u32 {
+        // An exception while the app handled a message to its window, whatever it was. The same crash ends with this at one
+        // time and with its own code at another, so it has to have one name.
+        0xc000_041d => 0xc000_0005,
+        code => code,
+    };
     // Windows reports an exception as an error status, such as 0xc0000005 for a bad memory access.
-    (0xc000_0000..0xd000_0000).contains(&code).then(|| format!("exception {code:#x}"))
+    // .NET has two of its own, for an exception that nothing handled and for `FailFast`.
+    // One is for Ctrl-C.
+    ((0xc000_0000..0xd000_0000).contains(&code) && code != 0xc000_013a || [0xe043_4352, 0x8013_1623].contains(&code)).then(|| format!("exception {code:#x}"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn a_crash_has_one_name_whether_or_not_windows_wraps_it() {
+        use std::os::windows::process::ExitStatusExt;
+        let name = |code| crashed(std::process::ExitStatus::from_raw(code));
+        assert_eq!(name(0xc000_0005).unwrap(), "exception 0xc0000005");
+        assert_eq!(name(0xc000_041d), name(0xc000_0005));
+        assert_eq!(name(0xc000_013a), None);
+    }
 
     #[test]
     fn errors_have_the_same_signature_whatever_the_input_and_the_computer() {
@@ -245,6 +268,8 @@ mod tests {
         let chained = format!("{}\nDuring handling of the above exception, another exception occurred:\n\n{}", error("KeyError", 1), error("ValueError", 2));
         let err = format!("hello\n{}{chained}{}Exception in thread \"AWT-EventQueue-0\" java.lang.NullPointerException\n\tat A.b(A.java:3)\n", error("TypeError", 9), error("KeyError", 4));
         assert_eq!(uncaught_while_running(&err), ["TypeError: bad at a.py:9", "ValueError: bad at a.py:2", "KeyError: bad at a.py:4", "java.lang.NullPointerException at A.b(A.java:3)"]);
+        let twice = "thread 'main' (7) panicked at src/main.rs:3:22:\ncannot pay\nnote: run with `RUST_BACKTRACE=1`\n\nthread 'main' (7) panicked at library/core/src/panicking.rs:225:5:\npanic in a function that cannot unwind\nstack backtrace:\n";
+        assert_eq!(uncaught_while_running(twice), ["panicked at src/main.rs:3"]);
         assert!(uncaught_while_running("TypeError: logged\n    at f (/tmp/x/a.js:1:27)\n").is_empty());
     }
 
@@ -259,6 +284,11 @@ mod tests {
         assert_eq!(uncaught(go).unwrap(), "panic: runtime error: index out of range [_] with length _");
         let java = "Exception in thread \"main\" java.lang.NumberFormatException: For input string: \"x\"\n\tat A.main(A.java:3)\n";
         assert_eq!(uncaught(java).unwrap(), "java.lang.NumberFormatException at A.main(A.java:3)");
+        let dotnet = "Unhandled exception. System.InvalidOperationException: nothing in cart 3\n   at Shop.Cart.Pay(Int32 n) in /src/Cart.cs:line 12\n   at Program.Main()\n";
+        assert_eq!(uncaught(dotnet).unwrap(), "System.InvalidOperationException at Shop.Cart.Pay(Int32 n)");
+        let framework = "Unhandled Exception: System.Exception: closed\r\n at noon in Paris\r\n   at Shop.Cart.Pay() in C:\\src\\Cart.cs:line 12\r\n";
+        assert_eq!(uncaught(framework).unwrap(), "System.Exception at Shop.Cart.Pay()");
+        assert_eq!(uncaught("Unhandled exception. CartException: empty\n   at Cart.Pay()\n").unwrap(), "CartException at Cart.Pay()");
         assert_eq!(uncaught("error: no such file\n"), None);
     }
 }
