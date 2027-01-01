@@ -37,7 +37,10 @@ final class Shop: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
     }
 }
 
-let shop = Shop()
-NSApplication.shared.setActivationPolicy(.regular)
-NSApplication.shared.delegate = shop
-NSApplication.shared.run()
+// It runs on the main thread, which the compiler does not know in a file with this name.
+MainActor.assumeIsolated {
+    let shop = Shop()
+    NSApplication.shared.setActivationPolicy(.regular)
+    NSApplication.shared.delegate = shop
+    NSApplication.shared.run()
+}
