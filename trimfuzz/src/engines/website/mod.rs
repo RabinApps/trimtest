@@ -111,7 +111,11 @@ impl Engine for Website {
             if left < Duration::from_secs(1) {
                 break;
             }
-            run.walk(&mut session, left.min(WALK))?;
+            match run.walk(&mut session, left.min(WALK)) {
+                // Ctrl-C while the server starts again. What was found before is still shown.
+                Err(_) if stop.load(Ordering::SeqCst) => break,
+                other => other?,
+            }
         }
         run.finish(started.elapsed())
     }
