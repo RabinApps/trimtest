@@ -21,6 +21,12 @@ A project nested under another is its own project **unless** it is a workspace m
 workspaces, `go.work` and `replace`, uv and PDM workspaces, and Cargo and Gradle or Maven modules. Members are part
 of their parent, so a change in one member can select tests in another.
 
+Two separate projects can also use each other by a path, such as `core = { path = "../core" }` in a `pyproject.toml` or a
+`Cargo.toml`. A change in `core` then runs every test of the project built from it, also through a third project. This
+covers Python, Rust, JavaScript (`file:` and `link:`), PHP (Composer `path` repositories), Ruby (Gemfile), Gradle
+(`includeBuild`), Swift, Elixir and Zig. Go, Dart and .NET follow the import into the other project instead, and select
+only the tests that reach it. The test files and the documentation of `core` do not count.
+
 A project with no tests runs no commands, so a nested example package does not make a runner fail with "no tests ran".
 
 Workspace members that have their own Playwright config are detected as Playwright projects of their own; see

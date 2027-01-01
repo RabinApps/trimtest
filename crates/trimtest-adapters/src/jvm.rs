@@ -1,3 +1,4 @@
+use crate::pathdeps;
 use crate::util::*;
 use regex::Regex;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -63,6 +64,11 @@ const JAVA_STYLE: Style = Style {
     single_quote: SingleQuote::Char,
     keep_comment: keep_nothing,
 };
+
+/// Packages the compiler imports into every file: Kotlin's, and `java.lang`. Only a repository that holds such a
+/// library itself declares them.
+const DEFAULT_IMPORTS: &[&str] =
+    &["java.lang", "kotlin", "kotlin.annotation", "kotlin.collections", "kotlin.comparisons", "kotlin.io", "kotlin.jvm", "kotlin.ranges", "kotlin.sequences", "kotlin.text"];
 
 pub struct Jvm {
     pub root: String,
@@ -1032,6 +1038,8 @@ impl Adapter for Jvm {
             }
         } else if spec.starts_with("kt-top:") {
             out.extend(idx.provided(spec));
+            // Their users are as nameless in Kotlin's own standard library, which every Kotlin file imports.
+            out.extend(DEFAULT_IMPORTS.iter().flat_map(|p| idx.provided(&format!("kt-top:{p}"))));
         } else if spec.starts_with("qual:") {
             // A qualifier is not a bean name. Spring also matches qualifiers the source cannot show
             // (`<qualifier value="fast"/>` in XML), and an XML qualifier can sit on a bean beside a source
@@ -1047,12 +1055,16 @@ impl Adapter for Jvm {
                 for n in names.split(',') {
                     let fq = if pkg.is_empty() { n.to_string() } else { format!("{pkg}.{n}") };
                     out.extend(idx.provided(&format!("fq:{fq}")));
+                    out.extend(DEFAULT_IMPORTS.iter().flat_map(|p| idx.provided(&format!("fq:{p}.{n}"))));
                 }
             }
         }
         out.sort();
         out.dedup();
         out
+    }
+    fn path_dependencies(&self, repo: &Path) -> Vec<String> {
+        pathdeps::closure([self.root.clone()], |d| pathdeps::gradle(repo, d))
     }
     fn full_run_triggers(&self) -> Vec<String> {
         [

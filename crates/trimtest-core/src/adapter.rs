@@ -270,6 +270,12 @@ pub trait Adapter: Send + Sync {
     fn external_roots(&self) -> Vec<String> {
         Vec::new()
     }
+    /// Repo-relative directories of other projects in the repo at `repo` that this one builds from (a path dependency
+    /// such as `../core`), closed transitively. A change to the code in one can change any test here, so it forces a
+    /// full run unless the edges of this adapter reach into it.
+    fn path_dependencies(&self, _repo: &std::path::Path) -> Vec<String> {
+        Vec::new()
+    }
     /// Is this non-zero exit a pass of the runner itself, not a failure? A runner that exits non-zero when a filter
     /// matches no test (`dart test` with a tag that selects nothing: "No tests ran") says nothing about the tests.
     /// Such a run counts as clean, and `verify_ran` still has to prove the tests ran. `output_tail` is the end of

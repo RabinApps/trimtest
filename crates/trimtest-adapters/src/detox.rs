@@ -115,6 +115,9 @@ impl Adapter for Detox {
         out.dedup();
         out
     }
+    fn path_dependencies(&self, repo: &std::path::Path) -> Vec<String> {
+        crate::pathdeps::closure([self.root.clone()], |d| crate::pathdeps::npm(repo, d))
+    }
     fn full_run_triggers(&self) -> Vec<String> {
         let r = |p: &str| join(&self.root, p);
         let mut t: Vec<String> = [
