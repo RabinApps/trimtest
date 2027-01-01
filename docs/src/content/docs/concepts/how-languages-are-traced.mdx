@@ -71,7 +71,7 @@ that test then falls back to the static graph. The [safety rules](/concepts/safe
 
 <TraceFlow id="dotnet" />
 
-## C and C++, Zig, Elixir, SQL and device runners
+## C and C++, Zig, Elixir, SQL, shell and device runners
 
 <TraceFlow id="cpp" />
 
@@ -82,6 +82,8 @@ that test then falls back to the static graph. The [safety rules](/concepts/safe
 <TraceFlow id="elixir" />
 
 <TraceFlow id="sql" />
+
+<TraceFlow id="shell" />
 
 <TraceFlow id="device" />
 
@@ -109,6 +111,7 @@ that test then falls back to the static graph. The [safety rules](/concepts/safe
 | Zig | static graph, conservative around named modules | not recorded | static graph only |
 | Elixir | static graph | not recorded | static graph only |
 | SQL / PostgreSQL | static graph | not recorded | static graph only |
+| Shell scripts | scripts they source or run, files they name | not recorded | static graph only |
 | C and C++ (CMake) | what CMake links into each test program, plus `#include` | not recorded | static graph only |
 | Device and E2E runners | static graph | not recorded | static graph only |
 

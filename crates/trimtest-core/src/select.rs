@@ -120,7 +120,7 @@ fn is_inert(path: &str) -> bool {
 }
 
 /// Extensions of files that are program text some adapter parses for imports.
-const CODE_EXT: &[&str] = &[
+pub const CODE_EXT: &[&str] = &[
     "js", "jsx", "mjs", "cjs", "ts", "tsx", "mts", "cts", "py", "pyi", "rs", "go", "java", "kt", "kts", "rb", "php", "cs", "fs", "vb", "ex", "exs", "erl", "hrl", "dart", "swift", "m", "mm", "h",
     "hpp", "hh", "hxx", "inl", "ipp", "tpp", "c", "cc", "cpp", "cxx", "cu", "zig", "scala", "groovy", "gradle",
 ];
@@ -138,7 +138,7 @@ pub fn is_runtime_data(path: &str) -> bool {
 /// `LICENSE`) anywhere in the tree, or a markup document (`.md`, `.rst`) under a `docs`/`doc` directory.
 /// These are the only inert changes that stay silent. Any other inert file, including a data or text file
 /// under `docs/`, is reported as unobserved, because a test may load it through a path it computes.
-fn is_doc_noise(path: &str) -> bool {
+pub fn is_doc_noise(path: &str) -> bool {
     if !is_inert(path) {
         return false;
     }
@@ -938,7 +938,7 @@ fn full_run_reason(ch: &Change, a: &dyn Adapter, graph: &BTreeMap<String, CacheE
             || (ch.cfg.full_run.default_hit(c)
                 && match ci_scope(c) {
                     Some(dir) => under_root(dir, a.root()) || under_root(a.root(), dir),
-                    None => trigger_applies(a.root(), c) || !ch.adapters.iter().any(|x| trigger_applies(x.root(), c)),
+                    None => trigger_applies(a.root(), c) || !ch.adapters.iter().any(|x| x.holds_projects() && trigger_applies(x.root(), c)),
                 });
         if t_hit || extra.iter().any(|g| glob::matches_trigger(g, c)) {
             covered.insert(c.clone());

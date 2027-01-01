@@ -1,0 +1,251 @@
+//! Shell scripts: bats, shunit2, and plain sh, bash and zsh test scripts. Static tier only.
+//!
+//! One project covers the whole repository, as scripts call each other across folders. A script depends on the scripts
+//! it sources, runs or names, found by the end of their path (see [`reach`]), and it *reads* every other file it names,
+//! so a change to a template or a fixture selects the tests that use it. Whatever cannot be followed (a program in
+//! another language, a compiled one, a computed path) makes the script depend on every file.
+mod find;
+mod lex;
+mod names;
+mod reach;
+
+use crate::util::*;
+use find::Files;
+use reach::{ends_in, is_below, uses, Uses};
+use std::collections::BTreeSet;
+use std::path::Path;
+use trimtest_core::adapter::{join, parent};
+use trimtest_core::{glob, hash_str, Adapter, Command, Extracted, Index};
+
+/// Prefix of an import: the end of the path of a script, which may hold `*`.
+const PATH: &str = "path:";
+/// Prefix of an import: every script below a folder.
+const TREE: &str = "tree:";
+/// Every file of the repository.
+const ALL: &str = "**";
+
+pub struct Shell {
+    files: Files,
+    /// Command prefix for plain scripts (`[runner] shell = "docker compose exec -T app"`).
+    prefix: Vec<String>,
+    /// The command that runs bats files.
+    bats: Vec<String>,
+}
+
+/// Read a script without a repository around it, for the fuzz targets.
+#[cfg(fuzzing)]
+pub fn read(text: &str) {
+    std::hint::black_box(uses(&lex::parse(text), &reach::Known::default()));
+}
+
+/// Could the repository have shell tests? Cheap, so that other repositories are not read a second time.
+pub fn possible(repo: &Path, markers: &std::collections::BTreeMap<String, Vec<String>>) -> bool {
+    let named = |n: &String| matches!(ext(n), "sh" | "bash" | "zsh" | "ksh" | "bats" | "test") || !n.contains('.') && n.contains("test");
+    // A bats file without an extension says what it is in its first line.
+    markers.values().flatten().any(named) || markers.iter().any(|(d, names)| names.iter().any(|n| !n.contains('.') && find::is_shell_line(&find::first_line(&repo.join(d).join(n)))))
+}
+
+impl Shell {
+    /// The shell tests of `repo`, if it has any or `forced` says so.
+    pub fn load(repo: &Path, forced: bool, globs: &[String], prefix: Vec<String>, bats: Vec<String>) -> Option<Shell> {
+        let files = Files::load(repo);
+        let is_test = |f: &String| globs.iter().any(|g| glob::matches(g, f)) || files.is_test(f, &String::from_utf8_lossy(&std::fs::read(repo.join(f)).unwrap_or_default()));
+        if !forced && !files.known.shell.iter().any(is_test) {
+            return None;
+        }
+        // A copy of bats in the repository is the version the tests were written for.
+        let own = files.bats.iter().map(|d| join(d, "bin/bats")).filter(|b| repo.join(b).is_file()).min_by_key(|b| b.len());
+        let bats = match own {
+            Some(b) if bats.is_empty() => vec!["bash".to_string(), b],
+            _ => bats.into_iter().chain(["bats".to_string()]).collect(),
+        };
+        Some(Shell { files, prefix, bats })
+    }
+
+    fn uses(&self, src: &str) -> Uses {
+        uses(&lex::parse(src), &self.files.known)
+    }
+
+    /// Why this script can use any file. A test starts in the folder of the repository.
+    fn any(&self, u: &Uses, is_test: bool) -> Option<String> {
+        let f = &self.files;
+        // What it starts in a folder of the repository works on that folder.
+        let there = || find::from_here(&u.there, &f.known, &f.anywhere, &f.anywhere_in);
+        let unsettled = || (!f.settled).then(|| "in a repository whose functions call each other too deep to follow".to_string());
+        u.any.clone().or_else(unsettled).or_else(there).or_else(|| is_test.then(|| find::from_here(&u.here, &f.known, &f.anywhere, &f.anywhere_in)).flatten())
+    }
+
+    /// The shell named in the first line, with its options.
+    fn interpreter(&self, rel: &str) -> Vec<String> {
+        let line = self.files.shebang.get(rel).map(String::as_str).unwrap_or("");
+        let words: Vec<&str> = line.trim_start_matches("#!").split_whitespace().skip_while(|w| file_name(w) == "env" || w.starts_with("-S")).collect();
+        match words.split_first() {
+            Some((sh, options)) => std::iter::once(file_name(sh)).chain(options.iter().copied()).map(String::from).collect(),
+            None => vec![if matches!(ext(rel), "zsh" | "ksh") { ext(rel) } else { "bash" }.to_string()],
+        }
+    }
+}
+
+/// A path ending as globs: everything but `*` is literal, and a `*` can hold folders too.
+fn to_globs(p: &str) -> Vec<String> {
+    let mut out = vec![String::from("**/")];
+    for (i, text) in p.split('*').enumerate() {
+        // Each star doubles the globs, so from the fourth on it is always both.
+        let stars: &[&str] = match i {
+            0 => &[""],
+            1..=3 => &["*", "*/**/*"],
+            _ => &["*"],
+        };
+        out = out.iter().flat_map(|o| stars.iter().map(move |s| format!("{o}{s}{}", glob::escape(text)))).collect();
+    }
+    out
+}
+
+impl Adapter for Shell {
+    fn name(&self) -> String {
+        "shell".into()
+    }
+    fn root(&self) -> &str {
+        ""
+    }
+    fn holds_projects(&self) -> bool {
+        false
+    }
+    fn owns(&self, rel: &str) -> bool {
+        self.files.known.shell.contains(rel) || matches!(ext(rel), "sh" | "bash" | "zsh" | "ksh" | "bats") && !self.files.is_framework(rel)
+    }
+    fn shares_data(&self, rel: &str) -> bool {
+        self.owns(rel)
+    }
+    /// The whole text: scripts print their own comments as help, and here-documents hold any text.
+    fn fingerprint(&self, _rel: &str, src: &str) -> String {
+        hash_str(src)
+    }
+    fn extract(&self, rel: &str, src: &str) -> Extracted {
+        let u = self.uses(src);
+        let is_test = self.files.is_test(rel, src);
+        let mut imports: BTreeSet<String> = u.paths.iter().map(|p| format!("{PATH}{p}")).collect();
+        imports.extend(u.trees.iter().map(|t| format!("{TREE}{t}")));
+        let reads = if self.any(&u, is_test).is_some() {
+            vec![ALL.to_string()]
+        } else {
+            // The edges to scripts are enough for a name that only scripts have.
+            let scripts = |p: &&String| p.contains('*') || !self.files.only_scripts(p);
+            u.paths.iter().filter(scripts).flat_map(|p| to_globs(p)).chain(u.trees.iter().flat_map(|t| to_globs(t)).map(|t| format!("{t}/**"))).collect()
+        };
+        Extracted { imports: imports.into_iter().collect(), provides: vec![format!("{PATH}{}", file_name(rel))], is_test, reads }
+    }
+    /// A change to documentation reaches a script only when the script names it, here as everywhere else.
+    fn reads_skip(&self, glob: &str, changed: &str) -> bool {
+        glob == ALL && trimtest_core::select::is_doc_noise(changed)
+    }
+    fn resolve(&self, _from: &str, spec: &str, idx: &Index) -> Vec<String> {
+        let comps = |p: &str| p.split('/').map(String::from).collect::<Vec<_>>();
+        if let Some(p) = spec.strip_prefix(PATH) {
+            let p = comps(p);
+            return match p.last() {
+                Some(name) if !name.contains('*') => idx.provided(&format!("{PATH}{name}")).into_iter().filter(|f| ends_in(f, &p)).collect(),
+                _ => idx.files.iter().filter(|f| ends_in(f, &p)).cloned().collect(),
+            };
+        }
+        let Some(t) = spec.strip_prefix(TREE).map(comps) else { return vec![] };
+        idx.files.iter().filter(|f| is_below(f, &t)).cloned().collect()
+    }
+    fn full_run_triggers(&self) -> Vec<String> {
+        [".gitmodules", ".bats"].iter().map(|s| s.to_string()).chain(self.files.bats.iter().map(|d| format!("{}/**", glob::escape(d)))).collect()
+    }
+    /// bats runs `setup_suite.bash` around the files beside it, which do not name it.
+    fn scope_dir(&self, rel: &str) -> Option<String> {
+        (file_name(rel) == "setup_suite.bash").then(|| parent(rel).to_string())
+    }
+    fn every_file_cause(&self, _rel: &str, src: &str, is_test: bool) -> Option<String> {
+        self.any(&self.uses(src), is_test)
+    }
+    fn discovery_key(&self) -> String {
+        let (k, n) = (&self.files.known, &self.files.named);
+        let mut all: Vec<&String> = k.by_name.values().flatten().collect();
+        all.sort();
+        let mut programs: Vec<&String> = k.programs.iter().collect();
+        programs.sort();
+        format!(
+            "{all:?}{programs:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}",
+            k.shell,
+            k.funcs,
+            k.vars,
+            k.built,
+            k.declared,
+            (&k.ends, &k.loads, &k.sweeping, &k.defined),
+            k.running,
+            k.modest,
+            k.modest_funcs,
+            self.files.anywhere,
+            self.files.anywhere_in,
+            n.by_build,
+            n.by_ci,
+            (&self.files.runners, &self.files.remote),
+            self.files.shebang
+        )
+    }
+    fn run_commands(&self, tests: &[String], _all: bool) -> Vec<Command> {
+        let (bats, plain): (Vec<&String>, Vec<&String>) = tests.iter().partition(|t| self.files.is_bats(t));
+        let mut out = Vec::new();
+        if !bats.is_empty() {
+            out.push(Command { cwd: String::new(), argv: self.bats.iter().cloned().chain(bats.iter().map(|t| safe_arg(t))).collect() });
+        }
+        for t in plain {
+            out.push(Command { cwd: String::new(), argv: self.prefix.iter().cloned().chain(self.interpreter(t)).chain([safe_arg(t)]).collect() });
+        }
+        out
+    }
+    /// One test a command, so that a failure says which one failed.
+    fn batch_size(&self) -> Option<usize> {
+        Some(1)
+    }
+    fn full_run_needs_files(&self) -> bool {
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn shell(files: &[(&str, &str)]) -> (tempfile::TempDir, Shell) {
+        let d = tempfile::tempdir().unwrap();
+        for (p, src) in files {
+            std::fs::create_dir_all(d.path().join(p).parent().unwrap()).unwrap();
+            std::fs::write(d.path().join(p), src).unwrap();
+        }
+        let s = Shell::load(d.path(), true, &[], vec![], vec![]).unwrap();
+        (d, s)
+    }
+
+    fn reads(s: &Shell, src: &str, file: &str) -> bool {
+        s.extract("tests/test-a.sh", src).reads.iter().any(|g| glob::matches(g, file) && !s.reads_skip(g, file))
+    }
+
+    #[test]
+    fn each_script_runs_with_its_own_shell() {
+        let (_d, s) = shell(&[("tests/a.bats", "@test x {\n}\n"), ("-t.test", "#!/bin/zsh -f\n"), ("tests/c_test.sh", "#!/usr/bin/env -S bash -e\n"), ("tests/d_test.zsh", "")]);
+        let argv: Vec<String> = s.run_commands(&["tests/a.bats".into(), "-t.test".into(), "tests/c_test.sh".into(), "tests/d_test.zsh".into()], false).into_iter().map(|c| c.argv.join(" ")).collect();
+        assert_eq!(argv, ["bats tests/a.bats", "zsh -f ./-t.test", "bash -e tests/c_test.sh", "zsh tests/d_test.zsh"]);
+    }
+
+    #[test]
+    fn a_copy_of_bats_runs_the_tests_and_its_changes_run_all_of_them() {
+        let (_d, s) =
+            shell(&[("a.bats", "@test x {\n}\n"), ("test/bats/bin/bats", "#!/bin/bash\n"), ("test/bats/libexec/bats-core/bats-exec-test", "#!/bin/bash\n"), ("test/bats/lib/x.bash", "make\n")]);
+        assert_eq!(s.run_commands(&["a.bats".into()], true)[0].argv, ["bash", "test/bats/bin/bats", "a.bats"]);
+        assert!(!s.owns("test/bats/lib/x.bash") && s.full_run_triggers().iter().any(|g| glob::matches(g, "test/bats/lib/x.bash")));
+    }
+
+    #[test]
+    fn other_files_are_read_by_name_and_docs_only_when_named() {
+        let (_d, s) = shell(&[("tests/test-a.sh", ""), ("conf/app.toml", ""), ("README.md", "")]);
+        assert!(reads(&s, "cat conf/app.toml", "conf/app.toml") && !reads(&s, "cat conf/app.toml", "conf/other.toml"));
+        assert!(reads(&s, "cat \"conf/$1\"", "conf/deep/other.toml"));
+        assert!(reads(&s, "make", "src/x.c") && !reads(&s, "make", "README.md") && reads(&s, "cat README.md", "README.md"));
+        // A file that is gone is still followed by the name it had.
+        assert!(reads(&s, "cat conf/gone.toml", "conf/gone.toml"));
+    }
+}
