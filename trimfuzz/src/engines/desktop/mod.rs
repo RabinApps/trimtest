@@ -569,6 +569,12 @@ fn private_home(command: &mut Command, home: &Path) -> Result<()> {
         }
     }
     command.env("HOME", home);
+    // What a Mac app gets when it asks the system for its home folder.
+    if cfg!(target_os = "macos") {
+        command.env("CFFIXED_USER_HOME", home);
+        std::fs::create_dir_all(home.join("Library/Preferences"))?;
+        return Ok(());
+    }
     // Many apps on Windows ask the system for these folders instead, and get the real ones.
     if cfg!(windows) {
         command.env("USERPROFILE", home);

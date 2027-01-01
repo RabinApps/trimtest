@@ -8,10 +8,10 @@ head:
 
 This page is generated from the [trimfuzz README](https://github.com/RabinApps/trimtest/blob/main/trimfuzz/README.md). New to trimfuzz? Start with the [overview](/trimfuzz/overview/).
 
-Linux and Windows so far. trimfuzz uses the app the way a screen reader does: it asks for the buttons, fields, menus and sliders in
+trimfuzz uses the app the way a screen reader does: it asks for the buttons, fields, menus and sliders in
 its window, and presses or fills in one of them. It never moves the mouse or presses a key, so it cannot reach another
 window. Tried on small GTK 3, Electron, Flutter and Tauri apps with planted bugs, GNOME Calculator (GTK 4) and Mousepad (GTK 3), and on
-Windows on a small app with planted bugs.
+Windows and a Mac on a small app with planted bugs.
 
 ```toml
 [[desktop]]
@@ -25,7 +25,7 @@ dbus-run-session -- xvfb-run -a trimfuzz fuzz shop --time 600
 
 On Linux that gives the app a screen of its own. On Debian and Ubuntu it needs the packages `dbus`, `xvfb`, `xauth` and
 `at-spi2-core`. Without `dbus-run-session` and `xvfb-run` the windows open on your own screen, as they
-always do on Windows. There, run `trimfuzz --allow-network fuzz shop --time 600`: trimfuzz cannot cut off the network.
+always do on Windows and a Mac. There, run `trimfuzz --allow-network fuzz shop --time 600`: trimfuzz cannot cut off the network.
 
 On a Wayland desktop trimfuzz tells the app to use X11 whenever `DISPLAY` is set, so that it does not open there. For an app that
 only knows Wayland, set `WAYLAND_DISPLAY`, `XDG_SESSION_TYPE`, and `GDK_BACKEND` or `QT_QPA_PLATFORM` in `env`.
@@ -43,6 +43,9 @@ only knows Wayland, set `WAYLAND_DISPLAY`, `XDG_SESSION_TYPE`, and `GDK_BACKEND`
 What counts as a failure: a crash, a Rust panic, an error in Python, Java, .NET, Dart, or JavaScript in an Electron or Tauri app, that nothing handled (also when the app
 goes on after it), an app that is stuck, and too much memory (`memory_mb`).
 
+- On a Mac, allow your terminal under System Settings, Privacy & Security, Accessibility. macOS 26 also wants Screen Recording.
+  Name the program inside the app, as in `Shop.app/Contents/MacOS/Shop`. trimfuzz leaves the menu bar alone, because the
+  menu that shuts down the Mac is there.
 - **The app gets an empty home folder** for every session, so it does not see or change your settings. On Windows
   that holds only for apps that look for their folders in the environment: many ask Windows itself, and use your real settings. Let an Electron app use the argument `--user-data-dir`. Anywhere, it can still change
   other files that you can. On Linux it can also talk to the services on the session bus, and `dbus-run-session` gives it a bus of its own.

@@ -28,7 +28,7 @@ it only on software that you own or may test, and never with real accounts or da
 | [A website](/trimfuzz/websites/) | `[[website]]` | Linux, in Chromium |
 | [An Android app](/trimfuzz/android/) | `[[android]]` | Emulator with Android 14 |
 | [An iOS app](/trimfuzz/ios/) | `[[ios]]` | Simulator, on a Mac |
-| [A desktop app](/trimfuzz/desktop/) | `[[desktop]]` | Linux and Windows |
+| [A desktop app](/trimfuzz/desktop/) | `[[desktop]]` | Linux, Windows and macOS |
 
 ## Install
 
@@ -79,14 +79,12 @@ yours. The build matters: with the wrong one, the framework hides its errors fro
 
 | Made with | Android | iOS simulator | Desktop |
 |---|---|---|---|
-| Native | Yes | Yes | Linux and Windows, without `discover` |
+| Native | Yes | Yes | Linux, Windows and macOS, without `discover` |
 | [Flutter](#flutter) | Yes | Yes | Linux |
 | [React Native](#react-native) | Yes | Yes | Not yet |
 | [Expo](#expo) | Yes | Yes | Does not apply |
-| [Electron](#electron) | Does not apply | Does not apply | Linux. Not tried on Windows |
+| [Electron](#electron) | Does not apply | Does not apply | Linux. Not tried on Windows or macOS |
 | Tauri | Not tried | Not tried | Linux, without `discover` |
-
-A Mac as the desktop is not supported yet.
 
 For Android, start an emulator first. For iOS, start a simulator on a Mac with Xcode, for example with
 `xcrun simctl boot "iPhone 17"`.

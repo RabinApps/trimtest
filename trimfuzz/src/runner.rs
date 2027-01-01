@@ -299,10 +299,15 @@ fn started(pid: u32) -> Option<u64> {
     }
 }
 
-/// Only the process itself, so far.
-#[cfg(not(any(target_os = "linux", windows)))]
+/// The process group, which leaves out a child that started a group of its own.
+#[cfg(all(unix, not(target_os = "linux")))]
 pub fn tree_of(pid: u32) -> Vec<u32> {
-    vec![pid]
+    let out = Command::new("ps").args(["-axo", "pgid=,pid="]).output().map(|o| o.stdout).unwrap_or_default();
+    let of_group = |line: &str| {
+        let mut n = line.split_whitespace().map(|n| n.parse::<u32>().ok());
+        (n.next()?? == pid).then(|| n.next().flatten()).flatten()
+    };
+    String::from_utf8_lossy(&out).lines().filter_map(of_group).collect()
 }
 
 /// Whether a program and all it started use more memory than this. While it starts another program, the two can share all

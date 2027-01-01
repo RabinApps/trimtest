@@ -111,10 +111,16 @@ jobs:
       - run: cargo clippy --all-targets --features desktop --locked -- -D warnings
       - run: cargo test --features desktop --locked --test desktop -- --test-threads 4
 
-  # Desktop apps on Windows, on the screen that the runner has.
-  desktop-windows:
-    runs-on: windows-latest
+  # Desktop apps on Windows and on a Mac, on the screen that the runner has.
+  desktop-native:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 30
+    env:
+      TRIMFUZZ_REQUIRE_TOOLS: "1"
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -125,7 +131,7 @@ jobs:
           workspaces: trimfuzz
       - run: cargo clippy --all-targets --features desktop --locked -- -D warnings
       # One at a time: they share the screen.
-      - run: cargo test --features desktop --locked --test desktop_windows -- --test-threads 1
+      - run: cargo test --features desktop --locked --test desktop_native -- --test-threads 1
 
   # The only test of the Android engine on Android itself: an emulator, and an app that crashes behind a button.
   android:

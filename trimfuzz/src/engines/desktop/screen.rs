@@ -2,6 +2,7 @@
 //! key, so a step can only reach the app itself and never another window.
 use super::step::{Element, Kind, Step};
 use anyhow::{bail, Context, Result};
+use std::collections::HashSet;
 use std::time::Duration;
 use xa11y::{capture::CaptureOptions, App, AppExt, Error, Role};
 
@@ -31,11 +32,9 @@ pub enum Look {
 
 /// Whether apps can be seen here at all. It must not start a thread: the network is cut off only after it.
 pub fn ready() -> Result<()> {
-    if cfg!(windows) {
-        return Ok(());
-    }
     if !cfg!(target_os = "linux") {
-        bail!("trimfuzz can use desktop apps only on Linux and Windows so far");
+        // On a Mac this says which permission is missing.
+        return xa11y::provider().map(|_| ()).context("cannot see the apps on this screen");
     }
     let set = |name: &str| std::env::var_os(name).is_some_and(|v| !v.is_empty());
     if !set("DISPLAY") && !set("WAYLAND_DISPLAY") {
@@ -102,7 +101,10 @@ impl Screen {
         // A person cannot use what is behind a dialog that asks for an answer first. The newest one comes last.
         let modal = all.nodes.iter().rposition(|n| n.data().states.modal && n.data().states.visible);
         let within = modal.map_or_else(|| (0..all.nodes.len()).collect(), |at| all.subtree(at));
-        let found = within.into_iter().filter_map(|at| element(&all.nodes[at].element).map(|e| (e, Handle::Seen(Box::new(all.nodes[at].element.clone())))));
+        // The menu bar of a Mac belongs to the app, and in it is the menu that shuts down the computer.
+        let menu_bar: HashSet<usize> =
+            if cfg!(target_os = "macos") { all.nodes.iter().filter(|n| n.data().role == Role::MenuBar).flat_map(|n| all.subtree(n.index)).collect() } else { HashSet::new() };
+        let found = within.into_iter().filter(|at| !menu_bar.contains(at)).filter_map(|at| element(&all.nodes[at].element).map(|e| (e, Handle::Seen(Box::new(all.nodes[at].element.clone())))));
         Look::Elements(found.collect())
     }
 }

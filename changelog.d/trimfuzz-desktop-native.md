@@ -1,0 +1,1 @@
+- `trimfuzz` can fuzz desktop apps on a Mac.

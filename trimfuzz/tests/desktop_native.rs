@@ -1,6 +1,7 @@
-//! trimfuzz must find the bug that tests/fixtures/desktop/shop_windows.rs can be started with, and nothing in the shop
-//! without one. It opens windows on the screen that it runs on.
-#![cfg(all(windows, feature = "desktop"))]
+//! On Windows and on a Mac, trimfuzz must find the bug that a small app made with the system's own controls can be started
+//! with, and nothing in the app without one. Its windows open on the screen that this runs on. On a Mac the terminal needs
+//! the permission "Accessibility", so the tests run there only when `TRIMFUZZ_REQUIRE_TOOLS` is 1.
+#![cfg(all(any(windows, target_os = "macos"), feature = "desktop"))]
 use serde_json::Value;
 use std::path::PathBuf;
 use std::process::{Command, Output};
@@ -13,8 +14,9 @@ fn shop() -> &'static PathBuf {
     let (_, program) = SHOP.get_or_init(|| {
         let dir = tempfile::tempdir().unwrap();
         let program = dir.path().join("shop.exe");
-        let source = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/desktop/shop_windows.rs");
-        assert!(Command::new("rustc").args(["--edition", "2021", "-o"]).arg(&program).arg(source).status().unwrap().success());
+        let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/desktop");
+        let (compiler, source, args) = if cfg!(windows) { ("rustc", "shop_windows.rs", &["--edition", "2021"][..]) } else { ("swiftc", "shop.swift", &[][..]) };
+        assert!(Command::new(compiler).args(args).arg("-o").arg(&program).arg(fixtures.join(source)).status().unwrap().success());
         (dir, program)
     });
     program
@@ -67,29 +69,41 @@ fn text(out: &Output) -> String {
     format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr))
 }
 
-#[test]
-fn finds_a_crash() {
-    Shop::new("crash").finds("crash", r#"exception 0xc0000005 after press button "Pay""#, 3);
+fn ready() -> bool {
+    cfg!(windows) || std::env::var("TRIMFUZZ_REQUIRE_TOOLS").as_deref() == Ok("1")
 }
 
 #[test]
+fn finds_a_crash() {
+    if ready() {
+        Shop::new("crash").finds("crash", if cfg!(windows) { r#"exception 0xc0000005 after press button "Pay""# } else { r#"trap after press button "Pay""# }, 3);
+    }
+}
+
+#[test]
+fn finds_a_hang() {
+    if ready() {
+        Shop::new("hang").finds("hang", r#"did not answer after press button "Pay""#, 3);
+    }
+}
+
+#[test]
+#[cfg(windows)]
 fn finds_a_panic() {
     Shop::new("error").finds("uncaught", "shop_windows.rs:", 3);
 }
 
 #[test]
-fn finds_a_hang() {
-    Shop::new("hang").finds("hang", r#"did not answer after press button "Pay""#, 3);
-}
-
-#[test]
+#[cfg(windows)]
 fn finds_a_crash_from_a_long_text() {
     Shop::new("text").finds("crash", "exception 0xc0000005 after type into", 1);
 }
 
 #[test]
 fn an_app_without_a_bug_has_no_failure() {
-    assert_eq!(Shop::new("").fuzz(30, 1), Vec::<Value>::new());
+    if ready() {
+        assert_eq!(Shop::new("").fuzz(30, 1), Vec::<Value>::new());
+    }
 }
 
 /// WinForms does not say what it shows while a message box is open that a button opened. That is no hang.
