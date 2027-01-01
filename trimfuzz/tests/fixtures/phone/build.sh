@@ -19,7 +19,7 @@ case $framework in
 flutter)
     flutter create --empty --platforms android --org com.acme --project-name shop "$app"
     cp main.dart "$app/lib/main.dart"
-    (cd "$app" && flutter build apk --debug --target-platform android-x64)
+    (cd "$app" && flutter build apk --debug --dart-define=flutter.inspector.structuredErrors=false --target-platform android-x64)
     ;;
 react-native)
     npx --yes @react-native-community/cli@21.1.2 init Shop --version 0.89.1 --package-name com.acme.shop \

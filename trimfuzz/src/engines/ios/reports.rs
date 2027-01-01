@@ -2,7 +2,7 @@
 //!
 //! A crash report is a line of JSON about the file, and then the report, which is JSON too:
 //! <https://developer.apple.com/documentation/xcode/interpreting-the-json-format-of-a-crash-report>.
-use super::super::app_errors::{dart, javascript, seen, Seen};
+use super::super::app_errors::{self, javascript, seen, Seen};
 use crate::oracle::{steady, Kind};
 use regex::Regex;
 use serde_json::Value;
@@ -173,7 +173,7 @@ pub fn messages(log: &str) -> String {
 /// Errors in Dart that the app did not handle. Flutter goes on after one.
 pub fn dart_errors(messages: &str) -> Vec<Seen> {
     let lines: Vec<&str> = messages.lines().map(|l| l.strip_prefix("flutter: ").unwrap_or(l)).collect();
-    (0..lines.len()).filter_map(|at| dart(&lines[at..])).collect()
+    app_errors::dart_errors(&lines)
 }
 
 #[cfg(test)]

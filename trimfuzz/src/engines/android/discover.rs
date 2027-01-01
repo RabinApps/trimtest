@@ -31,7 +31,7 @@ struct App {
 }
 
 const NATIVE: &str = "Build it first, for example with `./gradlew assembleDebug`.";
-const FLUTTER: &str = "Build it first with `flutter build apk --debug`. Only a debug build logs every error.";
+const FLUTTER: &str = "Build it first with `flutter build apk --debug --dart-define=flutter.inspector.structuredErrors=false`. Any other build keeps errors out of the log.";
 const REACT_NATIVE: &str = "Build it first with `./gradlew assembleRelease`. A debug build needs a development server, and hides crashes.";
 const EXPO: &str = "Build it first: `npx expo prebuild -p android`, then `./gradlew assembleRelease` in `android`.";
 

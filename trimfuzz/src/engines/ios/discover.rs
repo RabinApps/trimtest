@@ -122,7 +122,7 @@ fn xcode_build(root: &Path, project: &Path, folder: &Path, target: &str) -> (Str
     // Flutter and React Native both keep the project in `ios`.
     let above = folder.parent().filter(|_| folder.ends_with("ios"));
     if let Some(flutter) = above.filter(|p| p.join("pubspec.yaml").is_file()) {
-        let build = "Build it first with `flutter build ios --simulator --debug`. Only a debug build logs every error.";
+        let build = "Build it first with `flutter build ios --simulator --debug --dart-define=flutter.inspector.structuredErrors=false`. Any other build keeps errors out of the log.";
         return (shown(&flutter.join(format!("build/ios/iphonesimulator/{target}.app"))), build.into());
     }
     let react_native = above.is_some_and(|p| p.join("package.json").is_file());

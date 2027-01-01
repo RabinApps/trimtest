@@ -9,7 +9,7 @@
 //!   gives the same text to monkey
 //! - React Native: `ExceptionsManagerModule.kt` and `JSStackTrace.kt`
 //! - Flutter: `runtime/dart_vm_initializer.cc` in the engine, and `foundation/assertions.dart` in the framework
-use super::super::app_errors::{dart, javascript, seen, Seen};
+use super::super::app_errors::{dart_errors, javascript, seen, Seen};
 use crate::oracle::{steady, Kind};
 use regex::Regex;
 use std::collections::HashSet;
@@ -173,7 +173,7 @@ impl<'a> Log<'a> {
             .collect();
         // Without a known process, every Flutter line counts: monkey keeps other apps from starting.
         let lines: Vec<&str> = self.lines.iter().filter(|l| l.tag == "flutter" && (ours.is_empty() || ours.contains(l.process))).map(|l| l.message).collect();
-        (0..lines.len()).filter_map(|at| dart(&lines[at..])).collect()
+        dart_errors(&lines)
     }
 }
 
