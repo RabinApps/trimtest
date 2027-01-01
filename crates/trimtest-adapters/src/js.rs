@@ -604,6 +604,7 @@ impl Adapter for Js {
         let name = if self.root.is_empty() { f.to_string() } else { format!("{f}@{}", self.root) };
         match (self.flavor, &self.peers.playwright) {
             (Flavor::Playwright, Some(pw)) if !pw.default => format!("{name}#{}", pw.label),
+            (Flavor::Vitest, _) => self.peers.vitest_main.iter().fold(name, |n, v| format!("{n}#{}", v.label)),
             _ => name,
         }
     }
@@ -673,6 +674,13 @@ impl Adapter for Js {
             loose.contains(rel)
         } else if let (Flavor::Playwright, Some(pw)) = (self.flavor, &self.peers.playwright) {
             under_root(&self.root, rel) && pw.matches(rel) && !crate::jsrunners::runs_outside_playwright(&self.peers, rel, src)
+        } else if let (Flavor::Vitest, Some(named)) = (self.flavor, &self.peers.vitest_main) {
+            let main = match &named.main {
+                Some(v) => v.matches(rel),
+                None => is_test_candidate(rel, self.flavor),
+            };
+            let others = self.peer_unit_runner && !uses_vitest(src) || self.peers.any_new() && crate::jsrunners::owner(&self.peers, &self.root, rel, src, false, &[]) != Some(Flavor::Vitest);
+            candidate && !main && !others
         } else if self.peers.any_new() {
             // Another runner than Jest/Vitest/Playwright is configured here: one owner per source. The owner
             // matches globs only, so a Jest `testRegex` match counts for Jest even when another runner's config
@@ -947,6 +955,9 @@ impl Adapter for Js {
             if let Some(pw) = self.peers.playwright.as_ref().filter(|p| !p.default) {
                 argv.extend(["-c".to_string(), pw.config.clone()]);
             }
+        }
+        if let Some(v) = self.peers.vitest_main.as_ref().filter(|_| self.flavor == Flavor::Vitest) {
+            argv.extend(["--config".to_string(), v.config.clone()]);
         }
         if !all {
             if self.flavor == Flavor::Jest {

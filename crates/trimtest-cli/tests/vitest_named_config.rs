@@ -1,0 +1,129 @@
+//! A package whose `test` script runs Vitest a second time with another config.
+use std::path::Path;
+use std::process::Command;
+
+fn write(dir: &Path, rel: &str, content: &str) {
+    let p = dir.join(rel);
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    std::fs::write(p, content).unwrap();
+}
+
+fn tm(d: &Path, args: &[&str]) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_trimtest")).arg("--root").arg(d).args(args).env_remove("GITHUB_OUTPUT").output().unwrap()
+}
+
+/// (adapter, full run?, selected tests) after `edit` is appended to `changed`, and stderr.
+fn select(files: &[(&str, &str)], changed: &str, edit: &str) -> (Vec<(String, bool, Vec<String>)>, String) {
+    let t = tempfile::tempdir().unwrap();
+    let d = t.path();
+    files.iter().for_each(|(rel, text)| write(d, rel, text));
+    for args in [&["init", "-q"][..], &["add", "-A"], &["commit", "-qm", "base"]] {
+        let o = Command::new("git").current_dir(d).args(["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"]).args(args).output().unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    }
+    let old = std::fs::read_to_string(d.join(changed)).unwrap();
+    write(d, changed, &(old + edit));
+    let o = tm(d, &["select", "--base", "HEAD", "--json"]);
+    let err = String::from_utf8_lossy(&o.stderr).into_owned();
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap_or_else(|e| panic!("{e}: {err}"));
+    let text = |x: &serde_json::Value| x.as_str().unwrap().to_string();
+    let adapters = v["adapters"].as_array().unwrap().iter();
+    (adapters.map(|a| (text(&a["adapter"]), !a["full"].is_null(), a["selected"].as_array().unwrap().iter().map(|t| text(&t["test"])).collect())).collect(), err)
+}
+
+fn of(found: &[(String, bool, Vec<String>)], adapter: &str) -> (bool, Vec<String>) {
+    let (_, full, tests) = found.iter().find(|(n, ..)| n == adapter).unwrap_or_else(|| panic!("no {adapter}: {found:?}"));
+    (*full, tests.clone())
+}
+
+fn v(tests: &[&str]) -> (bool, Vec<String>) {
+    (false, tests.iter().map(|s| s.to_string()).collect())
+}
+
+const SHARED: &str = r#"import { resolve } from 'node:path';
+import { defineConfig } from 'vitest/config';
+const shared = resolve(import.meta.dirname, 'src/shared');
+export default defineConfig({
+  resolve: { alias: [{ find: /^@\//, replacement: `${shared}/` }] },
+  test: { setupFiles: ['./src/shared/setup.js'], include: ['src/shared/**/*.test.{js,ts}'] },
+});
+"#;
+
+/// Shaped after VoiceStudio.
+fn repo(package: &'static str) -> Vec<(&'static str, &'static str)> {
+    vec![
+        ("app/package.json", package),
+        ("app/vite.config.ts", "import { resolve } from 'node:path';\nexport default { resolve: { alias: { '@': resolve(import.meta.dirname, 'src/ui') } }, test: { include: ['src/ui/**/*.test.ts', 'src/shared/both.test.ts'] } };\n"),
+        ("app/vite.shared.config.ts", SHARED),
+        ("app/src/ui/x.ts", "export const x = 1;\n"),
+        ("app/src/ui/x.test.ts", "import { x } from '@/x';\n"),
+        ("app/src/shared/x.ts", "export const x = 2;\n"),
+        ("app/src/shared/x.test.ts", "import { x } from '@/x';\n"),
+        ("app/src/shared/y.ts", "export const y = 2;\n"),
+        ("app/src/shared/y.test.ts", "import { y } from './y';\n"),
+        ("app/src/shared/both.test.ts", "import { y } from './y';\n"),
+        ("app/src/shared/setup.js", "globalThis.a = 1;\n"),
+    ]
+}
+
+const PACKAGE: &str = r#"{"scripts": {"test": "npm run check && vitest run && vitest run --config vite.shared.config.ts"}, "devDependencies": {"vitest": "5"}}"#;
+
+#[test]
+fn the_tests_of_a_second_config_are_selected_with_its_own_aliases() {
+    let (found, err) = select(&repo(PACKAGE), "app/src/shared/x.ts", "export const z = 1;\n");
+    assert_eq!(of(&found, "vitest@app#shared"), v(&["app/src/shared/x.test.ts"]), "{err}");
+    assert_eq!(of(&found, "vitest@app"), v(&[]));
+    let (found, _) = select(&repo(PACKAGE), "app/src/ui/x.ts", "export const z = 1;\n");
+    assert_eq!((of(&found, "vitest@app#shared"), of(&found, "vitest@app")), (v(&[]), v(&["app/src/ui/x.test.ts"])));
+}
+
+#[test]
+fn a_test_of_both_configs_stays_with_the_first() {
+    let (found, _) = select(&repo(PACKAGE), "app/src/shared/y.ts", "export const z = 1;\n");
+    assert_eq!((of(&found, "vitest@app#shared"), of(&found, "vitest@app")), (v(&["app/src/shared/y.test.ts"]), v(&["app/src/shared/both.test.ts"])));
+}
+
+#[test]
+fn setup_files_and_the_config_itself_select_its_tests() {
+    let all = ["app/src/shared/x.test.ts", "app/src/shared/y.test.ts"];
+    let (found, _) = select(&repo(PACKAGE), "app/src/shared/setup.js", "globalThis.b = 1;\n");
+    assert_eq!((of(&found, "vitest@app#shared").1, of(&found, "vitest@app").1), (v(&all).1, vec![]));
+    let (found, _) = select(&repo(PACKAGE), "app/vite.shared.config.ts", "export const a = 1;\n");
+    assert!(of(&found, "vitest@app#shared").0, "{found:?}");
+}
+
+#[test]
+fn only_configs_that_the_test_script_runs_count() {
+    let named = |package| select(&repo(package), "app/src/shared/x.ts", "export const z = 1;\n").0.iter().any(|(n, ..)| n == "vitest@app#shared");
+    for package in [
+        r#"{"scripts": {"test": "npm run unit && npm run more", "more": "vitest run --config=./vite.shared.config.ts"}, "devDependencies": {"vitest": "5"}}"#,
+        r#"{"scripts": {"test": "run-s unit more", "unit": "vitest run", "more": "vp test --run -c vite.shared.config.ts"}, "devDependencies": {"vite-plus": "1"}}"#,
+    ] {
+        assert!(named(package), "{package}");
+    }
+    for package in [
+        r#"{"scripts": {"test": "vitest run", "test:integration": "vitest run --config vite.shared.config.ts"}, "devDependencies": {"vitest": "5"}}"#,
+        r#"{"scripts": {"test": "cd ../other && vitest run --config vite.shared.config.ts"}, "devDependencies": {"vitest": "5"}}"#,
+        r#"{"scripts": {"test": "vitest run --config vite.gone.config.ts"}, "devDependencies": {"vitest": "5"}}"#,
+        r#"{"scripts": {"test": "vitest run --config vite.config.ts"}, "devDependencies": {"vitest": "5"}}"#,
+    ] {
+        assert!(!named(package), "{package}");
+    }
+}
+
+#[test]
+fn a_second_config_that_cannot_be_read_is_reported() {
+    let mut files = repo(PACKAGE);
+    files.iter_mut().filter(|(p, _)| *p == "app/vite.shared.config.ts").for_each(|f| f.1 = "export default make();\n");
+    let (found, err) = select(&files, "app/src/shared/x.ts", "export const z = 1;\n");
+    assert!(found.iter().all(|(n, ..)| n != "vitest@app#shared") && err.contains("cannot read which tests `app/vite.shared.config.ts` includes"), "{err}");
+}
+
+#[test]
+fn its_tests_are_run_with_the_config() {
+    let t = tempfile::tempdir().unwrap();
+    repo(PACKAGE).iter().for_each(|(rel, text)| write(t.path(), rel, text));
+    let o = tm(t.path(), &["run", "--dry-run", "--full"]);
+    let text = String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr);
+    assert!(text.contains("vitest run --config vite.shared.config.ts"), "{text}");
+}

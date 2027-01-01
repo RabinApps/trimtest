@@ -786,6 +786,27 @@ pub(crate) fn detect_with(root: &Path, cfg: &trimtest_core::config::Config, ws: 
             }
             peers.vite_plus = vite_plus;
             peers.vitest = if vitest { jsdiscovery::vitest_rules(root, dir, names) } else { None };
+            // Further Vitest configs have aliases of their own instead of those of the bundler configs here.
+            let plain_aliases = || jsconfig::tsconfig_paths(root, dir).aliases.into_iter().chain(aliases[tsconfig.aliases.len()..].iter().cloned());
+            let mut named_vitest: Vec<JsRun> = Vec::new();
+            for config in if vitest { jsrunners::named_vitest_configs(&pkg) } else { vec![] } {
+                let rel = join(dir, &config);
+                let known = peers.vitest.as_ref().is_some_and(|v| v.files.contains(&rel) || v.unreadable.as_ref() == Some(&rel));
+                if known || !root.join(&rel).is_file() {
+                    continue;
+                }
+                let Some(rules) = jsdiscovery::named_vitest_rules(root, dir, &rel) else {
+                    eprintln!("trimtest: warning: cannot read which tests `{rel}` includes; tests that only run with it are not listed");
+                    continue;
+                };
+                let label = Some(jsdiscovery::vitest_label(&config)).filter(|l| !l.is_empty() && named_vitest.iter().all(|r| r.peers.vitest_main.as_ref().is_none_or(|v| v.label != *l)));
+                let main = jsrunners::NamedVitest { label: label.unwrap_or_else(|| config.clone()), config, main: peers.vitest.clone() };
+                named_vitest.push(JsRun {
+                    aliases: plain_aliases().chain(rules.aliases.iter().cloned()).collect(),
+                    setup_files: rules.setup_files.clone(),
+                    peers: jsrunners::Peers { vitest: Some(rules), vitest_main: Some(main), ..peers.clone() },
+                });
+            }
             aliases.extend(peers.vitest.iter().flat_map(|v| v.aliases.iter().cloned()));
             let (deno_aliases, mut exact_imports) = jsrunners::deno_imports(root, dir, names);
             exact_imports.extend(jsreach::worker_main(root, dir, names).map(|main| ("cloudflare:test".to_string(), main)));
@@ -845,6 +866,10 @@ pub(crate) fn detect_with(root: &Path, cfg: &trimtest_core::config::Config, ws: 
                     // `bunx`/`pnpm exec` launchers are for npm-installed tools; node, bun and deno run directly.
                     let launcher_lock: &[(&str, &[&str])] = if matches!(flavor, Flavor::NodeTest | Flavor::NodeScript | Flavor::ClaudePlugin | Flavor::Bun | Flavor::Deno) { &[] } else { lockfiles };
                     let variants: Vec<Option<jsdiscovery::PwRules>> = if own_config { pw_configs.iter().cloned().map(Some).collect() } else { vec![None] };
+                    let named = if flavor == Flavor::Vitest { std::mem::take(&mut named_vitest) } else { vec![] };
+                    // Which runners there are is only known by now.
+                    let named = named.into_iter().map(|r| JsRun { peers: jsrunners::Peers { flavors: peers.flavors.clone(), ..r.peers }, ..r });
+                    let mut runs: Vec<JsRun> = Vec::new();
                     for playwright in variants {
                         // A Playwright config over `node:test` files only: Playwright has nothing to run.
                         if playwright.as_ref().is_some_and(|r| jsrunners::playwright_has_no_specs(&peers, r, root, dir)) {
@@ -852,18 +877,21 @@ pub(crate) fn detect_with(root: &Path, cfg: &trimtest_core::config::Config, ws: 
                         }
                         let mut peers = peers.clone();
                         peers.playwright = playwright;
+                        runs.push(JsRun { peers, aliases: aliases.clone(), setup_files: setup_files.clone() });
+                    }
+                    for JsRun { peers, aliases, setup_files } in runs.into_iter().chain(named) {
                         out.push(Box::new(js::Js {
                             root: dir.clone(),
                             abs: root.join(dir),
                             flavor,
                             e2e_dirs: e2e.clone(),
-                            aliases: aliases.clone(),
+                            aliases,
                             base_url: tsconfig.base_url.clone(),
                             workspace: workspace.to_vec(),
                             extra_dirs: extra_dirs.clone(),
                             outside: outside.clone(),
                             test_globs: rc.test_globs.clone(),
-                            setup_files: setup_files.clone(),
+                            setup_files,
                             peer_unit_runner: jest && vitest,
                             e2e_rules: e2e_rules.clone(),
                             prefix: js_runner_prefix(cfg, &[kind, "js"], root, dir, launcher_lock),
@@ -1111,6 +1139,13 @@ pub(crate) fn detect_with(root: &Path, cfg: &trimtest_core::config::Config, ws: 
         out.extend(pester::Pester::load(root, launcher).map(|p| Box::new(p) as Box<dyn Adapter>));
     }
     out
+}
+
+/// What tells the adapters of one JavaScript runner in one directory apart: one for each config it runs with.
+struct JsRun {
+    peers: jsrunners::Peers,
+    aliases: Vec<(String, Vec<String>)>,
+    setup_files: Vec<String>,
 }
 
 // ---- device-bound frameworks: helpers

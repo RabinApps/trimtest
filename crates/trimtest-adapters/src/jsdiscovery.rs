@@ -2,7 +2,7 @@
 //!
 //! Anything that cannot be read without running the config widens the answer (the default naming
 //! rule stays in play, or the whole project runs); it never narrows it.
-use crate::jsconfig::UNREADABLE;
+use crate::jsconfig::{anchored_literal, re_entry, regex_literal, UNREADABLE};
 use crate::util::{ext, file_name};
 use std::path::Path;
 use trimtest_core::adapter::{join, normalize, parent};
@@ -127,15 +127,7 @@ pub fn vitest_rules(root: &Path, dir: &str, names: &[String]) -> Option<VitestRu
     let workspace = find("vitest.workspace");
     let name = workspace.clone().or_else(|| find("vitest.config")).or_else(|| find("vite.config"))?;
     let config = join(dir, &name);
-    let mut reader = VitestReader { root, dir, read: Default::default(), rules: Default::default(), followed: false, complete: true };
-    let value = reader.read_file(&config);
-    let projects = reader.projects(&value, workspace.is_some());
-    // Settings of other files that decide what a test loads are new ground for the other readers, which only see the
-    // project's own config: when one of them cannot be read, neither can the whole.
-    reader.followed |= reader.read.files.borrow().len() > 1 || reader.read.merged.get();
-    let projects = projects.filter(|_| reader.complete || !reader.followed);
-    let mut rules = if reader.followed { reader.rules } else { VitestRules::default() };
-    rules.files = reader.read.files.into_inner().into_iter().collect();
+    let (projects, mut rules) = read_vitest(root, dir, &config, workspace.is_some(), false);
     match projects {
         Some(projects) => rules.projects = projects,
         None => {
@@ -145,6 +137,34 @@ pub fn vitest_rules(root: &Path, dir: &str, names: &[String]) -> Option<VitestRu
         }
     }
     Some(rules)
+}
+
+/// Rules from `config`, which Vitest is given by name when it starts in `dir`. `None` when it cannot be read.
+pub fn named_vitest_rules(root: &Path, dir: &str, config: &str) -> Option<VitestRules> {
+    let (projects, mut rules) = read_vitest(root, dir, config, false, true);
+    rules.projects = projects?;
+    Some(rules)
+}
+
+/// What a config file says. `alone`: no other reader sees its setup files and aliases.
+fn read_vitest(root: &Path, dir: &str, config: &str, workspace: bool, alone: bool) -> (Option<Vec<VitestProject>>, VitestRules) {
+    let mut reader = VitestReader { root, dir, read: Default::default(), rules: Default::default(), followed: alone, complete: true };
+    let value = reader.read_file(config);
+    let projects = reader.projects(&value, workspace);
+    // Settings of other files that decide what a test loads are new ground for the other readers, which only see the
+    // project's own config: when one of them cannot be read, neither can the whole.
+    reader.followed |= reader.read.files.borrow().len() > 1 || reader.read.merged.get();
+    let projects = projects.filter(|_| reader.complete || !reader.followed);
+    let mut rules = if reader.followed { reader.rules } else { VitestRules::default() };
+    rules.files = reader.read.files.into_inner().into_iter().collect();
+    (projects, rules)
+}
+
+/// `shared` for `vite.shared.config.ts`, `integration` for `vitest.config.integration.ts`.
+pub fn vitest_label(config: &str) -> String {
+    let words: Vec<&str> = file_name(config).split('.').filter(|w| !matches!(*w, "vite" | "vitest" | "config")).collect();
+    // The last one is the extension.
+    words[..words.len().saturating_sub(1)].join(".")
 }
 
 /// The config files read so far.
@@ -355,11 +375,21 @@ impl VitestReader<'_> {
 
     /// `{ "@": dir }` or `{ find: "@", replacement: dir }`. A target that cannot be read is marked so for the names it covers.
     fn alias(&self, v: &Lit, at: &str, out: &mut Vec<(String, Vec<String>)>) {
-        let mut push = |find: String, to: &Lit| {
-            // A bare name is another module, not a path.
-            let target = if matches!(to, Lit::Str(s) if !s.starts_with('.')) { None } else { self.path(to, at) };
-            out.push((find, vec![target.unwrap_or_else(|| UNREADABLE.to_string())]));
-        };
+        // A bare name is another module, not a path.
+        let target = |to: &Lit| if matches!(to, Lit::Str(s) if !s.starts_with('.')) { None } else { self.path(to, at) };
+        if let (Some(Lit::Regex(src, flags)), Some(to)) = (v.get("find"), v.get("replacement")) {
+            // A `$` in the replacement means something to `String.replace`.
+            let to = target(to).filter(|t| flags.is_empty() && !t.contains('$'));
+            out.push(match (anchored_literal(src), src.strip_prefix('^').and_then(regex_literal).filter(|p| p.ends_with('/')), to) {
+                (Some(name), _, Some(to)) => re_entry(&format!("^{}$", regex::escape(&name)), vec![to]),
+                // `/^@\//` with a directory: the same as the plain name `@/`.
+                (_, Some(prefix), Some(to)) => (prefix, vec![to]),
+                _ if flags.is_empty() => re_entry(src, vec![UNREADABLE.to_string()]),
+                _ => (String::new(), vec![UNREADABLE.to_string()]),
+            });
+            return;
+        }
+        let mut push = |find: String, to: &Lit| out.push((find, vec![target(to).unwrap_or_else(|| UNREADABLE.to_string())]));
         match (v, v.get("find"), v.get("replacement")) {
             (Lit::Object(_), Some(Lit::Str(find)), Some(to)) => push(find.clone(), to),
             (Lit::Object(o), None, None) => o.iter().for_each(|(k, to)| push(if k == "..." { String::new() } else { k.clone() }, to)),

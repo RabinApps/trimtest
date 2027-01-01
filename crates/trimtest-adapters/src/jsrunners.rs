@@ -36,6 +36,8 @@ pub struct Peers {
     pub vite_plus: bool,
     /// What the Vitest config includes (`None` without a config file).
     pub vitest: Option<crate::jsdiscovery::VitestRules>,
+    /// The project's own Vitest rules, when this adapter is for a further config that its `test` script names.
+    pub vitest_main: Option<NamedVitest>,
     /// The Playwright config of this adapter, or of a directory's unit runners (`None` without one).
     pub playwright: Option<crate::jsdiscovery::PwRules>,
     /// Claude Code plugins inside this one, which run on their own.
@@ -46,6 +48,16 @@ pub struct Peers {
     pub loose: Option<BTreeSet<String>>,
     /// The program that runs the tape tests (`tape`, `babel-tape-runner`) and its flags.
     pub tape: Vec<String>,
+}
+
+/// A Vitest run with `--config`, beside the one with the project's own config.
+#[derive(Clone, Debug)]
+pub struct NamedVitest {
+    /// Relative to the project.
+    pub config: String,
+    pub label: String,
+    /// What the project's own config includes: those tests stay with it.
+    pub main: Option<crate::jsdiscovery::VitestRules>,
 }
 
 impl Peers {
@@ -561,6 +573,42 @@ fn scan_imports(root: &Path, dir: &str, packages: &BTreeSet<String>) -> (bool, b
         }
     }
     (node, bun)
+}
+
+/// The configs that the package's `test` script names for Vitest (`vitest run --config x.ts`), relative to the package.
+/// Scripts that only others start are left out: those often need a database or a browser.
+pub fn named_vitest_configs(pkg: &serde_json::Value) -> Vec<String> {
+    let script = |name: &str| pkg["scripts"][name].as_str();
+    let (mut seen, mut todo, mut out) = (BTreeSet::from(["test".to_string()]), vec!["test".to_string()], Vec::new());
+    while let Some(text) = todo.pop().and_then(|n| script(&n).map(String::from)) {
+        for command in text.split(['&', ';', '|']) {
+            let words = shell_words(command);
+            // What runs elsewhere is not this package's.
+            if words.first().is_some_and(|w| w == "cd") {
+                break;
+            }
+            let at = words.iter().position(|w| w == "vitest" || w == "vp").filter(|i| words[*i] == "vitest" || words.get(i + 1).is_some_and(|w| w == "test"));
+            let Some(at) = at else {
+                let runs = |w: &String| matches!(w.as_str(), "npm" | "pnpm" | "yarn" | "bun" | "npm-run-all" | "run-s" | "run-p");
+                let elsewhere = words.iter().any(|w| matches!(w.as_str(), "--cwd" | "--prefix" | "--filter" | "-C" | "-F" | "-w" | "--workspace" | "workspace"));
+                if words.iter().any(runs) && !elsewhere {
+                    todo.extend(words.into_iter().filter(|w| script(w).is_some() && seen.insert(w.clone())));
+                }
+                continue;
+            };
+            let args = &words[at + 1..];
+            if args.iter().any(|a| ["--root", "-r", "--dir"].iter().any(|f| a == f || a.starts_with(&format!("{f}=")))) {
+                continue;
+            }
+            for (i, a) in args.iter().enumerate() {
+                let value = if a == "--config" || a == "-c" { args.get(i + 1).cloned() } else { a.strip_prefix("--config=").map(String::from) };
+                out.extend(value.and_then(|v| normalize(&v)).filter(|v| !v.starts_with("..") && !v.starts_with('/')));
+            }
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
 }
 
 /// Does a script of this package run its tests with Vite+ (`vp test`)?

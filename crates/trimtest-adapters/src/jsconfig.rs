@@ -357,9 +357,13 @@ fn replacement_text(v: &Lit) -> &str {
 }
 
 /// The name a JS regex source `^name$` matches when it is that and nothing else: no metacharacter, and
-/// escapes only of `/ . - @`. `None` for anything else.
-fn anchored_literal(src: &str) -> Option<String> {
-    let body = src.strip_prefix('^')?.strip_suffix('$')?;
+/// plain escapes. `None` for anything else.
+pub(crate) fn anchored_literal(src: &str) -> Option<String> {
+    regex_literal(src.strip_prefix('^')?.strip_suffix('$')?)
+}
+
+/// The text a JS regex source matches when it is plain text, with escapes only of `/ . - @`.
+pub(crate) fn regex_literal(body: &str) -> Option<String> {
     let mut out = String::new();
     let mut chars = body.chars();
     while let Some(c) = chars.next() {
@@ -431,7 +435,7 @@ fn strings(v: Option<Lit>) -> Option<Vec<String>> {
 }
 
 /// A regex-keyed alias. An expression that does not compile covers every specifier.
-fn re_entry(src: &str, targets: Vec<String>) -> (String, Vec<String>) {
+pub(crate) fn re_entry(src: &str, targets: Vec<String>) -> (String, Vec<String>) {
     if compile_js_regex(src).is_some() {
         (format!("{RE_PREFIX}{src}"), targets)
     } else {
