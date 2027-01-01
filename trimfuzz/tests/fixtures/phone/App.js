@@ -3,7 +3,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 // A shop with one bug: paying for an empty cart. For React Native and for Expo.
 export default function App() {
-  const [cart, setCart] = useState([{ price: 3 }, { price: 5 }]);
+  const [cart, setCart] = useState([{ price: 3 }]);
 
   function add() {
     setCart([...cart, { price: 3 }]);
