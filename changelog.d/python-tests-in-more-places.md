@@ -2,3 +2,4 @@
 - Python: a project without config files that holds both unittest classes and plain `def test_a()` functions runs with pytest. unittest would have skipped the functions without a word.
 - Android: device tests under `src/androidTest` are found when their package path is long.
 - Python: unittest files in a package of a Bazel workspace no longer run with plain `unittest`, where their imports fail.
+- Python: unittest files in a project without config files run by name instead of through `discover`, which skips directories without an `__init__.py`.

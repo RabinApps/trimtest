@@ -27,8 +27,8 @@ workspace members (uv, PDM) are part of their parent.
 
 Tests without any of these files are found too, when they use unittest or import pytest. They run from the directory
 that holds their `tests` or `test` directory, or from their own, at any depth up to 12. When all of them are unittest
-classes they run with unittest, also in files called `a_test.py`; one file of plain `def test_a()` functions is enough for
-pytest. Leave such a project out with
+classes they run with unittest, also in files called `a_test.py`; one file with plain `def test_a()` functions is enough for
+pytest. In a Bazel workspace, unittest files next to a `BUILD` file are left to Bazel. Leave such a project out with
 [`exclude_projects`](/reference/config/).
 
 ## Recording
