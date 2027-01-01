@@ -2,8 +2,10 @@
 use anyhow::Result;
 use regex::Regex;
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::fmt::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::LazyLock;
 
 macro_rules! pattern {
@@ -39,12 +41,8 @@ const EXPO: &str = "Build it first: `npx expo prebuild -p android`, then `./grad
 pub fn discover(root: &Path) -> Result<String> {
     let mut apps: BTreeMap<String, App> = BTreeMap::new();
     let mut unnamed: Vec<String> = Vec::new();
-    let walk = ignore::WalkBuilder::new(root).require_git(false).sort_by_file_path(|a, b| a.cmp(b)).filter_entry(|e| !e.file_name().to_str().is_some_and(|n| SKIP.contains(&n))).build();
-    for entry in walk {
-        // A folder that cannot be read is no reason to miss the rest.
-        let Ok(entry) = entry else { continue };
-        let path = entry.path();
-        let name = entry.file_name().to_string_lossy();
+    for path in &project_files(root) {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
         let gradle = matches!(&*name, "build.gradle" | "build.gradle.kts");
         if !gradle && name != "app.json" && !(name.starts_with("app.config.") && name.ends_with(['s', 'n'])) {
             continue;
@@ -74,8 +72,24 @@ pub fn discover(root: &Path) -> Result<String> {
     Ok(propose(root, &apps, &unnamed))
 }
 
+/// The files that belong to the project, in order.
+pub fn project_files(root: &Path) -> Vec<PathBuf> {
+    let skipped = |name: &OsStr| name.to_str().is_some_and(|n| SKIP.contains(&n));
+    let walk = ignore::WalkBuilder::new(root).require_git(false).filter_entry(move |e| !skipped(e.file_name())).build();
+    // A folder that cannot be read is no reason to miss the rest.
+    let mut files: Vec<PathBuf> = walk.flatten().filter(|e| e.file_type().is_some_and(|t| !t.is_dir())).map(ignore::DirEntry::into_path).collect();
+    // A file can be in Git although `.gitignore` names it, as Xcode projects often are. Without Git there are none.
+    let tracked = Command::new("git").arg("-C").arg(root).args(["ls-files", "-z", "--cached", "--ignored", "--exclude-standard"]).output();
+    let tracked = tracked.ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+    let tracked = tracked.split('\0').filter(|f| !f.is_empty()).map(Path::new);
+    files.extend(tracked.filter(|f| !f.iter().any(skipped)).map(|f| root.join(f)));
+    files.sort();
+    files.dedup();
+    files
+}
+
 /// Where the module in `folder` leaves its app, and how it is built.
-fn gradle_build(folder: &Path) -> (std::path::PathBuf, &'static str) {
+fn gradle_build(folder: &Path) -> (PathBuf, &'static str) {
     // Flutter and React Native both keep the module in `android/app`.
     let project = folder.parent().and_then(Path::parent).filter(|_| folder.ends_with("android/app"));
     let name = folder.file_name().map_or("app".into(), |n| n.to_string_lossy().into_owned());

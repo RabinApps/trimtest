@@ -1,5 +1,5 @@
 //! Finds the iOS apps of a project by reading its files: native, Flutter, React Native and Expo.
-use super::super::android::discover::{block, names, SKIP};
+use super::super::android::discover::{block, names, project_files};
 use super::BUNDLE_ID;
 use anyhow::Result;
 use regex::Regex;
@@ -31,12 +31,8 @@ struct App {
 pub fn discover(root: &Path) -> Result<String> {
     let mut apps: BTreeMap<String, App> = BTreeMap::new();
     let mut unnamed: Vec<String> = Vec::new();
-    let walk = ignore::WalkBuilder::new(root).require_git(false).sort_by_file_path(|a, b| a.cmp(b)).filter_entry(|e| !e.file_name().to_str().is_some_and(|n| SKIP.contains(&n))).build();
-    for entry in walk {
-        // A folder that cannot be read is no reason to miss the rest.
-        let Ok(entry) = entry else { continue };
-        let path = entry.path();
-        let name = entry.file_name().to_string_lossy();
+    for path in &project_files(root) {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
         let xcode = name == "project.pbxproj";
         if !xcode && name != "app.json" && !(name.starts_with("app.config.") && name.ends_with(['s', 'n'])) {
             continue;
@@ -49,13 +45,11 @@ pub fn discover(root: &Path) -> Result<String> {
             targets(&text).into_iter().map(|(target, id)| (id, xcode_build(root, project, folder, &target))).collect()
         } else {
             let Some(ids) = expo_ids(&name, &text) else { continue };
-            let folder = shown(path.parent().unwrap_or(root));
-            let folder = if folder.is_empty() { ".".into() } else { folder };
-            let build = format!("Build it first: `npx expo prebuild -p ios` in `{folder}`, then for Release and the simulator with xcodebuild.");
+            let (app, build) = expo_build(root, path.parent().unwrap_or(root));
             if ids.is_empty() {
-                vec![(None, (String::new(), build))]
+                vec![(None, (app, build))]
             } else {
-                ids.into_iter().map(|id| (Some(id), (String::new(), build.clone()))).collect::<Vec<_>>()
+                ids.into_iter().map(|id| (Some(id), (app.clone(), build.clone()))).collect::<Vec<_>>()
             }
         };
         for (id, (app, build)) in found {
@@ -134,6 +128,17 @@ fn xcode_build(root: &Path, project: &Path, folder: &Path, target: &str) -> (Str
     let why = if react_native { " A debug build needs a development server, and hides crashes." } else { "" };
     let build = format!("Build it first: `xcodebuild {what} -scheme \"{target}\" -configuration {kind} -sdk iphonesimulator -derivedDataPath \"{output}\"`.{why}");
     (format!("{output}/Build/Products/{kind}-iphonesimulator/{target}.app"), build)
+}
+
+/// The same for an app of Expo, which writes the Xcode project itself and keeps it out of Git. Its name is known after that.
+fn expo_build(root: &Path, folder: &Path) -> (String, String) {
+    let written = std::fs::read_dir(folder.join("ios")).into_iter().flatten().flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|e| e == "xcodeproj"));
+    if let Some((project, target)) = written.as_deref().and_then(|p| Some((p, p.file_stem()?.to_str()?))) {
+        return xcode_build(root, project, &folder.join("ios"), target);
+    }
+    let shown = folder.strip_prefix(root).unwrap_or(folder).to_string_lossy().replace('\\', "/");
+    let shown = if shown.is_empty() { "." } else { &shown };
+    (String::new(), format!("Write its Xcode project first with `npx expo prebuild -p ios` in `{shown}`. Then `trimfuzz discover` says how to build it."))
 }
 
 /// The ids in an Expo config. `None` when it is not one for iOS.
@@ -225,6 +230,31 @@ mod tests {
         ]);
         assert_eq!(ids, ["com.acme.code", "com.acme.expo-app", "com.acme.flutter", "org.example.My-App"], "{text}");
         assert!(text.contains("\"a/build/ios/iphonesimulator/Runner.app\"") && text.contains("\"b/ios/build/Build/Products/Release-iphonesimulator/My.app\""), "{text}");
+    }
+
+    #[test]
+    fn an_expo_app_gets_its_path_once_its_xcode_project_is_written() {
+        let config = ("app.json", "{\"expo\": {\"ios\": {\"bundleIdentifier\": \"com.acme.shop\"}}}");
+        let (text, _) = project(&[config]);
+        assert!(text.contains("npx expo prebuild -p ios") && !text.contains("app ="), "{text}");
+        let (text, ids) = project(&[config, ("package.json", "{}"), (".gitignore", "/ios\n"), ("ios/Shop.xcodeproj/project.pbxproj", &xcode("Shop", "com.acme.shop", ""))]);
+        assert_eq!(ids, ["com.acme.shop"], "{text}");
+        assert!(text.contains("# app = \"ios/build/Build/Products/Release-iphonesimulator/Shop.app\"") && text.contains("-workspace \"ios/Shop.xcworkspace\""), "{text}");
+    }
+
+    #[test]
+    fn finds_a_project_that_git_has_although_it_is_ignored() {
+        let dir = tempfile::tempdir().unwrap();
+        for folder in ["Mine", "Made"] {
+            std::fs::create_dir_all(dir.path().join(format!("{folder}.xcodeproj"))).unwrap();
+            std::fs::write(dir.path().join(format!("{folder}.xcodeproj/project.pbxproj")), xcode(folder, &format!("com.acme.{folder}"), "")).unwrap();
+        }
+        std::fs::write(dir.path().join(".gitignore"), "*.xcodeproj\n").unwrap();
+        for args in [&["init", "-q"][..], &["add", "-f", "Mine.xcodeproj"]] {
+            assert!(std::process::Command::new("git").arg("-C").arg(dir.path()).args(args).status().unwrap().success());
+        }
+        let text = discover(dir.path()).unwrap();
+        assert!(text.contains("com.acme.Mine") && !text.contains("com.acme.Made"), "{text}");
     }
 
     #[test]

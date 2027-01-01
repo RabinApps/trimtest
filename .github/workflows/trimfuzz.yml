@@ -137,7 +137,7 @@ jobs:
         uses: actions/setup-node@v7
         with:
           node-version: 24
-      - run: sh tests/fixtures/phone/build.sh ${{ matrix.framework }}
+      - run: sh tests/fixtures/phone/build.sh ${{ matrix.framework }} android
       - run: |
           sudo chown -R "$USER" "$ANDROID_HOME"
           sh tests/fixtures/android/sdk.sh 34
@@ -172,6 +172,42 @@ jobs:
           xcrun simctl boot "$id"
           xcrun simctl bootstatus "$id"
       - run: sh tests/fixtures/ios/on-simulator.sh ${{ matrix.part }}
+      - if: failure()
+        run: |
+          for f in $(ls -t ~/Library/Logs/DiagnosticReports/*.ips | head -3); do echo "== $f"; head -c 6000 "$f"; done
+
+  # The apps of `android-frameworks`, in the simulator.
+  ios-frameworks:
+    strategy:
+      fail-fast: false
+      matrix:
+        framework: [flutter, react-native, expo]
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: trimfuzz
+      - run: cargo build --locked
+      - if: matrix.framework == 'flutter'
+        run: |
+          curl -fsSLo "$RUNNER_TEMP/flutter.zip" https://storage.googleapis.com/flutter_infra_release/releases/stable/macos/flutter_macos_arm64_3.50.4-stable.zip
+          echo "1a2b7f8d79929ac65234d9e779f88be6f7ef94b1244abd694637c371ed72f8ed  $RUNNER_TEMP/flutter.zip" | shasum -a 256 -c
+          unzip -q "$RUNNER_TEMP/flutter.zip" -d "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
+      - if: matrix.framework != 'flutter'
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: sh tests/fixtures/phone/build.sh ${{ matrix.framework }} ios
+      - run: |
+          xcodebuild -version
+          id=$(xcrun simctl list devices available --json | jq -r '[.devices | to_entries[] | select(.key | contains(".iOS-")) | .value[] | select(.name | startswith("iPhone"))] | last | .udid')
+          xcrun simctl boot "$id"
+          xcrun simctl bootstatus "$id"
+      - run: sh tests/fixtures/phone/on-simulator.sh ${{ matrix.framework }}
       - if: failure()
         run: |
           for f in $(ls -t ~/Library/Logs/DiagnosticReports/*.ips | head -3); do echo "== $f"; head -c 6000 "$f"; done
