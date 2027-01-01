@@ -1,6 +1,6 @@
 //! Which shell scripts of a repository are tests, and how each one is run.
 use super::lex;
-use super::reach::{ends_in, uses, variables, Here, Known, Place, Uses};
+use super::reach::{ends_in, uses, variables, Here, Known, Place, Uses, MAX_ROUNDS};
 use crate::util::{ext, file_name, re};
 use regex::Regex;
 use std::collections::{BTreeMap, BTreeSet};
@@ -30,6 +30,8 @@ pub struct Named {
 
 /// Everything read from the repository at once.
 pub struct Files {
+    /// What the functions do was worked out to the end.
+    pub settled: bool,
     pub known: Known,
     pub named: Named,
     /// First lines (`#!`) of the shell scripts that have one.
@@ -153,7 +155,8 @@ impl Files {
         for values in known.vars.values_mut().filter(|v| v.len() > 16) {
             *values = BTreeSet::from(["*".to_string()]);
         }
-        for _ in 0..4 {
+        let mut settled = false;
+        for _ in 0..MAX_ROUNDS {
             // What a function does decides where its callers go on, and what they can use through it. Nothing is
             // taken for granted at first, and every round adds what the one before has shown.
             let found = trimtest_core::select::in_parallel(&scripts, |s| uses(s, &known));
@@ -185,12 +188,13 @@ impl Files {
             let modest = shell.iter().zip(&found).filter(|(_, u)| !u.widens).map(|(f, _)| f.clone()).collect();
             let new = (ends, running, modest, modest_funcs, loads, sweeping);
             if (&known.ends, &known.running, &known.modest, &known.modest_funcs, &known.loads, &known.sweeping) == (&new.0, &new.1, &new.2, &new.3, &new.4, &new.5) {
+                settled = true;
                 break;
             }
             (known.ends, known.running, known.modest, known.modest_funcs, known.loads, known.sweeping) = new;
         }
         let named = Named::load(repo, &all, &known);
-        Files { known, named, shebang, anywhere, anywhere_in, runners, remote, bats }
+        Files { settled, known, named, shebang, anywhere, anywhere_in, runners, remote, bats }
     }
 
     /// Is every file with this path ending a shell script, and is there one?

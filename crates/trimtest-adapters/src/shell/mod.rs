@@ -71,7 +71,8 @@ impl Shell {
         let f = &self.files;
         // What it starts in a folder of the repository works on that folder.
         let there = || find::from_here(&u.there, &f.known, &f.anywhere, &f.anywhere_in);
-        u.any.clone().or_else(there).or_else(|| is_test.then(|| find::from_here(&u.here, &f.known, &f.anywhere, &f.anywhere_in)).flatten())
+        let unsettled = || (!f.settled).then(|| "in a repository whose functions call each other too deep to follow".to_string());
+        u.any.clone().or_else(unsettled).or_else(there).or_else(|| is_test.then(|| find::from_here(&u.here, &f.known, &f.anywhere, &f.anywhere_in)).flatten())
     }
 
     /// The shell named in the first line, with its options.

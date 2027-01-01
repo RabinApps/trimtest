@@ -185,6 +185,35 @@ fn common_ways_to_name_a_file_are_followed() {
         ("cd \"$(mktemp -d)\"\nuntil make; do cd \"$ROOT\"; done", &[], "src/a.c"),
         ("check_b() { make; }\n. ./tests/h.sh", &[("tests/h.sh", "for t in $(compgen -A function check_); do \"$t\"; done\n")], "src/a.c"),
         (". \"${0/tests\\/test-a/lib/a}\"", &[("lib/a.sh", "x=1\n")], "lib/a.sh"),
+        (
+            "run_test() {\n  local name=$1 cmd=$2\n  if eval \"$cmd\" >/dev/null; then echo \"ok $name\"; else exit 1; fi\n}\nrun_test \"it works\" \"./build.sh --fast\"",
+            &[("build.sh", "#!/bin/sh\nmake\n")],
+            "src/a.c",
+        ),
+        (
+            "run_test() {\n  local name=$1 cmd=$2\n  if eval \"$cmd\" >/dev/null; then echo \"ok $name\"; else exit 1; fi\n}\nrun_test \"it works\" \"bash build.sh\"",
+            &[("build.sh", "#!/bin/sh\nmake\n")],
+            "src/a.c",
+        ),
+        (
+            "run_test() {\n  local name=$1 cmd=$2\n  if eval \"$cmd\" >/dev/null; then echo \"ok $name\"; else exit 1; fi\n}\nrun_test \"it works\" \"make all\"",
+            &[("build.sh", "#!/bin/sh\nmake\n")],
+            "src/a.c",
+        ),
+        (
+            "run_test() {\n  local name=$1 cmd=$2\n  if eval \"$cmd\" >/dev/null; then echo \"ok $name\"; else exit 1; fi\n}\nrun_test \"it works\" \"cd src && make\"",
+            &[("build.sh", "#!/bin/sh\nmake\n")],
+            "src/a.c",
+        ),
+        (
+            "run_test() {\n  local name=$1 cmd=$2\n  if eval \"$cmd\" >/dev/null; then echo \"ok $name\"; else exit 1; fi\n}\nrun_test \"it works\" \"find . -type f\"",
+            &[("build.sh", "#!/bin/sh\nmake\n")],
+            "src/a.c",
+        ),
+        ("f0() { \"$@\" || exit 1; }\nf1() { f0 \"$@\"; }\nf2() { f1 \"$@\"; }\nf3() { f2 \"$@\"; }\nf4() { f3 \"$@\"; }\nf4 ./build.sh", &[("build.sh", "#!/bin/sh\nmake\n")], "src/a.c"),
+        ("check() { sh -c \"$1\" || exit 1; }\ncheck \"./build.sh --fast\"", &[("build.sh", "#!/bin/sh\nmake\n")], "src/a.c"),
+        ("check() { out=$(bash -c \"$2\" 2>&1) || exit 1; }\ncheck x \"./build.sh --fast | grep done\"", &[("build.sh", "#!/bin/sh\nmake\n")], "src/a.c"),
+        ("check() { eval \"$1\"; }\ncheck \"out=\\$(./build.sh)\"", &[("build.sh", "#!/bin/sh\nmake\n")], "src/a.c"),
         // Arguments with an ending.
         ("check() { cmp \"$1\" \"${1%.in}.out\"; }\nfor i in \"$ROOT\"/cases/*.in; do check \"$i\"; done", &[("cases/a.in", "x\n")], "cases/a.out"),
         ("check() { cmp \"$1.in\" \"$1.c\"; }\ncheck cases/a", &[("cases/a.in", "x\n")], "cases/a.c"),
@@ -210,6 +239,7 @@ fn following_names_does_not_select_everything() {
         (&format!("{TMP}here=$(pwd)\nmake -C \"$here\""), &[]),
         ("t=$(mktemp -d) && cd \"$t\" && make", &[]),
         ("mkdir -p /tmp/x && cd /tmp/x\nmake", &[]),
+        ("run_test() {\n  local name=$1 cmd=$2\n  if eval \"$cmd\" >/dev/null; then echo \"ok $name\"; else exit 1; fi\n}\nrun_test \"it works\" \"grep -q x data/list.txt\"", &[]),
         ("ok() { \"$@\" || { echo \"FAIL: $*\"; exit 1; }; }\ncd \"$(mktemp -d)\"\nok \"$ROOT/build.sh\"", &[("build.sh", "#!/bin/sh\nmake\n")]),
         ("ok() { \"$@\" || { echo \"FAIL: $*\"; exit 1; }; }\nok grep -q x data/list.txt", &[]),
         ("into() { cd \"$1\"; }\ninto \"$(mktemp -d)\"\nmake", &[]),

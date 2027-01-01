@@ -33,6 +33,8 @@ const MARKS: [char; 6] = [OUTSIDE, HERE, CURRENT, MAYBE, GIVEN, SAVED];
 const MAX_VALUES: usize = 64;
 /// How deep `eval`, `bash -c` and function calls are followed. What goes deeper counts as using any file.
 const MAX_DEPTH: usize = 24;
+/// How often scripts are read again while what is known about functions still changes.
+pub const MAX_ROUNDS: usize = 8;
 /// All values of one word together are no longer than this.
 const MAX_TEXT: usize = 1 << 18;
 /// A script that takes more steps than this to follow counts as using any file. In 18 popular
@@ -167,8 +169,9 @@ pub fn uses(script: &lex::Script, known: &Known) -> Uses {
         return r.out;
     }
     r.whole(&script.cmds);
-    for _ in 0..3 {
-        if r.noted == r.saved && r.runs == r.ran_before || r.steps.get() > MAX_STEPS {
+    let settled = |r: &Reader| r.noted == r.saved && r.runs == r.ran_before || r.steps.get() > MAX_STEPS;
+    for _ in 0..MAX_ROUNDS {
+        if settled(&r) {
             break;
         }
         // Now it is known where the current folder was when a variable kept it, and which functions run what they get.
@@ -176,6 +179,9 @@ pub fn uses(script: &lex::Script, known: &Known) -> Uses {
         r = Reader::new(script, known);
         (r.saved, r.ran_before) = (noted, runs);
         r.whole(&script.cmds);
+    }
+    if !settled(&r) {
+        r.too_deep();
     }
     r.out.running = std::mem::take(&mut r.runs);
     if r.steps.get() > MAX_STEPS {
@@ -1283,7 +1289,14 @@ impl<'a> Reader<'a> {
             if t.starts_with('-') && !t.starts_with("--") && t.contains('c') {
                 let texts = args.get(k + 1).map(|w| self.eval(w, 0)).unwrap_or_default();
                 for t in texts {
+                    // `check() { sh -c "$1"; }` runs what it is given.
+                    if t.contains(GIVEN) {
+                        self.runs_given(&BTreeSet::from([place]));
+                    }
                     self.script(&t, depth);
+                    if t.contains(GIVEN) {
+                        self.runs_given(&BTreeSet::from([self.place]));
+                    }
                     self.place = place;
                 }
                 return self.arguments("", &args[(k + 2).min(args.len())..]);
@@ -1601,8 +1614,17 @@ impl<'a> Reader<'a> {
                     || self.known.funcs.contains(v)
                     || !is_outside(v) && !v.contains(char::is_whitespace) && self.known.matching(&known_end(v)).iter().any(|f| self.known.shell.contains(f))
             });
-            for p in places.iter().filter(|_| command) {
+            for p in &places {
                 self.place = *p;
+                // `run_test "it works" "make all"`: text for `eval` or `sh -c`.
+                for v in values.iter().filter(|v| v.trim().contains(|c: char| c.is_whitespace() || "()`;&|<>".contains(c))) {
+                    self.script(v, 1);
+                    self.place = *p;
+                }
+                if !command {
+                    continue;
+                }
+                self.steps.set(self.steps.get() + 50);
                 self.command(&Cmd { words: args[i..].to_vec(), ..Cmd::default() }, 1);
             }
         }
