@@ -1,0 +1,1 @@
+- JS/TS: the tests of Claude Code plugins (`*.test.ts` files that import `claude-code/testing`) are found and run with `claude plugin test <plugin>`, for the plugins that changed. Experimental: the command was not run against a real plugin here.

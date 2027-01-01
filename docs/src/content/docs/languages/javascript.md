@@ -29,6 +29,7 @@ Pin it in the project from npm: `npm install --save-dev --save-exact @trimtest/c
 | Mocha, Bun, Deno, Cypress, WebdriverIO | their config's spec globs, else their naming conventions |
 | tape | the files a package script gives to `tape` or `babel-tape-runner` |
 | Plain `node` | see below |
+| Claude Code plugins | `*.test.ts` files that import `claude-code/testing`, in a directory with `.claude-plugin/plugin.json` |
 
 Some tests use no runner: `node tests/login.test.js` passes when it exits with 0. trimtest lists such a file, as
 `node-script`, when a package script or a GitHub Actions workflow starts it and it is clearly a test:
@@ -50,6 +51,11 @@ nothing starts.
 
 `node:test` files need no `package.json`. Without one they run as `node --test <file>` from the repository root, when
 they are at most `max_depth` directories deep.
+
+Tests of a Claude Code plugin run with `claude plugin test <plugin>`, listed as `claude-plugin`. Claude Code loads the
+whole plugin for every test and has no option for a single file, so a change to any file of a plugin selects that plugin's
+tests and leaves those of the others out. In CI, Claude Code may need `CLAUDE_CODE_ENABLE_FUNCTION_HOOKS=1`, which trimtest
+does not set.
 
 Configs are read, never executed. For Vitest, `include` in `coverage`, `deps` or `optimizeDeps` is not a test glob.
 `vitest.config.*` wins over `vite.config.*`. In a Vite+ project, tests import `vite-plus/test` and run with `vp test`.

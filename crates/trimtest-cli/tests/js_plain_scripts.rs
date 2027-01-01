@@ -103,3 +103,47 @@ fn node_test_files_without_a_package_are_selected_and_run() {
         assert!(tm(p, &["run", "--full"]).status.success());
     }
 }
+
+#[test]
+fn a_change_to_a_claude_code_plugin_runs_the_tests_of_that_plugin() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path();
+    let test = "import { expect, test } from 'claude-code/testing'\nimport { limit } from '../../types'\ntest('a', () => expect(limit).toBe(1))\n";
+    for plugin in ["mods/diff", "mods/easel"] {
+        write(p, &format!("{plugin}/.claude-plugin/plugin.json"), "{\"name\":\"x\"}");
+        write(p, &format!("{plugin}/hooks/register.ts"), "export function register(on) {}\n");
+    }
+    write(p, "mods/diff/tests/a.test.ts", test);
+    write(p, "mods/diff/tests/deep/er/b.test.ts", "import { test } from \"claude-code/testing\"\ntest('b', () => {})\n");
+    write(p, "mods/diff/tests/other.test.ts", "import { test } from 'vitest'\n");
+    write(p, "mods/easel/tests/c.test.ts", "import { test } from 'claude-code/testing'\ntest('c', () => {})\n");
+    write(p, "mods/types/index.ts", "export const limit = 1\n");
+    write(p, "mods/untested/.claude-plugin/plugin.json", "{\"name\":\"y\"}");
+    commit(p);
+    let diff = names(&["mods/diff/tests/a.test.ts", "mods/diff/tests/deep/er/b.test.ts"]);
+    let all = BTreeMap::from([("claude-plugin@mods/diff".to_string(), diff.clone()), ("claude-plugin@mods/easel".to_string(), names(&["mods/easel/tests/c.test.ts"]))]);
+    assert_eq!(all_tests(p), all);
+    let selected = || -> Vec<String> { adapters(&json(p, &["select", "--base", "HEAD", "--json"])).into_values().flatten().collect() };
+    write(p, "mods/diff/hooks/register.ts", "export function register(on) { on('tool.call', () => {}) }\n");
+    assert_eq!(selected(), diff, "a test never imports the hooks it runs");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let bin = tempfile::tempdir().unwrap();
+        let fake = bin.path().join("claude");
+        std::fs::write(&fake, format!("#!/bin/sh\necho \"$PWD|$*\" >> '{}/log'\n", bin.path().display())).unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = format!("{}:{}", bin.path().display(), std::env::var("PATH").unwrap());
+        let o = Command::new(env!("CARGO_BIN_EXE_trimtest")).arg("--root").arg(p).args(["run", "--base", "HEAD"]).env("PATH", path).output().unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        let log = std::fs::read_to_string(bin.path().join("log")).unwrap();
+        assert!(log.ends_with("|plugin test mods/diff\n") && log.lines().count() == 1, "one run for both files: {log}");
+    }
+    git(p, &["commit", "-qam", "hooks"]);
+    write(p, "mods/diff/hooks/hooks.json", "{}");
+    assert_eq!(selected(), diff, "a data file of the plugin");
+    git(p, &["add", "-A"]);
+    git(p, &["commit", "-qm", "data"]);
+    write(p, "mods/types/index.ts", "export const limit = 2\n");
+    assert!(selected().contains(&"mods/diff/tests/a.test.ts".to_string()), "a file outside the plugin that a test imports");
+}
