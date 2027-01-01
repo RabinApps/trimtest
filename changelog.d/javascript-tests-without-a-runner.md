@@ -1,0 +1,4 @@
+- JS/TS: tests that are run as plain programs (`node tests/login.test.js`) are found when a package script or a GitHub Actions workflow starts them, or when a runner script of the project searches for them. They appear as `node-script` and run one by one with the same directory, flags and arguments.
+- JS/TS: `node:test` files outside every package are found and run with `node --test` from the repository root.
+- JS/TS: tape is supported, started with `tape` or `babel-tape-runner` from a package script.
+- A file that git tracks is no longer left out because a `.gitignore` rule matches it, and a directory called `build` that has its own `package.json` counts as source. Tests in such places were not listed.

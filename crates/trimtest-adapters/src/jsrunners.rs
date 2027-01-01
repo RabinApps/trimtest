@@ -38,6 +38,12 @@ pub struct Peers {
     pub vitest: Option<crate::jsdiscovery::VitestRules>,
     /// The Playwright config of this adapter, or of a directory's unit runners (`None` without one).
     pub playwright: Option<crate::jsdiscovery::PwRules>,
+    /// Test files run one by one with `node` (see [`crate::nodescripts`]).
+    pub scripts: Vec<crate::nodescripts::NodeScript>,
+    /// The `node:test` files of a project without a package. They run from the repository root.
+    pub loose: Option<BTreeSet<String>>,
+    /// The program that runs the tape tests (`tape`, `babel-tape-runner`) and its flags.
+    pub tape: Vec<String>,
 }
 
 impl Peers {
@@ -45,7 +51,11 @@ impl Peers {
         self.flavors.contains(&f)
     }
     pub fn any_new(&self) -> bool {
-        self.flavors.iter().any(|f| f.is_new())
+        self.flavors.iter().any(|f| f.is_new() && *f != Flavor::NodeScript)
+    }
+    /// What the tape script runs, relative to the project.
+    pub fn tape_globs(&self, root: &str) -> Vec<String> {
+        crate::util::rel_args(root, self.globs_of(Flavor::Tape))
     }
     fn globs_of(&self, f: Flavor) -> &[String] {
         self.globs.iter().find(|(x, _)| *x == f).map(|(_, g)| g.as_slice()).unwrap_or(&[])
@@ -60,7 +70,7 @@ impl Peers {
 
 impl Flavor {
     pub fn is_new(self) -> bool {
-        matches!(self, Flavor::Mocha | Flavor::NodeTest | Flavor::Bun | Flavor::Deno | Flavor::Cypress | Flavor::Wdio)
+        matches!(self, Flavor::Mocha | Flavor::NodeTest | Flavor::Bun | Flavor::Deno | Flavor::Cypress | Flavor::Wdio | Flavor::Tape | Flavor::NodeScript)
     }
 }
 
@@ -189,6 +199,8 @@ fn candidate(p: &Peers, f: Flavor, root: &str, rel: &str, in_e2e: bool, test_glo
                 && !r.starts_with("cypress/plugins/")
                 && (n.contains(".cy.") || p.matches_config(f, rel) || r.starts_with("cypress/e2e/") || r.starts_with("cypress/integration/") || r.starts_with("cypress/component/"))
         }
+        // Nothing in a file's name says that one of these runs it.
+        Flavor::Tape | Flavor::NodeScript => p.matches_config(f, rel),
         Flavor::Wdio => {
             p.matches_config(f, rel)
                 || (p.globs_of(f).is_empty()
@@ -217,7 +229,7 @@ pub fn owner(p: &Peers, root: &str, rel: &str, src: &str, in_e2e: bool, test_glo
         }
     }
     // 2. Files the runner's own config names.
-    for f in [Flavor::Cypress, Flavor::Wdio, Flavor::Mocha, Flavor::NodeTest, Flavor::Bun, Flavor::Deno] {
+    for f in [Flavor::Cypress, Flavor::Wdio, Flavor::Tape, Flavor::Mocha, Flavor::NodeTest, Flavor::Bun, Flavor::Deno] {
         if p.has(f) && p.matches_config(f, rel) && !p.excluded(f, rel) {
             return Some(f);
         }
@@ -333,7 +345,7 @@ fn to_glob(dir: &str, g: &str) -> Option<String> {
 }
 
 /// Split a command at whitespace outside quotes, dropping the quotes.
-fn shell_words(s: &str) -> Vec<String> {
+pub fn shell_words(s: &str) -> Vec<String> {
     // `None` between words, so that a quoted empty argument (`''`) is still one.
     let (mut words, mut word, mut quote) = (Vec::new(), None::<String>, None);
     for c in s.chars() {
@@ -737,6 +749,20 @@ pub fn detect(root: &Path, dir: &str, names: &[String], pkg: &serde_json::Value,
             p.wdio_guess = true;
         } else {
             p.globs.push((Flavor::Wdio, g));
+        }
+    }
+
+    // tape runs only what its command names, so there is nothing to find without one.
+    let tape = regex::Regex::new(r"(?:^|[\s/])(babel-tape-runner|tape)\s").unwrap();
+    const TAPE_VALUES: &[&str] = &["-r", "--require", "-i", "--ignore"];
+    if let Some((tool, segment)) = scripts.iter().flat_map(|s| s.split(['&', ';', '|'])).find_map(|s| tape.captures(s).map(|c| (c[1].to_string(), s.to_string()))) {
+        let g: Vec<String> = script_paths(&scripts, &tape, TAPE_VALUES).iter().filter_map(|v| to_glob(dir, v)).collect();
+        if has_pkg && !g.is_empty() {
+            p.flavors.push(Flavor::Tape);
+            p.globs.push((Flavor::Tape, g));
+            let words = shell_words(&segment);
+            let loads = words.windows(2).filter(|w| matches!(w[0].as_str(), "-r" | "--require")).flat_map(|w| w.to_vec());
+            p.tape = std::iter::once(tool).chain(loads).collect();
         }
     }
     p

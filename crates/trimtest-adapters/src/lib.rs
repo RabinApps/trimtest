@@ -26,6 +26,7 @@ mod jvm;
 mod maestro;
 mod meson;
 mod mobile;
+mod nodescripts;
 mod pathdeps;
 mod pbxproj;
 mod php;
@@ -35,6 +36,7 @@ mod rust;
 mod sql;
 mod swift;
 mod util;
+mod workflow;
 mod xcode;
 mod zig;
 
@@ -468,7 +470,7 @@ fn go_work_member_dirs(root: &Path, dir: &str, ws: &go::GoWorkspace) -> Vec<Stri
 /// Kinds without a workspace notion always count as members, so their nested markers stay skipped.
 fn is_member(root: &Path, kind: &str, outer: &str, dir: &str, ws: &go::GoWorkspace, js: &mut jsconfig::Workspaces) -> bool {
     match kind {
-        "jest" | "vitest" | "playwright" | "mocha" | "node-test" | "bun" | "deno" | "cypress" | "wdio" => js.packages(outer).iter().any(|p| p.dir == dir),
+        "jest" | "vitest" | "playwright" | "mocha" | "tape" | "node-test" | "bun" | "deno" | "cypress" | "wdio" => js.packages(outer).iter().any(|p| p.dir == dir),
         // With workspace mode off a nested module is outside the outer one's `./...` patterns, so it
         // must run as its own project even when a `replace` also names it.
         "go" => ws.active() && go_local_modules(root, outer, ws).iter().any(|(_, d)| d == dir),
@@ -477,6 +479,8 @@ fn is_member(root: &Path, kind: &str, outer: &str, dir: &str, ws: &go::GoWorkspa
             let t = read(root, outer, "pyproject.toml");
             t.contains("tool.uv.workspace") || t.contains("tool.hatch.envs") || t.contains("tool.pdm") || t.contains("tool.poetry.packages")
         }
+        // Each holds exactly the files that are its own, so none speaks for another.
+        "node-script" => false,
         // Meson enters its own directories, which have no `project()`; a nested project is built by itself.
         "meson" => false,
         _ => true,
@@ -522,6 +526,12 @@ pub(crate) fn detect_with(root: &Path, cfg: &trimtest_core::config::Config, ws: 
             let rel = rel.to_string_lossy().replace('\\', "/");
             let (dir, name) = rel.rsplit_once('/').map(|(d, n)| (d.to_string(), n.to_string())).unwrap_or((String::new(), rel.clone()));
             markers.entry(dir).or_default().push(name);
+        }
+    }
+    for rel in trimtest_core::select::tracked_but_ignored(root) {
+        let (dir, name) = rel.rsplit_once('/').unwrap_or(("", &rel));
+        if dir.split('/').count() < cfg.max_depth.unwrap_or(6) {
+            markers.entry(dir.to_string()).or_default().push(name.to_string());
         }
     }
     for pr in &cfg.project {
@@ -581,6 +591,11 @@ pub(crate) fn detect_with(root: &Path, cfg: &trimtest_core::config::Config, ws: 
         markers.entry(dir.clone()).or_default();
     }
 
+    let node_found = nodescripts::find(root, &markers);
+    for dir in node_found.dirs() {
+        markers.entry(dir).or_default();
+    }
+
     // `[[project]] kind = "patrol" | "maestro" | "detox" | "android-instrumented"` forces that adapter at `dir`.
     let forced = |kind: &str, dir: &str| cfg.project.iter().any(|p| p.kind == kind && p.dir.trim_matches('/') == dir);
     let mut maestro_roots: std::collections::BTreeSet<String> = Default::default();
@@ -618,7 +633,12 @@ pub(crate) fn detect_with(root: &Path, cfg: &trimtest_core::config::Config, ws: 
         // Bun, Deno, Mocha, Cypress projects can exist without a package.json, and so can a Playwright
         // config, which is loaded by its path.
         let has_pw_config = names.iter().any(|n| jsdiscovery::is_pw_config(n));
-        if has_pkg || has_pw_config || has(names, &["deno.json", "deno.jsonc", "bunfig.toml", ".mocharc.*", "cypress.config.*"]) {
+        if has_pkg
+            || has_pw_config
+            || has(names, &["deno.json", "deno.jsonc", "bunfig.toml", ".mocharc.*", "cypress.config.*"])
+            || node_found.scripts.contains_key(dir)
+            || node_found.loose.contains_key(dir)
+        {
             let pkg: serde_json::Value = serde_json::from_str(&read(root, dir, "package.json")).unwrap_or_default();
             let mut deps: Vec<String> = Vec::new();
             for k in ["dependencies", "devDependencies", "optionalDependencies"] {
@@ -686,6 +706,14 @@ pub(crate) fn detect_with(root: &Path, cfg: &trimtest_core::config::Config, ws: 
                     if dir.is_empty() { "." } else { dir.as_str() }
                 );
             }
+            peers.scripts = node_found.scripts.get(dir).cloned().unwrap_or_default();
+            peers.loose = node_found.loose.get(dir).cloned();
+            if peers.loose.is_some() && !peers.has(Flavor::NodeTest) {
+                peers.flavors.push(Flavor::NodeTest);
+            }
+            if !peers.scripts.is_empty() {
+                peers.flavors.push(Flavor::NodeScript);
+            }
             peers.vite_plus = vite_plus;
             peers.vitest = if vitest { jsdiscovery::vitest_rules(root, dir, names) } else { None };
             aliases.extend(peers.vitest.iter().flat_map(|v| v.aliases.iter().cloned()));
@@ -712,6 +740,8 @@ pub(crate) fn detect_with(root: &Path, cfg: &trimtest_core::config::Config, ws: 
                         Flavor::Bun => "bun",
                         Flavor::Deno => "deno",
                         Flavor::Cypress => "cypress",
+                        Flavor::Tape => "tape",
+                        Flavor::NodeScript => "node-script",
                         _ => "wdio",
                     },
                 )
@@ -733,12 +763,16 @@ pub(crate) fn detect_with(root: &Path, cfg: &trimtest_core::config::Config, ws: 
                         Flavor::Mocha => setup_files.extend(jsrunners::mocha_setup(root, dir, names, &pkg, &scripts)),
                         Flavor::NodeTest => setup_files.extend(jsrunners::node_setup(dir, &scripts)),
                         Flavor::Bun => setup_files.extend(jsrunners::bun_setup(root, dir)),
+                        Flavor::NodeScript => setup_files.extend(peers.scripts.iter().flat_map(|s| s.preloaded())),
+                        Flavor::Tape => {
+                            setup_files.extend(peers.tape.windows(2).filter(|w| w[0].starts_with('-') && w[1].starts_with('.')).filter_map(|w| trimtest_core::adapter::normalize(&join(dir, &w[1]))))
+                        }
                         _ => {}
                     }
                     setup_files.sort();
                     setup_files.dedup();
                     // `bunx`/`pnpm exec` launchers are for npm-installed tools; node, bun and deno run directly.
-                    let launcher_lock: &[(&str, &[&str])] = if matches!(flavor, Flavor::NodeTest | Flavor::Bun | Flavor::Deno) { &[] } else { lockfiles };
+                    let launcher_lock: &[(&str, &[&str])] = if matches!(flavor, Flavor::NodeTest | Flavor::NodeScript | Flavor::Bun | Flavor::Deno) { &[] } else { lockfiles };
                     let variants: Vec<Option<jsdiscovery::PwRules>> = if own_config { pw_configs.iter().cloned().map(Some).collect() } else { vec![None] };
                     for playwright in variants {
                         // A Playwright config over `node:test` files only: Playwright has nothing to run.
