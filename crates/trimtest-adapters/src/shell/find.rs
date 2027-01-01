@@ -1,6 +1,6 @@
 //! Which shell scripts of a repository are tests, and how each one is run.
 use super::lex;
-use super::reach::{ends_in, uses, variables, Here, Known, Uses};
+use super::reach::{ends_in, uses, variables, Here, Known, Place, Uses};
 use crate::util::{ext, file_name, re};
 use regex::Regex;
 use std::collections::{BTreeMap, BTreeSet};
@@ -158,12 +158,14 @@ impl Files {
             // taken for granted at first, and every round adds what the one before has shown.
             let found = trimtest_core::select::in_parallel(&scripts, |s| uses(s, &known));
             let of: BTreeMap<&String, &Uses> = shell.iter().zip(&found).collect();
-            let by_file = |pick: fn(&Uses) -> BTreeSet<String>| -> BTreeMap<String, BTreeSet<String>> {
-                of.iter().filter(|(f, _)| ext(f) != "bats").map(|(f, u)| (f.to_string(), pick(u))).filter(|(_, s)| !s.is_empty()).collect()
-            };
             let ends = of.iter().filter(|(f, u)| ext(f) != "bats" && !u.ends.is_empty()).map(|(f, u)| (f.to_string(), u.ends.clone())).collect();
-            let running: BTreeSet<String> = by_file(|u| u.running.clone()).into_values().flatten().collect();
-            let sweeping: BTreeSet<String> = by_file(|u| u.sweeping.clone()).into_values().flatten().collect();
+            let mut running: BTreeMap<String, BTreeSet<Place>> = BTreeMap::new();
+            for (n, at) in of.iter().filter(|(f, _)| ext(f) != "bats").flat_map(|(_, u)| &u.running) {
+                running.entry(n.clone()).or_default().extend(at);
+            }
+            // Functions, and the scripts that do it as soon as they are sourced.
+            let mut sweeping: BTreeSet<String> = of.iter().filter(|(f, _)| ext(f) != "bats").flat_map(|(_, u)| u.sweeping.iter().cloned()).collect();
+            sweeping.extend(of.iter().filter(|(_, u)| u.sweeps).map(|(f, _)| f.to_string()));
             let loads = of
                 .iter()
                 .filter(|(_, u)| !u.loads.is_empty())

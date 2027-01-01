@@ -269,6 +269,8 @@ impl Lexer<'_> {
         let mut joined = false;
         // `((n > 0))` or `!`, which leave no command, came just before.
         let mut doubt = false;
+        // How much was open when a `while` began whose `do` is still to come.
+        let mut waits: Vec<usize> = Vec::new();
         loop {
             if self.end() {
                 self.broken |= until != End::File;
@@ -403,6 +405,13 @@ impl Lexer<'_> {
                         }
                         let part = match t {
                             "if" => Some(Flow::Open),
+                            // The condition is run again with every round.
+                            "while" | "until" => Some(Flow::Loop),
+                            "do" if waits.last() == Some(&maybe.len()) => {
+                                waits.pop();
+                                settle(&mut maybe, &mut out);
+                                None
+                            }
                             "do" => Some(Flow::Loop),
                             "elif" | "else" => Some(Flow::Next { last: t == "else" }),
                             "fi" | "done" | "esac" => Some(Flow::Close),
@@ -414,7 +423,12 @@ impl Lexer<'_> {
                             }
                             out.push(flow(part));
                             match part {
-                                Flow::Open | Flow::Loop => maybe.push(false),
+                                Flow::Open | Flow::Loop => {
+                                    maybe.push(false);
+                                    if t != "if" && t != "do" {
+                                        waits.push(maybe.len());
+                                    }
+                                }
                                 Flow::Close if maybe.len() > 1 => {
                                     maybe.pop();
                                 }

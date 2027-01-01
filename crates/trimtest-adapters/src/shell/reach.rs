@@ -60,7 +60,7 @@ pub struct Known {
     /// The scripts that a script sources.
     pub loads: BTreeMap<String, BTreeSet<String>>,
     /// See [`Uses::running`].
-    pub running: BTreeSet<String>,
+    pub running: BTreeMap<String, BTreeSet<Place>>,
     /// Scripts that are not [`Uses::widens`], by path, and functions that only such scripts define.
     pub modest: BTreeSet<String>,
     pub modest_funcs: BTreeSet<String>,
@@ -134,8 +134,10 @@ pub struct Uses {
     pub ends: BTreeMap<String, Place>,
     /// Functions that call others by names worked out at run time, which can be those of the script that loads them.
     pub sweeping: BTreeSet<String>,
-    /// Functions that run their arguments.
-    pub running: BTreeSet<String>,
+    /// Functions that run their arguments, and where they are when they do.
+    pub running: BTreeMap<String, BTreeSet<Place>>,
+    /// It calls functions by names worked out at run time while it is read, not only inside a function.
+    pub sweeps: bool,
     /// It can use any file below a folder that is handed to it or to one of its functions.
     pub widens: bool,
 }
@@ -165,13 +167,17 @@ pub fn uses(script: &lex::Script, known: &Known) -> Uses {
         return r.out;
     }
     r.whole(&script.cmds);
-    if !r.noted.is_empty() && r.steps.get() <= MAX_STEPS {
-        // Now it is known where the current folder was when a variable kept it.
-        let noted = std::mem::take(&mut r.noted);
+    for _ in 0..3 {
+        if r.noted == r.saved && r.runs == r.ran_before || r.steps.get() > MAX_STEPS {
+            break;
+        }
+        // Now it is known where the current folder was when a variable kept it, and which functions run what they get.
+        let (noted, runs) = (std::mem::take(&mut r.noted), std::mem::take(&mut r.runs));
         r = Reader::new(script, known);
-        r.saved = noted;
+        (r.saved, r.ran_before) = (noted, runs);
         r.whole(&script.cmds);
     }
+    r.out.running = std::mem::take(&mut r.runs);
     if r.steps.get() > MAX_STEPS {
         r.any("which is too long to follow");
     }
@@ -253,7 +259,8 @@ fn known_end(path: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     // A mark that text follows is the front of a name: `"$1.out"` is `*.out`.
     let rest = path.trim_start_matches(MARKS);
-    let front = if rest.len() < path.len() && !rest.is_empty() && !rest.starts_with('/') { "*" } else { "" };
+    let own = matches!(rest.split('/').next(), Some("" | "." | ".."));
+    let front = if rest.len() < path.len() && !own { "*" } else { "" };
     for c in blur(&format!("{front}{rest}")).split('/') {
         match c {
             "" | "." => {}
@@ -392,8 +399,13 @@ struct Reader<'a> {
     been: Place,
     /// Where the function that is being read can return early.
     returned: Option<Place>,
-    /// Functions that are being read, one in the other.
-    within: usize,
+    /// Functions that are being read, one in the other, each with the place it was called in.
+    frames: Vec<(String, Place)>,
+    /// See [`Uses::running`]: from an earlier reading, and from this one.
+    ran_before: BTreeMap<String, BTreeSet<Place>>,
+    runs: BTreeMap<String, BTreeSet<Place>>,
+    /// How many functions that run their arguments were given one another.
+    handed: usize,
     /// The script that is started right now does not look for more files in a folder it is given.
     modest: bool,
     /// Work done so far, see [`MAX_STEPS`].
@@ -438,7 +450,10 @@ impl<'a> Reader<'a> {
             noted: HashMap::new(),
             been: Place::Start,
             returned: None,
-            within: 0,
+            frames: Vec::new(),
+            ran_before: BTreeMap::new(),
+            runs: BTreeMap::new(),
+            handed: 0,
             modest: false,
             steps: Cell::new(0),
             out: Uses::default(),
@@ -483,7 +498,7 @@ impl<'a> Reader<'a> {
         let (again, new): (Vec<&'a str>, Vec<&'a str>) = self.bodies.keys().copied().partition(|n| seen.contains(*n));
         for n in new.iter().chain(&again).copied() {
             let quiet = seen.contains(n).then(|| {
-                let fresh = Uses { running: self.out.running.clone(), loads: self.out.loads.clone(), ..Uses::default() };
+                let fresh = Uses { loads: self.out.loads.clone(), ..Uses::default() };
                 std::mem::replace(&mut self.out, fresh)
             });
             self.place = Place::Start;
@@ -509,7 +524,7 @@ impl<'a> Reader<'a> {
                 self.out.sweeping.insert(n.to_string());
             }
             if runs {
-                self.out.running.insert(n.to_string());
+                self.runs.entry(n.to_string()).or_insert_with(|| BTreeSet::from([Place::Start]));
             }
         }
         self.out.here = here;
@@ -795,14 +810,22 @@ impl<'a> Reader<'a> {
         all.into_iter().filter(move |f| !loaded || by.contains(f))
     }
 
+    /// The function that is being read runs what it was given, in one of these places.
+    fn runs_given(&mut self, at: &BTreeSet<Place>) {
+        if let Some((f, Place::Start)) = self.frames.last() {
+            self.runs.entry(f.clone()).or_default().extend(at);
+        }
+    }
+
     /// Call every function whose name can be `name`: `"cmd_$1"`, or `"$t"` after `compgen -A function`.
     fn dispatch(&mut self, name: &str, depth: usize) {
         let pattern = name.replace(MARKS, "*");
         let named = pattern.chars().any(|c| c.is_alphanumeric());
         // What a function is given to run is looked at where it is called.
-        if !named && self.within > 0 && name.starts_with(GIVEN) {
-            return;
+        if !named && !self.frames.is_empty() && name.starts_with(GIVEN) {
+            return self.runs_given(&BTreeSet::from([self.place]));
         }
+        self.out.sweeps |= !named && self.frames.is_empty();
         let mut called: BTreeSet<String> = self.funcs.iter().filter(|f| component(&pattern, f)).cloned().collect();
         if named {
             called.extend(self.known.funcs.iter().filter(|f| component(&pattern, f)).cloned());
@@ -828,7 +851,7 @@ impl<'a> Reader<'a> {
         if depth > MAX_DEPTH {
             return self.too_deep();
         }
-        self.within += 1;
+        self.frames.push(key.clone());
         let (calls, here) = (std::mem::take(&mut self.calls), std::mem::take(&mut self.out.here));
         // A function that calls itself ends where it began.
         self.called.insert(key.clone(), Done { end: self.place, here: Here::default(), calls: BTreeSet::new() });
@@ -839,7 +862,7 @@ impl<'a> Reader<'a> {
             self.commands(b, depth + 1);
             end = Some(end.map_or(self.place, |e| e.or(self.place)));
         }
-        self.within -= 1;
+        self.frames.pop();
         let early = std::mem::replace(&mut self.returned, returned);
         self.place = end.into_iter().chain(early).reduce(Place::or).unwrap_or(start);
         let (calls, here) = (std::mem::replace(&mut self.calls, calls), std::mem::replace(&mut self.out.here, here));
@@ -1003,6 +1026,9 @@ impl<'a> Reader<'a> {
             if let Some(f) = found.iter().find(|f| self.known.programs.contains(*f)) {
                 self.any(format!("which sources {f}"));
             }
+            if found.iter().any(|f| self.known.sweeping.contains(f)) {
+                self.dispatch("*", 0);
+            }
             // Helper libraries of the test frameworks are often installed or checked out apart from the repository.
             let library = n.contains("bats") || n.contains("shunit") || load;
             if missing && !library {
@@ -1126,7 +1152,7 @@ impl<'a> Reader<'a> {
             "cd" | "pushd" => self.go(args),
             "popd" => self.place = self.been,
             // With an error the caller is not expected to go on.
-            "return" if self.within > 0 && args.first().and_then(literal).is_none_or(|t| t == "0") => {
+            "return" if !self.frames.is_empty() && args.first().and_then(literal).is_none_or(|t| t == "0") => {
                 self.returned = Some(self.returned.map_or(self.place, |p| p.or(self.place)));
             }
             "eval" | "trap" => {
@@ -1494,7 +1520,15 @@ impl<'a> Reader<'a> {
         let exists = !ours && (matches!(name, "[" | "[[" | "test") || printer);
         let modest = self.known.modest_funcs.contains(name) || name.is_empty() && self.modest;
         // `assert_ok cargo build`: a function that runs its arguments.
-        let running = self.known.running.contains(name) || self.out.running.contains(name);
+        let runs = match self.bodies.contains_key(name) {
+            true => self.runs.get(name).or_else(|| self.ran_before.get(name)),
+            false => self.known.running.get(name),
+        };
+        let runs = runs.cloned().unwrap_or_default();
+        let running = !runs.is_empty();
+        if running {
+            self.handed_over(&runs, args);
+        }
         for (i, w) in args.iter().enumerate() {
             for v in self.eval(w, 0) {
                 // `check "label" my_function`: the name of a function is a call that happens in there.
@@ -1528,6 +1562,52 @@ impl<'a> Reader<'a> {
                 self.computed(&v);
             }
         }
+    }
+
+    /// A function runs its arguments: `ok ./build.sh`, `in_folder "$ROOT" make`. Which of them is the command is not
+    /// known, so every one that can be is read as one.
+    fn handed_over(&mut self, at: &BTreeSet<Place>, args: &[Word]) {
+        let values: Vec<Vec<String>> = args.iter().map(|w| self.eval(w, 0)).collect();
+        let to = values.iter().flatten().filter(|v| !v.is_empty() && !v.starts_with('*')).map(|v| self.place_of(v)).reduce(Place::or);
+        let places: BTreeSet<Place> = at
+            .iter()
+            .filter_map(|p| match p {
+                Place::Start => Some(self.place),
+                Place::Given => to,
+                p => Some(*p),
+            })
+            .filter(|p| *p != Place::Outside)
+            .collect();
+        if values.iter().flatten().any(|v| v.starts_with(GIVEN)) {
+            self.runs_given(at);
+        }
+        if places.is_empty() {
+            return;
+        }
+        if self.handed > 3 {
+            return self.too_deep();
+        }
+        self.handed += 1;
+        let before = self.place;
+        for (i, values) in values.iter().enumerate() {
+            let command = values.iter().any(|v| {
+                let v = v.as_str();
+                BUILDERS.contains(&v)
+                    || SHELLS.contains(&v)
+                    || INTERPRETERS.contains(&v)
+                    || TREES.contains(&v)
+                    || v == "git"
+                    || self.funcs.contains(v)
+                    || self.known.funcs.contains(v)
+                    || !is_outside(v) && !v.contains(char::is_whitespace) && self.known.matching(&known_end(v)).iter().any(|f| self.known.shell.contains(f))
+            });
+            for p in places.iter().filter(|_| command) {
+                self.place = *p;
+                self.command(&Cmd { words: args[i..].to_vec(), ..Cmd::default() }, 1);
+            }
+        }
+        self.place = before;
+        self.handed -= 1;
     }
 
     /// `"$ROOT/$x"`: the name of the file is not in this word.
@@ -1614,7 +1694,7 @@ fn cut(v: &str, how: Option<&str>) -> Vec<String> {
     let whole = || v.to_string();
     if body.split('/').all(|c| matches!(c, "" | "." | ".." | "*")) || v.starts_with([OUTSIDE, MAYBE, GIVEN]) {
         // `${x/in/out}` of something unknown has an `out` in it.
-        let with = how.and_then(|h| h.strip_prefix('/')).and_then(|h| h.trim_start_matches('/').split_once('/')).map(|(_, w)| w);
+        let with = how.and_then(|h| h.strip_prefix('/')).map(|h| h.trim_start_matches('/').replace("\\/", "\u{7}")).and_then(|h| h.split_once('/').map(|(_, w)| w.replace('\u{7}', "/")));
         let named = with.filter(|w| w.chars().filter(|c| c.is_alphanumeric()).count() > 1 && !w.contains(['&', '\\', '*'])).filter(|_| !v.starts_with(OUTSIDE));
         return [if mark.is_empty() { "*".to_string() } else { mark }].into_iter().chain(named.map(|w| format!("*{w}*"))).collect();
     }
@@ -1676,9 +1756,12 @@ fn cut(v: &str, how: Option<&str>) -> Vec<String> {
             None => unknown(),
         };
     }
+    // `\/` is a slash in the pattern.
+    let how = how.replace("\\/", "\u{7}");
     if let Some(rest) = how.strip_prefix('/') {
         let (all, rest) = rest.strip_prefix('/').map_or((false, rest), |r| (true, r));
         let (p, with) = rest.split_once('/').unwrap_or((rest, ""));
+        let (p, with) = (&*p.replace('\u{7}', "/"), &*with.replace('\u{7}', "/"));
         if plain(p) && !p.starts_with(['#', '%']) && !with.contains(['&', '\\']) && !across(p) {
             let new = if all { body.replace(p, with) } else { body.replacen(p, with, 1) };
             let mut out = vec![format!("{mark}{new}")];
@@ -1829,7 +1912,7 @@ mod tests {
     fn functions_are_known_by_what_they_do() {
         let u = read("leave() { cd \"$(mktemp -d)\"; }\nattempt() { \"$@\" || exit 1; }\nbuild() { make; }");
         assert_eq!(u.ends.iter().collect::<Vec<_>>(), [(&"leave".to_string(), &Place::Outside)]);
-        assert_eq!(u.running.iter().collect::<Vec<_>>(), ["attempt"]);
+        assert_eq!(u.running.keys().collect::<Vec<_>>(), ["attempt"]);
         assert!(u.here.any.is_none() && u.funcs["build"].any.is_some() && u.funcs["leave"].any.is_none());
         assert!(!read("show() { cat \"$1/list.txt\"; }").widens);
         assert!(read("show() { cat \"$1/$2\"; }").widens);
