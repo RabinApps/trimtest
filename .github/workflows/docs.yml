@@ -7,9 +7,9 @@ name: docs
 on:
   push:
     branches: [main, develop]
-    paths: ["docs/**", "README.md", "CHANGELOG.md", "bench/RESULTS.md", "examples/**", "crates/**", ".github/workflows/docs.yml"]
+    paths: ["docs/**", "README.md", "CHANGELOG.md", "bench/RESULTS.md", "examples/**", "crates/**", "trimfuzz/README.md", ".github/workflows/docs.yml"]
   pull_request:
-    paths: ["docs/**", "CHANGELOG.md", "crates/**", ".github/workflows/docs.yml"]
+    paths: ["docs/**", "CHANGELOG.md", "crates/**", "trimfuzz/README.md", ".github/workflows/docs.yml"]
   workflow_dispatch:
 
 permissions:
