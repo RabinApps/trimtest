@@ -166,64 +166,6 @@ fn bodies<'a>(cmds: &'a [Cmd], out: &mut Vec<(&'a str, &'a [Cmd])>) {
     }
 }
 
-/// Does the script fail at once without arguments? `${1:?}`, or a check of `$#` or `$1` that ends with `exit 1`.
-pub fn needs_arguments(src: &str) -> bool {
-    static FUNCTION: OnceLock<Regex> = OnceLock::new();
-    static DEMAND: OnceLock<Regex> = OnceLock::new();
-    static NONE: OnceLock<Regex> = OnceLock::new();
-    static SOME: OnceLock<Regex> = OnceLock::new();
-    static FAIL: OnceLock<Regex> = OnceLock::new();
-    static STOP: OnceLock<Regex> = OnceLock::new();
-    if src.contains("set -- ") {
-        return false;
-    }
-    let fails = |s: &str| re(&FAIL, r"(?:^|[\s;{&|])exit\s+[1-9]").is_match(s);
-    let lines: Vec<&str> = src.lines().collect();
-    let mut inside = false;
-    for (i, line) in lines.iter().enumerate() {
-        // Only what stands at the start of a line and outside functions always runs.
-        if re(&FUNCTION, r"^(?:function\s|[\w:.-]+\s*\(\))").is_match(line) {
-            inside = !line.trim_end().ends_with('}');
-            continue;
-        }
-        if inside {
-            inside = !line.starts_with(['}', ')']);
-            continue;
-        }
-        if re(&DEMAND, r#"^(?::\s+|\w+=)"?\$\{[1-9]:?\?"#).is_match(line) {
-            return true;
-        }
-        if let Some(m) = re(&NONE, r#"^(?:if\s+)?(?:test|\[\[?)\s+(?:"?\$#"?\s+(?:-eq\s+0|={1,2}\s+"?0"?|-lt\s+[1-9]|-ne\s+[1-9]|!=\s+"?[1-9]"?)|-z\s+"?\$(?:1|\{1:?-?\})"?)\s*\]?\]?"#).find(line) {
-            let rest = line[m.end()..].trim_start();
-            if line.starts_with("if") {
-                // The branch, as far as nothing in it decides again.
-                let simple = |l: &&str| !l.split(|c: char| c.is_whitespace() || c == ';').any(|w| matches!(w, "else" | "elif" | "fi" | "if" | "for" | "while" | "case" | "[" | "[[" | "test"));
-                let branch = match rest.strip_prefix(';').map(|r| r.trim_start().trim_start_matches("then")) {
-                    Some(here) if !here.trim().is_empty() => here.split(" fi").next().unwrap_or("").to_string(),
-                    Some(_) => lines[i + 1..].iter().take_while(|l| simple(l)).copied().collect::<Vec<_>>().join("\n"),
-                    None => String::new(),
-                };
-                if simple(&branch.as_str()) && fails(&branch) {
-                    return true;
-                }
-            } else if rest.starts_with("&&") && !rest.contains("||") && !rest.contains('[') && fails(rest) {
-                return true;
-            }
-        }
-        if let Some(m) = re(&SOME, r#"^(?:test|\[\[?)\s+(?:"?\$#"?\s+(?:-gt\s+\d|-ge\s+[1-9]|-eq\s+[1-9])|-n\s+"?\$(?:1|\{1:?-?\})"?)\s*\]?\]?"#).find(line) {
-            let rest = line[m.end()..].trim_start();
-            if rest.starts_with("||") && !rest.contains("&&") && !rest.contains('[') && fails(rest) {
-                return true;
-            }
-        }
-        // What comes after it may not be reached, or not be code.
-        if re(&STOP, r"<<|^(?:case|for|while|until|shift|exec)\b|\b(?:exit|return)\b").is_match(line) {
-            return false;
-        }
-    }
-    false
-}
-
 /// Does bashunit have to call the functions of this script? It has `test*` functions, and nothing that runs names them.
 pub fn leaves_tests_uncalled(s: &Script) -> bool {
     if s.broken || !s.funcs.iter().any(|f| f.starts_with("test")) {
@@ -303,36 +245,6 @@ mod tests {
     fn a_value_that_depends_on_a_condition_is_not_known() {
         let sets = make_sets(["ifdef QUICK\nARGS = --quick\nendif\nMODE = a\nA = x\nA =\nB = x\ntest: B =\n"].into_iter());
         assert_eq!(["ARGS", "MODE", "A", "B"].map(|n| sets[n].as_deref()), [None, Some("a"), None, None]);
-    }
-
-    #[test]
-    fn scripts_that_stop_without_arguments() {
-        for needs in [
-            "set -eu\ndie() { echo a; exit 1; }\nname=${1:?name}\n",
-            ": \"${1?}\"\n",
-            "usage() {\n  echo a\n}\nif [ $# -lt 1 ]; then\n  usage\n  exit 1\nfi\n",
-            "if [[ $# -eq 0 ]]; then echo a; exit 2; fi\n",
-            "[ -z \"$1\" ] && { echo a; exit 1; }\n",
-            "[ \"$#\" -ge 2 ] || exit 64\n",
-        ] {
-            assert!(needs_arguments(needs), "{needs}");
-        }
-        for does_without in [
-            "grep ok \"$1\"\n",
-            "f() {\n[ $# -eq 0 ] && exit 1\n}\n",
-            "if [ $# -eq 0 ]; then\n  set -- a b\nelse\n  exit 1\nfi\n",
-            "[ $# -eq 0 ] && set -- a\n[ $# -eq 0 ] && exit 0\n",
-            "if [ -z \"$1\" ]; then\n  exit 0\nfi\n",
-            "set -- a b\nx=${1:?}\n",
-            "cat <<E\nx=${1:?}\nE\n",
-            "[ $# -gt 0 ] && exit 1\n",
-            "if [ $# -eq 0 ]; then\n  if ci; then\n    exit 1\n  fi\n  all\nfi\n",
-            "if [ $# -eq 0 ]; then all; else exit 1; fi\n",
-            "[ $# -eq 0 ] && [ -z \"$CI\" ] && exit 1\n",
-            "if [ $# -eq 0 ]; then\n  all\n  exit\nfi\nx=${1:?}\n",
-        ] {
-            assert!(!needs_arguments(does_without), "{does_without}");
-        }
     }
 
     #[test]

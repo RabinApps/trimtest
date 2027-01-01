@@ -362,7 +362,7 @@ mod tests {
         let make = "test:\n\t@env -i A=b $(SH) -f tests/test-args.sh one \"two\" 2>&1\n\tbash tests/test-args.sh three; \\\n\tfor t in a b; do sh tests/test-loop.sh \"$$t\"; done\n\tshellcheck tests/test-plain.sh tests/test-args.sh\n\t./tests/test-plain.sh && ./tests/test-both.sh -v || ./tests/test-both.sh\n";
         let (_d, s) = shell(&[
             ("Makefile", make),
-            ("tests/test-args.sh", "x=${1:?}\n"),
+            ("tests/test-args.sh", ""),
             ("tests/test-loop.sh", ""),
             ("tests/test-plain.sh", ""),
             ("tests/test-both.sh", ""),
@@ -370,7 +370,7 @@ mod tests {
             (".github/workflows/ci.yml", "      - run: bash tests/test-ci.sh ${{ github.ref == 'x' && '--all' || '' }}\n"),
         ]);
         let argv = |t: &str| s.run_commands(&[t.to_string()], false).into_iter().map(|c| c.argv.join(" ")).collect::<Vec<_>>();
-        assert_eq!(argv("tests/test-args.sh"), ["bash tests/test-args.sh one two", "bash tests/test-args.sh three"]);
+        assert_eq!(argv("tests/test-args.sh"), ["bash tests/test-args.sh", "bash tests/test-args.sh one two", "bash tests/test-args.sh three"]);
         assert_eq!(argv("tests/test-plain.sh"), ["bash tests/test-plain.sh"]);
         assert_eq!(argv("tests/test-both.sh"), ["bash tests/test-both.sh", "bash tests/test-both.sh -v"]);
         assert_eq!(argv("tests/test-ci.sh"), ["bash tests/test-ci.sh"]);

@@ -459,8 +459,8 @@ impl Named {
             }
             found
         };
-        // `tests/a.sh --list` somewhere is no reason to test less, so a test also runs without arguments. Only a script
-        // that stops without them cannot.
+        // `tests/a.sh --list` somewhere is no reason to test less, so a test always runs without arguments, too. Neither a
+        // Makefile nor the script shows for certain that it never does.
         let mut starts = found(&ci, true);
         for (f, lists) in found(&aside, true).into_iter().chain(found(&main, false)) {
             starts.entry(f).or_default().extend(lists);
@@ -469,9 +469,7 @@ impl Named {
             lists.remove(&Vec::new());
             !lists.is_empty() && out.by_ci.contains(f) && ext(f) != "bats"
         });
-        for (_, lists) in starts.iter_mut().filter(|(f, _)| !start::needs_arguments(&text(repo, f))) {
-            lists.insert(Vec::new());
-        }
+        starts.values_mut().for_each(|lists| lists.extend([Vec::new()]));
         out.args = starts;
         out
     }
