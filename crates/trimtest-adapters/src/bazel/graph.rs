@@ -108,6 +108,8 @@ pub struct Graph {
     pub inner: BTreeMap<String, String>,
     /// Workspaces below this one that `.bazelignore` keeps from it: their tests only run from there.
     pub apart: Vec<String>,
+    /// Repositories outside this workspace that it uses.
+    pub around: Vec<String>,
 }
 
 /// One package while the graph is built.
@@ -226,11 +228,11 @@ impl Graph {
         let mut parsed: BTreeMap<String, File> = inside.iter().filter(|f| is_read(f)).map(|f| (f.clone(), starlark::read(&text(f)))).collect();
         // `.bazelignore` keeps a directory out of the packages of this workspace, and not out of a repository declared there.
         let declared = repositories(root, &parsed, files).declared;
-        let below = |f: &str| declared.keys().any(|d| under_root(d, f) && !under_root(d, root));
-        let (mut used, rest): (Vec<&String>, Vec<&String>) = out.into_iter().partition(|f| below(f));
+        let (mut used, rest): (Vec<&String>, Vec<&String>) = out.into_iter().partition(|f| declared.keys().any(|d| under_root(d, f) && !under_root(d, root)));
         out = rest;
         // One outside this workspace, such as the repository that an example in it shows: `path = "../.."`.
-        for d in declared.keys().filter(|d| !under_root(root, d)) {
+        let around: Vec<String> = declared.into_keys().filter(|d| !under_root(root, d)).collect();
+        for d in &around {
             let ignored = ignored_by(d, &text);
             used.extend(files.iter().filter(|f| under_root(d, f) && !under_root(root, f) && !ignored.iter().any(|i| under_root(i, f))));
         }
@@ -268,13 +270,15 @@ impl Graph {
         let inner = declared.clone();
         let undeclared = inside.iter().filter(|f| is_workspace_file(f)).map(|f| parent(f)).filter(|d| *d != root && !declared.contains_key(*d)).map(String::from).collect();
         let mut reader = Reader { root, files: &inside, parsed, packages, repositories, declared, undeclared, unread, makes: Vec::new(), macros: Default::default() };
-        let mut graph = Graph { packages: build, inner, apart, ..Graph::default() };
+        let mut graph = Graph { packages: build, inner, apart, around, ..Graph::default() };
         reader.targets(&mut graph);
         for (file, p) in &reader.parsed {
             let loaded = p.loaded.iter().filter_map(|l| reader.file_of(l, file)).collect();
             graph.loads.insert(file.clone(), loaded);
         }
         let mut todo: Vec<String> = WORKSPACE_FILES.iter().map(|n| join(root, n)).filter(|f| inside.contains(f)).collect();
+        // The extensions and toolchains of a module also count where it is used. Those of a WORKSPACE file don't.
+        todo.extend(graph.around.iter().map(|d| join(d, "MODULE.bazel")).filter(|f| inside.contains(f)));
         while let Some(f) = todo.pop() {
             if graph.workspace.insert(f.clone()) {
                 todo.extend(graph.loads.get(&f).into_iter().flatten().cloned());
@@ -356,15 +360,16 @@ impl Reader<'_> {
     /// looks like: toolchains, lock files, patches, BUILD files for other repositories.
     fn pointed_at(&self, graph: &mut Graph, text: &dyn Fn(&str) -> String) {
         let mut t = Target::default();
-        for call in graph.workspace.iter().filter_map(|f| self.parsed.get(f)).flat_map(|p| &p.calls) {
+        let parsed = || graph.workspace.iter().filter_map(|f| Some((self.workspace_of(parent(f)), self.parsed.get(f)?)));
+        for (at, call) in parsed().flat_map(|(at, p)| p.calls.iter().map(move |c| (at, c))) {
             let used = call.function.starts_with("register_");
             for (_, v) in call.args.iter().filter(|(k, _)| !matches!(k.as_deref(), Some("name" | "path"))) {
-                v.strings.iter().for_each(|s| self.points_at(s, used, &mut t));
+                v.strings.iter().for_each(|s| self.points_at(s, at, used, &mut t));
             }
         }
-        for v in graph.workspace.iter().filter_map(|f| self.parsed.get(f)).flat_map(|p| p.defined.values()) {
+        for (at, v) in parsed().flat_map(|(at, p)| p.defined.values().map(move |v| (at, v))) {
             let used = v.names.iter().any(|n| n.starts_with("register_"));
-            v.strings.iter().for_each(|s| self.points_at(s, used, &mut t));
+            v.strings.iter().for_each(|s| self.points_at(s, at, used, &mut t));
         }
         let mut todo = vec![join(self.root, ".bazelrc")];
         let mut seen = BTreeSet::new();
@@ -379,10 +384,10 @@ impl Reader<'_> {
                     todo.push(join(self.root, &path(file)));
                 }
                 let apart = words.windows(2).filter(|w| w[0].starts_with("--") && !w[0].contains('=') && !w[1].starts_with('-') && !w[1].contains("..."));
-                apart.filter(|w| w[1].contains(['/', '.'])).for_each(|w| self.points_at(&path(w[1]), true, &mut t));
+                apart.filter(|w| w[1].contains(['/', '.'])).for_each(|w| self.points_at(&path(w[1]), self.root, true, &mut t));
                 // `--platforms=//p:x`, `--action_env=TOOL=tools/x`. What stands alone is a target to build.
                 let options = words.iter().filter(|w| w.starts_with("--")).filter_map(|w| w.split_once('='));
-                options.flat_map(|(_, v)| v.split(['=', ','])).filter(|v| v.contains(['/', '.'])).for_each(|v| self.points_at(&path(v), true, &mut t));
+                options.flat_map(|(_, v)| v.split(['=', ','])).filter(|v| v.contains(['/', '.'])).for_each(|v| self.points_at(&path(v), self.root, true, &mut t));
             }
             t.files.insert(rc);
         }
@@ -396,13 +401,13 @@ impl Reader<'_> {
         graph.workspace.extend(t.files);
     }
 
-    /// `used`: a target counts too, with all it is made of, and not only a file.
-    fn points_at(&self, s: &str, used: bool, t: &mut Target) {
+    /// `s` stands in a file of the workspace at `at`. `used`: a target counts too, with all it is made of, and not only a file.
+    fn points_at(&self, s: &str, at: &str, used: bool, t: &mut Target) {
         if s.contains(char::is_whitespace) || s.contains('*') {
             return;
         }
-        let Some((package, name)) = self.label(s, self.root) else {
-            t.files.extend(Some(join(self.root, s)).filter(|f| s.contains(['/', '.']) && self.files.contains(f)));
+        let Some((package, name)) = self.label(s, at) else {
+            t.files.extend(Some(join(at, s)).filter(|f| s.contains(['/', '.']) && self.files.contains(f)));
             return;
         };
         if !used {

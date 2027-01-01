@@ -276,6 +276,10 @@ pub trait Adapter: Send + Sync {
     fn resolve(&self, from: &str, spec: &str, idx: &Index) -> Vec<String>;
     /// Globs (see `glob::matches`) that force a full run of this project when changed.
     fn full_run_triggers(&self) -> Vec<String>;
+    /// Does a change to this file run everything here, although it lies outside the project?
+    fn is_trigger_outside(&self, _rel: &str) -> bool {
+        false
+    }
     /// Do this adapter's edges say exactly what this file changes, although its name is one of the full-run triggers? A BUILD file is a build file like any other, except to the adapter that reads it.
     fn traces(&self, _rel: &str) -> bool {
         false

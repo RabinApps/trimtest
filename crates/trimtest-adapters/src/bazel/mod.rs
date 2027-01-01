@@ -31,6 +31,8 @@ pub struct Bazel {
     compiled: BTreeSet<String>,
     /// Workspaces below this one that it ignores.
     apart: Vec<String>,
+    /// Repositories outside this workspace that it uses.
+    around: Vec<String>,
     /// Repositories inside this one that hold tests, by the name this one has for them.
     inner: BTreeSet<String>,
     /// Every file a target is made of, and the files it leads to.
@@ -311,7 +313,19 @@ impl Bazel {
         }
         let data: BTreeSet<&String> = graph.targets.iter().flat_map(|t| &t.data).collect();
         let compiled = graph.targets.iter().flat_map(|t| &t.files).filter(|f| cfamily::owns_ext(f) && !data.contains(f)).cloned().collect();
-        Some(Bazel { files: files.clone(), apart: graph.apart.clone(), compiled, inner, root: root.to_string(), launcher, tests, edges, workspace: graph.workspace, without_file })
+        Some(Bazel {
+            files: files.clone(),
+            apart: graph.apart.clone(),
+            around: graph.around.clone(),
+            compiled,
+            inner,
+            root: root.to_string(),
+            launcher,
+            tests,
+            edges,
+            workspace: graph.workspace,
+            without_file,
+        })
     }
 }
 
@@ -362,6 +376,11 @@ impl Adapter for Bazel {
     }
     fn resolve(&self, _from: &str, spec: &str, idx: &Index) -> Vec<String> {
         spec.strip_prefix(FILE).filter(|f| idx.has(f)).map(|f| vec![f.to_string()]).unwrap_or_default()
+    }
+    fn is_trigger_outside(&self, rel: &str) -> bool {
+        // Nothing tells who used a BUILD file that is gone.
+        let gone = || is_build_file(rel) && !self.files.contains(rel) && self.around.iter().any(|d| under_root(d, rel));
+        !under_root(&self.root, rel) && (self.workspace.contains(rel) || gone())
     }
     fn traces(&self, rel: &str) -> bool {
         // What belongs to another workspace is no build file to this one.

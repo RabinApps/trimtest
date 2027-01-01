@@ -158,3 +158,37 @@ fn an_example_that_uses_the_repository_around_it_follows_both() {
         assert_eq!(all(&workspace, &format!("{}\n# x\n", declares.1)), [none.clone(), (true, vec![e, f]), none]);
     }
 }
+
+#[test]
+fn what_an_example_takes_from_the_repository_around_it_runs_it_in_full() {
+    let module = "bazel_dep(name = \"x\")\nlocal_path_override(module_name = \"x\", path = \"../..\")\nregister_toolchains(\"@x//own:all\")\n";
+    let files = [
+        ("MODULE.bazel", "module(name = \"x\")\ne = use_extension(\"//:ext.bzl\", \"e\")\nregister_toolchains(\"//tc:all\")\n"),
+        (".bazelignore", "examples/one\n"),
+        ("BUILD", ""),
+        ("ext.bzl", "load(\":vers.bzl\", \"V\")\ndef e():\n    pass\n"),
+        ("vers.bzl", "V = 1\n"),
+        ("tc/BUILD", "toolchain(name = \"t\", toolchain = \":i\")\nsh_library(name = \"i\", srcs = [\"tool.sh\"])\n"),
+        ("tc/tool.sh", ""),
+        ("own/BUILD", "toolchain(name = \"t\", toolchain = \"//cmd\")\n"),
+        ("cmd/BUILD", "cc_binary(name = \"cmd\", srcs = [\"main.cc\"])\n"),
+        ("cmd/main.cc", "int main() {}\n"),
+        ("rules/BUILD", ""),
+        ("rules/defs.bzl", "def my_test(name):\n    native.sh_test(name = name, srcs = [name + \".sh\"])\n"),
+        ("other/BUILD", "sh_library(name = \"o\", srcs = [\"o.sh\"])\n"),
+        ("other/o.sh", ""),
+        ("examples/one/MODULE.bazel", module),
+        ("examples/one/p/BUILD", "load(\"@x//rules:defs.bzl\", \"my_test\")\nmy_test(name = \"e\")\n"),
+        ("examples/one/p/e.sh", ""),
+    ];
+    for changed in ["MODULE.bazel", "ext.bzl", "vers.bzl", "tc/BUILD", "tc/tool.sh", "cmd/main.cc"] {
+        let found = select(&files, changed, "# changed\n");
+        assert!(of(&found, "bazel@examples/one").0, "{changed}: {found:?}");
+    }
+    for changed in ["other/BUILD", "other/o.sh"] {
+        assert_eq!(of(&select(&files, changed, "# changed\n"), "bazel@examples/one"), (false, vec![]), "{changed}");
+    }
+    let d = tempfile::tempdir().unwrap();
+    let found = select_after(d.path(), &files, &|d| std::fs::rename(d.join("rules/defs.bzl"), d.join("rules/defs2.bzl")).unwrap());
+    assert!(of(&found, "bazel@examples/one").0, "{found:?}");
+}
