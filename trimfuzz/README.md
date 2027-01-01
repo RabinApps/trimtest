@@ -437,7 +437,9 @@ nothing handled.
 - It finds elements through accessibility, so it cannot tap what has no label there, as in many games. XCUITest itself
   answers questions for permission.
 - Build Flutter and React Native apps as for Android, with the same options.
-- On a slow Mac one step can take three seconds, so give it ten minutes or more.
+- On a slow Mac one step can take three seconds, and up to 20 on a very busy one, so give it ten minutes or more. Trying a
+  failure again can go on after `--time` is over, for up to 30 seconds a step. A `replay` that runs out of that time says so,
+  and ends with 2.
 - An error in JavaScript inside a web view, as in a Capacitor app, is not seen unless it ends the app.
 - If trimfuzz itself is killed, the test may go on until its session is over.
 

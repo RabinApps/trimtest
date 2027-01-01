@@ -151,18 +151,27 @@ impl Engine for Ios {
     fn replay(&self, config: &Config, names: &[String], stop: &AtomicBool) -> Result<Vec<Replayed>> {
         let store = Store::open(config, &self.name)?;
         let app = self.on_simulator(config, stop)?;
-        let mut all = Vec::new();
+        let (mut all, mut unclear) = (Vec::new(), Vec::new());
         for name in store.names(names)? {
             let saved = store.failures()?.into_iter().find(|f| f.id == name);
             let input = if saved.is_some() { store.failing_input(&name)? } else { store.kept(&name)? };
             let steps = from_lines(&input)?;
-            let (mut failure, mut cut) = (None, None);
-            for _ in 0..if saved.is_some() { TRIES } else { 1 } {
-                let played = app.replay(&steps)?;
+            let tries = if saved.is_some() { TRIES } else { 1 };
+            let (mut failure, mut why) = (None, None);
+            for _ in 0..tries {
+                let played = match app.replay(&steps) {
+                    Ok(played) => played,
+                    Err(e) => {
+                        why = Some(format!("{e:#}"));
+                        break;
+                    }
+                };
                 if stop.load(Ordering::SeqCst) && played.seen.is_empty() {
                     bail!("stopped");
                 }
-                cut = played.cut_short().then_some(played.trace.actions.len()).or(cut);
+                if played.cut_short() {
+                    why = Some(format!("the time was up after {} of {} steps. This Mac may be too busy", played.trace.actions.len(), steps.len()));
+                }
                 if played.seen.is_empty() && !played.trace.missed.is_empty() {
                     let at = played.trace.missed[0];
                     eprintln!("{name}: {} of {} steps found nothing to act on, the first being: {}", played.trace.missed.len(), steps.len(), steps.get(at).map_or("?".into(), Action::describe));
@@ -175,10 +184,15 @@ impl Engine for Ios {
                     break;
                 }
             }
-            if let (None, Some(done)) = (&failure, cut) {
-                bail!("cannot say whether {name} still fails: the time was up after {done} of {} steps. This Mac may be too busy", steps.len());
+            match (failure, why) {
+                (None, Some(why)) => unclear.push(format!("{name}: {why}")),
+                (failure, _) => all.push(Replayed { name, failure }),
             }
-            all.push(Replayed { name, failure });
+        }
+        if !unclear.is_empty() {
+            // What was clear would be lost in an error, so it goes with it.
+            let clear = all.iter().map(|r| format!("\n{}: {}", r.name, r.failure.as_ref().map_or("no failure", |f| &f.failure.signature)));
+            bail!("cannot say whether this still fails:\n{}{}", unclear.join("\n"), clear.collect::<String>());
         }
         Ok(all)
     }
@@ -250,9 +264,10 @@ impl Played {
         self.seen.iter().find(|s| id_of(&s.failure) == id)
     }
 
-    /// Whether the time was up before the last step.
+    /// Whether the time was up before the last step. The test looks at it only between two steps, so when one of them
+    /// takes too long, we end it. A session that someone stopped is cut short too.
     fn cut_short(&self) -> bool {
-        self.trace.end.as_deref() == Some("time")
+        !self.complete || self.trace.end.as_deref() == Some("time")
     }
 
     /// An error when the test did not get to the app, so that nothing was tried.
@@ -446,10 +461,7 @@ impl Fuzz<'_> {
     /// One session, and what it says about the run as a whole.
     fn play(&mut self, session: &Session) -> Result<Played> {
         let played = self.app.play(session)?;
-        self.sessions += 1;
-        self.steps += played.trace.actions.len() as u64;
-        self.left += u64::from(played.trace.left);
-        self.unread += u32::from(played.unread);
+        self.count(&played);
         match played.useful() {
             Ok(()) => self.useless = 0,
             Err(e) => {
@@ -460,6 +472,13 @@ impl Fuzz<'_> {
             }
         }
         Ok(played)
+    }
+
+    fn count(&mut self, played: &Played) {
+        self.sessions += 1;
+        self.steps += played.trace.actions.len() as u64;
+        self.left += u64::from(played.trace.left);
+        self.unread += u32::from(played.unread);
     }
 
     fn failed(&mut self, steps: &[Action], input: &[u8], seen: &Seen, took: Duration) -> Result<()> {
@@ -474,10 +493,15 @@ impl Fuzz<'_> {
         // not make it one less.
         let mut repeats = false;
         if !self.app.stop.load(Ordering::SeqCst) {
-            let mut again = self.play(&Session::Replay(steps))?;
-            if again.useful().is_err() {
-                again = self.play(&Session::Replay(steps))?;
-            }
+            let again = match self.app.replay(steps) {
+                Ok(again) => again,
+                // It was found all the same, and must not be lost.
+                Err(e) => {
+                    eprintln!("{}: {signature}. It could not be tried again: {e:#}", self.app.target.name);
+                    return self.save(seen, input, took, false);
+                }
+            };
+            self.count(&again);
             repeats = again.failure(&id).is_some();
             if let (false, NO_REPORT, Some(better)) = (repeats, signature.as_str(), again.seen.iter().find(|s| s.failure.kind != Kind::Hang)) {
                 self.save(better, input, again.took, true)?;
@@ -539,7 +563,19 @@ impl Fuzz<'_> {
 
 #[cfg(test)]
 mod tests {
+    use super::{Played, Trace};
     use crate::config::Config;
+    use std::time::Duration;
+
+    #[test]
+    fn a_session_that_we_had_to_end_was_cut_short() {
+        let cut = |complete, end: Option<&str>| {
+            let trace = Trace { end: end.map(String::from), ..Trace::default() };
+            Played { seen: Vec::new(), trace, took: Duration::ZERO, complete, unread: false, end: String::new() }.cut_short()
+        };
+        assert!(cut(false, None) && cut(true, Some("time")));
+        assert!(!cut(true, Some("done")) && !cut(true, None));
+    }
 
     #[test]
     fn a_target_that_cannot_work_is_refused() {

@@ -167,12 +167,22 @@ fn broken(state: &Path, bug: &str) -> bool {
             std::fs::write(state.join("bug"), "swift").expect("the bug");
             return true;
         }
-        "swift" | "once" => json!({ "exception": { "signal": "SIGTRAP" }, "asi": { "libswiftCore.dylib": ["Shop/Cart.swift:42: Fatal error: Index out of range"] } }),
+        "swift" | "once" | "once, then no time" | "swift, then stumbles" => {
+            json!({ "exception": { "signal": "SIGTRAP" }, "asi": { "libswiftCore.dylib": ["Shop/Cart.swift:42: Fatal error: Index out of range"] } })
+        }
         "native" => json!({ "exception": { "signal": "SIGSEGV" } }),
         _ => return false,
     };
-    if bug == "once" {
-        std::fs::write(state.join("bug"), "none").expect("the bug");
+    let next = match bug {
+        "once" => Some("none"),
+        "once, then no time" => Some("no time"),
+        _ => None,
+    };
+    if let Some(next) = next {
+        std::fs::write(state.join("bug"), next).expect("the bug");
+    }
+    if bug == "swift, then stumbles" && !state.join("stumbled").exists() {
+        std::fs::write(state.join("stumbled"), "").and_then(|()| std::fs::write(state.join("stumbles"), "3")).expect("the state");
     }
     let mut body = json!({
         "coalitionName": format!("com.apple.CoreSimulator.SimDevice.{UDID}"),
