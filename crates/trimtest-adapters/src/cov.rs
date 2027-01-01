@@ -182,6 +182,18 @@ impl std::fmt::Display for IncompleteCoverage {
 
 impl std::error::Error for IncompleteCoverage {}
 
+/// The test ran, but the measurement does not show all it did. Measuring again would not help.
+#[derive(Debug)]
+pub struct NotMeasured(pub String);
+
+impl std::fmt::Display for NotMeasured {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for NotMeasured {}
+
 /// Raw V8 coverage (`NODE_V8_COVERAGE` directory of `coverage-*.json`): for every script that ran,
 /// the names of its functions (called or not). Several processes may report the same script, so
 /// names that ran in any of them count as ran.

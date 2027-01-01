@@ -1,13 +1,15 @@
-//! Shell scripts: bats, shunit2, and plain sh, bash and zsh test scripts. Static tier only.
+//! Shell scripts: bats, shunit2, and plain sh, bash and zsh test scripts.
 //!
 //! One project covers the whole repository, as scripts call each other across folders. A script depends on the scripts
 //! it sources, runs or names, found by the end of their path (see [`reach`]), and it *reads* every other file it names,
 //! so a change to a template or a fixture selects the tests that use it. Whatever cannot be followed (a program in
-//! another language, a compiled one, a computed path) makes the script depend on every file.
+//! another language, a compiled one, a computed path) makes the script depend on every file. The recorded tier sees
+//! those, too (see [`trace`]).
 mod find;
 mod lex;
 mod names;
 mod reach;
+mod trace;
 
 use crate::util::*;
 use find::Files;
@@ -15,7 +17,7 @@ use reach::{ends_in, is_below, uses, Uses};
 use std::collections::BTreeSet;
 use std::path::Path;
 use trimtest_core::adapter::{join, parent};
-use trimtest_core::{glob, hash_str, Adapter, Command, Extracted, Index};
+use trimtest_core::{glob, hash_str, Adapter, Command, CoverageRun, Covered, Extracted, Index};
 
 /// Prefix of an import: the end of the path of a script, which may hold `*`.
 const PATH: &str = "path:";
@@ -206,6 +208,48 @@ impl Adapter for Shell {
     }
     fn full_run_needs_files(&self) -> bool {
         true
+    }
+    fn tool_version(&self, _abs_root: &Path) -> String {
+        trace::version()
+    }
+    fn measures_side_by_side(&self) -> bool {
+        true
+    }
+    fn coverage(&self, test: &str, abs_root: &Path, scratch: &Path) -> Option<CoverageRun> {
+        // With a prefix, the test may run in a container or on another machine, where nothing is seen from here.
+        let mut commands = self.run_commands(&[test.to_string()], false);
+        let first = commands.first().and_then(|c| c.argv.first()).map(|p| file_name(p).to_string()).unwrap_or_default();
+        let runs_here = matches!(first.as_str(), "env" | "bats" | "npx" | "timeout" | "nice") || self.interpreter(test).first().is_some_and(|s| *s == first) || first == "bash";
+        if commands.len() != 1 || !runs_here || !trace::available() {
+            return None;
+        }
+        let root = std::fs::canonicalize(abs_root).ok()?;
+        let file = scratch.join("trace");
+        let git = |what: &str| {
+            let out = std::process::Command::new("git").args(["rev-parse", what]).current_dir(&root).output().ok().filter(|o| o.status.success())?;
+            std::fs::canonicalize(root.join(String::from_utf8_lossy(&out.stdout).trim())).ok()
+        };
+        let git: Vec<_> = ["--git-dir", "--git-common-dir"].into_iter().filter_map(git).collect();
+        let own = root.join(".trimtest");
+        let builds = self.files.known.declared.clone();
+        let started = std::sync::Arc::new(std::sync::Mutex::new(std::time::SystemTime::now()));
+        let (begin, old) = (started.clone(), file.clone());
+        let step = trace::traced(commands.remove(0), &file);
+        Some(CoverageRun {
+            before: Box::new(move || {
+                let _ = std::fs::remove_file(&old);
+                if let Ok(mut b) = begin.lock() {
+                    *b = std::time::SystemTime::now();
+                }
+            }),
+            steps: vec![step],
+            parse: Box::new(move || {
+                let started = started.lock().map_or(std::time::UNIX_EPOCH, |s| *s);
+                let repo = trace::Repo { root: root.clone(), git: git.clone(), own: own.clone(), builds: builds.clone(), started };
+                let seen = trace::read(&file, &repo).map_err(crate::NotMeasured)?;
+                Ok(Covered { accesses: Some(seen), ..Covered::default() })
+            }),
+        })
     }
 }
 

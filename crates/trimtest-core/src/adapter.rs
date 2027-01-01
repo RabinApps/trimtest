@@ -192,6 +192,26 @@ pub struct Covered {
     pub unmapped: bool,
     /// Part of the run was not measured (a WebKit page): `files` only adds, it never shows that a file was not used.
     pub partial: bool,
+    /// Every access to the repository was seen. Then only this and `partial` count.
+    pub accesses: Option<Accesses>,
+}
+
+/// Every access of a measured test run to the repository, as paths below its root. Other measurements see one language;
+/// this one sees all programs the test started and the data they read, so nothing else can matter to the test.
+#[derive(Default, Clone, Debug, PartialEq, Eq)]
+pub struct Accesses {
+    /// Files that were there before the test and that it opened, ran or checked.
+    pub files: BTreeSet<String>,
+    /// Links that led there, and the names that files have below a linked folder.
+    pub links: BTreeSet<String>,
+    /// Folders whose content was listed.
+    pub listed: BTreeSet<String>,
+    /// Folders that were used in another way.
+    pub folders: BTreeSet<String>,
+    /// Paths that were looked for and not found.
+    pub absent: BTreeSet<String>,
+    /// Why the test can use any file all the same, worded to follow its name.
+    pub every: Option<String>,
 }
 
 /// A measured execution of one test unit: run the steps, then `parse` yields the

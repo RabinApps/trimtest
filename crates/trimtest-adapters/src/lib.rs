@@ -9,7 +9,7 @@ mod cov;
 mod pw_cov_test;
 #[cfg(all(test, unix))]
 mod vitest_check_test;
-pub use cov::IncompleteCoverage;
+pub use cov::{IncompleteCoverage, NotMeasured};
 mod dart;
 mod detox;
 mod dotnet;

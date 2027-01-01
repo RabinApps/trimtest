@@ -93,10 +93,10 @@ pub(crate) fn record(root: &Path, o: RecordOpts, level: Level) -> Result<()> {
             // Provably renamed or moved files keep their recordings under the new path.
             let moved = trimtest_core::rename::Renames::detect(o, &sc, &adapters).apply(o);
             let o = moved.as_ref().unwrap_or(o);
-            merge_recorded(&mut reused, reuse_recordings(&|f, fp| o.has_state(f, Some(fp)), &o.rec, &adapters, &sc, &cfg));
+            merge_recorded(&mut reused, reuse_recordings(&|f, fp| o.has_state(f, Some(fp)), &o.snap, &o.rec, &adapters, &sc, &cfg));
         }
         if let Some(p) = &progress {
-            merge_recorded(&mut reused, reuse_recordings(&|f, fp| p.snap.get(f) == Some(fp), &p.rec, &adapters, &sc, &cfg));
+            merge_recorded(&mut reused, reuse_recordings(&|f, fp| p.snap.get(f) == Some(fp), &p.snap, &p.rec, &adapters, &sc, &cfg));
         }
     }
     let kept: usize = reused.values().map(|m| m.len()).sum();
@@ -210,9 +210,22 @@ pub(crate) fn merge_recorded(into: &mut Recorded, from: Recorded) {
 
 /// Recordings from an earlier snapshot (`rec`; `measured_with` knows its
 /// files) that are still valid for the current tree:
-/// the test file and every file it executed are unchanged.
-pub(crate) fn reuse_recordings(measured_with: &dyn Fn(&str, &String) -> bool, rec: &Recorded, adapters: &[Box<dyn Adapter>], sc: &trimtest_core::select::Scan, cfg: &Config) -> Recorded {
+/// the test file and every file it executed are unchanged. `snap` lists the files there were then.
+pub(crate) fn reuse_recordings(
+    measured_with: &dyn Fn(&str, &String) -> bool,
+    snap: &std::collections::BTreeMap<String, String>,
+    rec: &Recorded,
+    adapters: &[Box<dyn Adapter>],
+    sc: &trimtest_core::select::Scan,
+    cfg: &Config,
+) -> Recorded {
     let mut out: Recorded = Default::default();
+    let differ = |a: &std::collections::BTreeMap<String, String>, b: &std::collections::BTreeMap<String, String>| a.keys().filter(|f| !b.contains_key(*f)).cloned().collect::<Vec<_>>();
+    let (new, gone) = (differ(&sc.snap, snap), differ(snap, &sc.snap));
+    let same = new.is_empty() && gone.is_empty() && sc.snap.iter().all(|(f, fp)| measured_with(f, fp));
+    // What a test that lists folders, or looks for files, would see now.
+    let sees_same =
+        |t: &trimtest_core::map::Traced| (t.every.is_none() || same) && !new.iter().any(|f| t.notices(f, true, snap).is_some()) && !gone.iter().any(|f| t.notices(f, false, &sc.snap).is_some());
     for (a, graph) in adapters.iter().zip(&sc.graphs) {
         let Some(recs) = rec.get(&a.name()) else { continue };
         let tool = a.tool_version(&sc.root);
@@ -223,7 +236,7 @@ pub(crate) fn reuse_recordings(measured_with: &dyn Fn(&str, &String) -> bool, re
             let finds_now = graph.get(test).is_some_and(|g| g.edges.iter().any(|d| d == trimtest_core::adapter::ANY_SPEC));
             let checked = e.checked_for(a.as_ref()) || !graph.get(test).is_some_and(|g| g.edges.iter().any(|d| d == trimtest_core::adapter::ANY_SPEC || d == trimtest_core::adapter::ANY_UNBUILT_SPEC));
             let same_stop = e.stop_at == stop_globs(cfg, &a.name()) && e.by_function == function_globs(cfg, &a.name());
-            if unchanged_test && unchanged_deps && checked && same_stop && !(e.unbuilt && finds_now) {
+            if unchanged_test && unchanged_deps && e.traced.as_ref().is_none_or(sees_same) && checked && same_stop && !(e.unbuilt && finds_now) {
                 out.entry(a.name()).or_default().insert(test.clone(), e.clone());
             }
         }
@@ -332,7 +345,14 @@ impl Measurer<'_> {
             eprintln!("trimtest: warning: measuring {test}: {e}; it is not recorded and keeps using the static graph");
             return Ok(Measured::Nothing);
         }
+        if let Some(e) = parsed.as_ref().err().filter(|e| e.is::<trimtest_adapters::NotMeasured>()) {
+            eprintln!("trimtest: warning: {test} could not be measured: {e}; it is not recorded and keeps using the static graph");
+            return Ok(Measured::Nothing);
+        }
         let mut covered = parsed.with_context(|| format!("reading coverage for {test}"))?;
+        if let Some(seen) = covered.accesses.take() {
+            return Ok(self.record_accesses(test, entry, seen, dur_ms));
+        }
         let measured = covered.files.clone();
         let mut checked: Vec<String> = Vec::new();
         let mut files = covered.files;
@@ -476,7 +496,64 @@ impl Measurer<'_> {
             checked,
             partial: covered.partial,
             dur: Some(dur_ms),
+            traced: None,
         })))
+    }
+
+    /// The recording of a run whose every file access was seen.
+    fn record_accesses(&self, test: &str, entry: &trimtest_core::map::CacheEntry, seen: trimtest_core::adapter::Accesses, dur_ms: u64) -> Measured {
+        let known = |f: &String| self.sc.snap.contains_key(f);
+        if !seen.files.contains(test) {
+            eprintln!("  warning: the measurement of {test} does not include the test file itself; it keeps using the static graph");
+            return Measured::Nothing;
+        }
+        let mut files: std::collections::BTreeSet<String> = seen.links.into_iter().filter(known).collect();
+        let mut every = seen.every;
+        for f in seen.files {
+            if known(&f) {
+                files.insert(f);
+            } else if let Some((above, _)) = f.split_once("node_modules/") {
+                // Installed packages: the files that decide which ones they are.
+                let mut dir = above.trim_end_matches('/');
+                loop {
+                    files.extend(
+                        ["package.json", "package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "bun.lock", "bun.lockb"]
+                            .iter()
+                            .map(|n| trimtest_core::adapter::join(dir, n))
+                            .filter(known),
+                    );
+                    if dir.is_empty() {
+                        break;
+                    }
+                    dir = trimtest_core::adapter::parent(dir);
+                }
+            } else if !self.sc.ignored.contains_key(&f) && !self.sc.ignored_truncated {
+                // Made before the test, by a build or an earlier run. It is not known from what.
+                every.get_or_insert_with(|| format!("uses {f}, which trimtest does not track"));
+            }
+        }
+        if let Some(why) = &every {
+            println!("  {test} {why}; it runs for every change");
+        }
+        let list = |s: std::collections::BTreeSet<String>| s.into_iter().collect::<Vec<_>>();
+        Measured::Recorded(Box::new(RecEntry {
+            fp: entry.fp.clone(),
+            files: list(files),
+            exec: Default::default(),
+            spawn_checked: true,
+            bundles_checked: true,
+            unbuilt: false,
+            every_file: None,
+            tool: self.tool.clone(),
+            stop_at: self.stop.to_vec(),
+            by_function: self.by_function.to_vec(),
+            whole: Vec::new(),
+            unrun: Vec::new(),
+            checked: Vec::new(),
+            partial: false,
+            dur: Some(dur_ms),
+            traced: Some(trimtest_core::map::Traced { listed: list(seen.listed), folders: list(seen.folders), absent: list(seen.absent), every }),
+        }))
     }
 
     /// Measure `units`, `jobs` at a time, and hand each result to `done` as it comes in. The first error stops the rest.

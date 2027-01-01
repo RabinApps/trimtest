@@ -6,7 +6,8 @@ head:
     content: "Run only affected shell tests (bats, shunit2, sh) | trimtest"
 ---
 
-trimtest selects shell tests from the static graph only (no recorded tier). The
+trimtest selects shell tests from the static graph, or on Linux from a [recording](#record-what-each-test-opens), which
+skips far more of them. The
 [safety rules](/concepts/safety-rules/) apply: what it cannot trace runs more tests, never fewer.
 
 ## Detection and tests
@@ -55,7 +56,48 @@ still be in the repository, so it counts. `trimtest explain <test>` says which o
 
 A change to a copy of bats or to `.gitmodules` runs every shell test. Comments count as changes, because scripts print them as help.
 
-### What to expect
+## Record what each test opens
+
+```bash
+trimtest record --coverage --jobs 4
+```
+
+On Linux this runs each shell test under [`strace`](https://strace.io) (5.3 or newer, from your system's packages) and
+keeps what the test and every program it starts asked the system for:
+
+- the files they opened, ran or checked, whatever language the program is written in;
+- the folders they listed, so a new file there counts;
+- the files they looked for and did not find, so creating one counts.
+
+Only that decides for a recorded test, and the rules above no longer apply to it. Tests that the static graph runs for every change become
+skippable. Over 40 files changed one by one, this share of the test files was skipped:
+
+| Project | Static graph | Recorded |
+|---|---|---|
+| pyenv | 0% | 94% |
+| oh-my-zsh | 67% | 92% |
+| shunit2 | 15% | 91% |
+| rbenv | 9% | 88% |
+| bats-core | 14% | 88% |
+| agency-agents | 4% | 77% |
+| superpowers | 25% | 73% |
+| bash-it | 0% | 0% (every test checks the repository out with git) |
+
+A recorded test still runs for every change, apart from documentation it did not open, when its calls do not show which files matter. It:
+
+- asks git about the files (`git ls-files`, `git status`, `git worktree add`);
+- uses a file that trimtest does not track, such as build output;
+- runs a program the repository builds, but a copy installed somewhere else;
+- talks to a server on this computer that was already running;
+- reads a temporary file that was there before, or moves a folder of the repository.
+
+`record` names these tests. A test that fails, leaves a process running, or uses `chroot`, `mount` or `sudo` is not recorded and keeps
+the static graph. So does one with a `[runner]` prefix other than `env`, `timeout` or `nice`, because it may run in a container.
+
+The recording belongs to the system it was made on: one made on x86-64 Linux is not used on a Mac or on ARM. Tests take
+longer under `strace`, those that start many processes most. `io_uring` is switched off for them.
+
+### What to expect without a recording
 
 Tests of scripts that are sourced or called one by one gain most. Where one command starts all others (`rbenv`, `git`-like
 tools), or the tests run a compiled program, nearly every change runs every test.
@@ -66,5 +108,8 @@ A test can be missed when it uses a file in a way that no script shows: a path t
 a command such as `sed`, or a command of the repository that is installed on the system under another name. The same goes
 for a build tool that trimtest does not know, when it is started in the repository without naming a file.
 
-Not supported: recorded coverage and function-level selection, and tests written for ShellSpec, ZUnit, Urchin, the kernel's
+A recorded test takes the same way through its scripts until a file it opened changes. What comes from outside the repository (the date, an
+environment variable, a server on the internet, an upgraded program) is not followed, as everywhere in trimtest.
+
+Not supported: recordings on macOS and Windows, function-level selection, and tests written for ShellSpec, ZUnit, Urchin, the kernel's
 kselftest or git's `t/` folder, unless their files match the table above.

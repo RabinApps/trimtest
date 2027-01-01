@@ -877,6 +877,9 @@ struct Change<'a> {
     old_map: Option<&'a Map>,
     /// The map that holds recordings (`None` when none was given).
     recorded: Option<&'a Map>,
+    /// The same map, and the deleted files, before renames were carried over: to a test that opens files by name, a
+    /// renamed file is gone.
+    unmoved: (Option<&'a Map>, &'a [String]),
     tier: Tier,
 }
 
@@ -1385,6 +1388,11 @@ impl<'a> Pass<'a> {
             .filter(|e| e.stop_at == stop_globs(self.ch.cfg, &self.a.name()) && e.by_function == function_globs(self.ch.cfg, &self.a.name()))
     }
 
+    /// The valid recording of `t`, if it saw every file access.
+    fn saw_all(&self, t: &str) -> Option<&'a crate::map::Traced> {
+        self.valid_rec(t).and_then(|e| e.traced.as_ref())
+    }
+
     /// Without a map, a declaration removed or renamed since `base` has no edge left from its users. Read the old
     /// version of each changed file and link whoever still names what only it declared. Only for adapters that
     /// resolve by name.
@@ -1508,8 +1516,14 @@ impl<'a> Pass<'a> {
             // A change no declaration a test uses can see still belongs to a file a test names: nothing to run, but
             // not untraced.
             let mut reached_test = named_by_a_test;
+            let mut ruled_out = false;
             for &r in &seen {
                 if !graph.get(r).map(|e| e.ex.is_test).unwrap_or(false) {
+                    continue;
+                }
+                // Every access of this test was seen, so nothing but the recording counts (see `by_accesses`).
+                if (r != seed.as_str() || via.is_some()) && self.saw_all(r).is_some() {
+                    ruled_out = true;
                     continue;
                 }
                 // A recording rules out a broad test only if it checked what ran for code that starts processes:
@@ -1583,7 +1597,14 @@ impl<'a> Pass<'a> {
                 walk_importers(rev, &|_| true, &BTreeSet::new(), &mut q, &mut all, &mut HashMap::new());
                 !open(seed) && all.iter().any(|f| graph.get(*f).is_some_and(|e| e.ex.is_test))
             };
-            if via.is_none() && !reached_test && deleted.contains(seed) && !tests.contains(&seed) && !self.ch.cfg.unobserved_exclude.iter().any(|g| glob::matches(g, seed)) && !only_stopped() {
+            if via.is_none()
+                && !reached_test
+                && !ruled_out
+                && deleted.contains(seed)
+                && !tests.contains(&seed)
+                && !self.ch.cfg.unobserved_exclude.iter().any(|g| glob::matches(g, seed))
+                && !only_stopped()
+            {
                 orphan_deleted.get_or_insert_with(|| format!("{seed} was deleted and no test is known to depend on it"));
             }
             // Scope files (conftest.py etc.) affect everything beneath their directory, whether
@@ -1657,7 +1678,7 @@ impl<'a> Pass<'a> {
         let old_cache = self.ch.recorded.and_then(|m| m.cache.get(&a.name()));
         let apart = a.checks_types_apart(&self.ch.scan.sources);
         for (t, e) in r {
-            if self.valid_rec(t).is_none() {
+            if self.valid_rec(t).is_none_or(|e| e.traced.is_some()) {
                 continue;
             }
             // What only the type check can notice is left to `type_checks`: this test counts for the code it ran.
@@ -1721,6 +1742,41 @@ impl<'a> Pass<'a> {
                 }
             }
         }
+    }
+
+    /// Stage 3b for recordings that saw every file access: a test is selected by what it opened or checked, by what it
+    /// looked for and would find now, and by what came or went in a folder it listed. `retouched` files differ in
+    /// comments only, which such a test may read. Returns the changes that selected a test.
+    fn by_accesses(&self, chosen: &mut Chosen, retouched: &[String]) -> BTreeSet<String> {
+        let mut seen = BTreeSet::new();
+        let (Some(map), deleted) = self.ch.unmoved else { return seen };
+        let Some(recordings) = map.rec.get(&self.a.name()) else { return seen };
+        let gone: BTreeSet<&String> = deleted.iter().collect();
+        for t in self.tests.iter().filter(|t| self.saw_all(t).is_some()) {
+            // A test that was renamed itself is a changed one.
+            let Some((e, traced)) = recordings.get(*t).and_then(|e| Some((e, e.traced.as_ref()?))) else { continue };
+            let used: HashSet<&String> = e.files.iter().collect();
+            for c in self.ch.all_changed.iter().chain(deleted).chain(retouched) {
+                let (is_gone, is_new) = (gone.contains(c), !map.snap.contains_key(c));
+                let why = if used.contains(c) {
+                    Some(format!("opens {c} (recorded)"))
+                } else if let Some(why) = traced.every.as_ref().filter(|_| !is_doc_noise(c)) {
+                    Some(format!("{why} (recorded)"))
+                } else if is_gone {
+                    traced.notices(c, false, &self.ch.scan.snap)
+                } else if is_new {
+                    traced.notices(c, true, &map.snap)
+                } else {
+                    None
+                };
+                if let Some(why) = why {
+                    chosen.add(t, why, 2, "recorded");
+                    chosen.note(t, c, None);
+                    seen.insert(c.clone());
+                }
+            }
+        }
+        seen
     }
 
     /// Stage 8a. A fingerprint leaves out comments and layout, which cannot matter to code that runs. A test that hands
@@ -1883,7 +1939,7 @@ impl<'a> Pass<'a> {
             }
             // Specific links: the test source names the file, its path, a containing directory,
             // or a glob that matches the file.
-            for (t, s, globs) in &sources {
+            for (t, s, globs) in sources.iter().filter(|(t, _, _)| self.saw_all(t).is_none()) {
                 if let Some((reason, sure)) = Self::specific_link(s, globs, c) {
                     chosen.add(t, reason, 2, "rule");
                     chosen.note(t, c, None);
@@ -1943,7 +1999,7 @@ impl<'a> Pass<'a> {
         }
         let excluded = |c: &str| self.ch.cfg.unobserved_exclude.iter().any(|g| glob::matches(g, c));
         for c in self.data_changes().filter(|c| !linked.contains(*c) && !excluded(c)) {
-            for t in self.tests {
+            for t in self.tests.iter().filter(|t| self.saw_all(t).is_none()) {
                 if let Some(dir) = shared_dir(t, c) {
                     chosen.add(t, format!("in {dir}/"), 2, "rule");
                     chosen.note(t, c, None);
@@ -2015,6 +2071,7 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
     // Renamed or moved files carry their recorded edges and recordings (see rename.rs).
     let renames = old_map.map(|m| crate::rename::Renames::detect(m, scan, adapters)).unwrap_or_default();
     let adjusted = old_map.and_then(|m| renames.apply(m));
+    let (all_deleted, unmoved) = (deleted.clone(), recorded);
     let deleted = old_map.map(|m| renames.without_moved(m, adapters, deleted.clone())).unwrap_or(deleted);
     let recorded = match (recorded, old_map, &adjusted) {
         (Some(r), Some(m), Some(adj)) if std::ptr::eq(r, m) => Some(adj),
@@ -2022,7 +2079,7 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
     };
     let old_map = adjusted.as_ref().or(old_map);
     let all_changed: Vec<String> = changed.iter().chain(deleted.iter()).cloned().collect();
-    let ch = Change { scan, adapters, cfg, all_changed: &all_changed, deleted: &deleted, ancestors: &ancestors, old_map, recorded, tier };
+    let ch = Change { scan, adapters, cfg, all_changed: &all_changed, deleted: &deleted, ancestors: &ancestors, old_map, recorded, unmoved: (unmoved, &all_deleted), tier };
 
     let merge_base = match baseline {
         Baseline::Git { merge_base, .. } => Some(merge_base.as_str()),
@@ -2109,6 +2166,7 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
             local_observed.extend(renames.from_paths(&name).cloned());
         }
         pass.narrow_by_recording(&mut chosen);
+        local_observed.extend(pass.by_accesses(&mut chosen, &retouched));
         pass.new_tests(&mut chosen);
         pass.user_mappings(&mut chosen, &mut handled, &mut local_observed);
         if a.holds_projects() {
@@ -2524,6 +2582,7 @@ mod tests {
             exec: BTreeMap::from([("m.py".to_string(), exec.iter().map(|s| s.to_string()).collect())]),
             tool: String::new(),
             partial: false,
+            traced: None,
             dur: None,
         }
     }
@@ -3442,6 +3501,7 @@ mod tests {
                 unrun: Vec::new(),
                 checked: Vec::new(),
                 partial: false,
+                traced: None,
                 dur: None,
             },
         );
@@ -3495,6 +3555,7 @@ mod tests {
                 unrun: Vec::new(),
                 checked: Vec::new(),
                 partial: false,
+                traced: None,
                 dur: None,
             },
         );

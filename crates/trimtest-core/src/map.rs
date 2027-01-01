@@ -35,6 +35,49 @@ pub struct CacheEntry {
     pub units: Option<Vec<Unit>>,
 }
 
+/// What a recording that saw every file access knows beside [`RecEntry::files`].
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct Traced {
+    /// Folders the test listed: a file that comes or goes there counts.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub listed: Vec<String>,
+    /// Folders it used in another way: that they are gone counts.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub folders: Vec<String>,
+    /// Paths it looked for and did not find.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub absent: Vec<String>,
+    /// Why any change counts all the same.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub every: Option<String>,
+}
+
+impl Traced {
+    /// Why the test can notice that `c` is new or gone. `other` are the files on the side of the change that lacks it.
+    pub fn notices(&self, c: &str, is_new: bool, other: &BTreeMap<String, String>) -> Option<String> {
+        let has = |list: &[String], p: &str| list.iter().any(|x| x == p);
+        let there = |p: &str| other.contains_key(p) || other.range(format!("{p}/")..).next().is_some_and(|(f, _)| crate::adapter::under_root(p, f));
+        // The path itself and every folder above it that came or went with it.
+        let mut p = c;
+        loop {
+            if p.is_empty() || p != c && there(p) {
+                return None;
+            }
+            if is_new && has(&self.absent, p) {
+                return Some(format!("looked for {p} (recorded)"));
+            }
+            if !is_new && has(&self.folders, p) {
+                return Some(format!("uses the folder {p} (recorded)"));
+            }
+            let above = crate::adapter::parent(p);
+            if has(&self.listed, above) {
+                return Some(format!("lists the folder of {p} (recorded)"));
+            }
+            p = above;
+        }
+    }
+}
+
 /// Files a test unit actually executed, measured by the ecosystem's coverage tooling.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct RecEntry {
@@ -89,6 +132,9 @@ pub struct RecEntry {
     /// balancing reads it; selection never does. Absent in recordings made before it existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dur: Option<u64>,
+    /// Every file access was seen, data included: no other evidence is needed to rule the test out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub traced: Option<Traced>,
 }
 
 impl RecEntry {

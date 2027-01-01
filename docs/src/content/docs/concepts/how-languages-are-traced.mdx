@@ -111,7 +111,7 @@ that test then falls back to the static graph. The [safety rules](/concepts/safe
 | Zig | static graph, conservative around named modules | not recorded | static graph only |
 | Elixir | static graph | not recorded | static graph only |
 | SQL / PostgreSQL | static graph | not recorded | static graph only |
-| Shell scripts | scripts they source or run, files they name | not recorded | static graph only |
+| Shell scripts | scripts they source or run, files they name | strace, on Linux only (every file a test opens) | file |
 | C and C++ (CMake) | what CMake links into each test program, plus `#include` | not recorded | static graph only |
 | Device and E2E runners | static graph | not recorded | static graph only |
 
