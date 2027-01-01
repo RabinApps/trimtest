@@ -256,6 +256,41 @@ enum Measured {
     Unsupported,
 }
 
+/// What tells that a file elsewhere was installed from one here.
+#[derive(Default)]
+struct Copied {
+    by_size: std::collections::HashMap<u64, Vec<String>>,
+    /// Names under which a file here may be installed as a program: `tool` for `tool.sh` and `tool.in`, too.
+    scripts: std::collections::HashMap<String, String>,
+}
+
+impl Copied {
+    fn new(sc: &trimtest_core::select::Scan, a: &dyn Adapter) -> Copied {
+        let mut out = Copied::default();
+        // Only these measurements see such files.
+        if a.name() != "shell" {
+            return out;
+        }
+        for f in sc.snap.keys() {
+            if let Ok(m) = std::fs::metadata(sc.root.join(f)) {
+                out.by_size.entry(m.len()).or_default().push(f.clone());
+            }
+            let name = f.rsplit('/').next().unwrap_or(f);
+            out.scripts.entry(name.to_string()).or_insert_with(|| f.clone());
+            if let Some((stem, "sh" | "bash" | "zsh" | "ksh" | "in" | "py" | "pl" | "rb" | "js")) = name.rsplit_once('.') {
+                out.scripts.entry(stem.to_string()).or_insert_with(|| f.clone());
+            }
+        }
+        out
+    }
+}
+
+fn is_script(path: &Path) -> bool {
+    use std::io::Read;
+    let mut start = [0u8; 2];
+    std::fs::File::open(path).and_then(|mut f| f.read_exact(&mut start)).is_ok() && &start == b"#!"
+}
+
 /// Measures the test units of one adapter.
 struct Measurer<'a> {
     root: &'a Path,
@@ -267,8 +302,7 @@ struct Measurer<'a> {
     tool: String,
     stop: &'a [String],
     by_function: &'a [String],
-    /// The files of the repository by their name without folders.
-    by_name: std::collections::HashMap<&'a str, Vec<&'a str>>,
+    copied: Copied,
     /// Files that the settings leave out.
     ignore: &'a [String],
     /// How many units the adapter has.
@@ -554,13 +588,14 @@ impl Measurer<'_> {
             }
         }
         for (path, run) in &seen.outside {
-            let Some(name) = path.file_name().and_then(|n| n.to_str()) else { continue };
-            let Some(here) = self.by_name.get(name) else { continue };
             // An installed copy: a change here reaches the test with the next installation.
-            let content = std::fs::read(path).ok().filter(|c| !c.is_empty());
-            let same: Vec<String> = here.iter().filter(|f| content.is_some() && std::fs::read(self.root.join(f)).ok() == content).map(|f| f.to_string()).collect();
-            if same.is_empty() && *run {
-                every.get_or_insert_with(|| format!("runs {}, which may be made from {}", path.display(), here[0]));
+            let size = std::fs::metadata(path).map_or(0, |m| m.len());
+            let here = self.copied.by_size.get(&size).filter(|_| size > 0);
+            let content = here.and_then(|_| std::fs::read(path).ok());
+            let same: Vec<String> = here.into_iter().flatten().filter(|f| content.is_some() && std::fs::read(self.root.join(f)).ok() == content).cloned().collect();
+            let from = path.file_name().and_then(|n| self.copied.scripts.get(n.to_str()?)).filter(|_| *run && same.is_empty() && is_script(path));
+            if let Some(from) = from {
+                every.get_or_insert_with(|| format!("runs {}, which may be made from {from}", path.display()));
             }
             files.extend(same);
         }
@@ -656,10 +691,7 @@ pub(crate) fn record_coverage(
             }
             units.push((i, *test, *entry));
         }
-        let mut by_name: std::collections::HashMap<&str, Vec<&str>> = Default::default();
-        for f in sc.snap.keys() {
-            by_name.entry(f.rsplit('/').next().unwrap_or(f)).or_default().push(f);
-        }
+        let copied = Copied::new(sc, a.as_ref());
         let measurer = Measurer {
             root,
             adapter: a.as_ref(),
@@ -670,7 +702,7 @@ pub(crate) fn record_coverage(
             tool: a.tool_version(root),
             stop: stop_globs(&cfg, &a.name()),
             by_function: function_globs(&cfg, &a.name()),
-            by_name,
+            copied,
             ignore: &cfg.ignore,
             of: tests.len(),
             held: jobs > 1 && units.len() > 1 && a.measures_side_by_side(),

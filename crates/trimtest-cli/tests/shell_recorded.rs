@@ -364,6 +364,25 @@ fn an_installed_copy_counts_as_the_file_it_was_made_from() {
     assert!(reacts(d, "bin/mytool", Some("#!/bin/sh\necho no\n")));
     assert!(reacts(d, "lib/f.sh", Some("F=2\n")));
     assert!(!reacts(d, "u.txt", Some("x\n")));
+    // Under another name, as `install` is often told.
+    write(d, "src/other.sh", "#!/bin/sh\necho other\n");
+    write(home, "bin/other", "#!/bin/sh\necho other\n");
+    write(home, "site/m.py", "print('installed')\n");
+    write(d, "src/m.py", "print('installed')\n");
+    write(d, "tests/test-b.sh", "#!/bin/sh\n\"$HOME/bin/other\"\nPYTHONPATH=\"$HOME/site\" python3 -c 'import m' || true\n");
+    let python = Command::new("python3").args(["-m", "compileall", "-q"]).arg(home.join("site")).status().is_ok_and(|s| s.success());
+    let b = |rel: &str, content: &str| {
+        let old = std::fs::read_to_string(d.join(rel)).unwrap();
+        write(d, rel, content);
+        let out = selected(d, &[]).contains("tests/test-b.sh");
+        write(d, rel, &old);
+        out
+    };
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    at_home(home, d, &["record", "--coverage"]);
+    assert!(b("src/other.sh", "#!/bin/sh\necho changed\n"));
+    assert!(!python || b("src/m.py", "print('changed')\n"));
+    assert!(!b("u.txt", "x\n"));
     write(home, "bin/mytool", "#!/bin/sh\necho built from it\n");
     let said = at_home(home, d, &["record", "--coverage", "--remeasure"]);
     assert!(said.contains("may be made from bin/mytool"), "{said}");

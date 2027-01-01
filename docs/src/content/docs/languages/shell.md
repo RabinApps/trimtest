@@ -88,7 +88,7 @@ A recorded test still runs for every change, documentation included, when its ca
 
 - asks git about the files (`git ls-files`, `git status`, `git worktree add`);
 - uses a file that trimtest does not track, such as build output;
-- runs an installed program outside the system folders that has the name of a file or program of the repository but other
+- runs an installed script outside the system folders that has the name of a file or program of the repository but other
   content. A copy with the same content counts as the file it was made from;
 - talks to a server on this computer that was already running, such as Docker;
 - uses an installed npm package when `package.json` has `file:` packages;
@@ -114,7 +114,9 @@ for a build tool that trimtest does not know, when it is started in the reposito
 
 A recorded test takes the same way through its scripts until a file it opened changes. What comes from outside the repository (the date, an
 environment variable, a server on the internet, an upgraded program) is not followed, as everywhere in trimtest. Neither is a change of only a file's mode (`chmod -x`),
-unless you compare with `--base`. A change outside the folder given with `--root` is never seen; `record` warns when a test reads such a file. A program that
+unless you compare with `--base`. A change outside the folder given with `--root` is never seen; `record` warns when a test reads such a file. The same goes for a library that
+the installation edits while it copies it, such as one with a version filled in, and for a server
+that the test stops and replaces with its own on the same port. A program that
 runs a temporary script through its first line (`#!/path/to/program`) is not seen once the script is gone.
 
 Not supported: recordings on macOS and Windows, function-level selection, and tests written for ShellSpec, ZUnit, Urchin, the kernel's

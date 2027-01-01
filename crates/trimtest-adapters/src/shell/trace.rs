@@ -245,7 +245,7 @@ struct Reader<'a> {
     served: BTreeSet<String>,
     /// Paths that were not there until the test made them.
     fresh: BTreeSet<PathBuf>,
-    /// Sockets it connected to, in case none of its own servers is there.
+    /// Sockets it connected to. They are judged when it is known which ones its own servers had.
     called: BTreeSet<String>,
     /// A path could not be completed.
     lost: bool,
@@ -532,6 +532,8 @@ impl<'a> Reader<'a> {
         }
         if self.rel(&real).is_none() && !real.starts_with(&self.repo.own) && real.is_file() {
             self.out.outside.entry(real.clone()).or_default();
+            // Python only checks the time of the file that it has compiled.
+            self.out.outside.extend(compiled_from(&real).filter(|p| p.is_file()).map(|p| (p, false)));
             self.left_behind(&real);
         }
     }
@@ -543,8 +545,9 @@ impl<'a> Reader<'a> {
             let temporary = [std::env::temp_dir(), "/tmp".into(), "/var/tmp".into()].into_iter().chain(cache).any(|t| real.starts_with(t));
             let recent = std::fs::metadata(real).is_ok_and(|m| [m.modified(), m.created()].into_iter().flatten().any(|t| t >= self.repo.began));
             let outside = self.repo.top.as_ref().and_then(|t| real.strip_prefix(t).ok()).filter(|_| !real.starts_with(&self.repo.root));
-            // Node names what is in its cache after the content it was made from. Python checks what it finds in its own.
-            let safe = real.components().any(|c| ["node-compile-cache", "__pycache__", "fontconfig"].iter().any(|n| c.as_os_str() == *n));
+            // Node names what is in its cache after the content it was made from. Python, Go and ccache check what they find
+            // in theirs.
+            let safe = real.components().any(|c| ["node-compile-cache", "__pycache__", "go-build", "ccache", "fontconfig"].iter().any(|n| c.as_os_str() == *n));
             if let Some(p) = outside {
                 self.out.every = Some(format!("uses {}, which is outside the folder that trimtest looks at", p.display()));
             } else if (temporary || recent) && !safe {
@@ -620,9 +623,11 @@ impl<'a> Reader<'a> {
         let Some(to) = socket(c) else { return };
         let of_user = to.strip_prefix("/run/user/").and_then(|p| Some(p.split_once('/')?.1));
         let of_system = to.starts_with('/') && (SYSTEM_SOCKETS.iter().any(|s| to.starts_with(s)) || of_user.is_some_and(|n| USER_SOCKETS.iter().any(|s| n.starts_with(s)))) || to.ends_with(":53");
-        if !of_system {
-            self.called.insert(to);
+        if of_system || self.served.contains(&to) {
+            return;
         }
+        // Also when it succeeded: a UDP socket connects to nothing, and Python's own server starts with one.
+        self.called.insert(to);
     }
 
     fn make(&mut self, p: PathBuf) {
@@ -707,6 +712,13 @@ impl<'a> Reader<'a> {
         }
         at
     }
+}
+
+/// `a/x.py` for `a/__pycache__/x.cpython-313.pyc`.
+fn compiled_from(file: &Path) -> Option<PathBuf> {
+    let (name, folder) = (file.file_name()?.to_str()?, file.parent()?);
+    let module = name.strip_suffix(".pyc")?.split('.').next()?;
+    (folder.file_name()? == "__pycache__").then(|| folder.with_file_name(format!("{module}.py")))
 }
 
 /// The program in the first line of a script.
