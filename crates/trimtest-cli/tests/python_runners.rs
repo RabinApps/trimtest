@@ -362,3 +362,51 @@ fn verify_discards_a_cache_left_in_its_own_prefix() {
     let j: serde_json::Value = serde_json::from_slice(&v.stdout).unwrap_or_else(|_| panic!("verify did not run:\n{text}"));
     assert_eq!(j["mutations"][0]["verdict"], "CAUGHT", "{text}");
 }
+
+/// The files without a config that unittest's own search leaves out or cannot load, each run for real.
+#[test]
+fn unittest_files_of_a_project_without_a_config_all_run() {
+    let case = |imports: &str, mark: &str| format!("import unittest\n{imports}\nclass T(unittest.TestCase):\n    def test_a(self):\n        print('ran-{mark}')\n");
+    let files = [
+        ("x/test_a.py", case("", "plain")),
+        ("x/tests/test_my-bus.py", case("", "hyphen")),
+        ("x/tests/test_r.py", case("from .helper import X", "relative")),
+        ("x/tests/b_test.py", case("from helper import X", "beside")),
+        ("x/tests/2d_test.py", case("", "digit")),
+        ("x/tests/helper.py", "X = 1\n".to_string()),
+        ("x/shared.py", "import unittest\nclass Base(unittest.TestCase):\n    def test_b(self):\n        print('ran-' + self.mark)\n".to_string()),
+        ("x/test_inherits.py", "from shared import Base\nclass Child(Base):\n    mark = 'inherited'\ndel Base\n".to_string()),
+        ("x/lone/test_support.py", "class Fake(dict):\n    pass\n".to_string()),
+    ];
+    let d = repo(&files.iter().map(|(f, t)| (*f, t.as_str())).collect::<Vec<_>>());
+    let run = |args: &[&str]| {
+        let o = Command::new(env!("CARGO_BIN_EXE_trimtest")).arg("--root").arg(d.path()).arg("run").args(args).output().unwrap();
+        (o.status.success(), format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)))
+    };
+    let (ok, out) = run(&["--full"]);
+    for mark in ["plain", "hyphen", "relative", "beside", "digit", "inherited"] {
+        assert!(out.contains(&format!("ran-{mark}")), "{mark}: {out}");
+    }
+    assert!(ok, "a helper without tests is no failure: {out}");
+}
+
+/// pytest merges arguments that overlap, differently in each version: no file may be lost or run twice.
+#[test]
+fn pytest_runs_unittest_files_it_does_not_look_for_once() {
+    let d = repo(&[
+        ("x/test_a.py", "import unittest\nclass T(unittest.TestCase):\n    def test_a(self):\n        print('ran-a')\n"),
+        ("x/testfoo.py", "import unittest\nclass T(unittest.TestCase):\n    def test_a(self):\n        print('ran-foo')\n"),
+        ("x/sub/testbar.py", "import unittest\nclass T(unittest.TestCase):\n    def test_a(self):\n        print('ran-bar')\n"),
+        ("x/test_b.py", "def test_f():\n    print('ran-b')\n"),
+    ]);
+    if !Command::new("python3").args(["-m", "pytest", "--version"]).output().is_ok_and(|o| o.status.success()) {
+        eprintln!("skipped: no pytest");
+        return;
+    }
+    let o = Command::new(env!("CARGO_BIN_EXE_trimtest")).arg("--root").arg(d.path()).args(["run", "--full"]).env("PYTEST_ADDOPTS", "-s").output().unwrap();
+    let out = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+    for mark in ["ran-a", "ran-foo", "ran-bar", "ran-b"] {
+        assert_eq!(out.lines().filter(|l| l.split(' ').any(|w| w.trim_end_matches('.') == mark)).count(), 1, "{mark}: {out}");
+    }
+    assert!(o.status.success(), "{out}");
+}

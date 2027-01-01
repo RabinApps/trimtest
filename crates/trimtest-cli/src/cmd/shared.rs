@@ -340,8 +340,8 @@ pub(crate) enum Outcome {
 
 /// Run one runner command, killing it and everything it started once `timeout` passes. The child stays
 /// in our process group (Unix) or console (Windows) so Ctrl-C still reaches it.
-pub(crate) fn run_command(argv: &[String], dir: &Path, timeout: Option<std::time::Duration>) -> std::io::Result<Outcome> {
-    run_process(&mut trimtest_core::proc::command(argv, dir), timeout)
+pub(crate) fn run_command(argv: &[String], dir: &Path, timeout: Option<std::time::Duration>) -> std::io::Result<(Outcome, Option<i32>)> {
+    run_status(&mut trimtest_core::proc::command(argv, dir), timeout)
 }
 
 /// Output of one unit of work. Run alone it prints as it goes; under `--jobs` it is held until its turn, so the
@@ -391,7 +391,7 @@ pub(crate) fn write_std(err: bool, bytes: &[u8]) {
     let _ = std::io::stdout().flush();
 }
 
-/// What one runner command did. `code` is its exit status (`None` if it was killed by a signal, or not captured);
+/// What one runner command did. `code` is its exit status (`None` if it was killed by a signal);
 /// `tail` is the end of its output, when captured.
 pub(crate) struct Ran {
     pub(crate) outcome: Outcome,
@@ -399,11 +399,12 @@ pub(crate) struct Ran {
     pub(crate) tail: String,
 }
 
-/// Run one runner command. With `capture`, its output goes through `log` and its exit status and output tail
-/// come back; without, it inherits our standard streams exactly as `run_command` always has.
+/// Run one runner command. With `capture`, its output goes through `log` and the end of it comes
+/// back; without, it inherits our standard streams exactly as `run_command` always has.
 pub(crate) fn exec(argv: &[String], dir: &Path, timeout: Option<std::time::Duration>, capture: bool, log: &mut Log) -> std::io::Result<Ran> {
     if !capture {
-        return Ok(Ran { outcome: run_command(argv, dir, timeout)?, code: None, tail: String::new() });
+        let (outcome, code) = run_command(argv, dir, timeout)?;
+        return Ok(Ran { outcome, code, tail: String::new() });
     }
     run_captured(argv, dir, timeout, log)
 }
@@ -484,18 +485,24 @@ fn run_captured(argv: &[String], dir: &Path, timeout: Option<std::time::Duration
 }
 
 pub(crate) fn run_process(cmd: &mut Proc, timeout: Option<std::time::Duration>) -> std::io::Result<Outcome> {
+    Ok(run_status(cmd, timeout)?.0)
+}
+
+/// The outcome and the exit status.
+fn run_status(cmd: &mut Proc, timeout: Option<std::time::Duration>) -> std::io::Result<(Outcome, Option<i32>)> {
     let mut child = trimtest_core::proc::Group::spawn(cmd)?;
+    let ended = |status: std::process::ExitStatus| (if status.success() { Outcome::Passed } else { Outcome::Failed }, status.code());
     let Some(limit) = timeout else {
-        return Ok(if child.wait()?.success() { Outcome::Passed } else { Outcome::Failed });
+        return Ok(ended(child.wait()?));
     };
     let deadline = std::time::Instant::now() + limit;
     loop {
         if let Some(status) = child.try_wait()? {
-            return Ok(if status.success() { Outcome::Passed } else { Outcome::Failed });
+            return Ok(ended(status));
         }
         if std::time::Instant::now() >= deadline {
             child.kill_tree();
-            return Ok(Outcome::TimedOut);
+            return Ok((Outcome::TimedOut, None));
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
