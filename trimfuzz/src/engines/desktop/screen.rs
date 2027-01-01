@@ -23,8 +23,11 @@ pub enum Look {
 
 /// Whether apps can be seen here at all. It must not start a thread: the network is cut off only after it.
 pub fn ready() -> Result<()> {
+    if cfg!(windows) {
+        return Ok(());
+    }
     if !cfg!(target_os = "linux") {
-        bail!("trimfuzz can use desktop apps only on Linux so far");
+        bail!("trimfuzz can use desktop apps only on Linux and Windows so far");
     }
     let set = |name: &str| std::env::var_os(name).is_some_and(|v| !v.is_empty());
     if !set("DISPLAY") && !set("WAYLAND_DISPLAY") {
@@ -37,15 +40,19 @@ pub fn ready() -> Result<()> {
 }
 
 impl Screen {
-    /// The app of one of these processes, once it shows one.
-    pub fn open(processes: &[u32]) -> Result<Option<Screen>> {
-        let apps = App::list().context("cannot see the apps on this screen. On Linux this needs the package at-spi2-core")?;
+    /// The app of one of these processes, or why it is not there yet.
+    pub fn open(processes: &[u32]) -> Result<Result<Screen, String>> {
+        let apps = match App::list() {
+            // A window does not answer. It can be one that is still starting, or on Windows one of another app.
+            Err(e @ Error::Timeout { .. }) => return Ok(Err(e.to_string())),
+            apps => apps.context("cannot see the apps on this screen. On Linux this needs the package at-spi2-core")?,
+        };
         for app in apps.into_iter().filter(|a| a.pid.is_some_and(|p| processes.contains(&p))) {
             if app.children().is_ok_and(|c| !c.is_empty()) {
-                return Ok(Some(Screen(app)));
+                return Ok(Ok(Screen(app)));
             }
         }
-        Ok(None)
+        Ok(Err("An Electron app needs the argument --force-renderer-accessibility".into()))
     }
 
     /// The process that shows it, which need not be the one that was started.
