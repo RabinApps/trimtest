@@ -38,6 +38,8 @@ pub struct Peers {
     pub vitest: Option<crate::jsdiscovery::VitestRules>,
     /// The Playwright config of this adapter, or of a directory's unit runners (`None` without one).
     pub playwright: Option<crate::jsdiscovery::PwRules>,
+    /// Claude Code plugins inside this one, which run on their own.
+    pub inner_plugins: Vec<String>,
     /// Test files run one by one with `node` (see [`crate::nodescripts`]).
     pub scripts: Vec<crate::nodescripts::NodeScript>,
     /// The `node:test` files of a project without a package. They run from the repository root.
@@ -51,7 +53,7 @@ impl Peers {
         self.flavors.contains(&f)
     }
     pub fn any_new(&self) -> bool {
-        self.flavors.iter().any(|f| f.is_new() && *f != Flavor::NodeScript)
+        self.flavors.iter().any(|f| f.is_new() && !matches!(f, Flavor::NodeScript | Flavor::ClaudePlugin))
     }
     /// What the tape script runs, relative to the project.
     pub fn tape_globs(&self, root: &str) -> Vec<String> {
@@ -70,7 +72,7 @@ impl Peers {
 
 impl Flavor {
     pub fn is_new(self) -> bool {
-        matches!(self, Flavor::Mocha | Flavor::NodeTest | Flavor::Bun | Flavor::Deno | Flavor::Cypress | Flavor::Wdio | Flavor::Tape | Flavor::NodeScript)
+        matches!(self, Flavor::Mocha | Flavor::NodeTest | Flavor::Bun | Flavor::Deno | Flavor::Cypress | Flavor::Wdio | Flavor::Tape | Flavor::NodeScript | Flavor::ClaudePlugin)
     }
 }
 
@@ -200,7 +202,7 @@ fn candidate(p: &Peers, f: Flavor, root: &str, rel: &str, in_e2e: bool, test_glo
                 && (n.contains(".cy.") || p.matches_config(f, rel) || r.starts_with("cypress/e2e/") || r.starts_with("cypress/integration/") || r.starts_with("cypress/component/"))
         }
         // Nothing in a file's name says that one of these runs it.
-        Flavor::Tape | Flavor::NodeScript => p.matches_config(f, rel),
+        Flavor::Tape | Flavor::NodeScript | Flavor::ClaudePlugin => p.matches_config(f, rel),
         Flavor::Wdio => {
             p.matches_config(f, rel)
                 || (p.globs_of(f).is_empty()

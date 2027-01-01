@@ -146,7 +146,7 @@ nose2 and behave ran against the real tools but were not benched.
 
 These use the JavaScript static graph. Mocha and `node:test` record with V8 coverage and select by function name
 like Jest; Bun and Deno record through lcov and are file-level. Mocha with `spec` in `.mocharc` still runs the whole
-configured set. tape and tests started as plain `node file.js` are found too. See [JavaScript and TypeScript](/languages/javascript/) and the maturity table in the
+configured set. tape, tests started as plain `node file.js` and the tests of Claude Code plugins are found too. See [JavaScript and TypeScript](/languages/javascript/) and the maturity table in the
 [support matrix](/reference/support-matrix/).
 
 ## Ruby, PHP, .NET, Bun and Deno recorded tier

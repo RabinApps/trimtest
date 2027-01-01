@@ -1,0 +1,1 @@
+- JS/TS: the tests of Claude Code plugins (`*.test.ts` and `*.test.tsx` files that import `claude-code/testing`) are found and run with `claude plugin test <plugin>`, for the plugins that changed. They need `claude` on the path; `exclude_projects` leaves them out. Experimental: the command was not run against a real plugin here.

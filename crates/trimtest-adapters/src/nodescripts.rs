@@ -139,7 +139,7 @@ fn runs_plain(src: &str, has_framework: bool) -> bool {
     })
 }
 
-fn own(rel: &str) -> bool {
+pub(crate) fn own(rel: &str) -> bool {
     !rel.split('/').any(|c| NOT_OWN.contains(&c))
 }
 

@@ -79,6 +79,17 @@ fn a_change_selects_the_tests_that_use_it() {
 }
 
 #[test]
+fn a_script_that_no_test_reaches_is_reported() {
+    let d = repo(&[("tools/deploy.sh", "echo deploy\n"), ("pyproject.toml", "[project]\nname = \"p\"\n"), ("py/test_a.py", "def test_a():\n    pass\n")]);
+    for (file, unobserved) in [("tools/deploy.sh", true), ("lib/add.sh", false)] {
+        write(d.path(), file, "echo other\n");
+        let out = trimtest(d.path(), &["select", "--json"]);
+        let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(v["unobserved"].as_array().unwrap().iter().any(|f| f == file), unobserved, "{file}: {v}");
+    }
+}
+
+#[test]
 fn a_deleted_script_selects_the_tests_that_used_it() {
     let d = repo(&[]);
     std::fs::remove_file(d.path().join("lib/add.sh")).unwrap();

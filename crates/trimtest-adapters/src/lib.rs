@@ -1,6 +1,7 @@
 //! Per-ecosystem adapters and project detection.
 mod android_instr;
 mod cfamily;
+mod claudeplugins;
 mod cmake;
 mod cov;
 #[cfg(test)]
@@ -481,7 +482,7 @@ fn is_member(root: &Path, kind: &str, outer: &str, dir: &str, ws: &go::GoWorkspa
             t.contains("tool.uv.workspace") || t.contains("tool.hatch.envs") || t.contains("tool.pdm") || t.contains("tool.poetry.packages")
         }
         // Each holds exactly the files that are its own, so none speaks for another.
-        "node-script" => false,
+        "node-script" | "claude-plugin" => false,
         // Meson enters its own directories, which have no `project()`; a nested project is built by itself.
         "meson" => false,
         _ => true,
@@ -629,6 +630,10 @@ pub(crate) fn detect_with(root: &Path, cfg: &trimtest_core::config::Config, ws: 
     for dir in node_found.dirs() {
         markers.entry(dir).or_default();
     }
+    let claude_plugins = claudeplugins::find(root, &markers);
+    for dir in &claude_plugins {
+        markers.entry(dir.clone()).or_default();
+    }
 
     // `[[project]] kind = "patrol" | "maestro" | "detox" | "android-instrumented"` forces that adapter at `dir`.
     let forced = |kind: &str, dir: &str| cfg.project.iter().any(|p| p.kind == kind && p.dir.trim_matches('/') == dir);
@@ -694,6 +699,7 @@ pub(crate) fn detect_with(root: &Path, cfg: &trimtest_core::config::Config, ws: 
             || has(names, &["deno.json", "deno.jsonc", "bunfig.toml", ".mocharc.*", "cypress.config.*"])
             || node_found.scripts.contains_key(dir)
             || node_found.loose.contains_key(dir)
+            || claude_plugins.contains(dir)
         {
             let pkg: serde_json::Value = serde_json::from_str(&read(root, dir, "package.json")).unwrap_or_default();
             let mut deps: Vec<String> = Vec::new();
@@ -770,6 +776,10 @@ pub(crate) fn detect_with(root: &Path, cfg: &trimtest_core::config::Config, ws: 
             if !peers.scripts.is_empty() {
                 peers.flavors.push(Flavor::NodeScript);
             }
+            if claude_plugins.contains(dir) {
+                peers.flavors.push(Flavor::ClaudePlugin);
+                peers.inner_plugins = claude_plugins.iter().filter(|p| *p != dir && under_root(dir, p)).cloned().collect();
+            }
             peers.vite_plus = vite_plus;
             peers.vitest = if vitest { jsdiscovery::vitest_rules(root, dir, names) } else { None };
             aliases.extend(peers.vitest.iter().flat_map(|v| v.aliases.iter().cloned()));
@@ -798,6 +808,7 @@ pub(crate) fn detect_with(root: &Path, cfg: &trimtest_core::config::Config, ws: 
                         Flavor::Cypress => "cypress",
                         Flavor::Tape => "tape",
                         Flavor::NodeScript => "node-script",
+                        Flavor::ClaudePlugin => "claude-plugin",
                         _ => "wdio",
                     },
                 )
@@ -828,7 +839,7 @@ pub(crate) fn detect_with(root: &Path, cfg: &trimtest_core::config::Config, ws: 
                     setup_files.sort();
                     setup_files.dedup();
                     // `bunx`/`pnpm exec` launchers are for npm-installed tools; node, bun and deno run directly.
-                    let launcher_lock: &[(&str, &[&str])] = if matches!(flavor, Flavor::NodeTest | Flavor::NodeScript | Flavor::Bun | Flavor::Deno) { &[] } else { lockfiles };
+                    let launcher_lock: &[(&str, &[&str])] = if matches!(flavor, Flavor::NodeTest | Flavor::NodeScript | Flavor::ClaudePlugin | Flavor::Bun | Flavor::Deno) { &[] } else { lockfiles };
                     let variants: Vec<Option<jsdiscovery::PwRules>> = if own_config { pw_configs.iter().cloned().map(Some).collect() } else { vec![None] };
                     for playwright in variants {
                         // A Playwright config over `node:test` files only: Playwright has nothing to run.

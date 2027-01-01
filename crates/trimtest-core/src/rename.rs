@@ -178,6 +178,11 @@ impl Renames {
         self.moves.iter().filter(|m| m.adapter == adapter).map(|m| (m.from.as_str(), m.to.as_str())).collect()
     }
 
+    /// Old paths whose move this adapter proved.
+    pub fn from_paths<'a>(&'a self, adapter: &'a str) -> impl Iterator<Item = &'a String> {
+        self.moves.iter().filter(move |m| m.adapter == adapter).map(|m| &m.from)
+    }
+
     /// The old map with every moved path renamed: cache keys and edges, recordings, snapshot. `None` when nothing moved.
     pub fn apply(&self, old: &Map) -> Option<Map> {
         if self.is_empty() {
@@ -222,12 +227,14 @@ impl Renames {
     }
 
     /// `deleted` without the old paths of proven moves: they were carried to their new path, not removed.
-    /// A path stays deleted when any adapter that tracked it did not prove the move.
-    pub fn without_moved(&self, old: &Map, deleted: Vec<String>) -> Vec<String> {
+    /// A path stays deleted when any adapter that tracked it did not prove the move, and when only adapters lying over other
+    /// projects did: a test of those may still open the old path.
+    pub fn without_moved(&self, old: &Map, adapters: &[Box<dyn Adapter>], deleted: Vec<String>) -> Vec<String> {
+        let over: BTreeSet<String> = adapters.iter().filter(|a| !a.holds_projects()).map(|a| a.name()).collect();
         deleted
             .into_iter()
             .filter(|d| {
-                let owners: Vec<&String> = old.cache.iter().filter(|(_, g)| g.contains_key(d)).map(|(n, _)| n).collect();
+                let owners: Vec<&String> = old.cache.iter().filter(|(n, g)| !over.contains(*n) && g.contains_key(d)).map(|(n, _)| n).collect();
                 owners.is_empty() || !owners.iter().all(|n| self.moves.iter().any(|m| &m.adapter == *n && &m.from == d))
             })
             .collect()
@@ -428,7 +435,7 @@ mod tests {
         assert_eq!(e.files, vec!["pkg/lib.py", "t2.py"]);
         assert!(e.exec.contains_key("pkg/lib.py"));
         assert_eq!(m.snap.keys().cloned().collect::<Vec<_>>(), vec!["pkg/lib.py", "t2.py"]);
-        assert_eq!(r.without_moved(&map, vec!["lib.py".into(), "other.py".into()]), vec!["other.py".to_string()]);
+        assert_eq!(r.without_moved(&map, &[], vec!["lib.py".into(), "other.py".into()]), vec!["other.py".to_string()]);
         assert!(Renames::default().apply(&map).is_none());
     }
 }

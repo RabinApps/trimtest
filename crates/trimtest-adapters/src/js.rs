@@ -20,6 +20,8 @@ pub enum Flavor {
     Tape,
     /// A test file run as a plain program: `node tests/a.test.js`.
     NodeScript,
+    /// The tests of a Claude Code plugin: `claude plugin test <dir>`.
+    ClaudePlugin,
 }
 
 pub struct Js {
@@ -504,6 +506,11 @@ impl Js {
                 let wanted = self.peers.scripts.iter().filter(|s| all || tests.contains(&s.rel));
                 return wanted.map(|s| s.command(&argv)).collect();
             }
+            // It takes directories only, and runs every test of the plugin.
+            Flavor::ClaudePlugin => {
+                argv.extend(["claude".to_string(), "plugin".into(), "test".into(), if self.root.is_empty() { ".".into() } else { safe_arg(&self.root) }]);
+                return vec![Command { cwd: String::new(), argv }];
+            }
             _ => unreachable!("not a new-style runner"),
         }
         vec![Command { cwd: self.root.clone(), argv }]
@@ -592,6 +599,7 @@ impl Adapter for Js {
             Flavor::Wdio => "wdio",
             Flavor::Tape => "tape",
             Flavor::NodeScript => "node-script",
+            Flavor::ClaudePlugin => "claude-plugin",
         };
         let name = if self.root.is_empty() { f.to_string() } else { format!("{f}@{}", self.root) };
         match (self.flavor, &self.peers.playwright) {
@@ -607,7 +615,21 @@ impl Adapter for Js {
         Some(join(&self.root, &pw.config))
     }
     fn owns(&self, rel: &str) -> bool {
+        // Claude Code loads the whole plugin: scripts in any language, prompts, settings.
+        if self.flavor == Flavor::ClaudePlugin && under_root(&self.root, rel) {
+            return true;
+        }
         tracked(rel) && (under_root(&self.root, rel) || self.extra_dirs.iter().any(|d| under_root(d, rel)) || self.outside.contains(rel))
+    }
+    /// A plugin holds every file below it, also those that the tests of another runner read or lie beside.
+    fn holds_projects(&self) -> bool {
+        self.flavor != Flavor::ClaudePlugin
+    }
+    fn runs_for_any_file(&self) -> bool {
+        self.flavor == Flavor::ClaudePlugin
+    }
+    fn shares_data(&self, _rel: &str) -> bool {
+        self.flavor == Flavor::ClaudePlugin
     }
     fn borrows(&self, rel: &str) -> bool {
         self.outside.contains(rel)
@@ -642,6 +664,11 @@ impl Adapter for Js {
         let skip_e2e = !(self.flavor == Flavor::Vitest && self.peers.vitest.is_some()) && self.in_e2e(rel);
         let is_test = if self.flavor == Flavor::NodeScript {
             self.peers.scripts.iter().any(|s| s.rel == rel)
+        } else if self.flavor == Flavor::ClaudePlugin {
+            under_root(&self.root, rel)
+                && crate::nodescripts::own(strip_root(&self.root, rel))
+                && !self.peers.inner_plugins.iter().any(|p| under_root(p, rel))
+                && crate::claudeplugins::is_test(rel, src)
         } else if let (Flavor::NodeTest, Some(loose)) = (self.flavor, &self.peers.loose) {
             loose.contains(rel)
         } else if let (Flavor::Playwright, Some(pw)) = (self.flavor, &self.peers.playwright) {
@@ -672,7 +699,7 @@ impl Adapter for Js {
             }
             // Code loaded through a computed path cannot be traced statically: depend on everything.
             // A script or binary started as a child process is not in the import graph either.
-            if crate::jsrunners::has_dynamic_load(src) || self.spawns_processes(src) {
+            if crate::jsrunners::has_dynamic_load(src) || self.spawns_processes(src) || self.flavor == Flavor::ClaudePlugin {
                 imports.push(ANY.to_string());
             }
         }
@@ -732,7 +759,7 @@ impl Adapter for Js {
         matches!(self.flavor, Flavor::NodeTest | Flavor::NodeScript)
     }
     fn records_test_file(&self) -> bool {
-        !matches!(self.flavor, Flavor::Bun | Flavor::Deno | Flavor::Cypress | Flavor::Wdio | Flavor::Tape)
+        !matches!(self.flavor, Flavor::Bun | Flavor::Deno | Flavor::Cypress | Flavor::Wdio | Flavor::Tape | Flavor::ClaudePlugin)
     }
     fn tool_version(&self, abs_root: &Path) -> String {
         let tool: &[&str] = match self.flavor {
@@ -764,6 +791,9 @@ impl Adapter for Js {
         if let Some(at) = crate::jsrunners::dynamic_load_at(src).filter(|_| is_test) {
             let text = src[at..].lines().next().unwrap_or("").trim();
             return Some(format!("which loads code through a computed path (line {}: {})", line(at), text.chars().take(80).collect::<String>()));
+        }
+        if is_test && self.flavor == Flavor::ClaudePlugin {
+            return Some("which loads the whole plugin".to_string());
         }
         let imports = js_imports(Lang::from_path(rel)?, src);
         if imports.iter().any(|spec| spec == ANY) {
@@ -942,7 +972,7 @@ impl Adapter for Js {
             return self.lcov_coverage(test, abs_root, scratch);
         }
         // `babel-tape-runner` compiles what it runs, so V8 reports code that no source file holds.
-        if matches!(self.flavor, Flavor::Cypress | Flavor::Wdio | Flavor::Tape) {
+        if matches!(self.flavor, Flavor::Cypress | Flavor::Wdio | Flavor::Tape | Flavor::ClaudePlugin) {
             return None;
         }
         if self.flavor == Flavor::Playwright {

@@ -208,10 +208,16 @@ pub trait Adapter: Send + Sync {
     fn name(&self) -> String;
     /// Project root relative to the repo ("" for the repo root).
     fn root(&self) -> &str;
-    /// Is a file below [`Adapter::root`] part of this project? Not when the adapter covers the whole repository beside the
-    /// other projects (shell scripts): a `Dockerfile` outside every project must still run all of them.
+    /// Is a file below [`Adapter::root`] part of this project alone? Not when the adapter lies over other projects, as a
+    /// Claude Code plugin and the shell scripts of a repository do: what it says about a file must not take a test away from
+    /// them, and a `Dockerfile` outside every project must still run all of them.
     fn holds_projects(&self) -> bool {
         true
+    }
+    /// Do the tests here run for every file below the root, because nothing says what they read? Then no file is theirs by
+    /// lying near them, and that they run doesn't show that a file is tested.
+    fn runs_for_any_file(&self) -> bool {
+        false
     }
     /// Advisory text about this adapter's view of the project, one entry per finding. `select` prints each on
     /// stderr as `trimtest: {adapter}: {note}` and `explain` shows them. A note never changes what is selected.

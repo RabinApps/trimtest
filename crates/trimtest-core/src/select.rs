@@ -1937,6 +1937,9 @@ impl<'a> Pass<'a> {
     /// Returns the files it linked.
     fn directory_fallback(&self, chosen: &mut Chosen, linked: &BTreeSet<String>) -> Vec<String> {
         let mut found = Vec::new();
+        if self.a.runs_for_any_file() {
+            return found;
+        }
         let excluded = |c: &str| self.ch.cfg.unobserved_exclude.iter().any(|g| glob::matches(g, c));
         for c in self.data_changes().filter(|c| !linked.contains(*c) && !excluded(c)) {
             for t in self.tests {
@@ -2011,7 +2014,7 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
     // Renamed or moved files carry their recorded edges and recordings (see rename.rs).
     let renames = old_map.map(|m| crate::rename::Renames::detect(m, scan, adapters)).unwrap_or_default();
     let adjusted = old_map.and_then(|m| renames.apply(m));
-    let deleted = old_map.map(|m| renames.without_moved(m, deleted.clone())).unwrap_or(deleted);
+    let deleted = old_map.map(|m| renames.without_moved(m, adapters, deleted.clone())).unwrap_or(deleted);
     let recorded = match (recorded, old_map, &adjusted) {
         (Some(r), Some(m), Some(adj)) if std::ptr::eq(r, m) => Some(adj),
         (r, _, _) => r,
@@ -2039,6 +2042,13 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
     let mut observed: BTreeSet<String> = BTreeSet::new();
     // Non-code files some adapter's test names.
     let mut mentioned: BTreeSet<String> = BTreeSet::new();
+    // The same for adapters over other projects, which turn nothing off for the tests of those.
+    let mut settled: BTreeSet<String> = BTreeSet::new();
+    let mut reached_over: BTreeSet<String> = BTreeSet::new();
+    // Does it show that a file is tested when the tests of `a` run for it? Not when they run for any file and another
+    // project may hold that one, or another adapter reads it.
+    let others = |x: &dyn Adapter, root: &str, c: &str| x.holds_projects() && (under_root(x.root(), c) || under_root(root, x.root())) || !x.runs_for_any_file() && x.owns(c);
+    let settles = |a: &dyn Adapter, c: &str| !a.runs_for_any_file() || !adapters.iter().any(|x| others(x.as_ref(), a.root(), c));
     let tests_by_adapter: Vec<Vec<&String>> = scan.graphs.iter().map(|g| g.iter().filter(|(_, e)| e.ex.is_test).map(|(p, _)| p).collect()).collect();
     // Adapters that do not run everything, finished once every adapter has had its say.
     let mut pending = Vec::new();
@@ -2063,7 +2073,7 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
                     pass.base = Some(base);
                     pass.keep_users_of_removed_names(base);
                 }
-                traced_in_full.extend(pass.traced());
+                traced_in_full.extend(pass.traced().into_iter().filter(|c| settles(a.as_ref(), c)));
             }
             sel.selected = tests.iter().map(|t| SelectedTest::full(t, &r)).collect();
             sel.full = Some(r);
@@ -2087,11 +2097,26 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
         }
         let mut chosen = Chosen { graph, picked: BTreeMap::new(), dropped: BTreeMap::new() };
         let mut local_observed: BTreeSet<String> = BTreeSet::new();
-        let orphan_deleted = pass.reach(&mut chosen, &mut handled, &mut local_observed, &mut unobserved);
+        // What an adapter over other projects traces says nothing about their tests, so they keep the directory fallback.
+        let mut own_handled: BTreeSet<String> = BTreeSet::new();
+        let orphan_deleted = pass.reach(&mut chosen, &mut own_handled, &mut local_observed, &mut unobserved);
+        if a.holds_projects() {
+            handled.append(&mut own_handled);
+        } else {
+            let name = a.name();
+            own_handled.extend(renames.from_paths(&name).cloned());
+            local_observed.extend(renames.from_paths(&name).cloned());
+        }
         pass.narrow_by_recording(&mut chosen);
         pass.new_tests(&mut chosen);
         pass.user_mappings(&mut chosen, &mut handled, &mut local_observed);
-        observed.extend(local_observed.iter().cloned());
+        if a.holds_projects() {
+            observed.extend(local_observed.iter().cloned());
+        } else {
+            // A file that no test here reaches is settled by nothing: it stays unobserved.
+            reached_over.extend(local_observed.iter().filter(|c| settles(a.as_ref(), c)).cloned());
+            settled.extend(local_observed.union(&own_handled).filter(|c| settles(a.as_ref(), c)).cloned());
+        }
         pass.non_code_files(&mut chosen, &mut mentioned);
 
         if let Some(r) = orphan_deleted {
@@ -2100,7 +2125,7 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
             out.push(sel);
             continue;
         }
-        pending.push((out.len(), pass, chosen, local_observed));
+        pending.push((out.len(), pass, chosen, local_observed, own_handled));
         out.push(sel);
     }
 
@@ -2113,8 +2138,10 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
     handled.append(&mut mentioned);
     let mut e2e_missed: BTreeSet<String> = BTreeSet::new();
     let mut seen_whole: BTreeSet<String> = BTreeSet::new();
-    for (at, pass, mut chosen, mut local_observed) in pending {
-        let found = pass.directory_fallback(&mut chosen, &linked);
+    observed.append(&mut reached_over);
+    handled.append(&mut settled);
+    for (at, pass, mut chosen, mut local_observed, own) in pending {
+        let found = if own.is_empty() { pass.directory_fallback(&mut chosen, &linked) } else { pass.directory_fallback(&mut chosen, &linked.union(&own).cloned().collect()) };
         handled.extend(found.iter().cloned());
         local_observed.extend(found.iter().cloned());
         local_observed.extend(mentioned_all.iter().cloned());
