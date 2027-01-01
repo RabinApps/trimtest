@@ -625,8 +625,8 @@ impl Adapter for Js {
     fn holds_projects(&self) -> bool {
         self.flavor != Flavor::ClaudePlugin
     }
-    fn reads_nearby(&self) -> bool {
-        self.flavor != Flavor::ClaudePlugin
+    fn runs_for_any_file(&self) -> bool {
+        self.flavor == Flavor::ClaudePlugin
     }
     fn shares_data(&self, _rel: &str) -> bool {
         self.flavor == Flavor::ClaudePlugin

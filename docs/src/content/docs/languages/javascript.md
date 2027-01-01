@@ -55,8 +55,8 @@ they are at most `max_depth` directories deep.
 Tests of a Claude Code plugin run with `claude plugin test <plugin>`, listed as `claude-plugin`. Claude Code loads the
 whole plugin for every test and has no option for a single file, so a change to any file of a plugin selects that plugin's
 tests and leaves those of the others out. A plugin inside another plugin runs on its own, and Claude Code also runs its tests
-with the outer one. When the repository itself is a plugin, its tests count for every file, so trimtest no longer says which
-changed files no other test reaches. Plugins in directories such as `fixtures` or `vendor`, and those deeper than `max_depth`, are not listed.
+with the outer one. They run for any file, so they don't show that a file is tested: one that another project
+may hold is still reported when no other test reaches it. Plugins in directories such as `fixtures` or `vendor`, and those deeper than `max_depth`, are not listed.
 The command needs `claude` on the path, also in CI. To leave these tests out, set
 `exclude_projects = ["claude-plugin@path/to/plugin"]`.
 

@@ -178,36 +178,59 @@ fn any_file_of_a_claude_code_plugin_selects_its_tests_and_an_inner_plugin_runs_o
     assert!(plugins(adapters(&json(p, &["select", "--base", "HEAD", "--json"]))).contains_key("claude-plugin@mods/a"), "a deleted file");
 }
 
+/// Two test files beside a data file and one that no test reaches, with or without a plugin over all of it.
+fn mixed(p: &Path, plugin: bool, recorded: bool) {
+    if plugin {
+        write(p, ".claude-plugin/plugin.json", "{\"name\":\"x\"}");
+        write(p, "kit/a.test.ts", "import { test } from 'claude-code/testing'\ntest('a', () => {})\n");
+    }
+    write(p, "web/package.json", "{\"name\":\"x\",\"devDependencies\":{\"vitest\":\"3.0.0\"}}");
+    write(p, "web/src/a.ts", "import { readFileSync } from 'node:fs'\nexport const load = (n: string) => readFileSync(n, 'utf8')\n");
+    write(p, "web/src/u.test.ts", "import { test } from 'vitest'\nimport { load } from './a'\ntest('u', () => { load('x') })\n");
+    write(p, "web/src/data.yaml", "a: 1\n");
+    write(p, "web/src/un.ts", "export const un = 1\n");
+    write(p, "py/pyproject.toml", "[project]\nname = \"x\"\n");
+    write(p, "py/tests/test_x.py", "def test_x():\n    open('py/tests/d.json')\n");
+    write(p, "py/tests/d.json", "{\"d\": 1}\n");
+    write(p, "py/tests/e.yaml", "e: 1\n");
+    write(p, "py/tests/f.ts", "let a = 1\n");
+    write(p, "db/pyproject.toml", "[project]\nname = \"db\"\n");
+    write(p, "db/tests/test_q.py", "def test_q():\n    pass\n");
+    write(p, "db/schema.sql", "create table t (a int);\n");
+    write(p, "Dockerfile", "FROM scratch\n");
+    write(p, "notes/n.cfg", "n = 1\n");
+    commit(p);
+    if recorded {
+        let o = tm(p, &["record"]);
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    }
+}
+
 #[test]
 fn a_plugin_takes_no_selection_away_from_other_runners() {
-    let selected = |plugin: bool, change: &dyn Fn(&Path)| {
+    let selected = |plugin: bool, recorded: bool, change: &dyn Fn(&Path)| {
         let d = tempfile::tempdir().unwrap();
         let p = d.path();
-        if plugin {
-            write(p, ".claude-plugin/plugin.json", "{\"name\":\"x\"}");
-            write(p, "kit/a.test.ts", "import { test } from 'claude-code/testing'\ntest('a', () => {})\n");
-        }
-        write(p, "web/package.json", "{\"name\":\"x\",\"devDependencies\":{\"vitest\":\"3.0.0\"}}");
-        write(p, "web/src/a.ts", "import { readFileSync } from 'node:fs'\nexport const load = (n: string) => readFileSync(n, 'utf8')\n");
-        write(p, "web/src/u.test.ts", "import { test } from 'vitest'\nimport { load } from './a'\ntest('u', () => { load('x') })\n");
-        write(p, "web/src/data.yaml", "a: 1\n");
-        write(p, "py/pyproject.toml", "[project]\nname = \"x\"\n");
-        write(p, "py/tests/test_x.py", "def test_x():\n    open('py/tests/d.json')\n");
-        write(p, "py/tests/d.json", "{}\n");
-        write(p, "py/tests/e.yaml", "a: 1\n");
-        write(p, "py/tests/f.ts", "let a = 1\n");
-        commit(p);
+        mixed(p, plugin, recorded);
         change(p);
-        let mut found = adapters(&json(p, &["select", "--base", "HEAD", "--json"]));
+        let args: &[&str] = if recorded { &["select", "--json"] } else { &["select", "--base", "HEAD", "--json"] };
+        let v = json(p, args);
+        let mut found = adapters(&v);
         assert_eq!(found.remove("claude-plugin").is_some_and(|t| !t.is_empty()), plugin);
-        found
+        (found, v["unobserved"].clone())
     };
-    for file in ["web/src/data.yaml", "py/tests/d.json", "py/tests/e.yaml", "py/tests/f.ts"] {
+    let files = ["web/src/data.yaml", "web/src/un.ts", "py/tests/d.json", "py/tests/e.yaml", "py/tests/f.ts", "db/schema.sql", "Dockerfile", "notes/n.cfg"];
+    for (file, recorded) in files.iter().flat_map(|f| [(f, false), (f, true)]) {
         let edit = |p: &Path| write(p, file, "[2]\n");
-        let found = selected(true, &edit);
-        assert_eq!(found, selected(false, &edit), "{file}");
-        assert!(found.values().any(|t| !t.is_empty()), "{file}: {found:?}");
+        let found = selected(true, recorded, &edit);
+        assert_eq!(found, selected(false, recorded, &edit), "{file} {recorded}");
+        assert!(["web/src/un.ts", "notes/n.cfg"].contains(file) || found.0.values().any(|t| !t.is_empty()), "{file}: {found:?}");
         let delete = |p: &Path| std::fs::remove_file(p.join(file)).unwrap();
-        assert_eq!(selected(true, &delete), selected(false, &delete), "{file} deleted");
+        assert_eq!(selected(true, recorded, &delete), selected(false, recorded, &delete), "{file} {recorded} deleted");
+        let rename = |p: &Path| {
+            std::fs::create_dir_all(p.join("misc")).unwrap();
+            std::fs::rename(p.join(file), p.join("misc/moved.txt")).unwrap();
+        };
+        assert_eq!(selected(true, recorded, &rename), selected(false, recorded, &rename), "{file} {recorded} moved");
     }
 }
