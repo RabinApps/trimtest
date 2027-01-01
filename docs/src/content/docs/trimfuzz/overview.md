@@ -80,10 +80,11 @@ yours. The build matters: with the wrong one, the framework hides its errors fro
 | Made with | Android | iOS simulator | Desktop |
 |---|---|---|---|
 | Native | Yes | Yes | Linux and Windows, without `discover` |
-| [Flutter](#flutter) | Yes | Yes | Not yet |
+| [Flutter](#flutter) | Yes | Yes | Linux |
 | [React Native](#react-native) | Yes | Yes | Not yet |
 | [Expo](#expo) | Yes | Yes | Does not apply |
 | [Electron](#electron) | Does not apply | Does not apply | Linux. Not tried on Windows |
+| Tauri | Not tried | Not tried | Linux, without `discover` |
 
 A Mac as the desktop is not supported yet.
 
@@ -97,6 +98,7 @@ Build a debug version with its errors going to the log:
 ```bash
 flutter build apk --debug --dart-define=flutter.inspector.structuredErrors=false               # Android
 flutter build ios --simulator --debug --dart-define=flutter.inspector.structuredErrors=false   # iOS
+flutter build linux --debug --dart-define=flutter.inspector.structuredErrors=false             # Linux
 ```
 
 Without the last option a debug build hides the errors that Flutter catches itself, such as those in a tap.
