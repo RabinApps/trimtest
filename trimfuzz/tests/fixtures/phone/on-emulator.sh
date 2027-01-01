@@ -2,7 +2,7 @@
 # Run from trimfuzz/ with an emulator on, after build.sh: finds, names and replays the bugs of the app.
 #   sh tests/fixtures/phone/on-emulator.sh flutter|react-native|expo
 set -eu
-app=tests/fixtures/phone/out/$1
+app=tests/fixtures/phone/out/$1-shop
 case $1 in
 flutter) bugs='Dart StateError at _ShopState._pay (package:shop/main.dart
 Dart Bad state at _ShopState._send (package:shop/main.dart' ;;

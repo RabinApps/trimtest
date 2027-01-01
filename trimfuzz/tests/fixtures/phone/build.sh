@@ -1,13 +1,14 @@
 #!/bin/sh
 # Makes an app with the framework's own template, puts the shop in it, and builds it the way `trimfuzz discover` says:
 #   sh build.sh flutter|react-native|expo
-# The app is in out/<framework>. It needs Flutter or Node, and the Android SDK in ANDROID_HOME.
+# The app is in out/<framework>-shop. It needs Flutter or Node, and the Android SDK in ANDROID_HOME.
 set -eu
 cd "$(dirname "$0")"
 framework=$1
-app=$PWD/out/$framework
+app=$PWD/out/$framework-shop
 rm -rf "$app"
 mkdir -p out
+export CI=1 EXPO_NO_TELEMETRY=1
 
 # The emulator has no other kind of processor, and building for the rest takes most of the time.
 gradle() {
