@@ -16,6 +16,7 @@ const EDITABLE_TEXT: &str = "org.a11y.atspi.EditableText";
 const EDITABLE: u32 = 7;
 const ENABLED: u32 = 8;
 const FOCUSED: u32 = 12;
+const SENSITIVE: u32 = 24;
 const VISIBLE: u32 = 30;
 /// How long a field may take to get the cursor.
 const FOCUS: Duration = Duration::from_secs(1);
@@ -79,7 +80,8 @@ impl Flutter {
     fn element(&self, place: &Place) -> zbus::Result<Option<(Element, Handle)>> {
         let states: Vec<u32> = ask(&self.bus, place, ACCESSIBLE, "GetState", &())?;
         let is = |bit: u32| states.first().is_some_and(|s| s & (1 << bit) != 0);
-        if !is(ENABLED) || !is(VISIBLE) {
+        // Many widgets, such as a tab, do not say whether they are enabled. Only one that does is `SENSITIVE`.
+        if (is(SENSITIVE) && !is(ENABLED)) || !is(VISIBLE) {
             return Ok(None);
         }
         let mut actions = self.actions(place)?;
