@@ -167,6 +167,11 @@ fn broken(state: &Path, bug: &str) -> bool {
             std::fs::write(state.join("bug"), "swift").expect("the bug");
             return true;
         }
+        // Goes well once more.
+        "swift, but not now" => {
+            std::fs::write(state.join("bug"), "swift").expect("the bug");
+            return false;
+        }
         "swift" | "once" | "once, then no time" | "swift, then stumbles" => {
             json!({ "exception": { "signal": "SIGTRAP" }, "asi": { "libswiftCore.dylib": ["Shop/Cart.swift:42: Fatal error: Index out of range"] } })
         }

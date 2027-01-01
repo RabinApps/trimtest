@@ -29,7 +29,7 @@ mod simulator;
 
 /// Sessions in a row that may end without a step before trimfuzz gives up.
 const USELESS: u32 = 3;
-/// How often a saved failure is tried again before `replay` says that it is gone.
+/// How often a saved failure is tried again before `replay` and `minimize` say that it is gone.
 const TRIES: u32 = 3;
 /// How long a replay may take, besides its start, for each step. A step takes about three seconds, and took 20 on
 /// GitHub's slowest runners.
@@ -209,8 +209,13 @@ impl Engine for Ios {
             }
             Ok(played.failure(&saved.id).is_some())
         };
-        if !fails(&before)? {
-            bail!("{} did not fail this way again", saved.id);
+        // As often as `replay` does, so that the two agree.
+        let mut tries = 1;
+        while !fails(&before)? {
+            if tries == TRIES {
+                bail!("{} did not fail this way again in {TRIES} tries", saved.id);
+            }
+            tries += 1;
         }
         let input = to_lines(&minimize(before, deadline, fails)?);
         store.save(&Saved { size: input.len(), ..saved.clone() }, &input)?;
