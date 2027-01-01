@@ -32,8 +32,8 @@ Add `--features desktop` to fuzz desktop apps. On Linux that needs one more libr
 trimfuzz discover                           # looks for projects of every kind here, and prints config for them
 trimfuzz discover ./target/release/mytool   # reads the --help of one program instead
 trimfuzz fuzz --time 60                     # every target, 60 seconds each
-trimfuzz replay mytool hang-95e8a120        # run one failure again
-trimfuzz minimize mytool hang-95e8a120      # make its input smaller
+trimfuzz replay mytool-args hang-95e8a120   # run one failure again
+trimfuzz minimize mytool-args hang-95e8a120 # make its input smaller
 trimfuzz report --format html > report.html  # every saved failure. Also text, json and sarif
 ```
 
