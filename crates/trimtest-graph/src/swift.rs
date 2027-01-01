@@ -163,11 +163,13 @@ pub(crate) fn swift_introduces(at: &At) -> bool {
 
 /// The name `n` spells, as other code spells it: `` `default` `` and the projected value `$flag` are the same names.
 /// A name that is a keyword elsewhere (`copy`, `actor`) has the keyword as its child, or is the bare keyword after a dot
-/// (`before` is the node in front of `n`).
+/// (`before` is the node in front of `n`). `await(x)` and `await { }` can also call a function of that name, and the
+/// grammar cannot tell, so there the keyword is a name too.
 pub(crate) fn swift_name(n: Node, before: Option<Node>, src: &[u8]) -> Option<String> {
     let word = |t: &str| t.starts_with(|c: char| c.is_alphabetic() || c == '_') && t.chars().all(|c| c.is_alphanumeric() || c == '_');
     let is = SWIFT_REFS.contains(&n.kind()) || (before.is_some_and(|p| p.kind() == ".") && n.child_count() == 0 && word(text(n, src)));
-    is.then(|| swift_bare_name(n, src))
+    let may_call = |at: usize| src[at..].trim_ascii_start().first().is_some_and(|c| matches!(c, b'(' | b'{' | b'/'));
+    (is || n.kind() == "await" && may_call(n.end_byte())).then(|| swift_bare_name(n, src))
 }
 
 /// The text of an identifier without its backticks or `$`.
@@ -1048,10 +1050,6 @@ fn swift_refs_after(node: Node, before: Option<Node>, src: &[u8], out: &mut std:
             return;
         }
         "value_argument_label" => return,
-        // `await(x)` and `await { }` can also call a function of that name, and the grammar cannot tell.
-        "await_expression" if node.child_by_field_name("expr").is_some_and(|e| matches!(e.kind(), "tuple_expression" | "lambda_literal")) => {
-            out.insert("await".into());
-        }
         _ => {}
     }
     let declares_func = matches!(node.kind(), "function_declaration" | "protocol_function_declaration");
