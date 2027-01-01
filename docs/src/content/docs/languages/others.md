@@ -138,7 +138,8 @@ indirectly (router `scope` aliases, templates) may not be linked (reported by re
 
 Beside pytest, trimtest runs plain `unittest`, `nose2` and `behave` projects. `record --coverage` uses coverage.py with the
 same function-level rules as [pytest](/languages/python/). unittest is chosen only when no pytest marker exists and
-a `TestCase` is present; unittest and nose2 see only `test*.py` files. unittest was benchmarked on one repository;
+a `TestCase` is present; unittest and nose2 see only `test*.py` files
+(unittest also `*_test.py` in a [project without config files](/languages/python/)). unittest was benchmarked on one repository;
 nose2 and behave ran against the real tools but were not benched.
 
 ## JS runners: Mocha, `node:test`, Bun, Deno

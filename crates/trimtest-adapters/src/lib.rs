@@ -499,6 +499,17 @@ fn has_own_specs(root: &Path, dir: &str, configured: &[&String]) -> bool {
     })
 }
 
+/// How many levels deep the files that mark a project are looked for.
+const DEFAULT_DEPTH: usize = 6;
+/// How much deeper test files are, where the files themselves make the project (`.../scripts/tests/test_a.py`).
+const DEEPEST_TESTS: usize = 12;
+
+/// A file that makes a project at any depth: Python tests need no config, and Android's device tests sit at the end of
+/// a long package path. Any other marker so deep down is rather a template or an example.
+fn marks_at_any_depth(rel: &str, name: &str) -> bool {
+    name.ends_with(".py") && (name.starts_with("test_") || name.ends_with("_test.py")) || rel.contains("/src/androidTest/")
+}
+
 /// Find projects by marker files (package.json, Cargo.toml, go.mod, ...) up to a few levels deep, without those
 /// `exclude_projects` leaves out.
 pub fn detect(root: &Path, cfg: &trimtest_core::config::Config) -> Vec<Box<dyn Adapter>> {
@@ -517,7 +528,14 @@ pub fn detect_all(root: &Path, cfg: &trimtest_core::config::Config) -> Vec<Box<d
 pub(crate) fn detect_with(root: &Path, cfg: &trimtest_core::config::Config, ws: &go::GoWorkspace) -> Vec<Box<dyn Adapter>> {
     // dir -> file names present
     let mut markers: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    let walker = WalkBuilder::new(root).hidden(false).require_git(false).max_depth(Some(cfg.max_depth.unwrap_or(6))).follow_links(true).filter_entry(|e| !trimtest_core::select::skip_entry(e)).build();
+    let depth = cfg.max_depth.unwrap_or(DEFAULT_DEPTH);
+    let walker = WalkBuilder::new(root)
+        .hidden(false)
+        .require_git(false)
+        .max_depth(Some(cfg.max_depth.unwrap_or(DEEPEST_TESTS)))
+        .follow_links(true)
+        .filter_entry(|e| !trimtest_core::select::skip_entry(e))
+        .build();
     for e in walker.flatten() {
         if !e.file_type().map(|t| t.is_file()).unwrap_or(false) {
             continue;
@@ -525,12 +543,14 @@ pub(crate) fn detect_with(root: &Path, cfg: &trimtest_core::config::Config, ws: 
         if let Ok(rel) = e.path().strip_prefix(root) {
             let rel = rel.to_string_lossy().replace('\\', "/");
             let (dir, name) = rel.rsplit_once('/').map(|(d, n)| (d.to_string(), n.to_string())).unwrap_or((String::new(), rel.clone()));
-            markers.entry(dir).or_default().push(name);
+            if e.depth() <= depth || marks_at_any_depth(&rel, &name) {
+                markers.entry(dir).or_default().push(name);
+            }
         }
     }
     for rel in trimtest_core::select::tracked_but_ignored(root) {
         let (dir, name) = rel.rsplit_once('/').unwrap_or(("", &rel));
-        if dir.split('/').count() < cfg.max_depth.unwrap_or(6) {
+        if dir.split('/').count() < depth {
             markers.entry(dir.to_string()).or_default().push(name.to_string());
         }
     }
@@ -612,7 +632,16 @@ pub(crate) fn detect_with(root: &Path, cfg: &trimtest_core::config::Config, ws: 
         if py_ok && claim("python", dir) {
             out.push(Box::new({
                 let (pythonpath, doctest) = pytest_config(root, dir, names);
-                let runner = python::detect_runner(root, dir, &markers);
+                let mut runner = python::detect_runner(root, dir, &markers);
+                let nested: Vec<String> = if loose_py.contains(dir) {
+                    py_dirs.iter().chain(&loose_py).filter(|d| *d != dir && under_root(dir, d)).cloned().collect::<std::collections::BTreeSet<_>>().into_iter().collect()
+                } else {
+                    vec![]
+                };
+                if loose_py.contains(dir) && runner == python::PyRunner::Unittest && python::has_test_functions(root, dir, &markers, &nested) {
+                    runner = python::PyRunner::Pytest;
+                }
+                let (named, discovers) = if loose_py.contains(dir) && runner == python::PyRunner::Unittest { python::unittest_files(root, dir, &markers, &nested) } else { Default::default() };
                 python::Python {
                     runner,
                     root: dir.clone(),
@@ -620,11 +649,9 @@ pub(crate) fn detect_with(root: &Path, cfg: &trimtest_core::config::Config, ws: 
                     extra_roots: cfg.import_roots.iter().cloned().chain(pythonpath).chain(uv_roots.iter().cloned()).collect(),
                     doctest,
                     test_files: python::pytest_test_files(root, dir, &markers),
-                    nested: if loose_py.contains(dir) {
-                        py_dirs.iter().chain(&loose_py).filter(|d| *d != dir && under_root(dir, d)).cloned().collect::<std::collections::BTreeSet<_>>().into_iter().collect()
-                    } else {
-                        vec![]
-                    },
+                    nested,
+                    named,
+                    discovers,
                 }
             }));
         }
@@ -981,6 +1008,8 @@ pub(crate) fn detect_with(root: &Path, cfg: &trimtest_core::config::Config, ws: 
                 doctest: false,
                 test_files: Default::default(),
                 nested: vec![],
+                named: vec![],
+                discovers: false,
             }));
         }
     }
@@ -1097,7 +1126,7 @@ mod arg_safety {
     }
 
     fn py(runner: python::PyRunner) -> python::Python {
-        python::Python { runner, root: String::new(), prefix: vec![], extra_roots: vec![], doctest: false, test_files: Default::default(), nested: vec![] }
+        python::Python { runner, root: String::new(), prefix: vec![], extra_roots: vec![], doctest: false, test_files: Default::default(), nested: vec![], named: vec![], discovers: false }
     }
 
     #[test]
@@ -1287,6 +1316,24 @@ mod dart_workspace {
 
     fn names(root: &Path) -> Vec<String> {
         detect(root, &trimtest_core::config::Config::default()).iter().filter(|a| a.name().starts_with("dart") || a.name().starts_with("flutter")).map(|a| a.name()).collect()
+    }
+
+    #[test]
+    fn deep_test_files_make_a_project_and_deep_config_files_do_not() {
+        let d = tempfile::tempdir().unwrap();
+        let w = |f: &str, t: &str| {
+            let p = d.path().join(f);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, t).unwrap();
+        };
+        w("cli/assets/skills/brand/scripts/tests/test_a.py", "import pytest\n");
+        w("a/b/c/d/e/f/template/package.json", r#"{"devDependencies":{"vitest":"4"}}"#);
+        w("mobile/android/build.gradle", "");
+        w("mobile/android/app/build.gradle", "");
+        w("mobile/android/app/src/androidTest/kotlin/com/acme/app/DeviceTest.kt", "");
+        let got: Vec<String> = detect(d.path(), &Default::default()).iter().map(|a| a.name()).collect();
+        assert!(got.contains(&"pytest@cli/assets/skills/brand/scripts".to_string()) && got.contains(&"android-instrumented@mobile/android".to_string()), "{got:?}");
+        assert!(!got.iter().any(|n| n.contains("template")), "{got:?}");
     }
 
     #[test]
