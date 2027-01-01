@@ -32,8 +32,8 @@ Add `--features desktop` to fuzz desktop apps. On Linux that needs one more libr
 trimfuzz discover                           # looks for projects of every kind here, and prints config for them
 trimfuzz discover ./target/release/mytool   # reads the --help of one program instead
 trimfuzz fuzz --time 60                     # every target, 60 seconds each
-trimfuzz replay mytool hang-95e8a120        # run one failure again
-trimfuzz minimize mytool hang-95e8a120      # make its input smaller
+trimfuzz replay mytool-args hang-95e8a120   # run one failure again
+trimfuzz minimize mytool-args hang-95e8a120 # make its input smaller
 trimfuzz report --format html > report.html  # every saved failure. Also text, json and sarif
 ```
 
@@ -380,7 +380,7 @@ line of the app's own code.
   on this computer through `adb reverse`, or run with `--allow-network`.
 - **Not every failure repeats.** The same seed gives the same events, but the app may be somewhere else when they arrive. So
   trimfuzz tries each failure with up to three of the rounds that showed it, and keeps one that repeats. Without one it
-  saves the failure and marks it. `replay` tries three times. `minimize` does not work here.
+  saves the failure and marks it. `replay` tries up to eight times. `minimize` does not work here.
 - **It stays in the app** as far as monkey allows: other apps cannot open, the status bar is locked and no call keys are
   sent. This also blocks permission questions, so grant what the app needs first. The Back key can still lead to the home
   screen until the next start of the app.
