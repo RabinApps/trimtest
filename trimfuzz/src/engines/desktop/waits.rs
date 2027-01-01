@@ -30,21 +30,6 @@ pub fn waits(process: u32) -> bool {
     }
 }
 
-/// Whether Windows itself has noticed that a window of the process does not answer. After five seconds it hides such a window and shows
-/// a picture of it, which belongs to another process. The app then looks as if it had no window any more.
-#[cfg(windows)]
-pub fn hidden_by_the_system(process: u32) -> bool {
-    use windows_sys::Win32::UI::WindowsAndMessaging::IsHungAppWindow;
-    // SAFETY: a window that is gone by now is not one that hangs.
-    windows(process).into_iter().any(|w| unsafe { IsHungAppWindow(w) != 0 })
-}
-
-/// No other system does that.
-#[cfg(not(windows))]
-pub fn hidden_by_the_system(_process: u32) -> bool {
-    false
-}
-
 /// Every window of a process, also those that cannot be seen.
 #[cfg(windows)]
 fn windows(process: u32) -> Vec<windows_sys::Win32::Foundation::HWND> {

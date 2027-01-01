@@ -26,7 +26,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use step::{choose, from_lines, to_lines, Element, Step};
 use trimtest_core::proc;
-use waits::{hidden_by_the_system, waits};
+use waits::waits;
 use webkit::Webkit;
 
 pub mod discover;
@@ -462,11 +462,7 @@ impl Live<'_> {
             if let Some(ending) = self.over()? {
                 return Ok(Now::Over(ending));
             }
-            let look = match screen.look() {
-                Look::Gone if screen.process().is_some_and(hidden_by_the_system) => Look::Silent,
-                look => look,
-            };
-            match look {
+            match screen.look() {
                 Look::Silent if screen.process().is_some_and(waits) => return Ok(Now::Over(Ending::Hidden)),
                 Look::Silent if answered.elapsed() > Duration::from_secs(self.app.target.hang.into()) => return Ok(Now::Over(Ending::Stuck)),
                 Look::Silent => {}
