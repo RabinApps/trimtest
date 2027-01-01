@@ -72,8 +72,9 @@ fn one(data: &mut Vec<u8>, from: &Sources, rng: &mut Rng) {
         }
         1 => {
             let at = rng.below(data.len() + 1);
-            let word = rng.pick(AWKWARD).copied().unwrap_or_default();
-            insert(data, at, word);
+            // Often more than one: many bugs need two of them side by side, which rarely happens by itself in a long input.
+            let words: Vec<&[u8]> = (0..1 + rng.below(3)).filter_map(|_| rng.pick(AWKWARD).copied()).collect();
+            insert(data, at, &words.concat());
         }
         2 => {
             let (start, end) = range(data.len(), rng);

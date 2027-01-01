@@ -115,7 +115,12 @@ fn finds_a_sqlite_view_that_never_ends() {
     let p = Project::new("sqlite", "sqlite_endless.sql", "");
     let failure = p.finds("hang", "visits");
     let left = p.replays_and_shrinks(&failure);
-    assert!(left.len() == 2 && left[1].contains("SELECT * FROM \"visits\""), "{left:#?}");
+    let (select, before) = left.split_last().unwrap();
+    assert!(select.contains("SELECT * FROM \"visits\""), "{left:#?}");
+    // The view never ends for a plan without steps. Such a row comes from one statement, or from two when it was inserted
+    // with steps and then lost them. Neither of those can go.
+    let kinds: Vec<&str> = before.iter().map(|l| l.split(' ').next().unwrap()).collect();
+    assert!(kinds == ["INSERT"] || kinds == ["INSERT", "UPDATE"], "{left:#?}");
 }
 
 #[test]

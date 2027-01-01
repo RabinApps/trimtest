@@ -13,6 +13,7 @@ One tool for every repository: a repository needs only a `trimfuzz.toml`. It can
 | [`[[sql]]`](#databases) | The tables, functions, triggers and access rules of a Postgres or SQLite schema | trimfuzz itself |
 | [`[[website]]`](#websites) | A site, by clicking and typing in Chromium | Bombadil |
 | [`[[android]]`](#android-apps-experimental) | An Android app. Experimental, and only tried on an emulator | monkey |
+| [`[[ios]]`](#ios-apps-experimental) | An iOS app, in the simulator of a Mac. Experimental | XCUITest |
 
 It is not published. Use it only on software that you own or may test.
 
@@ -385,7 +386,51 @@ line of the app's own code.
 - Ctrl-C ends monkey and puts the settings back. If trimfuzz itself is killed, monkey goes on until its round is over, and
   airplane mode and the locked status bar stay: `adb shell cmd connectivity airplane-mode disable` and
   `adb shell cmd statusbar send-disable-flag none`.
-- There is no support for iOS.
+
+## iOS apps (experimental)
+
+**This has only run on a simulator in CI, with one small SwiftUI app.** It has not been tried with a Flutter, React Native
+or other real app, and it cannot use a physical device. How it reads errors of those frameworks is written after their
+source code and tested with made-up reports. Expect rough edges.
+
+It needs a Mac with Xcode, and installs nothing in your app. It builds a UI test of its own, which Apple's
+[XCUITest](https://developer.apple.com/documentation/xcuiautomation) lets tap, type and swipe in any app, and reads the
+crash reports that macOS writes. `trimfuzz discover` finds the apps in a project that are native, Flutter, React Native or
+Expo.
+
+```toml
+[[ios]]
+name = "shop"
+bundle_id = "com.example.shop"
+app = "build/Build/Products/Debug-iphonesimulator/Shop.app"
+```
+
+Build the app for the simulator, start one with `xcrun simctl boot "iPhone 17"`, and run
+`trimfuzz --allow-network fuzz shop --time 600`.
+
+| Key | Meaning |
+|---|---|
+| `name`, `bundle_id` | Required |
+| `app` | The `.app` folder, installed before every run. Without it, the app must be on the simulator already |
+| `simulator` | Its name or id. Needed when several run |
+| `actions` | Steps in one session, 100 by default. Every session starts the app again |
+| `fresh` | `true` installs the app anew before every session, and with that forgets a sign-in |
+| `avoid` | Elements that it must not tap, as regular expressions for their text |
+| `hang` | Seconds without an answer before it looks whether the app is stuck, 10 by default |
+
+What counts as a failure: an exception or a Swift runtime error that ends the app, a JavaScript error in a React Native
+release build, a native crash, an app that ends without a report, a main thread that is stuck, and an error in Dart that
+nothing handled.
+
+- **The network stays on.** trimfuzz cannot cut it off on a Mac, so it asks for `--allow-network`. Let the app talk to a test
+  server, not to the real one.
+- **A failure is a list of steps**, such as `tap button "Pay"`. `replay` does them again, finding each element by its type
+  and text, and `minimize` leaves out those that are not needed. Every try starts the app again, which takes about 20
+  seconds, or a minute when it crashes, because macOS is slow to write the report. So give `minimize` time. Not every failure repeats: one that did not is saved and marked.
+- It finds elements through accessibility, so it cannot tap what has no label there, as in many games. XCUITest itself
+  answers questions for permission.
+- Build Flutter apps for debugging and React Native apps for release, as for Android.
+- If trimfuzz itself is killed, the test may go on until its session is over.
 
 ## Safety
 

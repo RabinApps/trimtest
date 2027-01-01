@@ -1,5 +1,6 @@
 //! One device or emulator, and what trimfuzz changes on it for as long as it fuzzes.
-use super::adb::{Adb, Output, Running};
+use super::super::tool::{Output, Running};
+use super::adb::Adb;
 use anyhow::{bail, Result};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
