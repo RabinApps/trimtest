@@ -23,8 +23,11 @@ pub enum Look {
 
 /// Whether apps can be seen here at all. It must not start a thread: the network is cut off only after it.
 pub fn ready() -> Result<()> {
+    if cfg!(windows) {
+        return Ok(());
+    }
     if !cfg!(target_os = "linux") {
-        bail!("trimfuzz can use desktop apps only on Linux so far");
+        bail!("trimfuzz can use desktop apps only on Linux and Windows so far");
     }
     let set = |name: &str| std::env::var_os(name).is_some_and(|v| !v.is_empty());
     if !set("DISPLAY") && !set("WAYLAND_DISPLAY") {
@@ -39,7 +42,11 @@ pub fn ready() -> Result<()> {
 impl Screen {
     /// The app of one of these processes, once it shows one.
     pub fn open(processes: &[u32]) -> Result<Option<Screen>> {
-        let apps = App::list().context("cannot see the apps on this screen. On Linux this needs the package at-spi2-core")?;
+        let apps = match App::list() {
+            // Some window does not answer, which can be one that is still starting.
+            Err(Error::Timeout { .. }) => return Ok(None),
+            apps => apps.context("cannot see the apps on this screen. On Linux this needs the package at-spi2-core")?,
+        };
         for app in apps.into_iter().filter(|a| a.pid.is_some_and(|p| processes.contains(&p))) {
             if app.children().is_ok_and(|c| !c.is_empty()) {
                 return Ok(Some(Screen(app)));

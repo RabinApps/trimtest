@@ -247,8 +247,39 @@ pub fn tree_of(pid: u32) -> Vec<u32> {
     all
 }
 
+/// A process and all it started. Windows gives an id again after its process has ended, so a stranger whose parent had one
+/// of these ids can be among them.
+#[cfg(windows)]
+pub fn tree_of(pid: u32) -> Vec<u32> {
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS};
+    let mut pairs = Vec::new();
+    // SAFETY: the handle is checked before use and closed once, and `entry` says how large it is, as the call wants.
+    unsafe {
+        let all = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if all != INVALID_HANDLE_VALUE {
+            let mut entry: PROCESSENTRY32W = std::mem::zeroed();
+            entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+            let mut more = Process32FirstW(all, &mut entry);
+            while more != 0 {
+                pairs.push((entry.th32ParentProcessID, entry.th32ProcessID));
+                more = Process32NextW(all, &mut entry);
+            }
+            CloseHandle(all);
+        }
+    }
+    let mut tree = vec![pid];
+    let mut next = 0;
+    while let Some(parent) = tree.get(next).copied() {
+        let children: Vec<u32> = pairs.iter().filter(|(p, c)| *p == parent && !tree.contains(c)).map(|(_, c)| *c).collect();
+        tree.extend(children);
+        next += 1;
+    }
+    tree
+}
+
 /// Only the process itself, so far.
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 pub fn tree_of(pid: u32) -> Vec<u32> {
     vec![pid]
 }

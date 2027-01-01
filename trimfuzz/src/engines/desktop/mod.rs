@@ -472,13 +472,14 @@ impl Live<'_> {
 }
 
 /// Whether a process waits for something to happen, such as a click, as an app does that is not stuck. Linux says in which
-/// of its functions a process sleeps, and all that wait for events have "poll" in their name.
+/// of its functions a process sleeps, and all that wait for events have "poll" in their name. Other systems do not need it.
 fn waits(process: u32) -> bool {
     // An app that works in a loop can look at its events in between, and is not stuck either.
-    (0..5).any(|_| {
-        std::thread::sleep(MOMENT);
-        std::fs::read_to_string(format!("/proc/{process}/wchan")).is_ok_and(|w| w.contains("poll"))
-    })
+    cfg!(target_os = "linux")
+        && (0..5).any(|_| {
+            std::thread::sleep(MOMENT);
+            std::fs::read_to_string(format!("/proc/{process}/wchan")).is_ok_and(|w| w.contains("poll"))
+        })
 }
 
 /// Keeps the app on the screen that DISPLAY names. `xvfb-run` makes one, but leaves the variables of a Wayland desktop as they
@@ -499,6 +500,15 @@ fn private_home(command: &mut Command, home: &Path) -> Result<()> {
         }
     }
     command.env("HOME", home);
+    // Many apps on Windows ask the system for these folders instead, and get the real ones.
+    if cfg!(windows) {
+        command.env("USERPROFILE", home);
+        for (name, folder) in [("APPDATA", "AppData\\Roaming"), ("LOCALAPPDATA", "AppData\\Local")] {
+            std::fs::create_dir_all(home.join(folder))?;
+            command.env(name, home.join(folder));
+        }
+        return Ok(());
+    }
     for (name, folder) in [("XDG_CONFIG_HOME", ".config"), ("XDG_DATA_HOME", ".local/share"), ("XDG_STATE_HOME", ".local/state"), ("XDG_CACHE_HOME", ".cache")] {
         std::fs::create_dir_all(home.join(folder))?;
         command.env(name, home.join(folder));

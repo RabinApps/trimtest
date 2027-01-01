@@ -14,7 +14,7 @@ One tool for every repository: a repository needs only a `trimfuzz.toml`. It can
 | [`[[website]]`](#websites) | A site, by clicking and typing in Chromium | Bombadil |
 | [`[[android]]`](#android-apps-experimental) | An Android app. Experimental, and only tried on an emulator | monkey |
 | [`[[ios]]`](#ios-apps-experimental) | An iOS app, in the simulator of a Mac. Experimental | XCUITest |
-| [`[[desktop]]`](#desktop-apps-experimental) | A desktop app on Linux. Experimental | trimfuzz itself, through xa11y |
+| [`[[desktop]]`](#desktop-apps-experimental) | A desktop app on Linux or Windows. Experimental | trimfuzz itself, through xa11y |
 
 It is not published. Use it only on software that you own or may test.
 
@@ -443,9 +443,10 @@ nothing handled.
 
 ## Desktop apps (experimental)
 
-Linux only so far. trimfuzz uses the app the way a screen reader does: it asks for the buttons, fields, menus and sliders in
+Linux and Windows so far. trimfuzz uses the app the way a screen reader does: it asks for the buttons, fields, menus and sliders in
 its window, and presses or fills in one of them. It never moves the mouse or presses a key, so it cannot reach another
-window. Tried on small GTK 3 and Electron apps with planted bugs, GNOME Calculator (GTK 4) and Mousepad (GTK 3).
+window. Tried on small GTK 3 and Electron apps with planted bugs, GNOME Calculator (GTK 4) and Mousepad (GTK 3), and on
+Windows on a small app with planted bugs.
 
 ```toml
 [[desktop]]
@@ -457,10 +458,12 @@ command = ["build/shop"]
 dbus-run-session -- xvfb-run -a trimfuzz fuzz shop --time 600
 ```
 
-That gives the app a screen of its own. On Debian and Ubuntu it needs the packages `dbus`, `xvfb`, `xauth` and
-`at-spi2-core`. Without `dbus-run-session` and `xvfb-run` the windows open on your own screen.
-On a Wayland desktop trimfuzz tells the app to use X11 whenever `DISPLAY` is set, so that it does not open there. An app that only
-knows Wayland needs `WAYLAND_DISPLAY` and the like in `env`.
+On Linux that gives the app a screen of its own. On Debian and Ubuntu it needs the packages `dbus`, `xvfb`, `xauth` and
+`at-spi2-core`. Without `dbus-run-session` and `xvfb-run` the windows open on your own screen, as they
+always do on Windows. There, run `trimfuzz --allow-network fuzz shop --time 600`: trimfuzz cannot cut off the network.
+
+On a Wayland desktop trimfuzz tells the app to use X11 whenever `DISPLAY` is set, so that it does not open there. For an app that
+only knows Wayland, set `WAYLAND_DISPLAY`, `XDG_SESSION_TYPE`, and `GDK_BACKEND` or `QT_QPA_PLATFORM` in `env`.
 
 | Key | Meaning |
 |---|---|
@@ -475,7 +478,8 @@ knows Wayland needs `WAYLAND_DISPLAY` and the like in `env`.
 What counts as a failure: a crash, a Rust panic, an error in Python, Java, Dart or an Electron app that nothing handled (also when the app
 goes on after it), an app that is stuck, and too much memory (`memory_mb`).
 
-- **The app gets an empty home folder** for every session, so it does not see or change your settings. It can still change
+- **The app gets an empty home folder** for every session, so it does not see or change your settings. On Windows
+  that holds only for apps that look for their folders in the environment: many ask Windows itself, and use your real settings. Let an Electron app use the argument `--user-data-dir`. It can still change
   other files that you can, and talk to the services on the session bus. `dbus-run-session` gives it a bus of its own.
 - **A failure is a list of steps**, such as `press button "Pay"`. `replay` does them again, and `minimize` leaves out those that
   are not needed.

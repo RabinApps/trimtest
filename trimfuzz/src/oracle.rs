@@ -67,6 +67,7 @@ pattern!(PYTHON_PLACE, r#"(?m)^  File "(.+?)", line (\d+), in .*$"#);
 pattern!(PYTHON_ERROR, r"(?m)^\w[\w.]*(?:Error|Exception|Interrupt|Exit|Warning)\b.*$");
 pattern!(NODE, r"(?m)^(?:Uncaught )?(\w*Error)\b.*\n(?:.*\n)*?\s+at (.+)$");
 pattern!(JAVA, r#"(?m)^Exception in thread ".*?" ([\w.$]+).*(?:\n\s+at (.+)$)?"#);
+pattern!(DOTNET, r"(?m)^Unhandled exception\. ([\w.+`]+).*(?:\n(?:.*\n)*?\s+at (.+?)(?: in .*)?\r?$)?");
 pattern!(VARIES, r#"0x[0-9a-fA-F]+|\d+|'[^']*'|"[^"]*"|`[^`]*`"#);
 
 impl Oracle {
@@ -155,6 +156,9 @@ pub fn uncaught(err: &str) -> Option<String> {
     if let Some(c) = JAVA.captures(err) {
         return Some(format!("{} at {}", &c[1], c.get(2).map_or("", |m| m.as_str())));
     }
+    if let Some(c) = DOTNET.captures(err) {
+        return Some(format!("{} at {}", &c[1], c.get(2).map_or("", |m| m.as_str())));
+    }
     NODE.captures(err).map(|c| format!("{} at {}", &c[1], file_name(c[2].trim_end_matches(')'))))
 }
 
@@ -223,7 +227,8 @@ fn crashed(status: std::process::ExitStatus) -> Option<String> {
 fn crashed(status: std::process::ExitStatus) -> Option<String> {
     let code = status.code()? as u32;
     // Windows reports an exception as an error status, such as 0xc0000005 for a bad memory access.
-    (0xc000_0000..0xd000_0000).contains(&code).then(|| format!("exception {code:#x}"))
+    // .NET has two of its own, for an exception that nothing handled and for `FailFast`.
+    ((0xc000_0000..0xd000_0000).contains(&code) || [0xe043_4352, 0x8013_1623].contains(&code)).then(|| format!("exception {code:#x}"))
 }
 
 #[cfg(test)]
@@ -259,6 +264,8 @@ mod tests {
         assert_eq!(uncaught(go).unwrap(), "panic: runtime error: index out of range [_] with length _");
         let java = "Exception in thread \"main\" java.lang.NumberFormatException: For input string: \"x\"\n\tat A.main(A.java:3)\n";
         assert_eq!(uncaught(java).unwrap(), "java.lang.NumberFormatException at A.main(A.java:3)");
+        let dotnet = "Unhandled exception. System.InvalidOperationException: nothing in cart 3\n   at Shop.Cart.Pay(Int32 n) in /src/Cart.cs:line 12\n   at Program.Main()\n";
+        assert_eq!(uncaught(dotnet).unwrap(), "System.InvalidOperationException at Shop.Cart.Pay(Int32 n)");
         assert_eq!(uncaught("error: no such file\n"), None);
     }
 }
