@@ -148,6 +148,9 @@ rules: `cc_test`, `py_test`, `go_test`, `sh_test` and every other rule or macro 
 - A test that another runner already has, such as a `go test` or pytest file, stays with that runner.
 - Tests tagged `manual` and tests in vendored directories such as `third_party` are left out.
 - A target whose name is computed by a macro can't be called by name, so the whole package is run as `//package:all`.
+- Files that `MODULE.bazel`, `WORKSPACE` or `.bazelrc` point at (toolchains, lock files, patches) also run everything.
+- Tests in a repository inside this one (`local_repository`, `local_path_override`) run as `@name//package:target`. A
+  workspace below that this one does not use is a project of its own.
 - Test rules without a source file of their own are not listed. trimtest says how many there are. Run those with `bazel test //...`.
 - Put `bazel-*` in `.gitignore`. Bazel leaves links with these names in the workspace, and an untracked link is a change that
   trimtest can't trace, so every test runs.

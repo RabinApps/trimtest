@@ -2,6 +2,11 @@
 //! with which strings, and which functions a macro uses.
 use std::collections::{BTreeMap, BTreeSet};
 
+/// Brackets nested deeper than this are no BUILD file.
+const MAX_DEPTH: usize = 200;
+/// How many calls the comprehensions of one file may be written out to.
+const MAX_ROUNDS: usize = 50_000;
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Tok {
     Ident(String),
@@ -39,6 +44,9 @@ pub fn statements(src: &str) -> Vec<Vec<Tok>> {
                 continue;
             }
             _ => {}
+        }
+        if depth > MAX_DEPTH {
+            break;
         }
         if fresh || out.is_empty() {
             out.push(Vec::new());
@@ -333,6 +341,10 @@ pub struct File {
     pub defined: BTreeMap<String, Value>,
     /// Variables whose value is a list, as it is written.
     lists: BTreeMap<String, Vec<Tok>>,
+    /// Variables with more than one value.
+    changed: BTreeSet<String>,
+    /// Rounds of comprehensions written out so far.
+    rounds: usize,
 }
 
 pub fn read(src: &str) -> File {
@@ -341,20 +353,45 @@ pub fn read(src: &str) -> File {
         match st.as_slice() {
             [Tok::Ident(d), Tok::Ident(name), body @ ..] if d == "def" => f.defined.entry(name.clone()).or_default().add(&Value::read(body)),
             [Tok::Ident(name), Tok::Punct('='), rest @ ..] if rest.first() != Some(&Tok::Punct('=')) => {
+                let known = f.defined.len();
                 f.defined.entry(name.clone()).or_default().add(&Value::read(rest));
-                if rest.first() == Some(&Tok::Punct('[')) {
+                // Given a value twice, which one a comprehension sees depends on where it stands.
+                if f.changed.contains(name) || f.defined.len() == known || rest.first() != Some(&Tok::Punct('[')) {
+                    f.lists.remove(name);
+                    f.changed.insert(name.clone());
+                } else {
                     f.lists.insert(name.clone(), rest.to_vec());
                 }
                 calls(rest, &Value::default(), &mut f);
             }
             [Tok::Ident(name), Tok::Punct('+'), Tok::Punct('='), rest @ ..] => {
-                f.lists.remove(name);
-                f.defined.entry(name.clone()).or_default().add(&Value::read(rest));
+                f.change(name, rest);
+            }
+            // `LIST.append("a")`, `DICT["a"] = "b"`
+            [Tok::Ident(name), Tok::Punct('.'), Tok::Ident(how), rest @ ..] if matches!(how.as_str(), "append" | "extend" | "insert" | "update" | "setdefault") => f.change(name, rest),
+            [Tok::Ident(name), Tok::Punct('['), rest @ ..] => f.change(name, rest),
+            // `A, B = "a", "b"`
+            [Tok::Ident(_), Tok::Punct(','), ..] => {
+                let at = st.iter().position(|t| *t == Tok::Punct('=')).unwrap_or(st.len());
+                let value = Value::read(&st[at..]);
+                for n in &st[..at] {
+                    if let Tok::Ident(n) = n {
+                        f.defined.entry(n.clone()).or_default().add(&value);
+                    }
+                }
             }
             rest => calls(rest, &Value::default(), &mut f),
         }
     }
     f
+}
+
+impl File {
+    fn change(&mut self, name: &str, more: &[Tok]) {
+        self.lists.remove(name);
+        self.changed.insert(name.to_string());
+        self.defined.entry(name.to_string()).or_default().add(&Value::read(more));
+    }
 }
 
 fn calls(toks: &[Tok], around: &Value, f: &mut File) {
@@ -385,7 +422,9 @@ fn calls(toks: &[Tok], around: &Value, f: &mut File) {
                     }
                     depth == 0 && *t == Tok::Ident("for".into())
                 });
-                if let Some(rounds) = split.and_then(|at| rounds(&inner[at..], &f.lists)) {
+                let rounds = split.filter(|_| f.rounds < MAX_ROUNDS).and_then(|at| rounds(&inner[at..], &f.lists));
+                if let Some(rounds) = rounds {
+                    f.rounds += rounds.len();
                     let body = &inner[..split.unwrap_or(0)];
                     for values in rounds {
                         // `key = value` names an argument, so only what is no key is replaced.
@@ -478,8 +517,40 @@ mod tests {
     }
 
     #[test]
+    fn lists_that_change_keep_every_value() {
+        let f = read("A = [\"a\"]\nA.append(\"b\")\nB = [\"c\"]\nB = [\"d\"]\nC = {}\nC[\"k\"] = [\"e\"]\nD, E = \"f\", \"g\"\n[cc_test(name = n) for n in A + B]\n[x_test(name = n) for n in B]\n");
+        assert_eq!(strings(&f.defined["A"]), ["a", "b"]);
+        assert_eq!(strings(&f.defined["B"]), ["c", "d"]);
+        assert!(f.defined["C"].strings.contains("e") && f.defined["E"].strings.contains("g"));
+        assert_eq!(f.calls.iter().map(|c| c.function.as_str()).collect::<Vec<_>>(), ["cc_test", "x_test"]);
+        assert!(f.calls[1].around.names.contains("B"), "not written out with one of the two");
+    }
+
+    #[test]
     fn broken_text_does_not_hang_or_panic() {
-        for src in ["cc_test(name = \"a", "x = [", ")))", "\"\"\"", "load(", "glob(", "a\\", "r", "[f( for x in", "[f(x) for x in [", "[f(x) for in []]", "x = \"a\" % (", "\"%s\" %"] {
+        let deep = "[".repeat(100_000);
+        read(&deep);
+        let list = format!("L = [{}]\n", "\"a\",".repeat(100));
+        let nested = format!("{list}{}f(name = \"x\"){}\n", "[".repeat(6), " for x in L]".repeat(6));
+        assert!(read(&nested).calls.len() < 200_000);
+        for src in [
+            "A, B",
+            "A[",
+            "A.append(",
+            "cc_test(name = \"a",
+            "x = [",
+            ")))",
+            "\"\"\"",
+            "load(",
+            "glob(",
+            "a\\",
+            "r",
+            "[f( for x in",
+            "[f(x) for x in [",
+            "[f(x) for in []]",
+            "x = \"a\" % (",
+            "\"%s\" %",
+        ] {
             read(src);
         }
     }

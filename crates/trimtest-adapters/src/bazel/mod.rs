@@ -15,17 +15,37 @@ use trimtest_core::{glob, hash_str, Adapter, Command, Extracted, Index};
 
 /// Marks an import that names a file.
 const FILE: &str = "bazel:";
+/// Marks an edge to files that would count if they were there (see `Target::reads`).
+const WOULD_READ: &str = "?";
+/// Workspaces with more targets than this keep the edges that others cover, since finding those takes a bit for each pair.
+const MAX_REDUCED: usize = 60_000;
 
 pub struct Bazel {
     root: String,
     launcher: Vec<String>,
     /// Test file -> what runs it, as `//package:name`.
     tests: BTreeMap<String, BTreeSet<String>>,
+    /// Every file of the repository at the time, to tell one that is gone.
+    files: BTreeSet<String>,
+    /// Code that is only compiled, so that comments do not matter.
+    compiled: BTreeSet<String>,
+    /// Repositories inside this one that hold tests, by the name this one has for them.
+    inner: BTreeSet<String>,
     /// Every file a target is made of, and the files it leads to.
     edges: BTreeMap<String, BTreeSet<String>>,
     workspace: BTreeSet<String>,
     /// Test rules whose source file could not be told.
     without_file: usize,
+}
+
+/// `glob` calls: what each includes and excludes.
+pub type Globs = Vec<(Vec<String>, Vec<String>)>;
+
+/// The `glob` calls in the test rules of a BUILD file.
+pub fn test_globs(build: &str) -> Globs {
+    let file = starlark::read(build);
+    let tests = file.calls.iter().filter(|c| c.function.split('_').any(|w| matches!(w, "test" | "tests")));
+    tests.flat_map(|c| &c.args).flat_map(|(_, v)| v.globs.iter().chain(v.names.iter().filter_map(|n| file.defined.get(n)).flat_map(|d| &d.globs))).cloned().collect()
 }
 
 /// Directories whose tests are input or someone else's.
@@ -72,7 +92,11 @@ fn unit_files(t: &Target, targets: &[Target]) -> Vec<String> {
     if !found.is_empty() {
         return found;
     }
-    let found = like(&mut t.files.iter(), false);
+    let mut found = like(&mut t.files.iter(), false);
+    // A macro puts the code of the test and of its library into one target.
+    if found.iter().any(|f| t.name.as_deref() == Some(stem(f))) {
+        found.retain(|f| t.name.as_deref() == Some(stem(f)));
+    }
     if !found.is_empty() {
         return found;
     }
@@ -100,8 +124,11 @@ struct Reach {
 
 impl Reach {
     fn new(targets: &[Target]) -> Reach {
-        let words = targets.len().div_ceil(64);
+        let words = if targets.len() > MAX_REDUCED { 0 } else { targets.len().div_ceil(64) };
         let mut r = Reach { words, bits: vec![0; words * targets.len()] };
+        if words == 0 {
+            return r;
+        }
         let order = Self::deps_first(targets);
         // One round is enough unless targets depend on each other in a circle, which only a label read wrongly can do.
         loop {
@@ -137,7 +164,7 @@ impl Reach {
         out
     }
     fn leads(&self, from: usize, to: usize) -> bool {
-        self.bits[from * self.words + to / 64] >> (to % 64) & 1 == 1
+        self.words > 0 && self.bits[from * self.words + to / 64] >> (to % 64) & 1 == 1
     }
     fn size(&self, id: usize) -> u32 {
         self.bits[id * self.words..][..self.words].iter().map(|w| w.count_ones()).sum()
@@ -182,6 +209,7 @@ impl<'a> Edges<'a> {
         let mut out: BTreeSet<String> = kept.iter().filter_map(|d| self.stands[*d]).cloned().collect();
         for t in open.into_iter().filter(|t| *t == id || !covered(&kept, *t)).map(|t| &targets[t]) {
             out.extend(t.files.iter().cloned());
+            out.extend(t.reads.iter().map(|r| format!("{WOULD_READ}{r}")));
             out.extend(self.graph.packages.get(&t.package).cloned());
         }
         out
@@ -189,17 +217,27 @@ impl<'a> Edges<'a> {
 }
 
 impl Bazel {
-    /// `taken` says whether another runner already has a file as a test.
-    pub fn load(repo: &Path, root: &str, launcher: Vec<String>, taken: &dyn Fn(&str) -> bool) -> Option<Bazel> {
+    /// The workspace at `root`, and those below it that it does not use. `taken` says whether another runner already has a file as a test.
+    pub fn load(repo: &Path, root: &str, launcher: Vec<String>, taken: &dyn Fn(&str) -> bool) -> Vec<Bazel> {
         let walker = ignore::WalkBuilder::new(repo.join(root)).hidden(false).require_git(false).filter_entry(|e| !trimtest_core::select::skip_entry(e)).build();
         let files: BTreeSet<String> = walker
             .flatten()
             .filter(|e| e.file_type().is_some_and(|t| t.is_file()))
             .filter_map(|e| Some(trimtest_core::adapter::norm_slashes(&e.path().strip_prefix(repo).ok()?.to_string_lossy())))
             .collect();
-        let graph = Graph::load(repo, root, &files);
+        let (mut out, mut todo) = (Vec::new(), vec![root.to_string()]);
+        while let Some(root) = todo.pop() {
+            let graph = Graph::load(repo, &root, &files);
+            todo.extend(graph.apart.iter().filter(|d| !is_vendored(d)).cloned());
+            out.extend(Self::from_graph(graph, &root, launcher.clone(), &files, taken));
+        }
+        out
+    }
+
+    fn from_graph(graph: Graph, root: &str, launcher: Vec<String>, files: &BTreeSet<String>, taken: &dyn Fn(&str) -> bool) -> Option<Bazel> {
         let mut tests: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         let mut by_target: Vec<(usize, Vec<String>)> = Vec::new();
+        let mut inner = BTreeSet::new();
         let mut without_file = 0;
         let mut known: BTreeMap<String, bool> = BTreeMap::new();
         for (id, t) in graph.targets.iter().enumerate().filter(|(_, t)| t.test && !is_vendored(strip_root(root, &t.package))) {
@@ -211,13 +249,19 @@ impl Bazel {
             if units.iter().any(|f| *known.entry(f.clone()).or_insert_with(|| taken(f))) {
                 continue;
             }
-            let label = format!("//{}:{}", strip_root(root, &t.package), t.name.as_deref().unwrap_or("all"));
+            // `//` means the repository that a package lies in.
+            let within = graph.inner.iter().filter(|(d, _)| under_root(d, &t.package)).max_by_key(|(d, _)| d.len());
+            let (at, repository) = within.map_or((root, String::new()), |(d, n)| (d.as_str(), format!("@{n}")));
+            if !repository.is_empty() && !units.is_empty() {
+                inner.insert(repository.clone());
+            }
+            let label = format!("{repository}//{}:{}", strip_root(at, &t.package), t.name.as_deref().unwrap_or("all"));
             for u in &units {
                 tests.entry(u.clone()).or_default().insert(label.clone());
             }
             by_target.push((id, units));
         }
-        if tests.is_empty() {
+        if tests.is_empty() && without_file == 0 {
             return None;
         }
         let e = Edges::new(&graph, &tests);
@@ -240,7 +284,10 @@ impl Bazel {
         for (f, to) in &mut edges {
             to.remove(f);
         }
-        Some(Bazel { root: root.to_string(), launcher, tests, edges, workspace: graph.workspace, without_file })
+        let data: BTreeSet<&String> = graph.targets.iter().flat_map(|t| &t.data).collect();
+        let compiled = graph.targets.iter().flat_map(|t| &t.files).filter(|f| cfamily::owns_ext(f) && !data.contains(f)).cloned().collect();
+        let files = files.iter().filter(|f| under_root(root, f)).cloned().collect();
+        Some(Bazel { files, compiled, inner, root: root.to_string(), launcher, tests, edges, workspace: graph.workspace, without_file })
     }
 }
 
@@ -273,17 +320,21 @@ impl Adapter for Bazel {
         true
     }
     fn fingerprint(&self, rel: &str, src: &str) -> String {
-        if cfamily::owns_ext(rel) {
+        // Anything else may be read as it is, and in BUILD files indentation and numbers count.
+        if self.compiled.contains(rel) {
             cfamily::fingerprint(src)
-        } else if BUILD_FILES.contains(&file_name(rel)) || ext(rel) == "bzl" {
-            hash_str(&format!("{:?}", starlark::statements(src)))
         } else {
             hash_str(src)
         }
     }
     fn extract(&self, rel: &str, _src: &str) -> Extracted {
-        let imports = self.edges.get(rel).into_iter().flatten().map(|f| format!("{FILE}{f}")).collect();
-        Extracted { imports, provides: vec![], is_test: self.tests.contains_key(rel), reads: vec![] }
+        let (reads, files): (Vec<&String>, Vec<&String>) = self.edges.get(rel).into_iter().flatten().partition(|f| f.starts_with(WOULD_READ));
+        let reads = reads.into_iter().map(|r| r[WOULD_READ.len()..].to_string()).collect();
+        Extracted { imports: files.into_iter().map(|f| format!("{FILE}{f}")).collect(), provides: vec![], is_test: self.tests.contains_key(rel), reads }
+    }
+    /// The edges say which files that are there count.
+    fn reads_skip(&self, _glob: &str, changed: &str) -> bool {
+        self.files.contains(changed)
     }
     fn resolve(&self, _from: &str, spec: &str, idx: &Index) -> Vec<String> {
         spec.strip_prefix(FILE).filter(|f| idx.has(f)).map(|f| vec![f.to_string()]).unwrap_or_default()
@@ -292,7 +343,7 @@ impl Adapter for Bazel {
         (BUILD_FILES.contains(&file_name(rel)) || matches!(ext(rel), "bzl" | "proto")) && self.edges.contains_key(rel) && !self.workspace.contains(rel)
     }
     fn discovery_key(&self) -> String {
-        hash_str(&format!("{:?}{:?}", self.edges, self.tests))
+        hash_str(&format!("{:?}{:?}{:?}", self.edges, self.tests, self.compiled))
     }
     fn full_run_triggers(&self) -> Vec<String> {
         let own = ["MODULE.bazel.lock", ".bazelrc", ".bazelversion", ".bazelignore", "*.bazelrc", "*.MODULE.bazel"].iter().map(|n| n.to_string());
@@ -314,6 +365,7 @@ impl Adapter for Bazel {
         if all {
             // Everything that is no test would be built as well.
             argv.extend(["--build_tests_only".to_string(), "//...".into()]);
+            argv.extend(self.inner.iter().map(|r| format!("{r}//...")));
         } else {
             let targets: BTreeSet<&String> = tests.iter().filter_map(|t| self.tests.get(t)).flatten().collect();
             if targets.iter().any(|t| t.ends_with(":all")) {

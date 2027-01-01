@@ -27,6 +27,33 @@ const NOT_INPUTS: &[&str] = &[
     "timeout",
     "deprecation",
 ];
+/// Arguments whose strings are files or targets, also without a colon.
+const INPUTS: &[&str] = &[
+    "srcs",
+    "src",
+    "hdrs",
+    "textual_hdrs",
+    "main",
+    "data",
+    "deps",
+    "implementation_deps",
+    "runtime_deps",
+    "exports",
+    "actual",
+    "tools",
+    "resources",
+    "embed",
+    "embedsrcs",
+    "test_file",
+    "test_files",
+    "test_src",
+    "test_srcs",
+    "proto",
+    "library",
+    "tests",
+];
+/// Arguments that name what a rule makes.
+const OUTPUTS: &[&str] = &["out", "outs", "hdrs_out", "output", "outputs"];
 /// Calls that make no target.
 const NOT_TARGETS: &[&str] = &[
     "package",
@@ -61,6 +88,10 @@ pub struct Target {
     pub files: BTreeSet<String>,
     /// Files among them that its `srcs` or `main` name.
     pub sources: BTreeSet<String>,
+    /// Files among them that are more than code to compile: a test may read them as they are.
+    pub data: BTreeSet<String>,
+    /// Patterns of files that would belong to it as well, if they were there: of one that was deleted, nothing else is left.
+    pub reads: BTreeSet<String>,
     pub deps: BTreeSet<usize>,
 }
 
@@ -73,6 +104,10 @@ pub struct Graph {
     pub loads: BTreeMap<String, BTreeSet<String>>,
     /// Files that decide where code from outside comes from, and the `.bzl` files they load.
     pub workspace: BTreeSet<String>,
+    /// Directories of repositories inside this one -> the name this one has for them.
+    pub inner: BTreeMap<String, String>,
+    /// Workspaces below this one that it does not use: their tests only run from there.
+    pub apart: Vec<String>,
 }
 
 /// One package while the graph is built.
@@ -107,6 +142,15 @@ struct Made {
     words: BTreeSet<String>,
 }
 
+/// Everything a macro mentions.
+#[derive(Clone, Default)]
+struct Mentions {
+    /// Strings, each with the package it is written in.
+    strings: BTreeSet<Place>,
+    /// `native.glob` calls, which look in the package that uses the macro.
+    globs: Vec<(Vec<String>, Vec<String>)>,
+}
+
 /// A package, or the file of a macro, and a name in it.
 type Place = (String, String);
 
@@ -118,18 +162,29 @@ struct Reader<'a> {
     packages: BTreeMap<String, Package>,
     /// Name of a repository that lies inside this one -> its directory.
     repositories: BTreeMap<String, String>,
+    /// Those among them whose BUILD file is written elsewhere, so that any label in them means all their files.
+    unread: BTreeSet<String>,
     /// How each target is made.
     makes: Vec<Made>,
-    macros: std::cell::RefCell<BTreeMap<Place, BTreeSet<Place>>>,
+    macros: std::cell::RefCell<BTreeMap<Place, std::rc::Rc<Mentions>>>,
 }
 
 /// Does a rule or macro of this name make tests?
 fn is_test_rule(function: &str) -> bool {
     let words: Vec<&str> = function.split('_').collect();
+    // `test_suite` lists tests of other rules. A macro such as `java_test_suite` makes them.
+    if function != "test_suite" && function.ends_with("_test_suite") {
+        return true;
+    }
     let test = words.iter().any(|w| matches!(*w, "test" | "tests"));
     let other = words.iter().any(|w| matches!(*w, "suite" | "library" | "group" | "data" | "srcs" | "util" | "utils" | "binary" | "filegroup"));
     let ends = matches!(words.last(), Some(&"test" | &"tests"));
     test && (ends || !other) && function != "build_test"
+}
+
+/// The files that a string put together at run time may mean: what is not known may hold any number of directories.
+fn computed_regex(text: &str) -> Option<Regex> {
+    Regex::new(&format!("^{}$", text.split('*').map(regex::escape).collect::<Vec<_>>().join(".*"))).ok()
 }
 
 /// Bazel's globs: `*` stays inside a directory, `**` does not.
@@ -172,23 +227,11 @@ impl Graph {
             parsed.insert(f.clone(), starlark::read(&text(f)));
         }
 
-        let mut repositories = BTreeMap::new();
-        for f in inside.iter().filter(|f| WORKSPACE_FILES.contains(&base(f).as_str()) && parent(f) != root) {
-            repositories.entry(base(parent(f))).or_insert_with(|| parent(f).to_string());
-        }
-        for (file, call) in parsed.iter().flat_map(|(f, p)| p.calls.iter().map(move |c| (f, c))) {
-            let literal = |k: &str| call.arg(k).and_then(|v| v.strings.first()).filter(|s| !s.contains('*')).cloned();
-            match call.function.as_str() {
-                "workspace" | "module" if parent(file) == root => drop(call.name().map(|n| repositories.insert(n.to_string(), root.to_string()))),
-                "local_repository" | "local_path_override" => {
-                    if let (Some(n), Some(p)) = (literal("name").or_else(|| literal("module_name")), literal("path").and_then(|p| normalize(&join(root, &p)))) {
-                        repositories.insert(n, p);
-                    }
-                }
-                _ => {}
-            }
-        }
-
+        let Repositories { named: repositories, unread, apart } = repositories(root, &parsed);
+        let outside = |f: &String| apart.iter().any(|a| under_root(a, f));
+        let inside: BTreeSet<String> = inside.iter().filter(|f| !outside(f)).cloned().collect();
+        build.retain(|_, f| inside.contains(f));
+        parsed.retain(|f, _| inside.contains(f));
         let mut packages: BTreeMap<String, Package> = build.keys().map(|d| (d.clone(), Package::default())).collect();
         for f in &inside {
             let mut dir = parent(f);
@@ -203,8 +246,9 @@ impl Graph {
                 dir = parent(dir);
             }
         }
-        let mut reader = Reader { root, files: &inside, parsed, packages, repositories, makes: Vec::new(), macros: Default::default() };
-        let mut graph = Graph { packages: build, ..Graph::default() };
+        let inner = repositories.iter().filter(|(_, d)| *d != root).map(|(n, d)| (d.clone(), n.clone())).collect();
+        let mut reader = Reader { root, files: &inside, parsed, packages, repositories, unread, makes: Vec::new(), macros: Default::default() };
+        let mut graph = Graph { packages: build, inner, apart, ..Graph::default() };
         reader.targets(&mut graph);
         for (file, p) in &reader.parsed {
             let loaded = p.loaded.iter().filter_map(|l| reader.file_of(l, file)).collect();
@@ -216,11 +260,124 @@ impl Graph {
                 todo.extend(graph.loads.get(&f).into_iter().flatten().cloned());
             }
         }
+        reader.pointed_at(&mut graph, &text);
         graph
     }
 }
 
+#[derive(Default)]
+struct Repositories {
+    named: BTreeMap<String, String>,
+    unread: BTreeSet<String>,
+    apart: Vec<String>,
+}
+
+/// The repositories that the workspace at `root` finds in its own directories.
+fn repositories(root: &str, parsed: &BTreeMap<String, File>) -> Repositories {
+    let mut out = Repositories::default();
+    let text = |call: &Call, k: &str| call.arg(k).and_then(|v| v.strings.first()).filter(|s| !s.contains('*')).cloned();
+    let calls = || parsed.iter().flat_map(|(f, p)| p.calls.iter().map(move |c| (f, c)));
+    // What a macro that the workspace calls passes on is not followed, but what it writes out is found.
+    for (file, call) in calls() {
+        match call.function.as_str() {
+            "workspace" | "module" if parent(file) == root => {
+                out.named.extend([call.name().map(String::from), text(call, "repo_name")].into_iter().flatten().map(|n| (n, root.to_string())));
+            }
+            "local_repository" | "local_path_override" | "new_local_repository" => {
+                let name = text(call, "name").or_else(|| text(call, "module_name"));
+                if let (Some(n), Some(p)) = (name, text(call, "path").and_then(|p| normalize(&join(root, &p)))) {
+                    if call.function == "new_local_repository" {
+                        out.unread.insert(p.clone());
+                    }
+                    out.named.insert(n, p);
+                }
+            }
+            _ => {}
+        }
+    }
+    for (_, call) in calls().filter(|(f, c)| c.function == "bazel_dep" && parent(f) == root) {
+        if let (Some(theirs), Some(ours)) = (call.name(), text(call, "repo_name")) {
+            if let Some(dir) = out.named.remove(theirs) {
+                out.named.insert(ours, dir);
+            }
+        }
+    }
+    let base = |f: &str| f.rsplit('/').next().unwrap_or(f).to_string();
+    for f in parsed.keys().filter(|f| base(f) != "REPO.bazel" && WORKSPACE_FILES.contains(&base(f).as_str()) && parent(f) != root) {
+        let dir = parent(f);
+        // One inside a repository that is used belongs to that, unless it is a workspace with nobody to use it.
+        if !out.named.values().any(|d| d == dir) && !out.apart.iter().any(|a| under_root(a, dir)) {
+            out.apart.push(dir.to_string());
+        }
+    }
+    out
+}
+
 impl Reader<'_> {
+    /// Files that the workspace files and `.bazelrc` point at decide how everything is built, or what code from outside
+    /// looks like: toolchains, lock files, patches, BUILD files for other repositories.
+    fn pointed_at(&self, graph: &mut Graph, text: &dyn Fn(&str) -> String) {
+        let mut t = Target::default();
+        for call in graph.workspace.iter().filter_map(|f| self.parsed.get(f)).flat_map(|p| &p.calls) {
+            let used = call.function.starts_with("register_");
+            for (_, v) in call.args.iter().filter(|(k, _)| !matches!(k.as_deref(), Some("name" | "path"))) {
+                v.strings.iter().for_each(|s| self.points_at(s, used, &mut t));
+            }
+        }
+        for v in graph.workspace.iter().filter_map(|f| self.parsed.get(f)).flat_map(|p| p.defined.values()) {
+            v.strings.iter().for_each(|s| self.points_at(s, false, &mut t));
+        }
+        let mut todo = vec![join(self.root, ".bazelrc")];
+        let mut seen = BTreeSet::new();
+        while let Some(rc) = todo.pop().filter(|_| seen.len() < 100) {
+            if !self.files.contains(&rc) || !seen.insert(rc.clone()) {
+                continue;
+            }
+            for line in text(&rc).lines().map(str::trim).filter(|l| !l.starts_with('#')) {
+                let words: Vec<&str> = line.split_whitespace().map(|w| w.trim_matches(['"', '\''])).collect();
+                let path = |w: &str| w.trim_start_matches("%workspace%/").trim_start_matches("./").to_string();
+                if let [Some(&("import" | "try-import")), Some(file)] = [words.first(), words.get(1)] {
+                    todo.push(join(self.root, &path(file)));
+                }
+                // `--platforms=//p:x`, `--action_env=TOOL=tools/x`. What stands alone is a target to build.
+                let options = words.iter().filter(|w| w.starts_with("--")).filter_map(|w| w.split_once('='));
+                options.flat_map(|(_, v)| v.split(['=', ','])).filter(|v| v.contains(['/', '.'])).for_each(|v| self.points_at(&path(v), true, &mut t));
+            }
+            t.files.insert(rc);
+        }
+        let mut targets: Vec<usize> = t.deps.iter().copied().collect();
+        let mut seen: BTreeSet<usize> = t.deps.clone();
+        while let Some(id) = targets.pop() {
+            t.files.extend(graph.targets[id].files.iter().cloned());
+            t.files.extend(graph.packages.get(&graph.targets[id].package).cloned());
+            targets.extend(graph.targets[id].deps.iter().filter(|d| seen.insert(**d)));
+        }
+        graph.workspace.extend(t.files);
+    }
+
+    /// `used`: a target counts too, with all it is made of, and not only a file.
+    fn points_at(&self, s: &str, used: bool, t: &mut Target) {
+        if s.contains(char::is_whitespace) || s.contains('*') {
+            return;
+        }
+        let Some((package, name)) = self.label(s, self.root) else {
+            t.files.extend(Some(join(self.root, s)).filter(|f| self.files.contains(f)));
+            return;
+        };
+        if !used {
+            t.files.extend(Some(join(&package, &name)).filter(|f| self.files.contains(f)));
+            return;
+        }
+        let below = if name == "..." { Some(package.as_str()) } else { package.strip_suffix("...").map(|p| p.trim_end_matches('/')) };
+        match below {
+            Some(below) => t.deps.extend(self.packages.iter().filter(|(d, _)| under_root(below, d)).flat_map(|(_, p)| &p.all)),
+            None if name == "all" => t.deps.extend(self.packages.get(&package).into_iter().flat_map(|p| &p.all)),
+            None => {
+                self.find(&package, &name, t);
+            }
+        }
+    }
+
     fn targets(&mut self, graph: &mut Graph) {
         let mut made: Vec<(usize, String, Call)> = Vec::new();
         for (dir, file) in &graph.packages {
@@ -243,8 +400,15 @@ impl Reader<'_> {
                         }
                     }
                 }
-                for out in ["out", "outs", "hdrs_out", "output"].iter().filter_map(|k| call.arg(k)).flat_map(|v| &v.strings) {
-                    pkg.named.entry(out.trim_start_matches(':').to_string()).or_default().push(id);
+                for written in OUTPUTS.iter().filter_map(|k| call.arg(k)) {
+                    let outs = expand(&self.parsed, written, file);
+                    for out in outs.strings.iter().map(|o| o.trim_start_matches(':')) {
+                        match computed_regex(out).filter(|_| out.contains('*')) {
+                            Some(r) if !out.trim_matches('*').is_empty() => pkg.patterns.push((r, id)),
+                            Some(_) => pkg.unnamed.push(id),
+                            None => pkg.named.entry(out.to_string()).or_default().push(id),
+                        }
+                    }
                 }
                 pkg.all.push(id);
                 let manual = call.arg("tags").is_some_and(|t| t.strings.contains("manual"));
@@ -254,7 +418,7 @@ impl Reader<'_> {
         }
         for (_, file, call) in &made {
             let patterns: BTreeSet<String> =
-                self.mentions(&call.function, file).into_iter().map(|(s, _)| s).filter(|s| s.contains('*') && !s.trim_matches('*').is_empty() && !s.contains([' ', '/', ':'])).collect();
+                self.mentions(&call.function, file).strings.iter().map(|(s, _)| s.clone()).filter(|s| s.contains('*') && !s.trim_matches('*').is_empty() && !s.contains([' ', '/', ':'])).collect();
             let words = if patterns.is_empty() { BTreeSet::new() } else { call.args.iter().flat_map(|(_, v)| v.strings.iter().cloned()).collect() };
             let from = match self.parsed[file].loads.get(&call.function) {
                 None => From::Rule,
@@ -268,15 +432,19 @@ impl Reader<'_> {
             let mut t = Target::default();
             let inputs = call.args.iter().filter(|(k, _)| !k.as_deref().is_some_and(|k| NOT_INPUTS.contains(&k)));
             for (key, value) in inputs.map(|(k, v)| (k.as_deref(), v)).chain([(None, &call.around)]) {
-                let mut full = Value::default();
-                self.expand(value, &file, &mut full, &mut BTreeSet::new());
+                let mut full = expand(&self.parsed, value, &file);
                 let before = t.files.clone();
                 // The words of a list of names are no labels, although a target may be called the same.
                 if key.is_some_and(|k| k.contains("name")) {
                     full.strings.retain(|s| s.starts_with([':', '/', '@']) || self.files.contains(&join(&dir, s)));
                     full.strings.retain(|s| !self.packages[&dir].named.contains_key(s));
                 }
-                self.inputs(&full, &file, &dir, &mut t);
+                self.inputs(&full, &file, &dir, key.is_some_and(|k| INPUTS.contains(&k)), &mut t);
+                let compiled = call.function.starts_with("cc_") && matches!(key, Some("srcs" | "hdrs" | "textual_hdrs"));
+                if !compiled {
+                    t.data.extend(t.files.difference(&before).cloned());
+                    t.data.extend(full.strings.iter().map(|s| join(&dir, s.trim_start_matches(':'))).filter(|f| t.files.contains(f)));
+                }
                 if matches!(key, Some("srcs" | "src" | "main" | "test_file" | "test_files" | "test_src" | "test_srcs")) {
                     t.sources.extend(t.files.difference(&before).cloned());
                     // Named twice, as `srcs` and `main` are.
@@ -289,40 +457,78 @@ impl Reader<'_> {
                 let pkg = &self.packages[&dir];
                 t.files.extend(pkg.files.iter().filter(|f| !f.contains('/') && f.rsplit_once('.').is_some_and(|(s, _)| s == name)).map(|f| join(&dir, f)));
             }
+            self.macro_files(&call, &file, &dir, &mut t);
             for (label, from) in self.macro_labels(&call.function, &file) {
-                self.implicit(&label, &dir, &from, &mut t);
+                self.implicit(&label, &dir, &from, own.as_deref(), &mut t);
             }
+            // A BUILD file below the package takes the files there away from it.
+            let taken: BTreeSet<&str> = t.files.iter().map(|f| self.package_of(f)).filter(|p| *p != dir && under_root(&dir, p)).collect();
+            let taken: Vec<String> = taken.into_iter().filter_map(|p| graph.packages.get(p)).cloned().collect();
+            t.files.extend(taken);
+            t.reads.retain(|r| r.len() < 1000);
             t.deps.remove(&id);
             let g = &mut graph.targets[id];
-            (g.files, g.sources, g.deps) = (t.files, t.sources, t.deps);
+            (g.files, g.sources, g.data, g.reads, g.deps) = (t.files, t.sources, t.data, t.reads, t.deps);
         }
     }
 
-    /// `value` with the variables of `file` it mentions.
-    fn expand(&self, value: &Value, file: &str, out: &mut Value, seen: &mut BTreeSet<String>) {
-        out.add(value);
-        for n in value.names.iter().filter(|n| !n.is_empty()) {
-            if let Some(v) = self.parsed.get(file).and_then(|f| f.defined.get(n)) {
-                if seen.insert(n.clone()) {
-                    self.expand(v, file, out, seen);
+    /// The package directory a file belongs to.
+    fn package_of<'f>(&self, file: &'f str) -> &'f str {
+        let mut dir = parent(file);
+        while !dir.is_empty() && !self.packages.contains_key(dir) {
+            dir = parent(dir);
+        }
+        dir
+    }
+
+    /// Files of the calling package that a macro names itself: `native.glob(["*.h"])`, `"main.cc"`, `name + "_impl.cc"`.
+    fn macro_files(&self, call: &Call, file: &str, dir: &str, t: &mut Target) {
+        let said = self.mentions(&call.function, file);
+        self.globs(&said.globs, dir, t);
+        let pkg = &self.packages[dir];
+        let words: BTreeSet<&String> = call.args.iter().flat_map(|(_, v)| &v.strings).collect();
+        for (s, _) in said.strings.iter().filter(|(s, _)| s.contains('.') && !s.starts_with(['/', ':', '@', '.'])) {
+            if !s.contains('*') {
+                t.files.extend(Some(join(dir, s)).filter(|f| self.files.contains(f)));
+                continue;
+            }
+            let (before, after) = s.split_once('*').unwrap_or((s, ""));
+            let after = after.rsplit('*').next().unwrap_or(after);
+            // `.cc` alone after the unknown part: only a file called like one of the words, or like a part of the name.
+            let near = |m: &str| words.iter().any(|w| w.as_str() == m || (w.len() > 2 && m.len() > 2 && (m.contains(w.as_str()) || (call.name() == Some(w) && w.contains(m)))));
+            let fits = |f: &&String| f.strip_prefix(before).and_then(|f| f.strip_suffix(after)).is_some_and(near);
+            t.files.extend(pkg.files.iter().filter(fits).map(|f| join(dir, f)));
+        }
+    }
+
+    fn globs(&self, globs: &[(Vec<String>, Vec<String>)], dir: &str, t: &mut Target) {
+        // The files of packages below count too: a BUILD file that is new there took them away.
+        for (include, exclude) in globs {
+            let set = |l: &[String]| l.iter().filter_map(|p| glob_regex(p)).collect::<Vec<_>>();
+            let deep = include.iter().any(|p| p.contains('/') || p.contains("**"));
+            let (taken, left) = (set(include), set(exclude));
+            let fits = |f: &str| taken.iter().any(|r| r.is_match(f)) && !left.iter().any(|r| r.is_match(f));
+            t.files.extend(self.packages[dir].files.iter().filter(|f| fits(f)).map(|f| join(dir, f)));
+            if deep {
+                let below = self.packages.range::<String, _>((std::ops::Bound::Excluded(dir.to_string()), std::ops::Bound::Unbounded)).take_while(|(d, _)| d.starts_with(dir));
+                for (d, p) in below.filter(|(d, _)| under_root(dir, d)) {
+                    if p.files.iter().any(|f| fits(strip_root(dir, &join(d, f)))) {
+                        t.files.extend(BUILD_FILES.iter().map(|n| join(d, n)).find(|f| self.files.contains(f)));
+                    }
                 }
             }
+            t.reads.extend(include.iter().map(|p| join(&trimtest_core::glob::escape(dir), &read_glob(p))));
         }
     }
 
-    fn inputs(&self, value: &Value, file: &str, dir: &str, t: &mut Target) {
+    fn inputs(&self, value: &Value, file: &str, dir: &str, labels: bool, t: &mut Target) {
         for s in value.strings.iter().filter(|s| !s.is_empty() && !s.contains(char::is_whitespace)) {
-            self.input(s, dir, t);
+            self.input(s, dir, labels, t);
         }
-        let pkg = &self.packages[dir];
-        for (include, exclude) in &value.globs {
-            let set = |l: &[String]| l.iter().filter_map(|p| glob_regex(p)).collect::<Vec<_>>();
-            let (include, exclude) = (set(include), set(exclude));
-            t.files.extend(pkg.files.iter().filter(|f| include.iter().any(|r| r.is_match(f)) && !exclude.iter().any(|r| r.is_match(f))).map(|f| join(dir, f)));
-        }
+        self.globs(&value.globs, dir, t);
         for n in &value.names {
             for (label, from) in self.macro_labels(n, file) {
-                self.implicit(&label, dir, &from, t);
+                self.implicit(&label, dir, &from, None, t);
             }
         }
     }
@@ -355,36 +561,59 @@ impl Reader<'_> {
         Some(join(&p, &n)).filter(|f| self.files.contains(f))
     }
 
-    fn input(&self, s: &str, dir: &str, t: &mut Target) {
-        let Some((package, name)) = self.label(s, dir) else {
-            // A bare word may be a file or a target here, or only an option.
+    /// `labels`: a bare word is a file or a target here too, and no option.
+    fn input(&self, s: &str, dir: &str, labels: bool, t: &mut Target) {
+        let Some((package, name)) = self.label(s, dir).or_else(|| (labels && !s.starts_with('@')).then(|| (dir.to_string(), s.to_string()))) else {
             if !s.starts_with('@') {
                 self.find(dir, s, t);
             }
             return;
         };
+        if labels && !name.contains('*') {
+            self.gone(&package, &name, t);
+        }
         if self.find(&package, &name, t) || name.starts_with("__") {
             return;
         }
         let Some(pkg) = self.packages.get(&package) else {
+            // A repository with a BUILD file from elsewhere: what the target holds is not known.
+            if let Some(dir) = self.unread.iter().find(|d| under_root(d, &package)) {
+                t.files.extend(self.files.iter().filter(|f| under_root(dir, f)).cloned());
+            }
             // `//a/b:c.txt` where `a/b` has no BUILD file any more, or never had.
             return;
         };
-        let made = self.made_by(pkg, &name);
-        if !made.is_empty() {
-            t.deps.extend(made);
+        if name.contains('*') || self.made_or_near(pkg, &name, t) {
             return;
         }
         t.deps.extend(&pkg.unnamed);
+        t.deps.extend(pkg.all.iter().filter(|id| self.makes[**id].from == From::Elsewhere));
+    }
+
+    /// A file that is named but is not there, or would be found if it were.
+    fn gone(&self, package: &str, name: &str, t: &mut Target) {
+        if name.contains('.') && !self.files.contains(&join(package, name)) && self.packages.get(package).is_some_and(|p| !p.named.contains_key(name)) {
+            t.reads.insert(trimtest_core::glob::escape(&join(package, name)));
+        }
+    }
+
+    /// Add what probably makes the target `name`, which no rule is called.
+    fn made_or_near(&self, pkg: &Package, name: &str, t: &mut Target) -> bool {
+        let made = self.made_by(pkg, name);
+        if !made.is_empty() {
+            t.deps.extend(made);
+            return true;
+        }
         // What makes it cannot be seen from here: a name put together from parameters, or a macro from another repository.
         // Most add to the name of the target: `foo_cc_grpc`, `foo.jar`, `libfoo.so`.
         let bare = name.strip_prefix("lib").and_then(|n| n.split_once('.')).map(|(n, _)| n);
         let begins = |n: &str, id: usize| bare == Some(n) || name.strip_prefix(n).is_some_and(|rest| self.makes[id].from != From::Rule || rest.contains('.'));
         let near = pkg.named.iter().filter(|(n, ids)| ids.iter().any(|id| begins(n, *id))).max_by_key(|(n, _)| n.len());
-        match near {
-            Some((_, ids)) => t.deps.extend(ids),
-            None => t.deps.extend(pkg.all.iter().filter(|id| self.makes[**id].from == From::Elsewhere)),
+        if let Some((_, ids)) = near {
+            t.deps.extend(&pkg.unnamed);
+            t.deps.extend(ids);
         }
+        near.is_some()
     }
 
     /// The calls whose macro writes a name like this one (`"%s_op_lib" % n`) and that are given the rest of it.
@@ -404,10 +633,16 @@ impl Reader<'_> {
 
     /// Add the target or file called `name`. False when there is none.
     fn find(&self, package: &str, name: &str, t: &mut Target) -> bool {
+        // `"//p/%s:lib" % n`
+        if package.contains('*') {
+            let Some(r) = computed_regex(package).filter(|_| !package.trim_matches(['*', '/']).is_empty()) else { return false };
+            let fits: Vec<&String> = self.packages.keys().filter(|p| r.is_match(p)).collect();
+            return fits.into_iter().filter(|p| self.find(p, name, t)).count() > 0;
+        }
         let Some(pkg) = self.packages.get(package) else { return false };
         let mut found = false;
         if name.contains('*') {
-            let Some(r) = glob_regex(name) else { return false };
+            let Some(r) = computed_regex(name) else { return false };
             for ids in pkg.named.iter().filter(|(n, _)| r.is_match(n)).map(|(_, ids)| ids) {
                 t.deps.extend(ids);
                 found = true;
@@ -430,33 +665,53 @@ impl Reader<'_> {
         if self.files.contains(&file) {
             t.files.insert(file);
             found = true;
+        } else if !found && !name.is_empty() {
+            // A directory stands for all files in it.
+            let inside = format!("{}/", file.trim_end_matches('/'));
+            let files = self.files.range::<String, _>(&inside..).take_while(|f| f.starts_with(&inside)).filter(|f| self.package_of(f) == package);
+            let before = t.files.len();
+            t.files.extend(files.cloned());
+            found = t.files.len() > before;
+            if found {
+                t.reads.insert(format!("{}**", trimtest_core::glob::escape(&inside)));
+            }
         }
         found
     }
 
     /// A label written in a macro. Most are options that lead nowhere, so one that cannot be found is left out.
-    fn implicit(&self, s: &str, dir: &str, from: &str, t: &mut Target) {
-        if let Some((p, n)) = self.label(s, from) {
-            if !n.contains('*') && !self.find(&p, &n, t) && s.starts_with(':') {
-                self.find(dir, &n, t);
+    fn implicit(&self, s: &str, dir: &str, from: &str, name: Option<&str>, t: &mut Target) {
+        let Some((p, n)) = self.label(s, from) else { return };
+        if n.contains('*') || p.contains('*') {
+            // `":%s_base" % name`, which another rule of the package may be.
+            if let Some(name) = name {
+                let (p, n) = (p.replace('*', name), n.replace('*', name));
+                self.find(if s.starts_with(':') { dir } else { &p }, &n, t);
             }
+            return;
+        }
+        if self.find(&p, &n, t) || (s.starts_with(':') && self.find(dir, &n, t)) {
+            return;
+        }
+        if let Some(pkg) = self.packages.get(if s.starts_with(':') { dir } else { &p }) {
+            self.made_or_near(pkg, &n, t);
         }
     }
 
     /// The labels that the function or variable `name`, as `file` knows it, leads to, each with the package it is written in.
     fn macro_labels(&self, name: &str, file: &str) -> BTreeSet<(String, String)> {
-        self.mentions(name, file).into_iter().filter(|(s, _)| (s.starts_with("//") || s.starts_with(':') || s.starts_with('@')) && s.len() > 2).collect()
+        self.mentions(name, file).strings.iter().filter(|(s, _)| (s.starts_with("//") || s.starts_with(':') || s.starts_with('@')) && s.len() > 2).cloned().collect()
     }
 
     /// Every string that `name`, as `file` knows it, may use, with the package it is written in.
-    fn mentions(&self, name: &str, file: &str) -> BTreeSet<(String, String)> {
-        let Some((theirs, label)) = self.parsed.get(file).and_then(|f| f.loads.get(name)) else { return BTreeSet::new() };
-        let Some(bzl) = self.file_of(label, file) else { return BTreeSet::new() };
+    fn mentions(&self, name: &str, file: &str) -> std::rc::Rc<Mentions> {
+        let Some((theirs, label)) = self.parsed.get(file).and_then(|f| f.loads.get(name)) else { return Default::default() };
+        let Some(bzl) = self.file_of(label, file) else { return Default::default() };
         let key = (bzl, theirs.clone());
         if let Some(known) = self.macros.borrow().get(&key) {
             return known.clone();
         }
-        let mut out = BTreeSet::new();
+        let mut out = Mentions::default();
         let mut seen: BTreeSet<(String, String)> = BTreeSet::new();
         let mut todo = vec![key.clone()];
         while let Some((bzl, symbol)) = todo.pop() {
@@ -465,14 +720,35 @@ impl Reader<'_> {
             }
             let Some(f) = self.parsed.get(&bzl) else { continue };
             if let Some(v) = f.defined.get(&symbol) {
-                out.extend(v.strings.iter().filter(|s| !s.is_empty() && !s.contains(char::is_whitespace)).map(|s| (s.clone(), parent(&bzl).to_string())));
+                out.globs.extend(v.globs.iter().cloned());
+                out.strings.extend(v.strings.iter().filter(|s| !s.is_empty() && !s.contains(char::is_whitespace)).map(|s| (s.clone(), parent(&bzl).to_string())));
                 todo.extend(v.names.iter().map(|n| (bzl.clone(), n.clone())));
             }
             if let Some((theirs, label)) = f.loads.get(&symbol) {
                 todo.extend(self.file_of(label, &bzl).map(|b| (b, theirs.clone())));
             }
         }
+        let out = std::rc::Rc::new(out);
         self.macros.borrow_mut().insert(key, out.clone());
         out
     }
+}
+
+/// `value` with the variables of `file` it mentions.
+fn expand(parsed: &BTreeMap<String, File>, value: &Value, file: &str) -> Value {
+    let mut out = value.clone();
+    let Some(file) = parsed.get(file) else { return out };
+    let (mut seen, mut todo) = (BTreeSet::new(), vec![value]);
+    while let Some(v) = todo.pop() {
+        for more in v.names.iter().filter(|n| seen.insert(*n)).filter_map(|n| file.defined.get(n)) {
+            out.add(more);
+            todo.push(more);
+        }
+    }
+    out
+}
+
+/// A pattern of Bazel as a glob of trimtest: only `*` is special there.
+fn read_glob(pattern: &str) -> String {
+    pattern.split('*').map(trimtest_core::glob::escape).collect::<Vec<_>>().join("*")
 }

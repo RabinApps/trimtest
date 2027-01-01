@@ -1075,8 +1075,8 @@ pub(crate) fn detect_with(root: &Path, cfg: &trimtest_core::config::Config, ws: 
             owners.peek().is_some() && std::fs::read_to_string(root.join(rel)).is_ok_and(|src| owners.any(|a| a.extract(rel, &src).is_test))
         };
         let launcher = Some(runner_prefix(cfg, &["bazel"], root, &dir, &[])).filter(|p| !p.is_empty()).unwrap_or_else(|| vec!["bazel".into()]);
-        if let Some(b) = bazel::Bazel::load(root, &dir, launcher, &taken) {
-            if claim("bazel", &dir) {
+        for b in bazel::Bazel::load(root, &dir, launcher, &taken) {
+            if claim("bazel", b.root()) {
                 out.push(Box::new(b));
             }
         }
