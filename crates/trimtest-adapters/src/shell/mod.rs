@@ -210,7 +210,9 @@ impl Adapter for Shell {
         true
     }
     fn tool_version(&self, _abs_root: &Path) -> String {
-        trace::version()
+        // What a prefix sets (`env MODE=a`) decides what a test opens.
+        let [prefix, bats] = [&self.prefix, &self.bats].map(|c| c.join(" "));
+        format!("{}, {prefix}; {bats}", trace::version())
     }
     fn measures_side_by_side(&self) -> bool {
         true
@@ -229,6 +231,7 @@ impl Adapter for Shell {
             let out = std::process::Command::new("git").args(["rev-parse", what]).current_dir(&root).output().ok().filter(|o| o.status.success())?;
             std::fs::canonicalize(root.join(String::from_utf8_lossy(&out.stdout).trim())).ok()
         };
+        let top = git("--show-toplevel").filter(|t| *t != root && root.starts_with(t));
         let git: Vec<_> = ["--git-dir", "--git-common-dir"].into_iter().filter_map(git).collect();
         let own = root.join(".trimtest");
         let builds = self.files.known.declared.clone();
@@ -245,7 +248,7 @@ impl Adapter for Shell {
             steps: vec![step],
             parse: Box::new(move || {
                 let started = started.lock().map_or(std::time::UNIX_EPOCH, |s| *s);
-                let repo = trace::Repo { root: root.clone(), git: git.clone(), own: own.clone(), builds: builds.clone(), started };
+                let repo = trace::Repo { root: root.clone(), git: git.clone(), top: top.clone(), own: own.clone(), builds: builds.clone(), started };
                 let seen = trace::read(&file, &repo).map_err(crate::NotMeasured)?;
                 Ok(Covered { accesses: Some(seen), ..Covered::default() })
             }),

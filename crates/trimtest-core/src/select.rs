@@ -1755,12 +1755,20 @@ impl<'a> Pass<'a> {
         for t in self.tests.iter().filter(|t| self.saw_all(t).is_some()) {
             // A test that was renamed itself is a changed one.
             let Some((e, traced)) = recordings.get(*t).and_then(|e| Some((e, e.traced.as_ref()?))) else { continue };
+            if let Some(link) = traced.turned_link(&self.ch.scan.root) {
+                chosen.add(t, format!("uses the link {link}, which led elsewhere (recorded)"), 2, "recorded");
+                seen.extend(self.ch.all_changed.iter().chain(deleted).filter(|c| crate::adapter::under_root(link, c)).cloned());
+            }
+            // With `--base`, the recording may be from a work tree that had other content than the base.
+            if let Some(f) = e.files.iter().find(|f| map.snap.get(*f) != self.ch.scan.snap.get(*f)) {
+                chosen.add(t, format!("opens {f}, which changed since it was recorded"), 2, "recorded");
+            }
             let used: HashSet<&String> = e.files.iter().collect();
             for c in self.ch.all_changed.iter().chain(deleted).chain(retouched) {
                 let (is_gone, is_new) = (gone.contains(c), !map.snap.contains_key(c));
                 let why = if used.contains(c) {
                     Some(format!("opens {c} (recorded)"))
-                } else if let Some(why) = traced.every.as_ref().filter(|_| !is_doc_noise(c)) {
+                } else if let Some(why) = &traced.every {
                     Some(format!("{why} (recorded)"))
                 } else if is_gone {
                     traced.notices(c, false, &self.ch.scan.snap)

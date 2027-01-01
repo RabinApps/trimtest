@@ -224,8 +224,9 @@ pub(crate) fn reuse_recordings(
     let (new, gone) = (differ(&sc.snap, snap), differ(snap, &sc.snap));
     let same = new.is_empty() && gone.is_empty() && sc.snap.iter().all(|(f, fp)| measured_with(f, fp));
     // What a test that lists folders, or looks for files, would see now.
-    let sees_same =
-        |t: &trimtest_core::map::Traced| (t.every.is_none() || same) && !new.iter().any(|f| t.notices(f, true, snap).is_some()) && !gone.iter().any(|f| t.notices(f, false, &sc.snap).is_some());
+    let sees_same = |t: &trimtest_core::map::Traced| {
+        (t.every.is_none() || same) && t.turned_link(&sc.root).is_none() && !new.iter().any(|f| t.notices(f, true, snap).is_some()) && !gone.iter().any(|f| t.notices(f, false, &sc.snap).is_some())
+    };
     for (a, graph) in adapters.iter().zip(&sc.graphs) {
         let Some(recs) = rec.get(&a.name()) else { continue };
         let tool = a.tool_version(&sc.root);
@@ -266,6 +267,8 @@ struct Measurer<'a> {
     tool: String,
     stop: &'a [String],
     by_function: &'a [String],
+    /// Files that the settings leave out.
+    ignore: &'a [String],
     /// How many units the adapter has.
     of: usize,
     /// Hold each unit's output until it is done, because others run at the same time.
@@ -508,14 +511,26 @@ impl Measurer<'_> {
             return Measured::Nothing;
         }
         let mut files: std::collections::BTreeSet<String> = seen.links.into_iter().filter(known).collect();
-        let mut every = seen.every;
+        let (mut every, mut absent) = (seen.every, seen.absent);
+        // What Python made of a file here. It makes it anew when the file changes.
+        let python = |f: &str| {
+            let (dir, name) = f.split_once("__pycache__/")?;
+            Some(format!("{dir}{}.py", name.strip_suffix(".pyc")?.split('.').next()?)).filter(known)
+        };
         for f in seen.files {
             if known(&f) {
                 files.insert(f);
+            } else if let Some(source) = python(&f) {
+                files.insert(source);
             } else if let Some((above, _)) = f.split_once("node_modules/") {
                 // Installed packages: the files that decide which ones they are.
                 let mut dir = above.trim_end_matches('/');
                 loop {
+                    // A package that is copied from a folder here changes without these files.
+                    let manifest = std::fs::read_to_string(self.root.join(trimtest_core::adapter::join(dir, "package.json"))).unwrap_or_default();
+                    if manifest.contains("\"file:") {
+                        every.get_or_insert_with(|| format!("uses {f}, which may be a copy of a folder here"));
+                    }
                     files.extend(
                         ["package.json", "package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "bun.lock", "bun.lockb"]
                             .iter()
@@ -527,9 +542,13 @@ impl Measurer<'_> {
                     }
                     dir = trimtest_core::adapter::parent(dir);
                 }
-            } else if !self.sc.ignored.contains_key(&f) && !self.sc.ignored_truncated {
-                // Made before the test, by a build or an earlier run. It is not known from what.
-                every.get_or_insert_with(|| format!("uses {f}, which trimtest does not track"));
+            } else {
+                if !self.ignore.iter().any(|g| trimtest_core::glob::matches(g, &f)) {
+                    // Made before the test, by a build or an earlier run. It is not known from what.
+                    every.get_or_insert_with(|| format!("uses {f}, which trimtest does not track"));
+                }
+                // To trimtest it is not there, until the settings say otherwise.
+                absent.insert(f);
             }
         }
         if let Some(why) = &every {
@@ -552,7 +571,7 @@ impl Measurer<'_> {
             checked: Vec::new(),
             partial: false,
             dur: Some(dur_ms),
-            traced: Some(trimtest_core::map::Traced { listed: list(seen.listed), folders: list(seen.folders), absent: list(seen.absent), every }),
+            traced: Some(trimtest_core::map::Traced { listed: list(seen.listed), folders: list(seen.folders), absent: list(absent), links: seen.targets, every }),
         }))
     }
 
@@ -631,6 +650,7 @@ pub(crate) fn record_coverage(
             tool: a.tool_version(root),
             stop: stop_globs(&cfg, &a.name()),
             by_function: function_globs(&cfg, &a.name()),
+            ignore: &cfg.ignore,
             of: tests.len(),
             held: jobs > 1 && units.len() > 1 && a.measures_side_by_side(),
         };

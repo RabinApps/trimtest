@@ -151,26 +151,17 @@ fn a_test_that_uses_build_output_or_git_runs_for_every_change() {
     if !strace_works() {
         return;
     }
-    let d = tempfile::tempdir().unwrap();
-    let git = |args: &[&str]| {
-        let out = Command::new("git").args(["-c", "user.name=t", "-c", "user.email=t@example.com"]).args(args).current_dir(d.path()).output().unwrap();
-        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    };
-    for (p, c) in [
+    let d = committed(&[
         (".gitignore", "/build/\n"),
         ("src/x.c", "int x;\n"),
         ("build/tool", "#!/bin/sh\necho built\n"),
         (A, "#!/bin/sh\nbuild/tool\n"),
         ("tests/test-git.sh", "#!/bin/sh\ngit ls-files | grep -q x.c\n"),
-    ] {
-        write(d.path(), p, c);
-    }
-    git(&["init", "-q"]);
-    git(&["add", "-A"]);
-    git(&["commit", "-qm", "x"]);
-    record(d.path());
+    ]);
+    let said = record(d.path());
+    assert!(said.contains("test-a.sh uses build/tool") && said.contains("test-git.sh asks git"), "{said}");
     write(d.path(), "src/x.c", "int y;\n");
-    assert_eq!(selected(d.path(), &[]), BTreeSet::from([A.to_string(), "tests/test-git.sh".to_string()]));
+    assert_eq!(selected(d.path(), &[]), set(&[A, "tests/test-git.sh"]));
 }
 
 #[test]
@@ -197,4 +188,144 @@ fn recording_again_measures_only_tests_that_could_see_a_change() {
     let said = record(d);
     assert!(said.contains("2 measured (1 kept"), "{said}");
     assert!(reacts(d, "plugins/b.sh", Some("B=2\n")));
+}
+
+fn set(items: &[&str]) -> BTreeSet<String> {
+    items.iter().map(|s| s.to_string()).collect()
+}
+
+fn git(d: &Path, args: &[&str]) {
+    let out = Command::new("git").args(["-c", "user.name=t", "-c", "user.email=t@example.com"]).args(args).current_dir(d).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+}
+
+/// A git repository with these files, committed.
+fn committed(files: &[(&str, &str)]) -> TempDir {
+    let d = tempfile::tempdir().unwrap();
+    for (p, c) in files {
+        write(d.path(), p, c);
+    }
+    git(d.path(), &["init", "-q"]);
+    git(d.path(), &["add", "-A"]);
+    git(d.path(), &["commit", "-qm", "x"]);
+    d
+}
+
+#[test]
+fn a_folder_that_was_moved_away_and_back_still_counts() {
+    if !strace_works() {
+        return;
+    }
+    let (d, said) = recorded("mv config config.off\n[ ! -d config ]\nmv config.off config\ncat config/x", &[("config/x", "ok\n")]);
+    assert!(said.contains("moves a folder"), "{said}");
+    assert!(reacts(d.path(), "config/x", Some("bad\n")));
+}
+
+#[test]
+fn a_link_that_leads_elsewhere_selects_the_tests_that_met_it() {
+    if !strace_works() {
+        return;
+    }
+    for body in ["for f in current/*.sh; do . \"./$f\"; done", "[ ! -f current/local.sh ] || . ./current/local.sh", "[ \"$(readlink current)\" = v1 ]"] {
+        let d = tempfile::tempdir().unwrap();
+        for (p, c) in [("v1/a.sh", "A=1\n"), ("v2/a.sh", "A=1\n"), ("v2/local.sh", "exit 1\n")] {
+            write(d.path(), p, c);
+        }
+        let link = d.path().join("current");
+        std::os::unix::fs::symlink("v1", &link).unwrap();
+        write(d.path(), A, &format!("#!/bin/sh\nset -e\n{body}\n"));
+        record(d.path());
+        assert!(!reacts(d.path(), "v2/a.sh", Some("A=2\n")), "{body}");
+        std::fs::remove_file(&link).unwrap();
+        std::os::unix::fs::symlink("v2", &link).unwrap();
+        assert!(selected(d.path(), &[]).contains(A), "{body}");
+        // Nor is such a recording kept: the test is measured again, and fails now.
+        assert!(!trimtest(d.path(), &["record", "--coverage"]).status.success(), "{body}");
+    }
+}
+
+#[test]
+fn new_documentation_selects_a_test_that_asks_git_for_the_files() {
+    if !strace_works() {
+        return;
+    }
+    let lint = "#!/bin/sh\nfor f in $(git ls-files '*.md'); do grep -q fine \"$f\" || exit 1; done\n";
+    let d = committed(&[("docs/a.md", "fine\n"), (A, lint), ("tests/test-head.sh", "#!/bin/sh\ngit rev-parse --git-dir\n")]);
+    let said = record(d.path());
+    assert!(said.contains("test-a.sh asks git"), "{said}");
+    write(d.path(), "docs/new.md", "bad\n");
+    git(d.path(), &["add", "-A"]);
+    assert_eq!(selected(d.path(), &[]), set(&[A]));
+    assert_eq!(selected(d.path(), &["--base", "HEAD"]), set(&[A]));
+}
+
+#[test]
+fn new_settings_are_measured_again() {
+    if !strace_works() {
+        return;
+    }
+    let (d, _) = recorded("cat \"${MODE:-a}.txt\" gen/x", &[("a.txt", "a\n"), ("b.txt", "b\n"), ("gen/x", "x\n"), ("trimtest.toml", "ignore = [\"gen/**\"]\n")]);
+    let d = d.path();
+    assert!(!reacts(d, "b.txt", Some("other\n")));
+    write(d, "trimtest.toml", "ignore = [\"gen/**\"]\n[runner]\nshell = \"env MODE=b\"\n");
+    record(d);
+    assert!(reacts(d, "b.txt", Some("other\n")));
+    assert!(!reacts(d, "a.txt", Some("other\n")));
+    write(d, "trimtest.toml", "[runner]\nshell = \"env MODE=b\"\n");
+    record(d);
+    assert!(reacts(d, "gen/x", Some("other\n")));
+}
+
+#[test]
+fn a_path_that_the_test_makes_has_to_be_free() {
+    if !strace_works() {
+        return;
+    }
+    let (d, _) = recorded("mkdir work\necho one >> out.log\n[ \"$(wc -l < out.log)\" -eq 1 ]\nrm -r work out.log", &[]);
+    assert!(reacts(d.path(), "out.log", Some("x\n")));
+    write(d.path(), "work/keep", "x\n");
+    assert!(selected(d.path(), &[]).contains(A));
+}
+
+#[test]
+fn files_outside_the_root_and_copied_packages_count() {
+    if !strace_works() {
+        return;
+    }
+    let d = committed(&[
+        ("shared/x", "x\n"),
+        ("sub/tests/test-a.sh", "#!/bin/sh\ncat ../shared/x\n"),
+        ("sub/tests/test-b.sh", "#!/bin/sh\ncat node_modules/p/index.js\n"),
+        ("sub/node_modules/p/index.js", "1\n"),
+        ("sub/package.json", "{\"dependencies\": {\"p\": \"file:./p\"}}\n"),
+        (".gitignore", "node_modules/\n"),
+    ]);
+    let said = record(&d.path().join("sub"));
+    assert!(said.contains("outside the folder") && said.contains("may be a copy"), "{said}");
+}
+
+#[test]
+fn what_python_made_of_a_file_stands_for_the_file() {
+    if !strace_works() || Command::new("python3").arg("--version").output().is_err() {
+        return;
+    }
+    let files = [("lib/m.py", "X = 1\n"), ("run.py", "import sys\nsys.path.insert(0, 'lib')\nimport m\nassert m.X == 1\n"), (".gitignore", "__pycache__/\n")];
+    let (d, _) = recorded("python3 run.py", &files);
+    let d = d.path();
+    assert!(trimtest(d, &["record", "--coverage", "--remeasure"]).status.success());
+    assert!(!reacts(d, "unused.txt", Some("x\n")));
+    assert!(reacts(d, "lib/m.py", Some("X = 2\n")));
+}
+
+#[test]
+fn a_recording_from_a_changed_work_tree_does_not_hide_the_change() {
+    if !strace_works() {
+        return;
+    }
+    let d = committed(&[("which", "a\n"), ("a", "ok\n"), ("b", "ok\n"), (A, "#!/bin/sh\ngrep -q ok \"$(cat which)\"\n")]);
+    write(d.path(), "which", "b\n");
+    record(d.path());
+    write(d.path(), "which", "a\n");
+    write(d.path(), "a", "bad\n");
+    assert!(selected(d.path(), &["--base", "HEAD"]).contains(A));
 }

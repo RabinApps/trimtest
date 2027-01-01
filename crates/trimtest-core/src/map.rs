@@ -47,12 +47,20 @@ pub struct Traced {
     /// Paths it looked for and did not find.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub absent: Vec<String>,
+    /// Links it met, and where they led.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub links: BTreeMap<String, String>,
     /// Why any change counts all the same.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub every: Option<String>,
 }
 
 impl Traced {
+    /// A link that leads elsewhere now. To a test that went through it, every path below has changed.
+    pub fn turned_link(&self, root: &std::path::Path) -> Option<&String> {
+        self.links.iter().find(|(l, to)| std::fs::read_link(root.join(l)).map_or(true, |now| now.to_string_lossy() != to.as_str())).map(|(l, _)| l)
+    }
+
     /// Why the test can notice that `c` is new or gone. `other` are the files on the side of the change that lacks it.
     pub fn notices(&self, c: &str, is_new: bool, other: &BTreeMap<String, String>) -> Option<String> {
         let has = |list: &[String], p: &str| list.iter().any(|x| x == p);

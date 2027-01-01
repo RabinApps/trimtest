@@ -1,7 +1,7 @@
 use super::*;
 
 fn repo(root: &Path) -> Repo {
-    Repo { root: root.to_path_buf(), git: vec![root.join(".git")], own: root.join(".trimtest"), builds: BTreeSet::from(["mytool".to_string()]), started: SystemTime::now() }
+    Repo { root: root.to_path_buf(), git: vec![root.join(".git")], top: None, own: root.join(".trimtest"), builds: BTreeSet::from(["mytool".to_string()]), started: SystemTime::now() }
 }
 
 /// What a trace says, with `ROOT` for the folder of the repository.
@@ -126,6 +126,13 @@ fn where_the_calls_do_not_tell_every_file_counts() {
     let own = "10 bind(3<TCP:[1]>, {sa_family=AF_INET, sin_port=htons(8080), sin_addr=inet_addr(\"0.0.0.0\")}, 16) = 0\n10 connect(3<TCP:[1]>, {sa_family=AF_INET, sin_port=htons(8080), sin_addr=inet_addr(\"127.0.0.1\")}, 16) = 0\n";
     assert_eq!(why(own), "");
     assert!(why("10 connect(3<UNIX-STREAM:[1]>, {sa_family=AF_UNIX, sun_path=\"/run/app.sock\"}, 20) = 0\n").contains("/run/app.sock"));
+    let user = |name: &str| why(&format!("10 connect(3<UNIX-STREAM:[1]>, {{sa_family=AF_UNIX, sun_path=\"/run/user/1000/{name}\"}}, 20) = 0\n"));
+    assert!(user("docker.sock").contains("running before"));
+    assert_eq!(user("bus"), "");
+    // A server that asked for any port.
+    let any = "10 getsockname(3<TCP:[1]>, {sa_family=AF_INET, sin_port=htons(4321), sin_addr=inet_addr(\"127.0.0.1\")}, [128 => 16]) = 0\n10 connect(4<TCP:[2]>, {sa_family=AF_INET, sin_port=htons(4321), sin_addr=inet_addr(\"127.0.0.1\")}, 16) = 0\n";
+    assert_eq!(why(any), "");
+    assert!(why("10 openat(AT_FDCWD<ROOT>, \".git/modules/sub/index\", O_RDONLY) = 3<ROOT/.git/modules/sub/index>\n").contains("git"));
     assert_eq!(why("10 connect(3<UNIX-STREAM:[1]>, {sa_family=AF_UNIX, sun_path=\"/run/app.sock\"}, 20) = -1 ENOENT (No such file or directory)\n"), "");
 }
 

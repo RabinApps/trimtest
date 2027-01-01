@@ -67,7 +67,8 @@ keeps what the test and every program it starts asked the system for:
 
 - the files they opened, ran or checked, whatever language the program is written in;
 - the folders they listed, so a new file there counts;
-- the files they looked for and did not find, so creating one counts.
+- the files they looked for and did not find, so creating one counts;
+- where the links they met lead.
 
 Only that decides for a recorded test, and the rules above no longer apply to it. Tests that the static graph runs for every change become
 skippable. Over 40 files changed one by one, this share of the test files was skipped:
@@ -83,12 +84,13 @@ skippable. Over 40 files changed one by one, this share of the test files was sk
 | superpowers | 25% | 73% |
 | bash-it | 0% | 0% (every test checks the repository out with git) |
 
-A recorded test still runs for every change, apart from documentation it did not open, when its calls do not show which files matter. It:
+A recorded test still runs for every change, documentation included, when its calls do not show which files matter. It:
 
 - asks git about the files (`git ls-files`, `git status`, `git worktree add`);
 - uses a file that trimtest does not track, such as build output;
 - runs a program the repository builds, but a copy installed somewhere else;
-- talks to a server on this computer that was already running;
+- talks to a server on this computer that was already running, such as Docker;
+- reads a file of the repository outside the folder given with `--root`, or an installed npm package when `package.json` has `file:` packages;
 - reads a temporary file that was there before, or moves a folder of the repository.
 
 `record` names these tests. A test that fails, leaves a process running, or uses `chroot`, `mount` or `sudo` is not recorded and keeps
@@ -109,7 +111,8 @@ a command such as `sed`, or a command of the repository that is installed on the
 for a build tool that trimtest does not know, when it is started in the repository without naming a file.
 
 A recorded test takes the same way through its scripts until a file it opened changes. What comes from outside the repository (the date, an
-environment variable, a server on the internet, an upgraded program) is not followed, as everywhere in trimtest.
+environment variable, a server on the internet, an upgraded program) is not followed, as everywhere in trimtest. Neither is a change of only a file's mode (`chmod -x`),
+unless you compare with `--base`.
 
 Not supported: recordings on macOS and Windows, function-level selection, and tests written for ShellSpec, ZUnit, Urchin, the kernel's
 kselftest or git's `t/` folder, unless their files match the table above.

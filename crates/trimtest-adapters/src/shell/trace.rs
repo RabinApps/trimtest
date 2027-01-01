@@ -16,13 +16,16 @@ use trimtest_core::Command;
 /// Calls that name a file, start a process, or make other calls invisible. `?`: not on every system.
 const CALLS: &str = "?open,?openat,?openat2,?creat,?stat,?stat64,?lstat,?lstat64,?oldstat,?oldlstat,?newfstatat,?fstatat64,?statx,?access,?faccessat,?faccessat2,?readlink,?readlinkat,\
 ?execve,?execveat,?chdir,?fchdir,?getdents,?getdents64,?mkdir,?mkdirat,?mknod,?mknodat,?rename,?renameat,?renameat2,?link,?linkat,?symlink,?symlinkat,?truncate,?truncate64,\
-?clone,?clone3,?fork,?vfork,?bind,?connect,?chroot,?pivot_root,?mount,?move_mount,?setns,?io_uring_setup,?open_by_handle_at";
+?clone,?clone3,?fork,?vfork,?bind,?connect,?getsockname,?chroot,?pivot_root,?mount,?move_mount,?setns,?io_uring_setup,?open_by_handle_at";
 /// How long to wait for what a test left running before the trace counts as incomplete.
 const PATIENCE: Duration = Duration::from_secs(3);
 /// Folders of programs that come with the system: what is there was not built from this repository.
 const SYSTEM: &[&str] = &["/bin", "/sbin", "/usr/bin", "/usr/sbin", "/usr/lib", "/usr/lib64", "/usr/libexec", "/lib", "/lib64", "/nix/store"];
 /// Sockets of the system. What answers there knows nothing of the repository.
-const SYSTEM_SOCKETS: &[&str] = &["/run/systemd/", "/run/nscd/", "/run/dbus/", "/run/user/", "/var/run/nscd/", "/var/run/dbus/", "/var/lib/sss/", "/run/avahi-daemon/", "/dev/log", "/tmp/.X11-unix/"];
+const SYSTEM_SOCKETS: &[&str] = &["/run/systemd/", "/run/nscd/", "/run/dbus/", "/var/run/nscd/", "/var/run/dbus/", "/var/lib/sss/", "/run/avahi-daemon/", "/dev/log", "/tmp/.X11-unix/"];
+
+/// The same in `/run/user/<uid>/`, where programs of the user listen as well (rootless Docker and Podman).
+const USER_SOCKETS: &[&str] = &["bus", "systemd/", "gnupg/", "keyring/", "pulse/", "pipewire-", "wayland-", "dconf/", "at-spi/"];
 
 /// What recordings are made with. They hold for one system: the same script takes other ways on another.
 pub fn version() -> String {
@@ -96,6 +99,8 @@ pub struct Repo {
     pub root: PathBuf,
     /// Where git keeps its data. A work tree has two.
     pub git: Vec<PathBuf>,
+    /// The whole repository, where `root` is a folder in it.
+    pub top: Option<PathBuf>,
     /// The folder of trimtest's own files.
     pub own: PathBuf,
     /// Names of the programs that the repository builds.
@@ -236,6 +241,8 @@ struct Reader<'a> {
     known: HashMap<PathBuf, Option<PathBuf>>,
     /// The sockets its own servers listen on.
     served: BTreeSet<String>,
+    /// Paths that were not there until the test made them.
+    fresh: BTreeSet<PathBuf>,
     /// A path could not be completed.
     lost: bool,
 }
@@ -252,6 +259,7 @@ impl<'a> Reader<'a> {
             links: BTreeMap::new(),
             known: HashMap::new(),
             served: BTreeSet::new(),
+            fresh: BTreeSet::new(),
             lost: false,
         }
     }
@@ -297,6 +305,13 @@ impl<'a> Reader<'a> {
             self.call(pid, &call)?;
             if self.lost {
                 return Err("it is not known in which folder a process ran".into());
+            }
+        }
+        // A path that the test makes and takes away again has to be free. What it leaves behind is there the next time,
+        // so that does not count.
+        for p in std::mem::take(&mut self.fresh) {
+            if std::fs::symlink_metadata(&p).is_err() {
+                self.out.absent.extend(self.rel(&p));
             }
         }
         Ok(self.out)
@@ -377,6 +392,8 @@ impl<'a> Reader<'a> {
                 }
             }
             "bind" if c.ok() => self.served.extend(socket(c)),
+            // The port the system chose for a server that asked for any.
+            "getsockname" if c.ok() => self.served.extend(socket(c)),
             "connect" => self.connect(c),
             "symlink" | "symlinkat" if c.ok() => {
                 if let (Some(to), Some(link)) = (text(c.arg(0)), self.path(pid, c, 1 + i, at)) {
@@ -414,7 +431,8 @@ impl<'a> Reader<'a> {
                         if self.gains_rights(&p) {
                             return Err(format!("it runs {}, which has no extra rights while it is traced", p.display()));
                         }
-                        self.ran(&p);
+                        let cwd = self.cwd(pid).map(Path::to_path_buf);
+                        self.ran(&p, cwd.as_deref());
                     } else {
                         self.looked(&p, c, true);
                     }
@@ -449,7 +467,7 @@ impl<'a> Reader<'a> {
             let born = std::fs::symlink_metadata(&real).and_then(|m| m.created());
             // With O_TRUNC nothing of an older file is left, though one of the repository may show that it was changed.
             // A file that is gone again was the test's own.
-            if has("O_EXCL") || born.map_or(true, |t| t >= self.repo.started) || has("O_TRUNC") && self.rel(&real).is_none() {
+            if has("O_EXCL") || born.map_or_else(|e| e.kind() == std::io::ErrorKind::NotFound, |t| t >= self.repo.started) || has("O_TRUNC") && self.rel(&real).is_none() {
                 return self.make(real);
             }
         }
@@ -472,6 +490,9 @@ impl<'a> Reader<'a> {
         } else {
             let real = self.resolve(p, follow);
             if !self.is_made(&real) {
+                if let (Some(to), Some(rel)) = (self.link(&real), self.rel(&real)) {
+                    self.out.targets.insert(rel, to.to_string_lossy().into_owned());
+                }
                 self.note(&real);
             }
         }
@@ -493,21 +514,31 @@ impl<'a> Reader<'a> {
             return;
         }
         self.note(&real);
+        if self.in_git(&real) {
+            return;
+        }
         if self.rel(&real).is_none() && self.out.every.is_none() {
             let temporary = [std::env::temp_dir(), "/tmp".into(), "/var/tmp".into()].iter().any(|t| real.starts_with(t));
-            if temporary && !real.starts_with(&self.repo.own) && real.is_file() {
+            let outside = self.repo.top.as_ref().and_then(|t| real.strip_prefix(t).ok()).filter(|_| !real.starts_with(&self.repo.root));
+            // Node names what is in its cache after the content it was made from.
+            let named_by_content = real.components().any(|c| c.as_os_str() == "node-compile-cache");
+            if let Some(p) = outside.filter(|_| real.is_file()) {
+                self.out.every = Some(format!("uses {}, which is outside the folder that trimtest looks at", p.display()));
+            } else if temporary && !named_by_content && !real.starts_with(&self.repo.own) && real.is_file() {
                 self.out.every = Some(format!("reads {}, which an earlier run left", real.display()));
             }
-            self.in_git(&real);
         }
     }
 
-    /// Git names the files it tracks in its index and holds their content: what it does with them is not seen.
-    fn in_git(&mut self, real: &Path) {
-        let inside = self.repo.git.iter().find_map(|g| real.strip_prefix(g).ok());
-        if inside.is_some_and(|p| p == Path::new("index") || p.starts_with("objects") && !p.starts_with("objects/info")) {
+    /// Is this git's own data? Git names the files it tracks in its index and holds their content: what it does with
+    /// them is not seen. A submodule has its own (`modules/x/index`).
+    fn in_git(&mut self, real: &Path) -> bool {
+        let Some(p) = self.repo.git.iter().find_map(|g| real.strip_prefix(g).ok()) else { return false };
+        let has = |name: &str| p.components().any(|c| c.as_os_str() == name);
+        if p.file_name().is_some_and(|n| n == "index") || has("objects") && !has("info") {
             self.out.every.get_or_insert_with(|| "asks git about the files of the repository".to_string());
         }
+        true
     }
 
     /// The system ignores the setuid bit of a traced program (`sudo`), so the test may have taken another way.
@@ -523,9 +554,13 @@ impl<'a> Reader<'a> {
         false
     }
 
-    fn ran(&mut self, p: &Path) {
+    fn ran(&mut self, p: &Path, cwd: Option<&Path>) {
         let real = self.resolve(p, true);
         self.opened(p, true);
+        // The system opens the program that a script names in its first line without a call.
+        if let Some(program) = interpreter(&real).and_then(|i| if i.is_absolute() { Some(i) } else { Some(cwd?.join(i)) }).filter(|i| *i != real) {
+            self.ran(&program, None);
+        }
         let Some(name) = real.file_name().map(|n| n.to_string_lossy().into_owned()) else { return };
         let called = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let installed = self.rel(&real).is_none() && !self.is_made(&real) && !SYSTEM.iter().any(|s| real.starts_with(s));
@@ -539,7 +574,8 @@ impl<'a> Reader<'a> {
         if !self.is_made(&from) {
             self.note(&from);
             // What was in the folder has another name from now on.
-            if self.rel(&from).is_some() && !from.is_file() && to.is_dir() {
+            // By now it may be back, or gone.
+            if self.rel(&from).is_some() && !from.is_file() && !to.is_file() {
                 self.out.every.get_or_insert_with(|| "moves a folder of the repository".to_string());
             }
         }
@@ -554,13 +590,17 @@ impl<'a> Reader<'a> {
             return;
         }
         let Some(to) = socket(c) else { return };
-        let of_system = to.starts_with('/') && SYSTEM_SOCKETS.iter().any(|s| to.starts_with(s)) || to.ends_with(":53");
+        let of_user = to.strip_prefix("/run/user/").and_then(|p| Some(p.split_once('/')?.1));
+        let of_system = to.starts_with('/') && (SYSTEM_SOCKETS.iter().any(|s| to.starts_with(s)) || of_user.is_some_and(|n| USER_SOCKETS.iter().any(|s| n.starts_with(s)))) || to.ends_with(":53");
         if !of_system && !self.served.contains(&to) {
             self.out.every.get_or_insert_with(|| format!("talks to a server that was running before ({to})"));
         }
     }
 
     fn make(&mut self, p: PathBuf) {
+        if self.rel(&p).is_some() && !self.is_made(&p) {
+            self.fresh.insert(p.clone());
+        }
         self.links.remove(&p);
         self.made.insert(p);
     }
@@ -622,6 +662,9 @@ impl<'a> Reader<'a> {
             if let Some(to) = self.link(&at) {
                 hops += 1;
                 if !self.is_made(&at) {
+                    if let Some(rel) = self.rel(&at) {
+                        self.out.targets.insert(rel, to.to_string_lossy().into_owned());
+                    }
                     self.out.links.extend(self.rel(&at));
                     // A link to a folder: the files below it are known by this name as well.
                     let whole = rest.iter().rev().fold(at.clone(), |p, n| p.join(n));
@@ -636,6 +679,15 @@ impl<'a> Reader<'a> {
         }
         at
     }
+}
+
+/// The program in the first line of a script.
+fn interpreter(script: &Path) -> Option<PathBuf> {
+    use std::io::Read;
+    let mut start = [0u8; 256];
+    let n = std::fs::File::open(script).and_then(|mut f| f.read(&mut start)).ok()?;
+    let line = start[..n].strip_prefix(b"#!")?.split(|b| *b == b'\n').next()?;
+    Some(PathBuf::from(String::from_utf8_lossy(line).split_whitespace().next()?))
 }
 
 /// The address in a `bind` or `connect`, if it is one of this computer.
