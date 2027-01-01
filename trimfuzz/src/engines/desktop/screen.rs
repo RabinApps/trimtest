@@ -172,3 +172,19 @@ pub fn act(handle: &Handle, step: &Step) {
         Kind::Set => element.set_numeric_value(step.value.unwrap_or_default()),
     };
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn knows_when_an_app_did_not_answer() {
+        assert!(silent(&Error::timeout(READ)));
+        // `ERROR_TIMEOUT` and `UIA_E_TIMEOUT` of Windows, and `kAXErrorCannotComplete` of a Mac. Elsewhere these numbers mean nothing.
+        for (code, system) in [(-2_147_023_436, "windows"), (-2_146_233_083, "windows"), (-25204, "macos")] {
+            assert_eq!(silent(&Error::platform(code, "")), std::env::consts::OS == system, "{code}");
+        }
+        // `UIA_E_ELEMENTNOTAVAILABLE`: the window is gone.
+        assert!(!silent(&Error::platform(-2_147_220_991, "")));
+    }
+}

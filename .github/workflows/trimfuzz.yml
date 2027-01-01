@@ -131,7 +131,7 @@ jobs:
           workspaces: trimfuzz
       - run: cargo clippy --all-targets --features desktop --locked -- -D warnings
       # One at a time: they share the screen.
-      - run: cargo test --features desktop --locked --test desktop_native -- --test-threads 1
+      - run: cargo test --features desktop --locked --lib --test desktop_native -- --test-threads 1
 
   # Apps made with the frameworks' own templates, on the screen that the runner has. Few at a time, because Macs are scarce.
   desktop-frameworks:
