@@ -1,0 +1,1 @@
+- `trimfuzz replay` tries a failure of an Android app up to eight times before it says that it is gone.
