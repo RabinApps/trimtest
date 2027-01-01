@@ -16,8 +16,8 @@ name = "trimtest"
 path = "src/main.rs"
 
 [dependencies]
-trimtest-core = { path = "../trimtest-core", version = "0.1.16" }
-trimtest-adapters = { path = "../trimtest-adapters", version = "0.1.16" }
+trimtest-core = { path = "../trimtest-core", version = "0.1.17" }
+trimtest-adapters = { path = "../trimtest-adapters", version = "0.1.17" }
 anyhow.workspace = true
 dunce.workspace = true
 clap.workspace = true
