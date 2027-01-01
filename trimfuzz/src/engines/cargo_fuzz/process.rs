@@ -1,6 +1,6 @@
 //! Runs a built fuzz target within its limits, and listens to what libFuzzer says.
 use crate::config::Limits;
-use crate::runner::{kill_rest, memory_of, MEMORY_EVERY};
+use crate::runner::{kill_rest, uses_more_than, MEMORY_EVERY};
 use anyhow::{Context, Result};
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read};
@@ -17,6 +17,9 @@ const SLACK: Duration = Duration::from_secs(20);
 /// The time that a target gets to save its input when we end it.
 #[cfg(unix)]
 const LAST_WORDS: Duration = Duration::from_secs(10);
+/// The memory that it may take for that at least, over its limit. The sanitizer and the tool that looks up places in the
+/// code need some, whatever the limit is.
+const MEMORY_TO_SAVE: u64 = 512 * 1024 * 1024;
 
 pub struct Fuzzer<'a> {
     pub program: &'a Path,
@@ -125,8 +128,8 @@ impl Fuzzer<'_> {
             if elapsed >= memory_due {
                 memory_due = elapsed + MEMORY_EVERY;
                 // Once it describes a failure, the memory is that of the tool that looks up places in the code.
-                if memory_of(group.id()) > limit && !lock(heard).failed {
-                    end_and_save(group, Some(limit.saturating_mul(2)))?;
+                if uses_more_than(group.id(), limit) && !lock(heard).failed {
+                    end_and_save(group, Some(limit.saturating_add(limit.max(MEMORY_TO_SAVE))))?;
                     return Ok(Why::TooMuch);
                 }
             }
@@ -144,7 +147,7 @@ fn end_and_save(group: &mut Group, most_memory: Option<u64>) -> Result<()> {
             libc::kill(group.id() as libc::pid_t, libc::SIGABRT);
         }
         let started = Instant::now();
-        while started.elapsed() < LAST_WORDS && most_memory.is_none_or(|m| memory_of(group.id()) < m) {
+        while started.elapsed() < LAST_WORDS && !most_memory.is_some_and(|m| uses_more_than(group.id(), m)) {
             if group.try_wait()?.is_some() {
                 return Ok(());
             }

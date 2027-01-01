@@ -1,0 +1,82 @@
+//! Runs a developer tool, such as adb or xcodebuild, and keeps what it writes.
+use anyhow::{bail, Context, Result};
+use std::fs::File;
+use std::io::Read;
+use std::path::Path;
+use std::process::Stdio;
+use std::time::{Duration, Instant};
+use trimtest_core::proc::{self, Group};
+
+/// More than any report or part of a log that we ask for.
+const MAX_OUTPUT: u64 = 32 * 1024 * 1024;
+
+/// What a command wrote, whether it worked or not.
+pub struct Output {
+    pub ok: bool,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+impl Output {
+    /// The end of what it wrote, for an error message.
+    pub fn end(&self) -> String {
+        let all = format!("{}\n{}", self.stdout.trim(), self.stderr.trim());
+        let lines: Vec<&str> = all.lines().filter(|l| !l.trim().is_empty()).collect();
+        lines[lines.len().saturating_sub(8)..].join("\n")
+    }
+}
+
+/// A command that runs, writing to files: reading pipes needs threads, and there may be none when the network is cut off.
+pub struct Running {
+    group: Group,
+    stdout: tempfile::NamedTempFile,
+    stderr: tempfile::NamedTempFile,
+}
+
+impl Running {
+    /// Whether it has ended, and well.
+    pub fn ended(&mut self) -> Result<Option<bool>> {
+        Ok(self.group.try_wait()?.map(|s| s.success()))
+    }
+
+    pub fn kill_if_running(&mut self) -> Result<()> {
+        if self.ended()?.is_none() {
+            self.group.kill_tree();
+        }
+        Ok(())
+    }
+
+    pub fn output(&self, ok: bool) -> Result<Output> {
+        let read = |f: &tempfile::NamedTempFile| -> Result<String> {
+            let mut bytes = Vec::new();
+            File::open(f.path())?.take(MAX_OUTPUT).read_to_end(&mut bytes)?;
+            Ok(String::from_utf8_lossy(&bytes).into_owned())
+        };
+        Ok(Output { ok, stdout: read(&self.stdout)?, stderr: read(&self.stderr)? })
+    }
+}
+
+/// Starts it, with these variables on top of the environment.
+pub fn spawn(program: &str, args: &[String], variables: &[(&str, String)]) -> Result<Running> {
+    let (stdout, stderr) = (tempfile::NamedTempFile::new()?, tempfile::NamedTempFile::new()?);
+    let argv: Vec<String> = std::iter::once(program.to_string()).chain(args.iter().cloned()).collect();
+    let mut command = proc::command(&argv, Path::new("."));
+    command.stdin(Stdio::null()).stdout(stdout.reopen()?).stderr(stderr.reopen()?);
+    command.envs(variables.iter().map(|(name, value)| (name, value)));
+    let group = Group::spawn(&mut command).with_context(|| format!("cannot start `{program}`"))?;
+    Ok(Running { group, stdout, stderr })
+}
+
+pub fn wait(mut running: Running, timeout: Duration) -> Result<Output> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if let Some(ok) = running.ended()? {
+            return running.output(ok);
+        }
+        if Instant::now() >= deadline {
+            running.kill_if_running()?;
+            bail!("no answer within {} s:\n{}", timeout.as_secs(), running.output(false)?.end());
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}

@@ -12,6 +12,7 @@ fn main() {
         "crash" => crash(&stdin()),
         "slow" => slow(&stdin()),
         "memory" => memory(&stdin()),
+        "parent" => parent(),
         "args" => level(&args.collect::<Vec<_>>()),
         "env" => variable(),
         "file" => file(&args.next().expect("a path")),
@@ -86,6 +87,23 @@ fn memory(data: &[u8]) {
     if all.len() > 1000 {
         std::thread::sleep(std::time::Duration::from_secs(1));
     }
+}
+
+/// Holds more than half of the memory it may use, and starts a program that shares it for a while.
+fn parent() {
+    let held = std::hint::black_box(vec![1u8; 250 << 20]);
+    let mut child = std::process::Command::new(std::env::current_exe().expect("a path"));
+    child.arg("clean").stdin(std::process::Stdio::null());
+    #[cfg(unix)]
+    // SAFETY: only sleeps between the fork and the start of the program.
+    unsafe {
+        std::os::unix::process::CommandExt::pre_exec(&mut child, || {
+            libc::usleep(300_000);
+            Ok(())
+        });
+    }
+    assert!(child.status().expect("a child").success());
+    drop(held);
 }
 
 fn level(args: &[String]) {

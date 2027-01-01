@@ -891,7 +891,7 @@ struct Pass<'a> {
 
 /// Stage 1: why this adapter must run everything, if it must. The reason names one file, which goes into `handled`.
 /// `covered` gets every changed file that is a trigger for this adapter: its full run accounts for all of them.
-fn full_run_reason(ch: &Change, a: &dyn Adapter, force_full: &Option<String>, handled: &mut BTreeSet<String>, covered: &mut BTreeSet<String>) -> Option<String> {
+fn full_run_reason(ch: &Change, a: &dyn Adapter, graph: &BTreeMap<String, CacheEntry>, force_full: &Option<String>, handled: &mut BTreeSet<String>, covered: &mut BTreeSet<String>) -> Option<String> {
     let triggers = a.full_run_triggers();
     let extra = ch.cfg.full_run.extra.clone();
     let mut full_reason = force_full.clone();
@@ -932,6 +932,11 @@ fn full_run_reason(ch: &Change, a: &dyn Adapter, force_full: &Option<String>, ha
             }
         }
     }
+    let builds_from = a.path_dependencies(&ch.scan.root);
+    for c in ch.all_changed.iter().filter(|c| builds_from.iter().any(|d| under_root(d, c) && dependency_change_matters(ch, a, graph, d, c))) {
+        covered.insert(c.clone());
+        full_reason.get_or_insert_with(|| format!("{c} is outside the project but it builds from that directory"));
+    }
     // Deleting a tracked source file we cannot trace without a map edge -> be conservative.
     if full_reason.is_none() && ch.old_map.is_none() {
         if let Some(d) = ch.deleted.iter().find(|d| a.owns(d)) {
@@ -939,6 +944,20 @@ fn full_run_reason(ch: &Change, a: &dyn Adapter, force_full: &Option<String>, ha
         }
     }
     full_reason
+}
+
+/// Can a change to `c`, in the directory `dir` that `a` builds from, change what `a` tests in a way its edges do not
+/// show? Of a dependency, neither the documentation nor the test files are built into anything.
+fn dependency_change_matters(ch: &Change, a: &dyn Adapter, graph: &BTreeMap<String, CacheEntry>, dir: &str, c: &str) -> bool {
+    // The project's own files are traced one by one. That includes a dependency inside it, once an import from outside
+    // the dependency was resolved to a file of it: until then nothing says that the adapter knows its name.
+    let linked = || graph.iter().any(|(from, e)| !under_root(dir, from) && e.edges.iter().any(|to| under_root(dir, to)));
+    if is_doc_noise(c) || a.owns(c) && (under_root(dir, a.root()) || linked()) {
+        return false;
+    }
+    // A test file alone does not say so: a Rust source file with a `#[cfg(test)]` module is one too.
+    let in_test_dir = crate::adapter::strip_root(dir, c).split('/').rev().skip(1).any(|p| matches!(p, "test" | "tests" | "Tests" | "spec"));
+    !(in_test_dir && ch.scan.graphs.iter().any(|g| g.get(c).is_some_and(|e| e.ex.is_test)))
 }
 
 /// The importers of one file, in the order [`Rev::new`] met them.
@@ -2013,7 +2032,7 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
         let tests = &tests_by_adapter[ai];
         let mut sel = AdapterSelection { adapter: a.name(), full: None, total_tests: tests.len(), selected: Vec::new(), reached: Vec::new() };
 
-        let full = match full_run_reason(&ch, a.as_ref(), &force_full, &mut handled, &mut covered) {
+        let full = match full_run_reason(&ch, a.as_ref(), graph, &force_full, &mut handled, &mut covered) {
             Some(r) => Some(r),
             None if default_branch_run => {
                 handled.extend(all_changed.iter().filter(|c| a.owns(c)).cloned());

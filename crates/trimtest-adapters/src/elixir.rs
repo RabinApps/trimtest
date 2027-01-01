@@ -14,6 +14,7 @@
 //!
 //! `mix.exs`, `mix.lock`, `config/*.exs`, `test_helper.exs` and migrations are full-run triggers. One adapter covers an
 //! umbrella: each test runs from its app directory. `deps/` and `_build/` are not tracked.
+use crate::pathdeps;
 use crate::util::re;
 use crate::util::*;
 use regex::Regex;
@@ -599,6 +600,17 @@ impl Adapter for Elixir {
             }
             s => s.strip_prefix("m:").map(|c| module_files(c, idx)).unwrap_or_default(),
         }
+    }
+    fn path_dependencies(&self, repo: &Path) -> Vec<String> {
+        let mut dirs = pathdeps::closure(self.apps.iter().map(|a| a.dir.clone()).chain([self.root.clone()]), |d| pathdeps::mix(repo, d));
+        // Elixir's own repository keeps `elixir`, `ex_unit`, `mix` and the rest side by side. They run on one another and
+        // no `mix.exs` says so.
+        let beside = parent(&self.root);
+        let language = std::fs::read_to_string(repo.join(beside).join("elixir/mix.exs")).unwrap_or_default();
+        if !self.root.is_empty() && language.contains("app: :elixir,") {
+            dirs.push(beside.to_string());
+        }
+        dirs
     }
     fn full_run_triggers(&self) -> Vec<String> {
         [

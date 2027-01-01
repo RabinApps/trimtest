@@ -596,7 +596,7 @@ dependencies = [
 
 [[package]]
 name = "trimtest-adapters"
-version = "0.1.16"
+version = "0.1.17"
 dependencies = [
  "anyhow",
  "dunce",
@@ -611,7 +611,7 @@ dependencies = [
 
 [[package]]
 name = "trimtest-core"
-version = "0.1.16"
+version = "0.1.17"
 dependencies = [
  "anyhow",
  "blake3",
@@ -639,7 +639,7 @@ dependencies = [
 
 [[package]]
 name = "trimtest-graph"
-version = "0.1.16"
+version = "0.1.17"
 dependencies = [
  "regex",
  "tree-sitter",

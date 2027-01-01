@@ -188,18 +188,12 @@ impl Adapter for Go {
             if module.is_empty() {
                 continue;
             }
-            let rest = if path == module {
-                String::new()
-            } else if let Some(r) = path.strip_prefix(&format!("{module}/")) {
-                r.to_string()
-            } else {
-                continue;
-            };
+            let Some(rest) = in_module(path, module) else { continue };
             // The go tool accepts a module candidate only where the package exists: when the longest
             // matching module has no such package, a shorter module may still provide it. A directory
             // with no Go source is no package at all, however many native files it holds; when it does
             // hold Go source, its native files stay among the dependencies (cgo and assembly).
-            let hit = non_test(idx.in_dir(&join(dir, &rest)));
+            let hit = non_test(idx.in_dir(&join(dir, rest)));
             if hit.iter().any(|f| ext(f) == "go") {
                 return hit;
             }
@@ -279,7 +273,7 @@ impl Adapter for Go {
                 let mut seen: BTreeSet<String> = BTreeSet::new();
                 // A block that ran marks every line it spans as executed: over-approximating is the safe side.
                 for (name, blocks) in crate::cov::go_cover_blocks(&text) {
-                    let Some(in_mod) = name.strip_prefix(&format!("{module}/")) else { continue };
+                    let Some(in_mod) = in_module(&name, &module) else { continue };
                     let rel = join(&proj, in_mod);
                     dirs.insert(parent(&rel).to_string());
                     let lines: BTreeSet<u32> = blocks.iter().filter(|b| b.2 > 0).flat_map(|b| b.0..=b.1).collect();
@@ -453,6 +447,20 @@ fn tests_left_out(dir: &std::path::Path, names: &[String]) -> Vec<(String, BTree
         .collect()
 }
 
+/// The place of an import path inside a module. The packages of Go's own `std` module are imported without its name: `strings`,
+/// not `std/strings`.
+fn in_module<'a>(path: &'a str, module: &str) -> Option<&'a str> {
+    if module == "std" {
+        return Some(path);
+    }
+    let rest = path.strip_prefix(module)?;
+    if rest.is_empty() {
+        Some(rest)
+    } else {
+        rest.strip_prefix('/')
+    }
+}
+
 /// Does this source start a process, rather than only import `os/exec` or name it in a comment (to look a program up, or
 /// to tell its errors apart)?
 fn starts_a_process(src: &str) -> bool {
@@ -485,8 +493,12 @@ mod tests {
 
     /// Resolve the imports of `test` against the Go adapter `detect` builds for `root`, indexing `files`.
     fn resolved_from(root: &std::path::Path, test: &str, files: &[&str]) -> Vec<String> {
+        resolved_in("go", root, test, files)
+    }
+
+    fn resolved_in(project: &str, root: &std::path::Path, test: &str, files: &[&str]) -> Vec<String> {
         let adapters = crate::detect(root, &trimtest_core::config::Config::default());
-        let go = adapters.iter().find(|a| a.name() == "go").expect("a root go adapter");
+        let go = adapters.iter().find(|a| a.name() == project).expect("the go adapter");
         let idx = Index { files: files.iter().map(|f| f.to_string()).collect(), ..Default::default() };
         let src = std::fs::read_to_string(root.join(test)).unwrap();
         let mut out = Vec::new();
@@ -540,6 +552,30 @@ mod tests {
         write(d.path(), "app/app_test.go", "package app\n\nimport \"example.com/app/util\"\n");
         let got = resolved_from(d.path(), "app/app_test.go", &["util/util.go", "app/app_test.go"]);
         assert!(got.contains(&"util/util.go".to_string()), "importing test lost its edge: {got:?}");
+    }
+
+    /// Go's own repository: `import "strings"` is `src/strings` there.
+    #[test]
+    fn packages_of_the_standard_library_import_each_other() {
+        let d = tempfile::tempdir().unwrap();
+        write(d.path(), "go.mod", "module std\n\ngo 1.22\n");
+        write(d.path(), "strings/builder.go", "package strings\n");
+        write(d.path(), "bytes/bytes_test.go", "package bytes_test\n\nimport \"strings\"\n");
+        let got = resolved_from(d.path(), "bytes/bytes_test.go", &["strings/builder.go", "bytes/bytes_test.go"]);
+        assert!(got.contains(&"strings/builder.go".to_string()), "the import was not followed: {got:?}");
+    }
+
+    #[test]
+    fn go_commands_import_the_standard_library_next_to_them() {
+        let d = tempfile::tempdir().unwrap();
+        write(d.path(), "src/go.mod", "module std\n\ngo 1.22\n");
+        write(d.path(), "src/strings/builder.go", "package strings\n");
+        write(d.path(), "src/cmd/go.mod", "module cmd\n\ngo 1.22\n");
+        write(d.path(), "src/cmd/internal/obj/obj.go", "package obj\n");
+        write(d.path(), "src/cmd/vet/vet_test.go", "package main\n\nimport (\n\t\"cmd/internal/obj\"\n\t\"strings\"\n)\n");
+        let files = ["src/strings/builder.go", "src/cmd/internal/obj/obj.go", "src/cmd/vet/vet_test.go"];
+        let got = resolved_in("go@src/cmd", d.path(), "src/cmd/vet/vet_test.go", &files);
+        assert!(files[..2].iter().all(|f| got.contains(&f.to_string())), "an import was not followed: {got:?}");
     }
 
     #[test]

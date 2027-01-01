@@ -6,8 +6,19 @@ use anyhow::{bail, Result};
 #[cfg(target_os = "linux")]
 pub fn cut_off() -> Result<()> {
     use anyhow::Context;
+    wait_for_threads();
     // Ubuntu, for one, lets anyone make a network namespace and then refuses every step after it.
     closed_network().context(format!("this system does not let trimfuzz block the network. {HOW_TO_ALLOW}"))
+}
+
+/// Waits for threads that are just ending. One that has given its result, and even one that was joined, can still count for
+/// a moment, and Linux then refuses with "Invalid argument".
+#[cfg(target_os = "linux")]
+fn wait_for_threads() {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while std::fs::read_dir("/proc/self/task").is_ok_and(|t| t.count() > 1) && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
 }
 
 #[cfg(target_os = "linux")]

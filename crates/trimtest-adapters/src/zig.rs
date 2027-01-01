@@ -1,6 +1,8 @@
+use crate::pathdeps;
 use crate::util::*;
 use regex::Regex;
 use std::collections::BTreeSet;
+use std::path::Path;
 use std::sync::OnceLock;
 use trimtest_core::adapter::{join, normalize, parent, under_root};
 use trimtest_core::{Adapter, Command, Extracted, Index};
@@ -145,7 +147,11 @@ impl Adapter for Zig {
         Extracted { imports, provides: vec![], is_test: is_build || test.is_match(src), reads: reads.into_iter().collect() }
     }
     fn resolve(&self, from: &str, spec: &str, idx: &Index) -> Vec<String> {
-        // Named modules ("std", build.zig modules) are not files; build.zig changes force a full run.
+        // The compiler's own repository builds and tests the standard library it holds, not an installed one.
+        if spec == "std" {
+            return Some(join(&self.root, "lib/std/std.zig")).filter(|p| idx.has(p)).into_iter().collect();
+        }
+        // Other named modules (those of build.zig) are not files; build.zig changes force a full run.
         if !spec.ends_with(".zig") {
             return vec![];
         }
@@ -153,6 +159,9 @@ impl Adapter for Zig {
             Some(p) if idx.has(&p) => vec![p],
             _ => vec![],
         }
+    }
+    fn path_dependencies(&self, repo: &Path) -> Vec<String> {
+        pathdeps::closure([self.root.clone()], |d| pathdeps::zig(repo, d))
     }
     fn full_run_triggers(&self) -> Vec<String> {
         ["build.zig", "build.zig.zon"].iter().map(|s| s.to_string()).collect()

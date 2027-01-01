@@ -830,6 +830,9 @@ impl Adapter for Php {
             }
         }
     }
+    fn path_dependencies(&self, repo: &std::path::Path) -> Vec<String> {
+        crate::pathdeps::closure([self.root.clone()], |d| crate::pathdeps::composer(repo, d))
+    }
     fn full_run_triggers(&self) -> Vec<String> {
         let mut t: Vec<String> = [
             "composer.json",

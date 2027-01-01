@@ -3,6 +3,16 @@ title: Changelog
 description: "trimtest release notes: new language and runner support, selection and soundness fixes, and changes to CI behaviour in each version."
 ---
 
+## 0.1.17 - 2027-01-01
+
+- In Go's own repository (`module std`), imports between the standard packages are followed. Before, a change in `strings` did not select the tests of
+  packages that import it. As nearly every test there reaches code that starts processes, most changes now run the whole suite.
+- Two projects of one repository, where one is built from the other by a path (`core = { path = "../core" }`), are now linked for Python (uv, Poetry,
+  Pipenv, requirements files), Rust, JavaScript (`file:`, `link:`), PHP (Composer `path` repositories), Ruby, Gradle, Swift, Elixir and Zig. Before, a change in `core` did not select the tests of the project that uses
+  it, and said nothing when `core` had tests of its own. Such a change now runs every test of the projects built from it, directly or through another.
+- In the repositories of Rust, Kotlin, Zig and Elixir themselves, a change in the standard library selects the tests that use it without importing
+  it: Rust's and Kotlin's prelude, Zig's `@import("std")`, and Elixir's applications, which run on one another.
+
 ## 0.1.16 - 2026-12-31
 
 - A change to comments or layout only now selects the tests that start other processes or bundle code, because those programs

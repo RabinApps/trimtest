@@ -148,7 +148,12 @@ impl Engine for Website {
         if !matches!(session.again(&before, Some(saved))?, Again::Failed(_)) {
             bail!("{} did not fail this way again", saved.id);
         }
-        let least = minimize(before, deadline, |actions| Ok(session.replay(actions, Pace::Hurried)?.finding(&saved.id).is_some()))?;
+        // Without much patience first, because most parts can go. On a busy computer a page can be too slow for that, and
+        // then an action that is not needed seems to be, so what is left is tried again with more.
+        let mut least = before;
+        for pace in [Pace::Hurried, Pace::Careful] {
+            least = minimize(least, deadline, |actions| Ok(session.replay(actions, pace)?.finding(&saved.id).is_some()))?;
+        }
         let input = bombadil::to_lines(&least);
         store.save(&Saved { size: input.len(), ..saved.clone() }, &input)?;
         Ok(input.len())
