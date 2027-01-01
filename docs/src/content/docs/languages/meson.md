@@ -71,6 +71,6 @@ sources it needs, most changes select a few tests. Where every test links one li
 
 ## Not supported
 
-- Plain Makefiles, Autotools, Bazel, and the Linux kernel's own tests (KUnit, kselftest).
+- Plain Makefiles, Autotools, and the Linux kernel's own tests (KUnit, kselftest).
 - Recorded coverage and function-level selection for C and C++.
 - `benchmark()` entries, which `meson test` does not run either.

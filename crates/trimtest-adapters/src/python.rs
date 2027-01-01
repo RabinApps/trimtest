@@ -100,9 +100,12 @@ pub(crate) fn detect_runner(root: &Path, dir: &str, markers: &Markers, nested: &
 /// Directory names whose Python files are data or somebody else's code, not this repository's tests.
 const NOT_OWN_TESTS: &[&str] = &["fixtures", "__fixtures__", "testdata", "test_data", "test-data", "vendor", "third_party", "site-packages"];
 
-/// The text of the BUILD file that covers a directory of a Bazel workspace: its own, or the nearest above.
+/// The BUILD file that covers a directory of a Bazel workspace: its own, or the nearest above.
+#[derive(Default)]
 struct Bazel {
     build: String,
+    /// What its test rules collect.
+    globs: crate::bazel::Globs,
     /// The directory, seen from that file.
     below: String,
 }
@@ -111,39 +114,31 @@ impl Bazel {
     fn read(root: &Path, markers: &Markers, dir: &str) -> Bazel {
         let find = |d: &str, files: &[&str]| markers.get(d).and_then(|n| n.iter().find(|n| files.contains(&n.as_str())));
         if find("", &["MODULE.bazel", "WORKSPACE", "WORKSPACE.bazel"]).is_none() {
-            return Bazel { build: String::new(), below: String::new() };
+            return Bazel::default();
         }
         let mut at = dir;
         loop {
             if let Some(n) = find(at, &["BUILD.bazel", "BUILD"]) {
-                return Bazel { build: crate::read(root, at, n), below: strip_root(at, dir).to_string() };
+                let build = crate::read(root, at, n);
+                return Bazel { globs: crate::bazel::test_globs(&build), build, below: strip_root(at, dir).to_string() };
             }
             if at.is_empty() {
-                return Bazel { build: String::new(), below: String::new() };
+                return Bazel::default();
             }
             at = parent(at);
         }
     }
-    /// Does Bazel run this unittest file? Those seldom find their imports otherwise. A rule names it, or collects Python
-    /// files with `glob`. A file that no rule names runs without Bazel, and so does one that uses pytest.
+    /// Does Bazel run this unittest file? Those seldom find their imports otherwise. A rule names it, or a test
+    /// rule collects it with `glob`. A file that no rule names runs without Bazel, and so does one that uses pytest.
     fn runs(&self, name: &str, src: &str) -> bool {
-        static GLOB: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-        static STRING: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
         if self.build.is_empty() || src.contains("pytest") {
             return false;
         }
         let file = join(&self.below, name);
         let whole = regex::escape(file.trim_end_matches(".py"));
-        if regex::Regex::new(&format!(r#"["':]{whole}(?:\.py)?["']"#)).is_ok_and(|n| n.is_match(&self.build)) {
-            return true;
-        }
-        let string = crate::util::re(&STRING, r#"["']([^"'\n]+)["']"#);
-        let any = |text: &str| string.captures_iter(text).any(|c| trimtest_core::glob::matches_segments(&c[1], &file));
-        let globs = crate::util::re(&GLOB, r"glob\(([^)]*)\)").captures_iter(&self.build);
-        self.build.contains("py_test")
-            && globs
-                .map(|c| c.get(1).map_or("", |m| m.as_str()).split_once("exclude").map_or_else(|| (c[1].to_string(), String::new()), |(a, b)| (a.to_string(), b.to_string())))
-                .any(|(takes, leaves)| any(&takes) && !any(&leaves))
+        let named = || regex::Regex::new(&format!(r#"["':]{whole}(?:\.py)?["']"#)).is_ok_and(|n| n.is_match(&self.build));
+        let any = |globs: &[String]| globs.iter().any(|g| trimtest_core::glob::matches_segments(g, &file));
+        named() || self.globs.iter().any(|(takes, leaves)| any(takes) && !any(leaves))
     }
 }
 
@@ -1370,6 +1365,8 @@ mod tests {
 
     #[test]
     fn tests_of_a_bazel_package_are_not_a_loose_project() {
+        // Without those that Bazel then runs.
+        let detected = |files: &[(&str, &str)]| -> Vec<String> { detected(files).into_iter().filter(|n| n != "bazel").collect() };
         assert!(detected(&[("WORKSPACE", ""), ("pkg/BUILD", RULE), ("pkg/a_test.py", UNITTEST_FILE)]).is_empty());
         assert!(detected(&[("WORKSPACE", ""), ("pkg/BUILD", "py_test(srcs = glob([\"*.py\"]))"), ("pkg/a_test.py", UNITTEST_FILE)]).is_empty());
         assert_eq!(detected(&[("MODULE.bazel", ""), ("pkg/BUILD.bazel", "exports_files([\"lint.bzl\"])"), ("pkg/a_test.py", UNITTEST_FILE)]), ["unittest@pkg"], "no rule names it");
@@ -1381,10 +1378,14 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         write_all(d.path(), &[("WORKSPACE", ""), ("tools/a_test.py", UNITTEST_FILE), ("tools/sub/BUILD", "py_test(name = \"b_test\")"), ("tools/sub/b_test.py", UNITTEST_FILE)]);
         let all = crate::detect(d.path(), &Default::default());
-        assert!(all.len() == 1 && all[0].extract("tools/a_test.py", UNITTEST_FILE).is_test && !all[0].extract("tools/sub/b_test.py", UNITTEST_FILE).is_test);
+        assert!(all[0].name() == "unittest@tools" && all[0].extract("tools/a_test.py", UNITTEST_FILE).is_test && !all[0].extract("tools/sub/b_test.py", UNITTEST_FILE).is_test);
         assert_eq!(detected(&[("pkg/BUILD", ""), ("pkg/a_test.py", UNITTEST_FILE)]), ["unittest@pkg"]);
         assert!(detected(&[("WORKSPACE", ""), ("pkg/BUILD", "py_test(name = \"a\", srcs = [\"tests/a_test.py\"])"), ("pkg/tests/a_test.py", UNITTEST_FILE)]).is_empty(), "the package above");
-        for build in ["py_test(name = \"test_ab\", srcs = [\"test_ab.py\"])", "py_test(srcs = [\"zz_test.py\"])\nfilegroup(srcs = glob([\"*.txt\"]))"] {
+        for build in [
+            "py_test(name = \"test_ab\", srcs = [\"test_ab.py\"])",
+            "py_test(srcs = [\"zz_test.py\"])\nfilegroup(srcs = glob([\"*.txt\"]))",
+            "py_test(srcs = [\"zz_test.py\"])\npy_library(srcs = glob([\"*.py\"]))",
+        ] {
             assert_eq!(detected(&[("WORKSPACE", ""), ("tools/BUILD", build), ("tools/test_a.py", UNITTEST_FILE)]), ["unittest@tools"], "{build}");
         }
     }
@@ -1395,10 +1396,10 @@ mod tests {
         let theirs = format!("import only_in_bazel\n{UNITTEST_FILE}\ndef test_f():\n    pass\n");
         let files = [("WORKSPACE", ""), ("tools/a_test.py", UNITTEST_FILE), ("tools/sub/BUILD", "py_test(name = \"b_test\")"), ("tools/sub/b_test.py", &theirs)];
         write_all(d.path(), &files);
-        assert_eq!(crate::detect(d.path(), &Default::default()).iter().map(|a| a.name()).collect::<Vec<_>>(), ["unittest@tools"]);
+        assert_eq!(crate::detect(d.path(), &Default::default()).iter().map(|a| a.name()).collect::<Vec<_>>(), ["unittest@tools", "bazel"]);
         write_all(d.path(), &[("tools/c_test.py", "import pytest\n")]);
         let all = crate::detect(d.path(), &Default::default());
-        assert_eq!((all.len(), all[0].run_commands(&[], true)[0].argv[3..].join(" ")), (1, "--ignore=sub/b_test.py".to_string()));
+        assert_eq!((all.len(), all[0].run_commands(&[], true)[0].argv[3..].join(" ")), (2, "--ignore=sub/b_test.py".to_string()));
         assert!(!all[0].extract("tools/sub/b_test.py", &theirs).is_test);
     }
 
@@ -1487,7 +1488,7 @@ mod tests {
         let at = |f: &str| format!("{deep}/{f}");
         assert_eq!(detected(&[(&at("pkg/__init__.py"), ""), (&at("pkg/tests/test_m.py"), UNITTEST_FILE)]), [format!("unittest@{deep}")], "above the package");
         assert_eq!(detected(&[(&at("tests/conftest.py"), ""), (&at("tests/test_m.py"), UNITTEST_FILE)]), [format!("pytest@{deep}")]);
-        assert!(detected(&[("WORKSPACE", ""), (&at("BUILD"), "py_test(name = \"x_test\")"), (&at("x_test.py"), UNITTEST_FILE)]).is_empty());
+        assert!(detected(&[("WORKSPACE", ""), (&at("BUILD"), "py_test(name = \"x_test\")"), (&at("x_test.py"), UNITTEST_FILE)]).iter().all(|n| n == "bazel"));
         assert!(detected(&[(&at("pyproject.toml"), ""), (&at("tests/test_m.py"), UNITTEST_FILE)]).is_empty(), "a configured project needs `max_depth`");
     }
 

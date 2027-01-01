@@ -931,11 +931,12 @@ fn full_run_reason(ch: &Change, a: &dyn Adapter, graph: &BTreeMap<String, CacheE
         }
     }
     for c in ch.all_changed {
-        let t_hit = trigger_applies(a.root(), c) && triggers.iter().any(|g| glob::matches_trigger(g, c));
+        let t_hit = a.is_trigger_outside(c) || !a.traces(c) && trigger_applies(a.root(), c) && triggers.iter().any(|g| glob::matches_trigger(g, c));
         // Cross-cutting defaults (CI, Docker, env, ...) also fire for a file outside every project (a root `.github/`).
         // A CI folder (`.github/`) governs everything beside it, whether or not a project sits at that level.
         let t_hit = t_hit
             || (ch.cfg.full_run.default_hit(c)
+                && !a.traces(c)
                 && match ci_scope(c) {
                     Some(dir) => under_root(dir, a.root()) || under_root(a.root(), dir),
                     None => trigger_applies(a.root(), c) || !ch.adapters.iter().any(|x| x.holds_projects() && trigger_applies(x.root(), c)),

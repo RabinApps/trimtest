@@ -1,5 +1,6 @@
 //! Per-ecosystem adapters and project detection.
 mod android_instr;
+mod bazel;
 mod cfamily;
 mod claudeplugins;
 mod cmake;
@@ -485,6 +486,8 @@ fn is_member(root: &Path, kind: &str, outer: &str, dir: &str, ws: &go::GoWorkspa
         "node-script" | "claude-plugin" => false,
         // Meson enters its own directories, which have no `project()`; a nested project is built by itself.
         "meson" => false,
+        // A workspace below this one is only listed when this one leaves it out.
+        "bazel" => false,
         _ => true,
     }
 }
@@ -1066,6 +1069,22 @@ pub(crate) fn detect_with(root: &Path, cfg: &trimtest_core::config::Config, ws: 
             out.push(Box::new(cmake::Cmake::load(root, &dir, cfg.cmake.build_dir.as_deref())));
         }
     }
+    // Bazel: the tests that no other runner has. CMake and Meson may build the same C and C++ tests another way.
+    let mut run_by_bazel = std::collections::BTreeSet::new();
+    for dir in bazel::roots(&markers) {
+        let others: Vec<&Box<dyn Adapter>> = out.iter().filter(|a| !["ctest", "meson"].iter().any(|n| a.name().starts_with(n))).collect();
+        let taken = |rel: &str| {
+            let mut owners = others.iter().filter(|a| a.owns(rel)).peekable();
+            owners.peek().is_some() && std::fs::read_to_string(root.join(rel)).is_ok_and(|src| owners.any(|a| a.extract(rel, &src).is_test))
+        };
+        let launcher = Some(runner_prefix(cfg, &["bazel"], root, &dir, &[])).filter(|p| !p.is_empty()).unwrap_or_else(|| vec!["bazel".into()]);
+        for b in bazel::Bazel::load(root, &dir, launcher, &taken) {
+            if claim("bazel", b.root()) {
+                run_by_bazel.extend(b.scripts().iter().cloned());
+                out.push(Box::new(b));
+            }
+        }
+    }
     // SQL (pgTAP, psql scripts): detected last, so a plain script folder only counts when no other project shares its root.
     let others: Vec<String> = out.iter().map(|a| a.root().to_string()).collect();
     for dir in sql::roots(root, &markers, &others) {
@@ -1082,7 +1101,7 @@ pub(crate) fn detect_with(root: &Path, cfg: &trimtest_core::config::Config, ws: 
             p if p.is_empty() && npm => vec!["npx".to_string()],
             p => p,
         };
-        out.extend(shell::Shell::load(root, asked, &cfg.tests, runner_prefix(cfg, &["shell"], root, "", &[]), bats).map(|s| Box::new(s) as Box<dyn Adapter>));
+        out.extend(shell::Shell::load(root, asked, &cfg.tests, runner_prefix(cfg, &["shell"], root, "", &[]), bats, run_by_bazel).map(|s| Box::new(s) as Box<dyn Adapter>));
     }
     out
 }

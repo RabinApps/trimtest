@@ -10,8 +10,8 @@ trimtest selects the tests of C and C++ projects that are built with CMake and r
 GoogleTest, Catch2, doctest, plain programs and scripts. Selection uses the static graph only (no recorded tier). The
 [safety rules](/concepts/safety-rules/) apply: what it cannot trace runs more tests, never fewer.
 
-Support is experimental. Projects built with Meson have [their own page](/languages/meson/). Bazel, GN, plain Makefiles and Visual
-Studio projects without CMake are not covered.
+Support is experimental. Projects built with Meson have [their own page](/languages/meson/), and so does
+[Bazel](/languages/others/#bazel). GN, plain Makefiles and Visual Studio projects without CMake are not covered.
 
 ## Configure first
 
