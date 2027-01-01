@@ -144,13 +144,13 @@ rules: `cc_test`, `py_test`, `go_test`, `sh_test` and every other rule or macro 
   `BUILD` file or a `.bzl` file selects the tests that it reaches. A change to `MODULE.bazel`, `WORKSPACE` or `.bazelrc` selects
   all of them.
 - The unit is a whole target, as it is for Bazel. In a project whose targets depend on a few very large ones, most changes still
-  select many tests: in TensorFlow a change in the C++ or Python code often selects between 1,500 and 2,300 of 3,466 test files.
+  select many tests: in TensorFlow a change in the C++ or Python code often selects between 1,500 and 2,700 of 3,469 test files.
 - A test that another runner already has, such as a `go test` or pytest file, stays with that runner.
 - Tests tagged `manual` and tests in vendored directories such as `third_party` are left out.
 - A target whose name is computed by a macro can't be called by name, so the whole package is run as `//package:all`.
 - Files that `MODULE.bazel`, `WORKSPACE` or `.bazelrc` point at (toolchains, lock files, patches) also run everything.
 - Tests in a repository inside this one (`local_repository`, `local_path_override`) run as `@name//package:target`. A
-  workspace in a directory that `.bazelignore` names is a project of its own.
+  workspace in a directory that `.bazelignore` names is a project of its own, unless it is declared as such a repository.
 - Test rules without a source file of their own are not listed. trimtest says how many there are. Run those with `bazel test //...`.
 - Put `bazel-*` in `.gitignore`. Bazel leaves links with these names in the workspace, and an untracked link is a change that
   trimtest can't trace, so every test runs.

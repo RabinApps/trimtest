@@ -101,3 +101,21 @@ fn a_renamed_header_that_a_glob_takes_selects_its_users() {
     let found = select_after(d.path(), &files, &|root| std::fs::remove_file(root.join("g/x.h")).unwrap());
     assert_eq!(of(&found, "bazel"), (false, vec!["g/g_test.cc".to_string()]), "{found:?}");
 }
+
+#[test]
+fn a_workspace_that_bazel_ignores_is_a_project_of_its_own() {
+    let files = [
+        ("WORKSPACE", ""),
+        (".bazelignore", "examples/one\n"),
+        ("BUILD", "sh_test(name = \"a\", srcs = [\"a.sh\"])\n"),
+        ("a.sh", ""),
+        ("examples/one/WORKSPACE", ""),
+        ("examples/one/p/BUILD", "cc_test(name = \"e_test\", srcs = [\"e_test.cc\"], deps = [\"//lib\"])\n"),
+        ("examples/one/p/e_test.cc", "int main() {}\n"),
+        ("examples/one/lib/BUILD", "cc_library(name = \"lib\", srcs = [\"lib.cc\"])\n"),
+        ("examples/one/lib/lib.cc", "int a;\n"),
+    ];
+    let found = select(&files, "examples/one/lib/lib.cc", "int b;\n");
+    assert_eq!(of(&found, "bazel@examples/one"), (false, vec!["examples/one/p/e_test.cc".to_string()]));
+    assert_eq!(of(&found, "bazel"), (false, vec![]));
+}

@@ -486,6 +486,8 @@ fn is_member(root: &Path, kind: &str, outer: &str, dir: &str, ws: &go::GoWorkspa
         "node-script" | "claude-plugin" => false,
         // Meson enters its own directories, which have no `project()`; a nested project is built by itself.
         "meson" => false,
+        // A workspace below this one is only listed when this one leaves it out.
+        "bazel" => false,
         _ => true,
     }
 }

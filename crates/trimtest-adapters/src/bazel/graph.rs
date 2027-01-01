@@ -164,6 +164,9 @@ struct Reader<'a> {
     repositories: BTreeMap<String, String>,
     /// Their directories, without those that only look like one, and the name this workspace has for each.
     declared: BTreeMap<String, String>,
+    /// Workspaces below this one that nothing was seen to declare. `//` in them means their own directory where they are used
+    /// as a repository, and this workspace where they are not.
+    undeclared: BTreeSet<String>,
     /// Those among them whose BUILD file is written elsewhere, so that any label in them means all their files.
     unread: BTreeSet<String>,
     /// How each target is made.
@@ -217,8 +220,18 @@ impl Graph {
     pub fn load(repo: &Path, root: &str, files: &BTreeSet<String>) -> Graph {
         let text = |rel: &str| std::fs::read(repo.join(rel)).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
         let ignored: Vec<String> = text(&join(root, ".bazelignore")).lines().map(|l| l.trim().trim_end_matches('/')).filter(|l| !l.is_empty() && !l.starts_with('#')).map(|l| join(root, l)).collect();
-        let (out, inside): (Vec<&String>, Vec<&String>) = files.iter().filter(|f| under_root(root, f)).partition(|f| ignored.iter().any(|i| under_root(i, f)));
-        let inside: BTreeSet<String> = inside.into_iter().cloned().collect();
+        let (mut out, inside): (Vec<&String>, Vec<&String>) = files.iter().filter(|f| under_root(root, f)).partition(|f| ignored.iter().any(|i| under_root(i, f)));
+        let mut inside: BTreeSet<String> = inside.into_iter().cloned().collect();
+        let is_read = |f: &str| f.ends_with(".bzl") || f.ends_with("MODULE.bazel") || WORKSPACE_FILES.contains(&f.rsplit('/').next().unwrap_or(f));
+        let mut parsed: BTreeMap<String, File> = inside.iter().filter(|f| is_read(f)).map(|f| (f.clone(), starlark::read(&text(f)))).collect();
+        // `.bazelignore` keeps a directory out of the packages of this workspace, and not out of a repository declared there.
+        if !out.is_empty() {
+            let declared = repositories(root, &parsed, files).declared;
+            let (used, rest): (Vec<&String>, Vec<&String>) = out.into_iter().partition(|f| declared.keys().any(|d| under_root(d, f) && !under_root(d, root)));
+            parsed.extend(used.iter().filter(|f| is_read(f)).map(|f| (f.to_string(), starlark::read(&text(f)))));
+            inside.extend(used.into_iter().cloned());
+            out = rest;
+        }
         let mut apart: Vec<String> = Vec::new();
         for dir in out.iter().filter(|f| is_workspace_file(f)).map(|f| parent(f)) {
             if !apart.iter().any(|a| under_root(a, dir)) {
@@ -231,10 +244,7 @@ impl Graph {
         for name in BUILD_FILES.iter().rev() {
             build.extend(inside.iter().filter(|f| base(f) == *name).map(|f| (parent(f).to_string(), f.clone())));
         }
-        let mut parsed: BTreeMap<String, File> = BTreeMap::new();
-        for f in inside.iter().filter(|f| f.ends_with(".bzl") || f.ends_with("MODULE.bazel") || WORKSPACE_FILES.contains(&base(f).as_str())).chain(build.values()) {
-            parsed.insert(f.clone(), starlark::read(&text(f)));
-        }
+        parsed.extend(build.values().map(|f| (f.clone(), starlark::read(&text(f)))));
 
         let Repositories { named: repositories, declared, unread } = repositories(root, &parsed, &inside);
         let mut packages: BTreeMap<String, Package> = build.keys().map(|d| (d.clone(), Package::default())).collect();
@@ -252,7 +262,8 @@ impl Graph {
             }
         }
         let inner = declared.clone();
-        let mut reader = Reader { root, files: &inside, parsed, packages, repositories, declared, unread, makes: Vec::new(), macros: Default::default() };
+        let undeclared = inside.iter().filter(|f| is_workspace_file(f)).map(|f| parent(f)).filter(|d| *d != root && !declared.contains_key(*d)).map(String::from).collect();
+        let mut reader = Reader { root, files: &inside, parsed, packages, repositories, declared, undeclared, unread, makes: Vec::new(), macros: Default::default() };
         let mut graph = Graph { packages: build, inner, apart, ..Graph::default() };
         reader.targets(&mut graph);
         for (file, p) in &reader.parsed {
@@ -461,7 +472,8 @@ impl Reader<'_> {
                     full.strings.retain(|s| !self.packages[&dir].named.contains_key(s));
                 }
                 self.inputs(&full, &file, &dir, key.is_some_and(|k| INPUTS.contains(&k)), &mut t);
-                let compiled = call.function.starts_with("cc_") && matches!(key, Some("srcs" | "hdrs" | "textual_hdrs"));
+                // A macro of this name may hand its sources on as data.
+                let compiled = self.makes[id].from != From::Macro && call.function.starts_with("cc_") && matches!(key, Some("srcs" | "hdrs" | "textual_hdrs"));
                 if !compiled {
                     t.data.extend(t.files.difference(&before).cloned());
                     t.data.extend(full.strings.iter().map(|s| join(&dir, s.trim_start_matches(':'))).filter(|f| t.files.contains(f)));
@@ -586,8 +598,21 @@ impl Reader<'_> {
         self.declared.keys().filter(|r| under_root(r, dir)).max_by_key(|r| r.len()).map_or(self.root, String::as_str)
     }
 
+    /// The label that `s` is if the undeclared workspace around `dir` is a repository.
+    fn as_repository(&self, s: &str, dir: &str) -> Option<String> {
+        let path = s.strip_prefix("//")?;
+        let base = self.workspace_of(dir);
+        let own = self.undeclared.iter().filter(|w| under_root(w, dir) && w.len() > base.len()).max_by_key(|w| w.len())?;
+        let (own, path) = (strip_root(base, own), path.strip_prefix(':').map_or_else(|| format!("/{path}"), |n| format!(":{n}")));
+        Some(format!("//{own}{path}")).filter(|l| *l != s)
+    }
+
     /// The file a `load` label means, when it is in this repository.
     fn file_of(&self, label: &str, from: &str) -> Option<String> {
+        self.file_at(label, from).or_else(|| self.file_at(&self.as_repository(label, parent(from))?, from))
+    }
+
+    fn file_at(&self, label: &str, from: &str) -> Option<String> {
         let (p, n) = self.label(label, parent(from)).or_else(|| (!label.contains("//")).then(|| (parent(from).to_string(), label.to_string())))?;
         // `:sub/defs.bzl` and a package above the file both lead to the same path.
         Some(join(&p, &n)).filter(|f| self.files.contains(f))
@@ -595,6 +620,13 @@ impl Reader<'_> {
 
     /// `labels`: a bare word is a file or a target here too, and no option.
     fn input(&self, s: &str, dir: &str, labels: bool, t: &mut Target) {
+        self.input_at(s, dir, labels, t);
+        if let Some(s) = self.as_repository(s, dir) {
+            self.input_at(&s, dir, labels, t);
+        }
+    }
+
+    fn input_at(&self, s: &str, dir: &str, labels: bool, t: &mut Target) {
         let Some((package, name)) = self.label(s, dir).or_else(|| (labels && !s.starts_with('@')).then(|| (dir.to_string(), s.to_string()))) else {
             if !s.starts_with('@') {
                 self.find(dir, s, t);
@@ -715,6 +747,13 @@ impl Reader<'_> {
 
     /// A label written in a macro. Most are options that lead nowhere, so one that cannot be found is left out.
     fn implicit(&self, s: &str, dir: &str, from: &str, name: Option<&str>, t: &mut Target) {
+        self.implicit_at(s, dir, from, name, t);
+        if let Some(s) = self.as_repository(s, from) {
+            self.implicit_at(&s, dir, from, name, t);
+        }
+    }
+
+    fn implicit_at(&self, s: &str, dir: &str, from: &str, name: Option<&str>, t: &mut Target) {
         let Some((p, n)) = self.label(s, from) else { return };
         if n.contains('*') || p.contains('*') {
             // `":%s_base" % name`, which another rule of the package may be.

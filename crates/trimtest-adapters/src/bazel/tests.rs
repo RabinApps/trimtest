@@ -508,3 +508,63 @@ fn a_macro_for_a_suite_makes_tests_and_tests_without_files_are_never_silent() {
     let b = read(&[("WORKSPACE", ""), ("BUILD", "x_test(name = \"a\", deps = [\"@far//:a\"])\n")]);
     assert!(b.tests.is_empty() && b.notes()[0].starts_with("1 test rules"), "{:?}", b.notes());
 }
+
+#[test]
+fn a_declared_repository_counts_although_bazel_ignores_its_directory() {
+    let declares =
+        [("WORKSPACE", "local_repository(name = \"vend\", path = \"x/vend\")\n"), ("MODULE.bazel", "bazel_dep(name = \"vend\")\nlocal_path_override(module_name = \"vend\", path = \"x/vend\")\n")];
+    for declared in declares {
+        let b = read(&[
+            declared,
+            (".bazelignore", "x/vend\nx/other\n"),
+            ("a/BUILD", "cc_test(name = \"t\", srcs = [\"t.cc\"], deps = [\"@vend//p:l\"])\n"),
+            ("a/t.cc", ""),
+            ("x/vend/MODULE.bazel", ""),
+            ("x/vend/p/BUILD", "cc_library(name = \"l\", srcs = [\"l.cc\"], deps = [\"//m\"])\n"),
+            ("x/vend/p/l.cc", ""),
+            ("x/vend/m/BUILD", "cc_library(name = \"m\", srcs = [\"m.cc\"])\n"),
+            ("x/vend/m/m.cc", ""),
+            ("x/other/BUILD", "cc_test(name = \"o\", srcs = [\"o.cc\"])\n"),
+            ("x/other/o.cc", ""),
+        ]);
+        assert_eq!(b.tests.keys().collect::<Vec<_>>(), ["a/t.cc"], "{}", declared.0);
+        for f in ["x/vend/p/l.cc", "x/vend/m/m.cc"] {
+            assert_eq!(selected(&b, f), ["a/t.cc"], "{} {f}", declared.0);
+        }
+    }
+}
+
+#[test]
+fn labels_in_an_undeclared_workspace_may_mean_it_or_the_one_around_it() {
+    let b = read(&[
+        ("WORKSPACE", ""),
+        ("lib/BUILD", "cc_library(name = \"lib\", srcs = [\"lib.cc\"])\n"),
+        ("lib/lib.cc", ""),
+        ("x/one/WORKSPACE", ""),
+        ("x/one/BUILD", "cc_library(name = \"top\", srcs = [\"top.cc\"])\n"),
+        ("x/one/top.cc", ""),
+        ("x/one/lib/BUILD", "cc_library(name = \"lib\", srcs = [\"lib.cc\"])\n"),
+        ("x/one/lib/lib.cc", ""),
+        ("x/one/d/BUILD", ""),
+        ("x/one/d/d.bzl", "def my_test(name, srcs):\n    native.cc_test(name = name, srcs = srcs, deps = [\"//d:data.txt\"])\n"),
+        ("x/one/d/data.txt", ""),
+        ("x/one/p/BUILD", "load(\"//d:d.bzl\", \"my_test\")\nmy_test(name = \"e_test\", srcs = [\"e_test.cc\"], deps = [\"//lib\", \"//:top\"])\n"),
+        ("x/one/p/e_test.cc", ""),
+    ]);
+    for f in ["lib/lib.cc", "x/one/lib/lib.cc", "x/one/top.cc", "x/one/d/d.bzl", "x/one/d/data.txt"] {
+        assert_eq!(selected(&b, f), ["x/one/p/e_test.cc"], "{f}");
+    }
+}
+
+#[test]
+fn comments_count_in_what_a_macro_is_given() {
+    let b = read(&[
+        ("WORKSPACE", ""),
+        ("BUILD", "load(\":g.bzl\", \"cc_golden_test\")\ncc_golden_test(name = \"g\", srcs = [\"g.cc\"])\ncc_test(name = \"t\", srcs = [\"t.cc\"])\n"),
+        ("g.bzl", "def cc_golden_test(name, srcs):\n    native.sh_test(name = name, srcs = [\"g.sh\"], data = srcs)\n"),
+        ("g.cc", ""),
+        ("t.cc", ""),
+    ]);
+    let comment_counts = |f: &str| b.fingerprint(f, "int a; // x\n") != b.fingerprint(f, "int a; // y\n");
+    assert!(comment_counts("g.cc") && !comment_counts("t.cc"));
+}
