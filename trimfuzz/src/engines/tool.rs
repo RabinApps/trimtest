@@ -62,6 +62,16 @@ impl Running {
         Ok(())
     }
 
+    /// Ends it and all it started, also when it has ended itself and left something running.
+    pub fn kill_all(&mut self) -> Result<()> {
+        self.kill_if_running()?;
+        if cfg!(windows) {
+            self.group.kill_tree();
+        }
+        crate::runner::kill_rest(self.id());
+        Ok(())
+    }
+
     pub fn output(&self, ok: bool) -> Result<Output> {
         Ok(Output { ok, stdout: read(&self.stdout, 0)?, stderr: read(&self.stderr, 0)? })
     }

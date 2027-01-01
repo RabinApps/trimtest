@@ -475,12 +475,12 @@ only knows Wayland, set `WAYLAND_DISPLAY`, `XDG_SESSION_TYPE`, and `GDK_BACKEND`
 | `hang` | Seconds without an answer before the app counts as stuck, 10 by default |
 | `ok_exit`, `fail_output` | As for a command-line program |
 
-What counts as a failure: a crash, a Rust panic, an error in Python, Java, Dart or an Electron app that nothing handled (also when the app
+What counts as a failure: a crash, a Rust panic, an error in Python, Java, .NET, Dart or an Electron app that nothing handled (also when the app
 goes on after it), an app that is stuck, and too much memory (`memory_mb`).
 
 - **The app gets an empty home folder** for every session, so it does not see or change your settings. On Windows
-  that holds only for apps that look for their folders in the environment: many ask Windows itself, and use your real settings. Let an Electron app use the argument `--user-data-dir`. It can still change
-  other files that you can, and talk to the services on the session bus. `dbus-run-session` gives it a bus of its own.
+  that holds only for apps that look for their folders in the environment: many ask Windows itself, and use your real settings. Let an Electron app use the argument `--user-data-dir`. Anywhere, it can still change
+  other files that you can. On Linux it can also talk to the services on the session bus, and `dbus-run-session` gives it a bus of its own.
 - **A failure is a list of steps**, such as `press button "Pay"`. `replay` does them again, and `minimize` leaves out those that
   are not needed.
 - It does one to six steps in a second, fewer when a window holds much, so give it time.
@@ -488,7 +488,7 @@ goes on after it), an app that is stuck, and too much memory (`memory_mb`).
 - **Electron** apps need the arguments `--force-renderer-accessibility` and `--enable-logging=stderr`, which
   `trimfuzz discover` prints. An error in the main process is found when it ends the app, or when it is a promise that nothing handled. Electron shows others in a window of its own, which trimfuzz does not read.
   **A page that is stuck or that crashed is not noticed**, as long as the main process goes on: Electron still answers for it.
-- GTK 3 tells nothing while it waits for a dialog in `gtk_dialog_run` that a button opened. The session ends there, and the
+- GTK 3 tells nothing while it waits for a dialog in `gtk_dialog_run` that a button opened, and neither does WinForms with a message box. The session ends there, and the
   result says how many did. trimfuzz then uses that button less often.
 - An app that is stuck while it waits for an answer from the network is taken for one that waits for a click.
 - Python code that logs an error it has handled, with its traceback, looks the same as one that nothing handled.

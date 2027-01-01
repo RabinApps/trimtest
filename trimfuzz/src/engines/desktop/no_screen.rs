@@ -16,8 +16,8 @@ pub fn ready() -> Result<()> {
 }
 
 impl Screen {
-    pub fn open(_processes: &[u32]) -> Result<Option<Screen>> {
-        Ok(None)
+    pub fn open(_processes: &[u32]) -> Result<Result<Screen, String>> {
+        Ok(Err(String::new()))
     }
 
     pub fn process(&self) -> Option<u32> {

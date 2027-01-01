@@ -25,11 +25,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use step::{choose, from_lines, to_lines, Element, Step};
 use trimtest_core::proc;
+use waits::waits;
 
 pub mod discover;
 #[cfg_attr(not(feature = "desktop"), path = "no_screen.rs")]
 mod screen;
 mod step;
+mod waits;
 
 /// Sessions in a row that may end without a step before trimfuzz gives up.
 const USELESS: u32 = 3;
@@ -231,7 +233,7 @@ enum Ending {
     /// The app did.
     App(std::process::ExitStatus),
     Stuck,
-    /// It waits for a click, and does not tell what it shows. GTK 3 does that while it waits for a dialog in `gtk_dialog_run`
+    /// It waits for a click, and does not tell what it shows. WinForms does that while a message box is open, and GTK 3 while it waits for a dialog in `gtk_dialog_run`
     /// that a step opened.
     Hidden,
     Memory,
@@ -297,8 +299,7 @@ impl<'a> App<'a> {
             }
         }
         // Before anything can fail: it may not go on without us.
-        live.process.kill_if_running()?;
-        crate::runner::kill_rest(live.process.id());
+        live.process.kill_all()?;
         let wrote = live.process.output(false)?;
         let last = live.process.errors_after(live.acted)?;
         played.took = started.elapsed();
@@ -392,7 +393,6 @@ impl Live<'_> {
         }
         // The last step has to have its effect too.
         Ok(match self.look(&screen, |_| true)? {
-            Now::Ready(..) if self.eats() => Ending::Memory,
             Now::Ready(..) => Ending::Done,
             Now::Over(ending) => ending,
         })
@@ -405,11 +405,12 @@ impl Live<'_> {
             if let Some(ending) = self.over()? {
                 return Ok(Err(ending));
             }
-            if let Some(screen) = Screen::open(&tree_of(self.process.id()))? {
-                return Ok(Ok(screen));
-            }
+            let why = match Screen::open(&tree_of(self.process.id()))? {
+                Ok(screen) => return Ok(Ok(screen)),
+                Err(why) => why,
+            };
             if Instant::now() > limit {
-                let why = format!("the app showed no window within {} s that assistive technology can see. An Electron app needs the argument --force-renderer-accessibility", START.as_secs());
+                let why = format!("the app showed no window within {} s that assistive technology can see. {why}", START.as_secs());
                 return Ok(Err(Ending::Trouble(why)));
             }
             std::thread::sleep(MOMENT);
@@ -440,7 +441,8 @@ impl Live<'_> {
                     let (elements, handles): (Vec<Element>, Vec<Handle>) = found.into_iter().unzip();
                     let rests = before.as_ref() == Some(&elements) || started.elapsed() > REST;
                     if (rests && wanted(&elements)) || started.elapsed() > NOTHING {
-                        return Ok(Now::Ready(elements, handles));
+                        // Before the next step, or that one would be named as the cause.
+                        return Ok(if self.eats() { Now::Over(Ending::Memory) } else { Now::Ready(elements, handles) });
                     }
                     before = Some(elements);
                 }
@@ -469,17 +471,6 @@ impl Live<'_> {
     fn eats(&self) -> bool {
         uses_more_than(self.process.id(), self.app.memory)
     }
-}
-
-/// Whether a process waits for something to happen, such as a click, as an app does that is not stuck. Linux says in which
-/// of its functions a process sleeps, and all that wait for events have "poll" in their name. Other systems do not need it.
-fn waits(process: u32) -> bool {
-    // An app that works in a loop can look at its events in between, and is not stuck either.
-    cfg!(target_os = "linux")
-        && (0..5).any(|_| {
-            std::thread::sleep(MOMENT);
-            std::fs::read_to_string(format!("/proc/{process}/wchan")).is_ok_and(|w| w.contains("poll"))
-        })
 }
 
 /// Keeps the app on the screen that DISPLAY names. `xvfb-run` makes one, but leaves the variables of a Wayland desktop as they

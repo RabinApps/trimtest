@@ -67,7 +67,7 @@ pattern!(PYTHON_PLACE, r#"(?m)^  File "(.+?)", line (\d+), in .*$"#);
 pattern!(PYTHON_ERROR, r"(?m)^\w[\w.]*(?:Error|Exception|Interrupt|Exit|Warning)\b.*$");
 pattern!(NODE, r"(?m)^(?:Uncaught )?(\w*Error)\b.*\n(?:.*\n)*?\s+at (.+)$");
 pattern!(JAVA, r#"(?m)^Exception in thread ".*?" ([\w.$]+).*(?:\n\s+at (.+)$)?"#);
-pattern!(DOTNET, r"(?m)^Unhandled exception\. ([\w.+`]+).*(?:\n(?:.*\n)*?\s+at (.+?)(?: in .*)?\r?$)?");
+pattern!(DOTNET, r"(?m)^Unhandled (?:exception\. |Exception: )([\w+`]+(?:\.[\w+`]+)+).*(?:\n(?:.*\n)*?\s+at (\S+\(.*?\))(?: in .*)?\r?$)?");
 pattern!(VARIES, r#"0x[0-9a-fA-F]+|\d+|'[^']*'|"[^"]*"|`[^`]*`"#);
 
 impl Oracle {
@@ -228,7 +228,8 @@ fn crashed(status: std::process::ExitStatus) -> Option<String> {
     let code = status.code()? as u32;
     // Windows reports an exception as an error status, such as 0xc0000005 for a bad memory access.
     // .NET has two of its own, for an exception that nothing handled and for `FailFast`.
-    ((0xc000_0000..0xd000_0000).contains(&code) || [0xe043_4352, 0x8013_1623].contains(&code)).then(|| format!("exception {code:#x}"))
+    // One is for Ctrl-C.
+    ((0xc000_0000..0xd000_0000).contains(&code) && code != 0xc000_013a || [0xe043_4352, 0x8013_1623].contains(&code)).then(|| format!("exception {code:#x}"))
 }
 
 #[cfg(test)]
@@ -266,6 +267,8 @@ mod tests {
         assert_eq!(uncaught(java).unwrap(), "java.lang.NumberFormatException at A.main(A.java:3)");
         let dotnet = "Unhandled exception. System.InvalidOperationException: nothing in cart 3\n   at Shop.Cart.Pay(Int32 n) in /src/Cart.cs:line 12\n   at Program.Main()\n";
         assert_eq!(uncaught(dotnet).unwrap(), "System.InvalidOperationException at Shop.Cart.Pay(Int32 n)");
+        let framework = "Unhandled Exception: System.Exception: closed\r\n at noon in Paris\r\n   at Shop.Cart.Pay() in C:\\src\\Cart.cs:line 12\r\n";
+        assert_eq!(uncaught(framework).unwrap(), "System.Exception at Shop.Cart.Pay()");
         assert_eq!(uncaught("error: no such file\n"), None);
     }
 }

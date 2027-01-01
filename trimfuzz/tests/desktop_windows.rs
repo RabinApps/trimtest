@@ -35,10 +35,15 @@ impl Shop {
     }
 
     fn fuzz(&self, time: u32, seed: u32) -> Vec<Value> {
+        self.summary(time, seed)["failures"].as_array().unwrap().clone()
+    }
+
+    fn summary(&self, time: u32, seed: u32) -> Value {
         let out = self.run(&["fuzz", "--json", "--seed", &seed.to_string(), "--time", &time.to_string()]);
         let summary: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{}", text(&out)));
         println!("{summary:#}");
-        summary[0]["failures"].as_array().unwrap_or_else(|| panic!("{}", text(&out))).clone()
+        assert!(summary[0]["failures"].is_array(), "{}", text(&out));
+        summary[0].clone()
     }
 
     /// Finds this failure and no other, replays it, and makes it as short as it can be.
@@ -84,4 +89,16 @@ fn finds_a_crash_from_a_long_text() {
 #[test]
 fn an_app_without_a_bug_has_no_failure() {
     assert_eq!(Shop::new("").fuzz(30, 1), Vec::<Value>::new());
+}
+
+/// WinForms does not say what it shows while a message box is open that a button opened. That is no hang.
+#[test]
+fn a_message_box_of_winforms_is_no_hang() {
+    let shop = Shop::new("");
+    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/desktop/shop.ps1");
+    let config = format!("[[desktop]]\nname = 'shop'\ncommand = ['powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', '{script}']\nhang = 4\n");
+    std::fs::write(shop.0.path().join("trimfuzz.toml"), config).unwrap();
+    let summary = shop.summary(40, 1);
+    assert_eq!(summary["failures"], serde_json::json!([]));
+    assert!(summary["notes"].to_string().contains("ended early, at a dialog"), "{summary:#}");
 }
