@@ -5,6 +5,7 @@
 use serde_json::{json, Value};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::time::Duration;
 
 const APP: &str = "com.acme.shop";
@@ -84,6 +85,13 @@ fn console(state: &Path) -> i32 {
     if bug(state) == "page, unheard" {
         return 1;
     }
+    if bug(state) == "crash before the test" {
+        broken(state, "swift");
+        // The report comes later.
+        let script = r#"cd "$HOME/Library/Logs/DiagnosticReports"; last=$(ls -t | head -1); mv "$last" ../late; (sleep 2; mv ../late "$last") >/dev/null 2>&1 &"#;
+        Command::new("sh").args(["-c", script]).status().expect("sh");
+        return 0;
+    }
     std::fs::write(state.join("running"), "").expect("the state");
     while state.join("running").exists() {
         if state.join("printing").exists() {
@@ -131,11 +139,18 @@ fn test(state: &Path, bug: &str) -> i32 {
     let mut trace = std::fs::File::options().append(true).open(plan["trace"].as_str().expect("a path")).expect("the trace");
     let mut write = |line: Value| writeln!(trace, "{line}").expect("the trace");
     let _ = std::fs::remove_file(state.join("frozen"));
+    // A real test takes longer than this to start the app, and then to end.
+    if bug == "crash before the test" {
+        std::thread::sleep(Duration::from_millis(500));
+    }
     if bug == "no test" {
         println!("Testing failed: the runner did not start");
         return 65;
     }
     write(json!({ "started": true }));
+    if bug == "crash before the test" {
+        std::thread::sleep(Duration::from_millis(500));
+    }
     // So many sessions break off once the app has started.
     let stumbles = state.join("stumbles");
     if let Some(left) = std::fs::read_to_string(&stumbles).ok().and_then(|n| n.parse::<u32>().ok()) {

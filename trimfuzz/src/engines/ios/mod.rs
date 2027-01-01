@@ -327,17 +327,22 @@ impl App<'_> {
         let since = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
         let started = Instant::now();
         let mut console = if running { Some(simulator.launch(id)?) } else { None };
-        let mut test = self.ready.runner.start(simulator, &plan_file, &folder.path().join("xcodebuild"))?;
-        let watched = self.watch(&mut test, &trace, Duration::from_secs_f64(seconds));
+        let test = self.ready.runner.start(simulator, &plan_file, &folder.path().join("xcodebuild"));
+        if test.is_err() && running {
+            simulator.terminate(id)?;
+        }
+        let mut test = test?;
+        let watched = self.watch(&mut test, &mut console, &trace, Duration::from_secs_f64(seconds));
         // Before anything can fail: neither may go on without us.
         test.kill_if_running()?;
         simulator.terminate(RUNNER_APP)?;
         let trace = Trace::read(&std::fs::read_to_string(&trace)?);
-        let (hung, complete) = watched?;
+        let Watched { hung, complete, restarted } = watched?;
 
         let gone = trace.end.as_deref() == Some("gone");
+        let deaf = ended(&mut console)?;
         // Ending a stuck app can leave a report too, which would be about us.
-        let report = if hung.is_none() { self.report(&reports, &before, since, gone) } else { None };
+        let report = if hung.is_none() { self.report(&reports, &before, since, gone || restarted) } else { None };
         let mut unread = false;
         let mut said = String::new();
         // The log is slow to read, and says something only then. It is read last, because it can be late as well.
@@ -355,35 +360,38 @@ impl App<'_> {
         }
         seen.extend(reports::dart_errors(&said));
         if let Some(console) = &mut console {
-            // It ends with the app. When the app goes on without it, nobody reads what the app prints.
-            unread |= !gone && console.ended()?.is_some();
+            // When the app goes on without it, nobody reads what the app prints.
+            unread |= deaf && !gone && report.is_none();
             seen.extend(reports::page_errors(&console.output(true)?.stdout));
         }
         simulator.terminate(id)?;
         Ok(Played { seen, trace, took: started.elapsed(), complete, unread, end: test.output(false)?.end() })
     }
 
-    /// Waits for the end of the test. Gives the hang that ended it, and whether it came to its own end.
-    fn watch(&self, test: &mut Running, trace: &std::path::Path, time: Duration) -> Result<(Option<Seen>, bool)> {
+    /// Waits for the end of the test.
+    fn watch(&self, test: &mut Running, console: &mut Option<Running>, trace: &std::path::Path, time: Duration) -> Result<Watched> {
         let hang = Duration::from_secs(self.target.hang.into());
         // The test looks at the time itself, between two steps.
         let limit = Instant::now() + START + time + hang * 4;
         let (mut size, mut last) = (0, Instant::now());
+        let mut restarted = false;
         loop {
             if test.ended()?.is_some() {
-                return Ok((None, true));
+                return Ok(Watched { hung: None, complete: true, restarted });
             }
             if self.stop.load(Ordering::SeqCst) || Instant::now() > limit {
-                return Ok((None, false));
+                return Ok(Watched { hung: None, complete: false, restarted });
             }
             let text = std::fs::read_to_string(trace)?;
             if text.len() != size {
+                // The app that we started has ended before the first step.
+                restarted |= size == 0 && ended(console)?;
                 (size, last) = (text.len(), Instant::now());
             } else if last.elapsed() > hang {
                 let trace = Trace::read(&text);
                 if trace.end.is_none() && !trace.actions.is_empty() {
                     if let Some(seen) = self.stuck()? {
-                        return Ok((Some(seen), true));
+                        return Ok(Watched { hung: Some(seen), complete: true, restarted });
                     }
                 }
                 // The test may be waiting for an animation, or typing a long text.
@@ -428,6 +436,24 @@ impl App<'_> {
             std::thread::sleep(Duration::from_millis(250));
         }
     }
+}
+
+/// What became of the test of one session.
+struct Watched {
+    /// The hang that ended it.
+    hung: Option<Seen>,
+    /// Whether it came to its own end.
+    complete: bool,
+    /// Whether the test had to start an app again that was running already.
+    restarted: bool,
+}
+
+/// Whether nobody hears any more what the app prints, if somebody did. The console ends with the app that it started.
+fn ended(console: &mut Option<Running>) -> Result<bool> {
+    Ok(match console {
+        Some(console) => console.ended()?.is_some(),
+        None => false,
+    })
 }
 
 struct Fuzz<'a> {
