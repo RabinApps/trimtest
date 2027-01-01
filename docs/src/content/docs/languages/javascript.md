@@ -27,6 +27,26 @@ Pin it in the project from npm: `npm install --save-dev --save-exact @trimtest/c
 | Playwright | `testDir`, `testMatch` and `testIgnore` of each config, top level and per project |
 | `node:test` | files that import `node:test`, or that a `node --test <paths>` script names; Node's naming rules only when a script runs bare `node --test` |
 | Mocha, Bun, Deno, Cypress, WebdriverIO | their config's spec globs, else their naming conventions |
+| tape | the files a package script gives to `tape` or `babel-tape-runner` |
+| Plain `node` | see below |
+
+Some tests use no runner: `node tests/login.test.js` passes when it exits with 0. trimtest lists such a file, as
+`node-script`, when a package script or a GitHub Actions workflow starts it and it is clearly a test:
+
+- by its name (`login.test.js`, `login-test.js`), or
+- by its place under `test/` or `tests/`, together with the script `test`, an import of Node's `assert`, or, for a
+  `test:*` script and a workflow step, a `process.exit`.
+
+Each test runs alone, with the same directory, variables, flags and arguments, and once for each way the test scripts
+start it. Scripts with a chore in their name (`test:reset-db`, `test:update`) and commands that debug or update are left
+out, and so is a file written for a framework (it calls `describe` without declaring it).
+
+When the started file is a runner that searches its folder for a name such as `*.test.js`, the files it finds are the
+tests. They run from the directory of the script, or the runner's own with `cwd: __dirname`; other variables and flags the
+runner sets are not carried over. Not listed: a script started with a shell variable, and a file nothing starts.
+
+`node:test` files need no `package.json`. Without one they run as `node --test <file>` from the repository root, when
+they are at most `max_depth` directories deep.
 
 Configs are read, never executed. For Vitest, `include` in `coverage`, `deps` or `optimizeDeps` is not a test glob.
 `vitest.config.*` wins over `vite.config.*`. In a Vite+ project, tests import `vite-plus/test` and run with `vp test`.

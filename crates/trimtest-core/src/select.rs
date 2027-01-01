@@ -36,6 +36,8 @@ pub fn is_skipped_dir(path: &Path) -> bool {
     let has = |files: &[&str]| files.iter().any(|f| parent.join(f).exists());
     match name {
         "target" => has(&["Cargo.toml", "pom.xml", "build.sbt"]),
+        // A package of its own is source, whatever it is called. Tools rarely write a package.json into `build`.
+        "build" if path.join("package.json").exists() => false,
         "build" => has(&[
             "build.gradle",
             "build.gradle.kts",
@@ -69,6 +71,17 @@ fn under_skipped_dir(root: &Path, rel: &str) -> bool {
         }
     }
     false
+}
+
+/// Files that git tracks although a `.gitignore` pattern matches them (`git add -f`, or a pattern added later). Git
+/// reports their changes like any other, so leaving them out of a walk would hide them, tests included.
+pub fn tracked_but_ignored(root: &Path) -> Vec<String> {
+    let Ok(out) = Proc::new("git").args(["ls-files", "-z", "--cached", "--ignored", "--exclude-standard"]).current_dir(root).output() else { return Vec::new() };
+    if !out.status.success() {
+        return Vec::new();
+    }
+    let files = out.stdout.split(|b| *b == 0).filter_map(|p| std::str::from_utf8(p).ok()).filter(|p| !p.is_empty());
+    files.filter(|rel| root.join(rel).is_file() && !under_skipped_dir(root, rel)).map(String::from).collect()
 }
 
 /// `filter_entry` predicate shared by every directory walk.
@@ -484,6 +497,7 @@ pub fn scan(root: &Path, adapters: &[Box<dyn Adapter>], cfg: &Config, old: Optio
 
     let gi = cfg.respect_gitignore;
     let walker = WalkBuilder::new(root).hidden(false).require_git(false).follow_links(true).git_ignore(gi).git_global(gi).git_exclude(gi).ignore(gi).filter_entry(|e| !skip_entry(e)).build();
+    let mut found: BTreeSet<String> = if gi { tracked_but_ignored(root).into_iter().collect() } else { BTreeSet::new() };
     for entry in walker {
         let entry = match entry {
             Ok(e) => e,
@@ -500,12 +514,14 @@ pub fn scan(root: &Path, adapters: &[Box<dyn Adapter>], cfg: &Config, old: Optio
             skipped.push(format!("{} (name is not valid UTF-8)", rel.to_string_lossy()));
             continue;
         };
-        let rel = crate::adapter::norm_slashes(rel);
+        found.insert(crate::adapter::norm_slashes(rel));
+    }
+    for rel in found {
         if cfg.ignore.iter().any(|g| glob::matches(g, &rel)) {
             ignored_paths.push(rel);
-            continue;
+        } else {
+            paths.push(rel);
         }
-        paths.push(rel);
     }
     if !skipped.is_empty() {
         eprintln!("trimtest: warning: {} path(s) could not be read and are not tracked, e.g. {}", skipped.len(), skipped.iter().take(3).cloned().collect::<Vec<_>>().join("; "));
@@ -2557,6 +2573,32 @@ mod tests {
     fn git(d: &Path, args: &[&str]) {
         let ok = std::process::Command::new("git").arg("-C").arg(d).args(["-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false"]).args(args).output().unwrap().status.success();
         assert!(ok, "git {args:?}");
+    }
+
+    #[test]
+    fn a_tracked_file_is_scanned_although_gitignore_matches_it() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path();
+        git(p, &["init", "-q"]);
+        for f in ["env/a_test.py", "env/untracked.py", "node_modules/x.py"] {
+            std::fs::create_dir_all(p.join(f).parent().unwrap()).unwrap();
+            std::fs::write(p.join(f), "1").unwrap();
+        }
+        std::fs::write(p.join(".gitignore"), "env/\nnode_modules/\n").unwrap();
+        git(p, &["add", "-f", "env/a_test.py", "node_modules/x.py"]);
+        let seen = |cfg: &Config| scan(p, &[], cfg, None).unwrap().snap.into_keys().filter(|f| f.ends_with(".py")).collect::<Vec<_>>();
+        assert_eq!(seen(&Config::default()), ["env/a_test.py"]);
+        assert!(scan(p, &[], &Config { ignore: vec!["env/**".into()], ..Default::default() }, None).unwrap().ignored.contains_key("env/a_test.py"), "`ignore` still wins");
+    }
+
+    #[test]
+    fn a_build_directory_that_is_a_package_is_source() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d.path().join("build")).unwrap();
+        std::fs::write(d.path().join("package.json"), "{}").unwrap();
+        assert!(is_skipped_dir(&d.path().join("build")));
+        std::fs::write(d.path().join("build/package.json"), "{}").unwrap();
+        assert!(!is_skipped_dir(&d.path().join("build")));
     }
 
     #[test]
