@@ -150,26 +150,43 @@ fn finds_a_bad_exit_code() {
     }
 }
 
-/// An error in the page, which the app survives, and a crash of the whole app. It needs the program of Electron, whose path
-/// a variable says.
-#[test]
-fn finds_both_bugs_of_an_electron_app() {
-    let Ok(electron) = std::env::var("TRIMFUZZ_TEST_ELECTRON") else {
-        assert_ne!(std::env::var("TRIMFUZZ_REQUIRE_TOOLS").as_deref(), Ok("1"), "TRIMFUZZ_TEST_ELECTRON is not set");
-        return eprintln!("skipped, because Electron is missing");
-    };
-    let app = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/desktop/electron");
+/// The path in this variable, to an app that is made with a framework. Without it a test is skipped, as in `ready`.
+fn framework(variable: &str) -> Option<String> {
+    let path = std::env::var(variable).ok();
+    assert!(path.is_some() || std::env::var("TRIMFUZZ_REQUIRE_TOOLS").as_deref() != Ok("1"), "{variable} is not set");
+    path.filter(|_| ready())
+}
+
+/// Finds these failures of the app that this command starts, and no others.
+fn finds_all(command: &[&str], signatures: &[&str]) {
     let shop = Shop::new("", "");
-    let config = format!("[[desktop]]\nname = 'shop'\ncommand = [{electron:?}, {app:?}, '--no-sandbox', '--force-renderer-accessibility', '--enable-logging=stderr']\n");
-    std::fs::write(shop.0.path().join("trimfuzz.toml"), config).unwrap();
+    std::fs::write(shop.0.path().join("trimfuzz.toml"), format!("[[desktop]]\nname = 'shop'\ncommand = {command:?}\n")).unwrap();
     let mut found = std::collections::BTreeSet::new();
     for seed in 1..=12 {
         found.extend(shop.fuzz(10, seed).iter().map(|f| f["signature"].as_str().unwrap().to_string()));
-        if found.len() > 1 {
+        if found.len() >= signatures.len() {
             break;
         }
     }
-    assert_eq!(found.into_iter().collect::<Vec<_>>(), ["JavaScript TypeError at index.html:5", r#"segmentation fault after press button "Pay""#]);
+    assert_eq!(found.into_iter().collect::<Vec<_>>(), signatures);
+}
+
+/// An error in the page, which the app survives, and a crash of the whole app. The variable names the program of Electron.
+#[test]
+fn finds_both_bugs_of_an_electron_app() {
+    if let Some(electron) = framework("TRIMFUZZ_TEST_ELECTRON") {
+        let app = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/desktop/electron");
+        let command = [&electron, app, "--no-sandbox", "--force-renderer-accessibility", "--enable-logging=stderr"];
+        finds_all(&command, &["JavaScript TypeError at index.html:5", r#"segmentation fault after press button "Pay""#]);
+    }
+}
+
+/// The variable names the app that `tests/fixtures/phone/build.sh flutter linux` builds.
+#[test]
+fn finds_both_bugs_of_a_flutter_app() {
+    if let Some(app) = framework("TRIMFUZZ_TEST_FLUTTER") {
+        finds_all(&[&app], &["Dart Bad state at _ShopState._pay (package:shop/main.dart:21:24)", "Dart Bad state at _ShopState._send (package:shop/main.dart:30:21)"]);
+    }
 }
 
 #[test]

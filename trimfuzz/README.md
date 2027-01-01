@@ -447,7 +447,7 @@ nothing handled.
 
 Linux and Windows so far. trimfuzz uses the app the way a screen reader does: it asks for the buttons, fields, menus and sliders in
 its window, and presses or fills in one of them. It never moves the mouse or presses a key, so it cannot reach another
-window. Tried on small GTK 3 and Electron apps with planted bugs, GNOME Calculator (GTK 4) and Mousepad (GTK 3), and on
+window. Tried on small GTK 3, Electron and Flutter apps with planted bugs, GNOME Calculator (GTK 4) and Mousepad (GTK 3), and on
 Windows on a small app with planted bugs.
 
 ```toml
@@ -490,6 +490,7 @@ goes on after it), an app that is stuck, and too much memory (`memory_mb`).
 - **Electron** apps need the arguments `--force-renderer-accessibility` and `--enable-logging=stderr`, which
   `trimfuzz discover` prints. An error in the main process is found when it ends the app, or when it is a promise that nothing handled. Electron shows others in a window of its own, which trimfuzz does not read.
   **A page that is stuck or that crashed is not noticed**, as long as the main process goes on: Electron still answers for it.
+- **Flutter** apps work on Linux, in the debug build that `trimfuzz discover` names. Any other build keeps errors out of the output.
 - GTK 3 tells nothing while it waits for a dialog in `gtk_dialog_run` that a button opened, and neither does WinForms with a message box. The session ends there, and the
   result says how many did. trimfuzz then uses that button less often.
 - On Windows, an app that is stuck for a while and then goes on can be taken for one that waits for a click.
