@@ -31,6 +31,7 @@ mod mobile;
 mod nodescripts;
 mod pathdeps;
 mod pbxproj;
+mod pester;
 mod php;
 mod python;
 mod ruby;
@@ -1102,6 +1103,12 @@ pub(crate) fn detect_with(root: &Path, cfg: &trimtest_core::config::Config, ws: 
             p => p,
         };
         out.extend(shell::Shell::load(root, asked, &cfg.tests, runner_prefix(cfg, &["shell"], root, "", &[]), bats, run_by_bazel).map(|s| Box::new(s) as Box<dyn Adapter>));
+    }
+    // PowerShell tests, in one project for the whole repository.
+    if markers.values().flatten().any(|n| n.to_ascii_lowercase().ends_with(".tests.ps1")) && claim("pester", "") {
+        let launcher = Some(runner_prefix(cfg, &["pester", "powershell"], root, "", &[])).filter(|p| !p.is_empty());
+        let launcher = launcher.unwrap_or_else(|| ["pwsh", "-NoProfile", "-NonInteractive"].map(String::from).to_vec());
+        out.extend(pester::Pester::load(root, launcher).map(|p| Box::new(p) as Box<dyn Adapter>));
     }
     out
 }
