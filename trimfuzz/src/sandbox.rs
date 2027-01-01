@@ -1,6 +1,6 @@
 //! The folder a program runs in: a temporary copy, so that nothing it does reaches the real one.
-use crate::config::{Config, Target};
 use anyhow::{bail, Context, Result};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tempfile::TempDir;
@@ -19,15 +19,16 @@ pub struct Copy {
 }
 
 impl Base {
-    pub fn prepare(config: &Config, target: &Target) -> Result<Base> {
+    /// A copy of `from`, if there is one, in which the commands of `setup` have run. Paths are relative to `root`.
+    pub fn prepare(root: &Path, from: Option<&Path>, setup: &[Vec<String>], env: &BTreeMap<String, String>) -> Result<Base> {
         let folder = temp()?;
-        if let Some(from) = &target.folder {
-            let from = config.root.join(from);
+        if let Some(from) = from {
+            let from = root.join(from);
             copy_tree(&from, folder.path()).with_context(|| format!("cannot copy {}", from.display()))?;
         }
-        for argv in &target.setup {
-            let mut command = proc::command(&argv_from(&config.root, argv), folder.path());
-            let out = proc::output_with_timeout(command.envs(&target.env), SETUP_TIMEOUT).with_context(|| format!("setup command {argv:?}"))?;
+        for argv in setup {
+            let mut command = proc::command(&argv_from(root, argv), folder.path());
+            let out = proc::output_with_timeout(command.envs(env), SETUP_TIMEOUT).with_context(|| format!("setup command {argv:?}"))?;
             if !out.status.success() {
                 bail!("setup command {argv:?} failed ({}): {}", out.status, String::from_utf8_lossy(&out.stderr).trim());
             }

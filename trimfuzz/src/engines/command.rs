@@ -78,9 +78,13 @@ struct Again<'a> {
     oracle: Oracle,
 }
 
+fn prepare(config: &Config, target: &Target) -> Result<Base> {
+    Base::prepare(&config.root, target.folder.as_deref(), &target.setup, &target.env)
+}
+
 impl<'a> Again<'a> {
     fn new(config: &Config, target: &'a Target, stop: &'a AtomicBool) -> Result<Again<'a>> {
-        Ok(Again { runner: Runner::new(config, target, stop), base: Base::prepare(config, target)?, oracle: Oracle::new(target)? })
+        Ok(Again { runner: Runner::new(config, target, stop), base: prepare(config, target)?, oracle: Oracle::new(target)? })
     }
 
     /// `None` when the system cannot pass the input on.
@@ -141,7 +145,7 @@ fn fuzz(config: &Config, target: &Target, options: &Options, stop: &AtomicBool) 
         config,
         runner: Runner::new(config, target, stop),
         oracle: Oracle::new(target)?,
-        base: Base::prepare(config, target)?,
+        base: prepare(config, target)?,
         log: Mutex::new(store.log()?),
         store,
         state: Mutex::default(),

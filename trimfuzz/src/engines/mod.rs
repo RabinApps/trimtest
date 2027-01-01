@@ -12,6 +12,7 @@ pub mod api;
 mod app_errors;
 pub mod cargo_fuzz;
 pub mod command;
+pub mod desktop;
 pub mod ios;
 pub mod sql;
 mod tool;

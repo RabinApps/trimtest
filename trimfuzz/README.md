@@ -14,6 +14,7 @@ One tool for every repository: a repository needs only a `trimfuzz.toml`. It can
 | [`[[website]]`](#websites) | A site, by clicking and typing in Chromium | Bombadil |
 | [`[[android]]`](#android-apps-experimental) | An Android app. Experimental, and only tried on an emulator | monkey |
 | [`[[ios]]`](#ios-apps-experimental) | An iOS app, in the simulator of a Mac. Experimental | XCUITest |
+| [`[[desktop]]`](#desktop-apps-experimental) | A desktop app on Linux. Experimental | trimfuzz itself, through xa11y |
 
 It is not published. Use it only on software that you own or may test.
 
@@ -22,6 +23,8 @@ It is not published. Use it only on software that you own or may test.
 ```sh
 cargo install --git https://github.com/RabinApps/trimtest --rev <commit> --locked trimfuzz
 ```
+
+Add `--features desktop` to fuzz desktop apps. On Linux that needs one more library: `libxkbcommon-dev` on Debian and Ubuntu.
 
 ## Use
 
@@ -437,6 +440,49 @@ nothing handled.
 - On a slow Mac one step can take three seconds, so give it ten minutes or more.
 - An error in JavaScript inside a web view, as in a Capacitor app, is not seen unless it ends the app.
 - If trimfuzz itself is killed, the test may go on until its session is over.
+
+## Desktop apps (experimental)
+
+Linux only so far. trimfuzz uses the app the way a screen reader does: it asks for the buttons, fields, menus and sliders in
+its window, and presses or fills in one of them. It never moves the mouse or presses a key, so it cannot reach another
+window. Tried on a small GTK 3 app with planted bugs, GNOME Calculator (GTK 4) and Mousepad (GTK 3).
+
+```toml
+[[desktop]]
+name = "shop"
+command = ["build/shop"]
+```
+
+```sh
+dbus-run-session -- xvfb-run -a trimfuzz fuzz shop --time 600
+```
+
+That gives the app a screen of its own. On Debian and Ubuntu it needs the packages `dbus`, `xvfb`, `xauth` and
+`at-spi2-core`. Without `dbus-run-session` and `xvfb-run` the windows open on your own screen.
+
+| Key | Meaning |
+|---|---|
+| `name`, `command` | Required. The command must run for as long as the window is open |
+| `folder`, `setup`, `env` | As for a command-line program. Every session gets a new copy of `folder` |
+| `actions` | Steps in one session, 100 by default. Every session starts the app again |
+| `avoid` | Elements to leave alone, as regular expressions for their name |
+| `hang` | Seconds without an answer before the app counts as stuck, 10 by default |
+| `ok_exit`, `fail_output` | As for a command-line program |
+
+What counts as a failure: a crash, a Rust panic, an error in Python, Java or Dart that nothing handled (also when the app
+goes on after it), an app that is stuck, and too much memory (`memory_mb`).
+
+- **The app gets an empty home folder** for every session, so it does not see or change your settings. It can still change
+  other files that you can, and talk to the services on the session bus. `dbus-run-session` gives it a bus of its own.
+- **A failure is a list of steps**, such as `press button "Pay"`. `replay` does them again, and `minimize` leaves out those that
+  are not needed.
+- It does one to six steps in a second, fewer when a window holds much, so give it time.
+- It finds only what the app tells assistive technology. It cannot draw, drag, or press a shortcut. An Electron app needs
+  the argument `--force-renderer-accessibility`.
+- GTK 3 tells nothing while it waits for a dialog in `gtk_dialog_run` that a button opened. The session ends there, and the
+  result says how many did. trimfuzz then uses that button less often.
+- An app that is stuck while it waits for an answer from the network is taken for one that waits for a click.
+- Python code that logs an error it has handled, with its traceback, looks the same as one that nothing handled.
 
 ## Safety
 

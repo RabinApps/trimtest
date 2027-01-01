@@ -2,6 +2,7 @@
 use crate::engines::android::Android;
 use crate::engines::api::Api;
 use crate::engines::cargo_fuzz::{self, FuzzTarget};
+use crate::engines::desktop::Desktop;
 use crate::engines::ios::Ios;
 use crate::engines::sql::Sql;
 use crate::engines::website::Website;
@@ -36,6 +37,8 @@ struct Raw {
     android: Vec<Android>,
     #[serde(default)]
     ios: Vec<Ios>,
+    #[serde(default)]
+    desktop: Vec<Desktop>,
 }
 
 /// Whether programs may use the network. This computer itself (loopback) can always be reached.
@@ -135,6 +138,7 @@ pub struct Config {
     pub websites: Vec<Website>,
     pub android: Vec<Android>,
     pub ios: Vec<Ios>,
+    pub desktop: Vec<Desktop>,
 }
 
 impl Config {
@@ -148,8 +152,19 @@ impl Config {
     pub fn parse(text: &str, root: PathBuf) -> Result<Config> {
         let raw: Raw = toml::from_str(text)?;
         let cargo_fuzz = cargo_fuzz::expand(raw.cargo_fuzz, &root)?;
-        let config =
-            Config { root, network: raw.network, limits: raw.limits, targets: raw.targets, cargo_fuzz, sql: raw.sql, apis: raw.apis, websites: raw.websites, android: raw.android, ios: raw.ios };
+        let config = Config {
+            root,
+            network: raw.network,
+            limits: raw.limits,
+            targets: raw.targets,
+            cargo_fuzz,
+            sql: raw.sql,
+            apis: raw.apis,
+            websites: raw.websites,
+            android: raw.android,
+            ios: raw.ios,
+            desktop: raw.desktop,
+        };
         let engines = config.engines();
         for (i, e) in engines.iter().enumerate() {
             check_name(e.name()).and_then(|()| e.check(&config)).with_context(|| format!("target `{}`", e.name()))?;
@@ -168,7 +183,15 @@ impl Config {
         fn all<E: Engine>(targets: &[E]) -> impl Iterator<Item = &dyn Engine> {
             targets.iter().map(|t| t as &dyn Engine)
         }
-        all(&self.targets).chain(all(&self.cargo_fuzz)).chain(all(&self.apis)).chain(all(&self.sql)).chain(all(&self.websites)).chain(all(&self.android)).chain(all(&self.ios)).collect()
+        all(&self.targets)
+            .chain(all(&self.cargo_fuzz))
+            .chain(all(&self.apis))
+            .chain(all(&self.sql))
+            .chain(all(&self.websites))
+            .chain(all(&self.android))
+            .chain(all(&self.ios))
+            .chain(all(&self.desktop))
+            .collect()
     }
 
     pub fn limits_of(&self, target: &Target) -> Limits {
