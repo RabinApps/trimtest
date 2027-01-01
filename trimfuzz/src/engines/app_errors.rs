@@ -1,7 +1,8 @@
-//! Errors that look the same on Android and iOS: those of JavaScript in React Native, and of Dart in Flutter.
+//! Errors of the languages that apps bring along: JavaScript in React Native and in web views, and Dart in Flutter.
 //!
 //! The formats come from the code that writes them. React Native: `ExceptionsManagerModule.kt`, `JSStackTrace.kt` and
-//! `RCTAssert.m`. Flutter: `runtime/dart_vm_initializer.cc` in the engine, and `foundation/assertions.dart`.
+//! `RCTAssert.m`. Flutter: `runtime/dart_vm_initializer.cc` in the engine, and `foundation/assertions.dart`. Capacitor:
+//! `BridgeWebChromeClient.java`, `native-bridge.ts` and `WebViewDelegationHandler.swift`.
 use crate::oracle::{steady, Failure, Kind};
 use regex::Regex;
 use std::sync::LazyLock;
@@ -20,6 +21,8 @@ macro_rules! pattern {
 }
 pattern!(JS_FRAME, r"^(.*)@((?:[\w.-]+:)?-?\d+(?::\d+)?)$");
 pattern!(CONSOLE, r#":CONSOLE[:(]\d+\)?\] "Uncaught (?:\(in promise\) )?(.*)", source: (.*) \((\d+)\)$"#);
+pattern!(CAPACITOR, r"^File: (.*) - Line (\d+) - Msg: Uncaught (?:\(in promise\) )?(.*)$");
+pattern!(CAPACITOR_PLACE, r"^⚡️  .*:(\d+:\d+)$");
 pattern!(DART_FRAME, r"^#\d+\s+(.+)$");
 pattern!(DART_THROWN, r"^The following (.+?) was thrown");
 
@@ -40,6 +43,44 @@ fn error_name(error: &str) -> String {
     steady(error.split_once(": ").map_or(error, |(name, _)| name))
 }
 
+/// An error in a page, at a line of one of its files. The address of the file differs between computers.
+fn in_page(error: &str, url: &str, line: &str) -> String {
+    let file = url.split(['?', '#']).next().unwrap_or_default().rsplit('/').next().unwrap_or_default();
+    format!("JavaScript {} at {}:{line}", error_name(error), if file.is_empty() { "the page" } else { file })
+}
+
+/// Every error that nothing handled in the web views of an Android app. Capacitor writes them to the log like this:
+/// `File: https://localhost/a.js - Line 1 - Msg: Uncaught TypeError: x`
+/// For a web view whose app does not do that itself, Chromium does, in its own way. What the app logs lacks the `Uncaught`.
+pub fn android_page_errors(lines: &[&str]) -> Vec<Seen> {
+    let found = lines.iter().filter_map(|line| {
+        let signature = match (CAPACITOR.captures(line), CONSOLE.captures(line)) {
+            (Some(c), _) => in_page(&c[3], &c[1], &c[2]),
+            (_, Some(c)) => in_page(&c[1], &c[2], &c[3]),
+            _ => return None,
+        };
+        Some(seen(Kind::Uncaught, signature, &[line]))
+    });
+    found.collect()
+}
+
+/// Every error that nothing handled in the web view of an iOS app made with Capacitor, as a debug build prints them. What
+/// the app logs itself comes as `⚡️  [error] - ` and its text.
+pub fn ios_page_errors(lines: &[&str]) -> Vec<Seen> {
+    // It says "startup" at any time.
+    let starts = lines.iter().enumerate().filter(|(_, l)| l.contains("⚡️  ------ STARTUP JS ERROR ------")).map(|(at, _)| at);
+    let found = starts.filter_map(|at| {
+        let report = &lines[at..];
+        let error = report[1..].iter().find_map(|l| l.strip_prefix("⚡️  "))?;
+        let url = report.iter().position(|l| l.starts_with("⚡️  URL: "))?;
+        let place = CAPACITOR_PLACE.captures(report.get(url + 1)?)?;
+        // A browser says this when a layout takes more than one frame. Nothing is wrong then.
+        let harmless = error.starts_with("ResizeObserver loop");
+        (!harmless).then(|| seen(Kind::Uncaught, in_page(error, &report[url]["⚡️  URL: ".len()..], &place[1]), &report[..url + 2]))
+    });
+    found.collect()
+}
+
 /// Every error that nothing handled in the pages and in Node, as Chromium and Electron write them with the option
 /// `--enable-logging=stderr`:
 /// `[1:0101/1:INFO:CONSOLE:1] "Uncaught TypeError: x", source: file:///a.html (1)`
@@ -47,8 +88,7 @@ pub fn electron_errors(lines: &[&str]) -> Vec<Seen> {
     let mut found = Vec::new();
     for (at, line) in lines.iter().enumerate() {
         if let Some(c) = CONSOLE.captures(line) {
-            let file = c[2].split(['?', '#']).next().unwrap_or_default().rsplit('/').next().unwrap_or_default();
-            found.push(seen(Kind::Uncaught, format!("JavaScript {} at {file}:{}", error_name(&c[1]), &c[3]), &lines[at..=at]));
+            found.push(seen(Kind::Uncaught, in_page(&c[1], &c[2], &c[3]), &lines[at..=at]));
         } else if let Some((_, error)) = line.split_once("UnhandledPromiseRejectionWarning: ") {
             let place = lines[at + 1..].iter().map_while(|l| l.trim().strip_prefix("at ")).next().unwrap_or("an unknown place");
             let place = place.trim_end_matches(')').rsplit(['/', '(']).next().unwrap_or(place);
@@ -130,6 +170,26 @@ mod tests {
         let found = electron_errors(&log.lines().collect::<Vec<_>>());
         let signatures: Vec<&str> = found.iter().map(|s| s.failure.signature.as_str()).collect();
         assert_eq!(signatures, ["JavaScript TypeError at e.html:1", "JavaScript RangeError at a.js:40", "JavaScript Error at e.js:2:151"]);
+    }
+
+    /// After `logJSError` in Capacitor 9.2.1, and not a recording. The terminal that it prints to ends lines with `\r\n`.
+    #[test]
+    fn reads_the_errors_of_capacitor_on_ios() {
+        let error = |message: &str, url: &str, place: &str| {
+            format!("\n⚡️  ------ STARTUP JS ERROR ------\n\n⚡️  {message}\n⚡️  URL: {url}\n⚡️  {place}\n\n⚡️  See above for help with debugging blank-screen issues\n").replace('\n', "\r\n")
+        };
+        let log = [
+            "⚡️  Loading app at capacitor://localhost...\r\n⚡️  [error] - {\"line\":8,\"column\":16}\r\n⚡️  [error] - SyntaxError: handled\r\n".to_string(),
+            error("TypeError: undefined is not an object (evaluating 'last.price')", "capacitor://localhost/shop.js", "shop.js:8:16"),
+            error("Error: two\nlines", "capacitor://localhost/", ":3:1"),
+            error("ResizeObserver loop completed with undelivered notifications.", "capacitor://localhost/", ":0:0"),
+            "\r\n⚡️  ------ STARTUP JS ERROR ------\r\n\r\n⚡️  TypeError: cut o".to_string(),
+        ]
+        .concat();
+        let found = ios_page_errors(&log.lines().collect::<Vec<_>>());
+        let signatures: Vec<&str> = found.iter().map(|s| s.failure.signature.as_str()).collect();
+        assert_eq!(signatures, ["JavaScript TypeError at shop.js:8:16", "JavaScript Error at the page:3:1"]);
+        assert!(found[0].text.contains("last.price") && !found[0].text.contains("handled"), "{}", found[0].text);
     }
 
     #[test]

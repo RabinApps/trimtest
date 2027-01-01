@@ -56,7 +56,11 @@ fn simctl(state: &Path, args: &[&str]) -> i32 {
             eprintln!("No such file or directory");
             2
         }
-        ["terminate", UDID, _] => 0,
+        ["launch", "--console-pty", "--terminate-running-process", UDID, APP] => console(state),
+        ["terminate", UDID, _] => {
+            let _ = std::fs::remove_file(state.join("running"));
+            0
+        }
         ["spawn", UDID, "launchctl", "list"] => {
             println!("PID\tStatus\tLabel\n-\t0\tcom.apple.x\n4321\t0\tUIKitApplication:{APP}[8f1c][rb-legacy]");
             0
@@ -72,6 +76,24 @@ fn simctl(state: &Path, args: &[&str]) -> i32 {
         }
         _ => panic!("the stand-in does not know simctl {args:?}"),
     }
+}
+
+/// Shows what the app prints until the app ends.
+fn console(state: &Path) -> i32 {
+    println!("{APP}: 4321\r");
+    if bug(state) == "page, unheard" {
+        return 1;
+    }
+    std::fs::write(state.join("running"), "").expect("the state");
+    while state.join("running").exists() {
+        if state.join("printing").exists() {
+            // As `logJSError` in Capacitor 9.2.1 prints it, after an error that the app had handled.
+            println!("⚡️  [error] - SyntaxError: handled\r\n\r\n⚡️  ------ STARTUP JS ERROR ------\r\n\r\n⚡️  TypeError: undefined is not an object (evaluating 'last.price')\r\n⚡️  URL: capacitor://localhost/shop.js\r\n⚡️  shop.js:8:16\r\n\r\n⚡️  See above for help with debugging blank-screen issues\r");
+            std::fs::remove_file(state.join("printing")).expect("the state");
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    0
 }
 
 fn xcodebuild(state: &Path, args: &[&str]) -> i32 {
@@ -105,6 +127,7 @@ fn test(state: &Path, bug: &str) -> i32 {
     let plan = std::fs::read(std::env::var_os("TEST_RUNNER_TRIMFUZZ_PLAN").expect("the plan")).expect("the plan");
     let plan: Value = serde_json::from_slice(&plan).expect("the plan");
     assert_eq!(plan["app"], APP);
+    assert_eq!(plan["running"], state.join("Shop.app/capacitor.config.json").exists());
     let mut trace = std::fs::File::options().append(true).open(plan["trace"].as_str().expect("a path")).expect("the trace");
     let mut write = |line: Value| writeln!(trace, "{line}").expect("the trace");
     let _ = std::fs::remove_file(state.join("frozen"));
@@ -141,7 +164,7 @@ fn test(state: &Path, bug: &str) -> i32 {
                 if bug == "hang" {
                     std::thread::sleep(Duration::from_secs(600));
                 }
-                if bug != "dart" {
+                if !["dart", "page"].contains(&bug) {
                     write(json!({ "end": "gone" }));
                     return 0;
                 }
@@ -159,6 +182,13 @@ fn broken(state: &Path, bug: &str) -> bool {
     let more = match bug {
         "hang" | "dart" => {
             std::fs::write(state.join("frozen"), "").expect("the state");
+            return true;
+        }
+        "page" => {
+            std::fs::write(state.join("printing"), "").expect("the state");
+            while state.join("printing").exists() {
+                std::thread::sleep(Duration::from_millis(1));
+            }
             return true;
         }
         "quiet" => return true,

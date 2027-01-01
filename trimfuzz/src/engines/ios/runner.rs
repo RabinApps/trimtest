@@ -57,6 +57,8 @@ pub fn from_lines(input: &[u8]) -> Result<Vec<Action>> {
 #[derive(Debug, Serialize)]
 pub struct Plan<'a> {
     pub app: &'a str,
+    /// The app was started already, and the test only brings it to the front.
+    pub running: bool,
     pub trace: PathBuf,
     pub seed: u64,
     pub count: u32,

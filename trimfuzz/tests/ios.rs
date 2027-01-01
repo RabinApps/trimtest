@@ -157,6 +157,16 @@ fn finds_an_error_in_dart_after_which_the_app_goes_on() {
 }
 
 #[test]
+fn finds_an_error_in_the_web_view_of_a_capacitor_app() {
+    let p = Project::new("page", "");
+    std::fs::write(p.path("xcode/Shop.app/capacitor.config.json"), "{}").unwrap();
+    p.finds("uncaught", "JavaScript TypeError at shop.js:8:16");
+    p.state("bug", "page, unheard");
+    let summary = p.fuzz();
+    assert!(summary["notes"].to_string().contains("or in a web view may have gone unseen"), "{summary:#}");
+}
+
+#[test]
 fn an_app_without_bugs_has_no_failures() {
     let p = Project::new("none", "app = \"Shop.app\"\nfresh = true\navoid = [\"^Delete\"]");
     let summary = p.fuzz();
