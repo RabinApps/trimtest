@@ -79,7 +79,14 @@ the selection as uncertain and runs the whole Vitest suite on any change it trac
 is built from other files and sets `includeSource`, a `root` of its own in a member's config, or setup files that cannot
 be read. A config that changes its object
 after declaring it (also through an alias or destructuring), or uses string escapes, counts as unreadable too, and so
-does a value named by a constant that a config function shadows. A second Vitest config that you run with `-c` is not read.
+does a value named by a constant that a config function shadows.
+
+When the `test` script in `package.json`, or a script that it starts, runs Vitest again with another config
+(`vitest run --config vite.shared.config.ts`), that config is a runner of its own: `vitest@app#shared`. It has the tests that
+its config includes, and its own aliases and setup files. A test that two configs include runs with both, as it does in
+`npm test`. A config that only other scripts name
+(`test:integration`) is not read, as such tests often need a database or a browser. trimtest warns when it can't read the config.
+In a workspace whose root has a Vitest project, only the root's `test` script counts.
 
 ## Static graph
 

@@ -604,6 +604,7 @@ impl Adapter for Js {
         let name = if self.root.is_empty() { f.to_string() } else { format!("{f}@{}", self.root) };
         match (self.flavor, &self.peers.playwright) {
             (Flavor::Playwright, Some(pw)) if !pw.default => format!("{name}#{}", pw.label),
+            (Flavor::Vitest, _) => self.peers.vitest_config.iter().fold(name, |n, (_, label)| format!("{n}#{label}")),
             _ => name,
         }
     }
@@ -689,6 +690,10 @@ impl Adapter for Js {
                 _ => candidate && !skip_e2e,
             }
         };
+        // Vitest runs once for each config, and each run has the tests of that config.
+        let by_other_config =
+            self.flavor == Flavor::Vitest && self.peers.vitest_more.iter().any(|v| v.matches(rel)) && (!candidate || self.peers.vitest_config.is_none() && self.peers.vitest_only_more);
+        let is_test = is_test && !by_other_config;
         if is_test {
             if let Some(pw) = self.peers.playwright.as_ref().filter(|_| self.flavor == Flavor::Playwright) {
                 imports.extend(pw.app.entries.iter().map(|p| format!("{SERVER_SPEC}{p}")));
@@ -756,7 +761,8 @@ impl Adapter for Js {
     }
     fn full_run_needs_files(&self) -> bool {
         // A bare `node --test` globs every test-like file, including other runners'.
-        matches!(self.flavor, Flavor::NodeTest | Flavor::NodeScript)
+        // So does a bare `vitest run`, when its tests belong to a run with another config.
+        matches!(self.flavor, Flavor::NodeTest | Flavor::NodeScript) || self.flavor == Flavor::Vitest && self.peers.vitest_only_more && self.peers.vitest_config.is_none()
     }
     fn records_test_file(&self) -> bool {
         !matches!(self.flavor, Flavor::Bun | Flavor::Deno | Flavor::Cypress | Flavor::Wdio | Flavor::Tape | Flavor::ClaudePlugin)
@@ -947,6 +953,9 @@ impl Adapter for Js {
             if let Some(pw) = self.peers.playwright.as_ref().filter(|p| !p.default) {
                 argv.extend(["-c".to_string(), pw.config.clone()]);
             }
+        }
+        if let Some(v) = self.peers.vitest_config.as_ref().filter(|_| self.flavor == Flavor::Vitest) {
+            argv.extend(["--config".to_string(), v.0.clone()]);
         }
         if !all {
             if self.flavor == Flavor::Jest {

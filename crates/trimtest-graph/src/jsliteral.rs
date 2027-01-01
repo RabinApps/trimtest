@@ -389,6 +389,24 @@ fn eval(node: Node, src: &[u8], scope: &Scope, depth: u32) -> Lit {
         "true" => Lit::Bool(true),
         "false" => Lit::Bool(false),
         "template_string" if named(node).iter().all(|n| n.kind() != "template_substitution") => string_value(node, src).map(Lit::Str).unwrap_or(Lit::Opaque),
+        "template_string" => {
+            // `${dir}/src`: a directory may only come first, and only a path may follow it.
+            let (mut dir, mut rest) = (None, String::new());
+            for (i, part) in named(node).into_iter().enumerate() {
+                let value = if part.kind() == "template_substitution" { named(part).first().map_or(Lit::Opaque, |n| again(*n)) } else { Lit::Str(text(part, src).to_string()) };
+                match value {
+                    Lit::Str(s) => rest.push_str(&s),
+                    Lit::Here(p) if i == 0 => dir = Some(p),
+                    _ => return Lit::Opaque,
+                }
+            }
+            match dir {
+                None => Lit::Str(rest),
+                Some(d) if rest.is_empty() => Lit::Here(d),
+                Some(d) if rest.starts_with('/') => Lit::Here(format!("{}{rest}", if d.is_empty() { "." } else { &d })),
+                Some(_) => Lit::Opaque,
+            }
+        }
         "regex" => {
             let field = |f: &str| node.child_by_field_name(f).map(|n| text(n, src).to_string()).unwrap_or_default();
             Lit::Regex(field("pattern"), field("flags"))
@@ -484,5 +502,32 @@ fn lookup(name: &str, src: &[u8], scope: &Scope, depth: u32) -> Lit {
     match scope.consts.iter().find(|(n, _)| n == name) {
         Some((_, v)) => eval(*v, src, scope, depth + 1),
         None => scope.imports.iter().find(|(n, _)| n == name).map(|(_, v)| v.clone()).unwrap_or(Lit::Opaque),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn read(value: &str, here: &str) -> Lit {
+        let src = format!("const dir = import.meta.dirname; const sub = resolve(dir, 'src'); const n = 'x'; export default {value};");
+        js_config_with(Lang::TypeScript, &src, here, &|_| Lit::Opaque)
+    }
+
+    #[test]
+    fn a_template_string_continues_a_path_that_it_starts_with() {
+        for (value, here, want) in [
+            ("`${sub}/`", "app", Lit::Here("app/src/".into())),
+            ("`${sub}/${n}-${n}.ts`", "app", Lit::Here("app/src/x-x.ts".into())),
+            ("`${dir}/e2e`", "", Lit::Here("./e2e".into())),
+            ("`a/${n}`", "app", Lit::Str("a/x".into())),
+            ("`plain`", "app", Lit::Str("plain".into())),
+            // No path that is known: text glued to a directory, a directory after text, a value made at run time.
+            ("`${sub}x`", "app", Lit::Opaque),
+            ("`a/${sub}`", "app", Lit::Opaque),
+            ("`${sub}/${make()}`", "app", Lit::Opaque),
+        ] {
+            assert_eq!(read(value, here), want, "{value}");
+        }
     }
 }
