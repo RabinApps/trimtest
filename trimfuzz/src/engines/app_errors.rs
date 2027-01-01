@@ -23,6 +23,7 @@ pattern!(JS_FRAME, r"^(.*)@((?:[\w.-]+:)?-?\d+(?::\d+)?)$");
 pattern!(CONSOLE, r#":CONSOLE[:(]\d+\)?\] "Uncaught (?:\(in promise\) )?(.*)", source: (.*) \((\d+)\)$"#);
 pattern!(CAPACITOR, r"^File: (.*) - Line (\d+) - Msg: Uncaught (?:\(in promise\) )?(.*)$");
 pattern!(CAPACITOR_PLACE, r"^⚡️  .*:(\d+:\d+)$");
+pattern!(CAPACITOR_OTHER, r"^⚡️  (?:\[\w+\] - |TO JS|To Native)");
 pattern!(DART_FRAME, r"^#\d+\s+(.+)$");
 pattern!(DART_THROWN, r"^The following (.+?) was thrown");
 
@@ -68,15 +69,19 @@ pub fn android_page_errors(lines: &[&str]) -> Vec<Seen> {
 /// the app logs itself comes as `⚡️  [error] - ` and its text.
 pub fn ios_page_errors(lines: &[&str]) -> Vec<Seen> {
     // It says "startup" at any time.
-    let starts = lines.iter().enumerate().filter(|(_, l)| l.contains("⚡️  ------ STARTUP JS ERROR ------")).map(|(at, _)| at);
-    let found = starts.filter_map(|at| {
-        let report = &lines[at..];
+    let starts = |line: &str| line.contains("⚡️  ------ STARTUP JS ERROR ------");
+    // Capacitor prints a report line by line, and at the same time what the page logs or asks of it.
+    let lines: Vec<&str> = lines.iter().filter(|l| !CAPACITOR_OTHER.is_match(l)).copied().collect();
+    let found = (0..lines.len()).filter(|at| starts(lines[*at])).filter_map(|at| {
+        let end = lines[at + 1..].iter().position(|l| starts(l)).map_or(lines.len(), |next| at + 1 + next);
+        let report = &lines[at..end];
         let error = report[1..].iter().find_map(|l| l.strip_prefix("⚡️  "))?;
         let url = report.iter().position(|l| l.starts_with("⚡️  URL: "))?;
-        let place = CAPACITOR_PLACE.captures(report.get(url + 1)?)?;
+        let after = report[url + 1..].iter().position(|l| l.starts_with("⚡️  "))?;
+        let place = CAPACITOR_PLACE.captures(report[url + 1 + after])?;
         // A browser says this when a layout takes more than one frame. Nothing is wrong then.
         let harmless = error.starts_with("ResizeObserver loop");
-        (!harmless).then(|| seen(Kind::Uncaught, in_page(error, &report[url]["⚡️  URL: ".len()..], &place[1]), &report[..url + 2]))
+        (!harmless).then(|| seen(Kind::Uncaught, in_page(error, &report[url]["⚡️  URL: ".len()..], &place[1]), &report[..url + 2 + after]))
     });
     found.collect()
 }
@@ -190,6 +195,22 @@ mod tests {
         let signatures: Vec<&str> = found.iter().map(|s| s.failure.signature.as_str()).collect();
         assert_eq!(signatures, ["JavaScript TypeError at shop.js:8:16", "JavaScript Error at the page:3:1"]);
         assert!(found[0].text.contains("last.price") && !found[0].text.contains("handled"), "{}", found[0].text);
+    }
+
+    /// Capacitor prints the two from different threads.
+    #[test]
+    fn a_line_of_the_console_can_stand_anywhere_in_a_report_of_capacitor() {
+        let report = ["⚡️  ------ STARTUP JS ERROR ------", "", "⚡️  TypeError: x", "⚡️  URL: capacitor://localhost/shop.js", "⚡️  shop.js:8:16", ""];
+        for at in 0..=report.len() {
+            for other in ["⚡️  [error] - {\"line\":8,\"column\":16}", "⚡️  [log] - two\nlines", "⚡️  TO JS undefined", "⚡️  To Native ->  App addListener 1"] {
+                let mut lines = report.to_vec();
+                lines.splice(at..at, other.lines());
+                let signatures: Vec<String> = ios_page_errors(&lines).into_iter().map(|s| s.failure.signature).collect();
+                assert_eq!(signatures, ["JavaScript TypeError at shop.js:8:16"], "{lines:?}");
+            }
+        }
+        let cut = ["⚡️  ------ STARTUP JS ERROR ------", "⚡️  Error: cut off"];
+        assert_eq!(ios_page_errors(&[&cut[..], &report[..]].concat()).len(), 1);
     }
 
     #[test]
