@@ -496,7 +496,7 @@ goes on after it), an app that is stuck, and too much memory (`memory_mb`).
   The last argument lets trimfuzz ask each page whether it still works. **Without it, a page that is stuck or that crashed is not
   noticed** as long as the main process goes on. Every page of the app counts, also a hidden one that works for longer than `hang`.
   With it, trimfuzz answers `alert` and `confirm` with OK, and while the app runs, other programs on your computer can control it too.
-- An Electron page that waits for a dialog of the main process, or for an answer that never comes, is not called stuck. The session ends there.
+- An Electron page that waits for a dialog of the main process, or for an answer that never comes, is not called stuck. Neither is one that is stuck outside of JavaScript, such as in `execSync`. The session ends there.
 - **Flutter** apps need the debug build that `trimfuzz discover` names. Any other build keeps errors out of the output. On Windows,
   Flutter lets assistive technology press things but not type, so fields stay empty.
 - **React Native** apps need a release build. trimfuzz can only press what has `onAccessibilityTap`, the same function as

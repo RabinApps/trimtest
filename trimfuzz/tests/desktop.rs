@@ -194,13 +194,13 @@ fn finds_a_stuck_and_a_crashed_page_of_an_electron_app() {
 #[test]
 fn an_electron_page_that_waits_is_not_stuck() {
     if let Some(electron) = framework("TRIMFUZZ_TEST_ELECTRON") {
-        for avoid in ["^(Ask|Wait)$", "^(Tell|Wait)$", "^(Tell|Ask)$"] {
+        for avoid in ["^(Ask|Wait|Look)$", "^(Ask|Wait|Tell)$", "^(Tell|Wait|Look)$", "^(Tell|Ask|Look)$"] {
             let shop = Shop::new("", "");
             let config = format!("[[desktop]]\nname = 'shop'\ncommand = {:?}\nhang = 2\navoid = ['{avoid}']\n", with_pages(&electron, "dialogs.html"));
             std::fs::write(shop.0.path().join("trimfuzz.toml"), config).unwrap();
             let out = shop.run(&["fuzz", "--time", "10"]);
             assert!(out.status.success(), "{avoid}: {}", text(&out));
-            // trimfuzz closes an `alert` and goes on.
+            // trimfuzz closes an `alert` and goes on, and so it does after an answer that was slow.
             assert_eq!(text(&out).contains("ended early, at a dialog"), !avoid.contains("Ask|Wait"), "{avoid}: {}", text(&out));
         }
     }

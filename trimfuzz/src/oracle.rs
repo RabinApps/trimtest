@@ -240,6 +240,9 @@ fn crashed(status: std::process::ExitStatus) -> Option<String> {
         // An exception while the app handled a message to its window, whatever it was. The same crash ends with this at one
         // time and with its own code at another, so it has to have one name.
         0xc000_041d => 0xc000_0005,
+        // Chromium ends this way when it crashed and has nowhere to send a report to, as in an Electron app without a crash reporter.
+        // See `kTerminationCodeNotConnectedToHandler` in Crashpad.
+        0xffff_7003 => return Some("crash of Chromium".into()),
         code => code,
     };
     // Windows reports an exception as an error status, such as 0xc0000005 for a bad memory access.
@@ -260,6 +263,7 @@ mod tests {
         assert_eq!(name(0xc000_0005).unwrap(), "exception 0xc0000005");
         assert_eq!(name(0xc000_041d), name(0xc000_0005));
         assert_eq!(name(0xc000_013a), None);
+        assert_eq!(name(0xffff_7003).unwrap(), "crash of Chromium");
     }
 
     #[test]

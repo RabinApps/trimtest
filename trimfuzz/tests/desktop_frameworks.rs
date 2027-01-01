@@ -56,7 +56,7 @@ fn finds_all(app: &Path, bugs: &[&str]) -> String {
 #[test]
 fn electron() {
     if let Some(app) = app("TRIMFUZZ_TEST_ELECTRON_APP") {
-        let crash = if cfg!(windows) { "exception 0xc0000005" } else { "segmentation fault" };
+        let crash = if cfg!(windows) { "crash of Chromium" } else { "segmentation fault" };
         finds_all(&app, &["JavaScript TypeError at index.html:5", &format!(r#"{crash} after press button "Pay""#)]);
     }
 }
