@@ -48,6 +48,7 @@ export default defineConfig({
         { label: 'Languages', items: ['languages/python', 'languages/javascript', 'languages/rust', 'languages/jvm', 'languages/cpp', 'languages/meson', 'languages/sql', 'languages/shell', 'languages/others'] },
         { label: 'Guides', items: ['guides/github-actions', 'guides/shared-baseline-cache', 'guides/sharding', 'guides/monorepos', 'guides/timeouts', 'guides/verify', 'guides/flaky-tests','guides/windows', 'guides/editor-integration', 'guides/troubleshooting'] },
         { label: 'Reference', items: ['reference/cli', 'reference/config', 'reference/exit-codes', 'reference/json-output', 'reference/support-matrix'] },
+        { label: 'trimfuzz', items: ['trimfuzz/overview', 'trimfuzz/config', 'trimfuzz/cargo-fuzz', 'trimfuzz/apis', 'trimfuzz/databases', 'trimfuzz/websites', 'trimfuzz/android', 'trimfuzz/ios', 'trimfuzz/desktop', 'trimfuzz/limits'] },
         { label: 'For AI agents', items: ['agents/for-ai-agents'] },
         { label: 'Trust', items: ['trust/soundness', 'trust/limits', 'trust/benchmarks', 'trust/changelog'] },
         { label: 'Compare', items: ['compare/test-impact-analysis', 'compare/pytest', 'compare/jest-vitest', 'compare/monorepo-tools'] },
