@@ -362,3 +362,29 @@ fn verify_discards_a_cache_left_in_its_own_prefix() {
     let j: serde_json::Value = serde_json::from_slice(&v.stdout).unwrap_or_else(|_| panic!("verify did not run:\n{text}"));
     assert_eq!(j["mutations"][0]["verdict"], "CAUGHT", "{text}");
 }
+
+/// The files without a config that unittest's own search leaves out or cannot load, each run for real.
+#[test]
+fn unittest_files_of_a_project_without_a_config_all_run() {
+    let case = |imports: &str, mark: &str| format!("import unittest\n{imports}\nclass T(unittest.TestCase):\n    def test_a(self):\n        print('ran-{mark}')\n");
+    let files = [
+        ("x/test_a.py", case("", "plain")),
+        ("x/tests/test_my-bus.py", case("", "hyphen")),
+        ("x/tests/test_r.py", case("from .helper import X", "relative")),
+        ("x/tests/b_test.py", case("from helper import X", "beside")),
+        ("x/tests/helper.py", "X = 1\n".to_string()),
+        ("x/shared.py", "import unittest\nclass Base(unittest.TestCase):\n    def test_b(self):\n        print('ran-' + self.mark)\n".to_string()),
+        ("x/test_inherits.py", "from shared import Base\nclass Child(Base):\n    mark = 'inherited'\ndel Base\n".to_string()),
+        ("x/lone/test_support.py", "class Fake(dict):\n    pass\n".to_string()),
+    ];
+    let d = repo(&files.iter().map(|(f, t)| (*f, t.as_str())).collect::<Vec<_>>());
+    let run = |args: &[&str]| {
+        let o = Command::new(env!("CARGO_BIN_EXE_trimtest")).arg("--root").arg(d.path()).arg("run").args(args).output().unwrap();
+        (o.status.success(), format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)))
+    };
+    let (ok, out) = run(&["--full"]);
+    for mark in ["plain", "hyphen", "relative", "beside", "inherited"] {
+        assert!(out.contains(&format!("ran-{mark}")), "{mark}: {out}");
+    }
+    assert!(ok, "a helper without tests is no failure: {out}");
+}

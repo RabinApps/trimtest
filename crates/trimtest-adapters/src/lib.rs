@@ -645,16 +645,19 @@ pub(crate) fn detect_with(root: &Path, cfg: &trimtest_core::config::Config, ws: 
                 let (pythonpath, doctest) = pytest_config(root, dir, names);
                 let loose = loose_py.contains(dir);
                 let mut runner = python::detect_runner(root, dir, if loose { &py_markers } else { &markers });
-                let mut nested: Vec<String> = vec![];
+                let (mut nested, mut unusual): (Vec<String>, Vec<String>) = Default::default();
+                let mut named = None;
                 if loose {
-                    nested = all_py.iter().chain(&loose_py).filter(|d| *d != dir && under_root(dir, d)).cloned().collect();
+                    nested = py_dirs.iter().chain(&loose_py).filter(|d| *d != dir && under_root(dir, d)).cloned().collect();
                     nested.sort();
                     nested.dedup();
-                }
-                let mut named = None;
-                if loose && runner == python::PyRunner::Unittest {
-                    named = python::unittest_files(root, dir, &py_markers, &nested);
-                    runner = if named.is_some() { runner } else { python::PyRunner::Pytest };
+                    let files = python::loose_files(root, dir, &py_markers, &nested);
+                    nested.extend(files.bazel);
+                    if runner == python::PyRunner::Unittest && files.functions {
+                        (runner, unusual) = (python::PyRunner::Pytest, files.unusual);
+                    } else if runner == python::PyRunner::Unittest {
+                        named = Some(files.named);
+                    }
                 }
                 python::Python {
                     runner,
@@ -664,6 +667,7 @@ pub(crate) fn detect_with(root: &Path, cfg: &trimtest_core::config::Config, ws: 
                     doctest,
                     test_files: python::pytest_test_files(root, dir, &markers),
                     nested,
+                    unusual,
                     named,
                 }
             }));
@@ -1021,6 +1025,7 @@ pub(crate) fn detect_with(root: &Path, cfg: &trimtest_core::config::Config, ws: 
                 doctest: false,
                 test_files: Default::default(),
                 nested: vec![],
+                unusual: vec![],
                 named: None,
             }));
         }
@@ -1138,7 +1143,7 @@ mod arg_safety {
     }
 
     fn py(runner: python::PyRunner) -> python::Python {
-        python::Python { runner, root: String::new(), prefix: vec![], extra_roots: vec![], doctest: false, test_files: Default::default(), nested: vec![], named: None }
+        python::Python { runner, root: String::new(), prefix: vec![], extra_roots: vec![], doctest: false, test_files: Default::default(), nested: vec![], unusual: vec![], named: None }
     }
 
     #[test]
