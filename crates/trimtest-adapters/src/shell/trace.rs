@@ -533,7 +533,9 @@ impl<'a> Reader<'a> {
         if self.rel(&real).is_none() && !real.starts_with(&self.repo.own) && real.is_file() {
             self.out.outside.entry(real.clone()).or_default();
             // Python only checks the time of the file that it has compiled.
-            self.out.outside.extend(compiled_from(&real).filter(|p| p.is_file()).map(|p| (p, false)));
+            if let Some(source) = compiled_from(&real).filter(|p| p.is_file()) {
+                self.out.outside.entry(source).or_default();
+            }
             self.left_behind(&real);
         }
     }
@@ -745,6 +747,7 @@ fn socket(c: &Call) -> Option<String> {
     local.then(|| format!("port:{port}"))
 }
 
-#[cfg(test)]
+// Traces come from Linux, and their paths are no paths on Windows.
+#[cfg(all(test, unix))]
 #[path = "trace_tests.rs"]
 mod tests;
