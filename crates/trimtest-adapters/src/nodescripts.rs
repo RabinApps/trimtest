@@ -155,7 +155,9 @@ fn node_command(segment: &str, cwd: &str) -> Option<NodeScript> {
     let mut words = crate::jsrunners::shell_words(segment).into_iter().peekable();
     let is_assignment = |w: &String| w.split_once('=').is_some_and(|(k, _)| !k.is_empty() && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'));
     // Words of the shell, and coverage tools that run what follows them.
-    while words.next_if(|w| matches!(w.as_str(), "if" | "then" | "!" | "time" | "c8" | "nyc")).is_some() {}
+    while let Some(word) = words.next_if(|w| matches!(w.as_str(), "if" | "then" | "!" | "time" | "c8" | "nyc")) {
+        while matches!(word.as_str(), "c8" | "nyc") && words.next_if(|w| w.starts_with('-')).is_some() {}
+    }
     let cross = words.next_if(|w| w == "cross-env").is_some();
     let mut env: Vec<String> = std::iter::from_fn(|| words.next_if(is_assignment)).collect();
     if !env.is_empty() {
@@ -237,15 +239,18 @@ fn resolve(root: &Path, rel: &str) -> Option<String> {
 
 /// The globs, relative to the repository, of the test files that the runner `script` starts: string literals such as
 /// `'tests/**/*.test.js'`. `None` when `src` is no runner, or when it names test files in a way that does not say where
-/// they are (`endsWith('.test.js')`).
+/// they are (`endsWith('.test.js')`) or that are left out.
 fn runner_globs(script: &NodeScript, src: &str) -> Option<Vec<String>> {
-    static NAMES: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-    if !["readdir", "glob"].iter().any(|w| src.contains(w)) || !src.contains("child_process") {
+    static LITERAL: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    // What a runner leaves out is not read, and a pattern of another shape means tests with other names.
+    let leaves_out = src.contains("ignore") || src.contains("exclude");
+    if !["readdir", "glob"].iter().any(|w| src.contains(w)) || !src.contains("child_process") || leaves_out {
         return None;
     }
-    let names = crate::util::re(&NAMES, r#"['"`]([^'"`\s]*\.(?:test|spec)\.[cm]?[jt]s)['"`]"#).captures_iter(src).map(|c| c[1].to_string());
-    let globs: Option<Vec<String>> =
-        names.map(|g| Some(g).filter(|g| g.contains("/*") && !g.starts_with(['*', '/', '$', '!']) && !g.contains("${")).and_then(|g| normalize(&join(&script.cwd, &g)))).collect();
+    let literals = crate::util::re(&LITERAL, r#"['"`]([^'"`\s]*(?:\*|\.(?:test|spec)\.[cm]?[jt]s)[^'"`\s]*)['"`]"#).captures_iter(src).map(|c| c[1].to_string());
+    let is_test = |g: &String| [".test.", ".spec."].iter().any(|m| file_name(g).contains(m)) && is_script(g);
+    let understood = |g: &String| is_test(g) && g.contains("/*") && !g.starts_with(['*', '/', '$', '!']) && !g.contains(['{', '(', '[', '?']);
+    let globs: Option<Vec<String>> = literals.map(|g| Some(g).filter(understood).and_then(|g| normalize(&join(&script.cwd, &g)))).collect();
     globs.filter(|g| !g.is_empty())
 }
 
@@ -340,8 +345,11 @@ fn started(root: &Path, markers: &Markers) -> Vec<(Start, NodeScript)> {
 fn plain_scripts(root: &Path, markers: &Markers) -> BTreeMap<String, Vec<NodeScript>> {
     let read = |rel: &str| std::fs::read_to_string(root.join(rel)).unwrap_or_default();
     let packages = Packages::new(markers);
-    // The frameworks the package of a file depends on, whose tests are found through them.
-    let uses = |rel: &str, name: &str| packages.of(parent(rel)).is_some_and(|d| crate::read(root, &d, "package.json").contains(&format!("\"{name}\"")));
+    // The frameworks that the package of a file, or one above it, depends on, whose tests are found through them.
+    let uses = |rel: &str, name: &str| {
+        let above = std::iter::successors(packages.of(parent(rel)), |d| packages.of(Some(d.as_str()).filter(|d| !d.is_empty()).map(parent)?));
+        above.into_iter().any(|d| crate::read(root, &d, "package.json").contains(&format!("\"{name}\"")))
+    };
     let has_framework = |rel: &str| ["jest", "mocha", "vitest", "@playwright/test", "jasmine", "ava", "cypress"].iter().any(|n| uses(rel, n));
     let mut scripts: BTreeMap<String, Vec<NodeScript>> = BTreeMap::new();
     let (others, sure): (Vec<_>, Vec<_>) = started(root, markers).into_iter().partition(|(s, _)| matches!(s, Start::Other | Start::Chore));
@@ -530,6 +538,16 @@ mod tests {
     }
 
     #[test]
+    fn a_framework_of_the_workspace_keeps_the_files_of_a_member() {
+        let f = found(&[
+            ("package.json", r#"{"devDependencies":{"jest":"31"}}"#),
+            ("packages/a/package.json", r#"{"scripts":{"test":"node tests/a.test.js"}}"#),
+            ("packages/a/tests/a.test.js", "describe('a', () => {});\n"),
+        ]);
+        assert!(f.scripts.is_empty());
+    }
+
+    #[test]
     fn a_runner_that_looks_elsewhere_is_the_test_and_one_that_changes_directory_is_followed() {
         let runner = |extra: &str| format!("const cp = require('child_process');\nconst all = require('fs').readdirSync('src').filter((f) => f.endsWith('.test.js'));\n{extra}");
         let (plain, moved) = (runner(""), runner("").replace("'.test.js'", "'deep/test/**/*.test.js'") + "cp.spawnSync('node', all, { cwd: __dirname });");
@@ -598,7 +616,13 @@ mod tests {
 
     #[test]
     fn a_runner_that_does_not_say_where_it_looks_is_the_test() {
-        for names in ["'**/*.test.js')", "'tests/**/*.test.js').filter((f) => f.endsWith('.test.mjs'))", "`${dir}/*.test.js`)"] {
+        for names in [
+            "'**/*.test.js')",
+            "'tests/**/*.test.js').filter((f) => f.endsWith('.test.mjs'))",
+            "`${dir}/*.test.js`)",
+            "'tests/**/*.test.js', { ignore: 'tests/wip/*.test.js' })",
+            "'tests/**/*.test.js').concat(glob('it/**/*.e2e.js'))",
+        ] {
             let runner = format!("{RUNS}{names};");
             let f = found(&[
                 ("package.json", r#"{"scripts":{"test":"node scripts/run-tests.js"}}"#),
@@ -644,6 +668,7 @@ mod tests {
     fn a_test_is_found_behind_shell_words_coverage_tools_and_subshells() {
         let found_in = |script: &str| commands(script, "").iter().map(|s| format!("{}>{}", s.cwd, s.rel)).collect::<Vec<_>>();
         assert_eq!(found_in("c8 node a.test.js"), [">a.test.js"]);
+        assert_eq!(found_in("c8 --reporter=lcov node a.test.js"), [">a.test.js"]);
         assert_eq!(found_in("if ! node a.test.js; then exit 1; fi"), [">a.test.js"]);
         assert_eq!(found_in("(cd sub && node a.test.js) && node b.test.js"), ["sub>sub/a.test.js", ">b.test.js"]);
     }
