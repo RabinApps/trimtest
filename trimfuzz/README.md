@@ -496,7 +496,29 @@ goes on after it), an app that is stuck, and too much memory (`memory_mb`).
   noticed** as long as the main process goes on. Every page of the app counts, also a hidden one that works for longer than `hang`.
   With it, trimfuzz answers `alert` and `confirm` with OK, and while the app runs, other programs on your computer can control it too.
 - An Electron page that waits for a dialog of the main process, or for an answer that never comes, is not called stuck. The session ends there.
-- **Flutter** apps work on Linux, in the debug build that `trimfuzz discover` names. Any other build keeps errors out of the output.
+- **Flutter** apps need the debug build that `trimfuzz discover` names. Any other build keeps errors out of the output. On Windows,
+  Flutter lets assistive technology press things but not type, so fields stay empty.
+- **React Native** apps need a release build. trimfuzz can only press what has `onAccessibilityTap`, the same function as
+  `onPress`: without it, neither react-native-windows nor react-native-macos offers a view to assistive technology as something to press.
+  - On a Mac, build with `RCT_NEW_ARCH_ENABLED=0`, for `pod install` too. With the new architecture, which is the only one in
+    react-native-macos 0.83, no view can be pressed this way, and trimfuzz cannot use the app.
+  - On Windows, a release build tells nobody about a JavaScript error, and the app stands still after it. Add a logger to the
+    C++ file of the app, where it sets the other `settings`. trimfuzz then finds its lines with the `fail_output` that
+    `trimfuzz discover` prints:
+
+    ```cpp
+    settings.NativeLogger([] (auto level, winrt::hstring const &message) {
+      if (level < winrt::Microsoft::ReactNative::LogLevel::Error) return;
+      auto text = winrt::to_string(message) + "\n";
+      DWORD written;
+      WriteFile(GetStdHandle(STD_ERROR_HANDLE), text.data(), static_cast<DWORD>(text.size()), &written, nullptr);
+    });
+    ```
+
+    Build it to run without being installed: `npx react-native run-windows --release --no-launch --no-deploy --no-packager
+    --msbuildprops WindowsPackageType=None,WindowsAppSDKSelfContained=true`. Then copy the folder `windows/<name>/Bundle` beside the program.
+- **Only on Linux have Electron and Flutter apps been tried so far.** What is said here about them on Windows and a Mac, and about React
+  Native, comes from the source of each framework. Tests for them are there, and have not run yet.
 - **Tauri** apps need nothing more on Linux. Panics are found, and so are errors in the page that nothing handled: trimfuzz asks the inspector of
   WebKitGTK for them, as it does for any app that shows a page with WebKitGTK. Tried with version 2.52. For a promise it does not say
   where the error was. While the app runs, other programs on your computer can use that inspector too. To switch it off, set

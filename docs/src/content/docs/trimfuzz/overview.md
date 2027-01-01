@@ -80,8 +80,8 @@ yours. The build matters: with the wrong one, the framework hides its errors fro
 | Made with | Android | iOS simulator | Desktop |
 |---|---|---|---|
 | Native | Yes | Yes | Linux, Windows and macOS, without `discover` |
-| [Flutter](#flutter) | Yes | Yes | Linux |
-| [React Native](#react-native) | Yes | Yes | Not yet |
+| [Flutter](#flutter) | Yes | Yes | Linux. Not tried on Windows or macOS |
+| [React Native](#react-native) | Yes | Yes | Not tried on Windows or macOS |
 | [Expo](#expo) | Yes | Yes | Does not apply |
 | [Electron](#electron) | Does not apply | Does not apply | Linux. Not tried on Windows or macOS |
 | Tauri | Not tried | Not tried | Linux, without `discover` |
@@ -96,7 +96,7 @@ Build a debug version with its errors going to the log:
 ```bash
 flutter build apk --debug --dart-define=flutter.inspector.structuredErrors=false               # Android
 flutter build ios --simulator --debug --dart-define=flutter.inspector.structuredErrors=false   # iOS
-flutter build linux --debug --dart-define=flutter.inspector.structuredErrors=false             # Linux
+flutter build linux --debug --dart-define=flutter.inspector.structuredErrors=false             # Or windows, or macos
 ```
 
 Without the last option a debug build hides the errors that Flutter catches itself, such as those in a tap.
@@ -111,6 +111,9 @@ cd android && ./gradlew assembleRelease   # Android
 
 For iOS, run `pod install` in `ios`, and then the `xcodebuild` command that `trimfuzz discover` prints. It builds for
 release and for the simulator.
+
+On Windows and macOS the app itself needs small changes before trimfuzz can press its buttons and see its errors. They are
+under [desktop apps](/trimfuzz/desktop/).
 
 ### Expo
 
@@ -133,6 +136,8 @@ page that is stuck or that crashed:
 name = "shop"
 command = ["./node_modules/electron/dist/electron", ".", "--force-renderer-accessibility", "--enable-logging=stderr", "--remote-debugging-port=0"]
 ```
+
+The program is `electron.exe` on Windows, and `Electron.app/Contents/MacOS/Electron` on a Mac. `trimfuzz discover` prints the right one.
 
 If Electron says that its sandbox cannot start, as it does in many containers, add `--no-sandbox` too.
 
