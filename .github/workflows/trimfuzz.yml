@@ -133,6 +133,56 @@ jobs:
       # One at a time: they share the screen.
       - run: cargo test --features desktop --locked --test desktop_native -- --test-threads 1
 
+  # Apps made with the frameworks' own templates, on the screen that the runner has. Few at a time, because Macs are scarce.
+  desktop-frameworks:
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        os: [windows-latest, macos-latest]
+        framework: [electron, flutter, react_native]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      TRIMFUZZ_REQUIRE_TOOLS: "1"
+      FRAMEWORK: ${{ matrix.framework }}
+      SYSTEM: ${{ matrix.os == 'macos-latest' && 'macos' || 'windows' }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: trimfuzz
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: trimfuzz
+      - if: matrix.framework != 'flutter'
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - if: matrix.framework == 'flutter'
+        run: |
+          cd "$RUNNER_TEMP"
+          if [ "$SYSTEM" = macos ]; then
+            archive=macos/flutter_macos_arm64_3.50.4-stable.zip
+            sum=1a2b7f8d79929ac65234d9e779f88be6f7ef94b1244abd694637c371ed72f8ed
+          else
+            archive=windows/flutter_windows_3.50.4-stable.zip
+            sum=e0a7cffff696d6ecb906d4d67b1366a2b35889927f833c47aa994266693bece2
+          fi
+          curl -fsSLo flutter.zip "https://storage.googleapis.com/flutter_infra_release/releases/stable/$archive"
+          echo "$sum  flutter.zip" | if [ "$SYSTEM" = macos ]; then shasum -a 256 -c; else sha256sum -c; fi
+          unzip -q flutter.zip
+          echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
+      - run: cargo test --features desktop --locked --test desktop_frameworks --no-run
+      - run: sh tests/fixtures/phone/build.sh "${FRAMEWORK/_/-}" "$SYSTEM"
+      - run: |
+          app=tests/fixtures/phone/out/${FRAMEWORK/_/-}-shop
+          if [ "$SYSTEM" = windows ]; then app=$(cygpath -m "$PWD/$app"); else app=$PWD/$app; fi
+          export "TRIMFUZZ_TEST_$(echo "$FRAMEWORK" | tr a-z A-Z)_APP=$app"
+          cargo test --features desktop --locked --test desktop_frameworks -- --exact "$FRAMEWORK" --nocapture
+
   # The only test of the Android engine on Android itself: an emulator, and an app that crashes behind a button.
   android:
     runs-on: ubuntu-latest
