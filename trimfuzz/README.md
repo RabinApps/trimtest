@@ -518,6 +518,9 @@ goes on after it), an app that is stuck, and too much memory (`memory_mb`).
 
     Build it to run without being installed: `npx react-native run-windows --release --no-launch --no-deploy --no-packager
     --msbuildprops WindowsPackageType=None,WindowsAppSDKSelfContained=true`. Then copy the folder `windows/<name>/Bundle` beside the program.
+
+    An error that the app catches and gives to `console.error(error)` looks the same there, so trimfuzz reports it too. With a text
+    before it, as in `console.error('Could not pay', error)`, it does not.
 - Electron and Flutter are tried on Linux, Windows and a Mac, and React Native on Windows and a Mac, each with a small app with planted bugs.
 - **Tauri** apps need nothing more on Linux. Panics are found, and so are errors in the page that nothing handled: trimfuzz asks the inspector of
   WebKitGTK for them, as it does for any app that shows a page with WebKitGTK. Tried with version 2.52. For a promise it does not say
