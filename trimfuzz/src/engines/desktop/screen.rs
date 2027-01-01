@@ -44,7 +44,7 @@ impl Screen {
     pub fn open(processes: &[u32]) -> Result<Result<Screen, String>> {
         let apps = match App::list() {
             // A window does not answer. It can be one that is still starting, or on Windows one of another app.
-            Err(e @ Error::Timeout { .. }) => return Ok(Err(e.to_string())),
+            Err(e) if silent(&e) => return Ok(Err(e.to_string())),
             apps => apps.context("cannot see the apps on this screen. On Linux this needs the package at-spi2-core")?,
         };
         for app in apps.into_iter().filter(|a| a.pid.is_some_and(|p| processes.contains(&p))) {
@@ -62,7 +62,6 @@ impl Screen {
 
     /// Everything that a person could use now.
     pub fn look(&self) -> Look {
-        let silent = |e: &Error| matches!(e, Error::Timeout { .. });
         let all = match self.0.capture(&CaptureOptions::new().timeout(READ)) {
             Ok(all) => all,
             Err(e) if silent(&e) => return Look::Silent,
@@ -84,6 +83,18 @@ impl Screen {
         let within = modal.map_or_else(|| (0..all.nodes.len()).collect(), |at| all.subtree(at));
         let found = within.into_iter().filter_map(|at| element(&all.nodes[at].element).map(|e| (e, Handle(all.nodes[at].element.clone()))));
         Look::Elements(found.collect())
+    }
+}
+
+/// Whether the app did not answer, or not in time.
+fn silent(error: &Error) -> bool {
+    /// The crate passes on as it is what Windows says: `ERROR_TIMEOUT` now and then, and to be safe also `UIA_E_TIMEOUT`, which it mostly
+    /// turns into a timeout itself.
+    const TIMEOUTS: [u32; 2] = [0x8007_05b4, 0x8013_1505];
+    match error {
+        Error::Timeout { .. } => true,
+        Error::Platform { code, .. } => cfg!(windows) && TIMEOUTS.iter().any(|t| i64::from(*t as i32) == *code),
+        _ => false,
     }
 }
 
@@ -124,4 +135,20 @@ pub fn act(Handle(element): &Handle, step: &Step) {
         Kind::Type => element.set_value(step.text.as_deref().unwrap_or_default()),
         Kind::Set => element.set_numeric_value(step.value.unwrap_or_default()),
     };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn knows_when_an_app_did_not_answer() {
+        assert!(silent(&Error::timeout(READ)));
+        // `ERROR_TIMEOUT` and `UIA_E_TIMEOUT`, as Windows gives them. Elsewhere these numbers mean nothing.
+        for code in [-2_147_023_436, -2_146_233_083] {
+            assert_eq!(silent(&Error::platform(code, "")), cfg!(windows), "{code}");
+        }
+        // `UIA_E_ELEMENTNOTAVAILABLE`: the window is gone.
+        assert!(!silent(&Error::platform(-2_147_220_991, "")));
+    }
 }

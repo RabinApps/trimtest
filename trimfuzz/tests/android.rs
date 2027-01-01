@@ -47,6 +47,8 @@ struct State {
     monkeys: HashMap<u32, bool>,
     played: Vec<(u64, u64)>,
     first_hit: Option<u64>,
+    /// How many more times the bug does not show although it could.
+    misses: u32,
     /// Each command, and the network that its client ran in.
     commands: Vec<(String, String)>,
 }
@@ -76,6 +78,7 @@ impl Device {
             monkeys: HashMap::new(),
             played: Vec::new(),
             first_hit: None,
+            misses: 0,
             commands: Vec::new(),
         };
         let device = Device { port: listener.local_addr().unwrap().port(), state: Arc::new(Mutex::new(state)) };
@@ -232,6 +235,10 @@ impl Device {
             format!("// CRASH: {name} (pid 4321)\n// Short Msg: {short}\n// Long Msg: {short}: x\n// Build Label: x\n// Build Changelist: x\n// Build Time: 1\n{stack}// \n")
         };
         let seed = state.played.last().unwrap().0;
+        if state.misses > 0 {
+            state.misses -= 1;
+            return false;
+        }
         match bug {
             Bug::None | Bug::NoScreen => return false,
             Bug::Late if state.first_hit == Some(seed) => return false,
@@ -435,6 +442,15 @@ fn a_round_that_repeats_takes_the_place_of_one_that_does_not() {
     let failure = &summary[0]["failures"][0];
     assert!(failure["times"].as_u64().unwrap() > 1, "{summary:#}");
     assert_eq!(failure["repeats"], true, "{summary:#}");
+    let replay = p.run(&["replay", "shop"]);
+    assert_eq!(replay.status.code(), Some(1), "{}", text(&replay));
+}
+
+#[test]
+fn replay_does_not_give_up_early() {
+    let p = Project::new(Device::with(Bug::Java), "");
+    p.fuzz(true);
+    p.device.state().misses = 5;
     let replay = p.run(&["replay", "shop"]);
     assert_eq!(replay.status.code(), Some(1), "{}", text(&replay));
 }

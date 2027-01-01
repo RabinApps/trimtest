@@ -17,10 +17,25 @@ pub fn waits(process: u32) -> bool {
 /// asks what it shows while a message box is open that a button opened.
 #[cfg(windows)]
 pub fn waits(process: u32) -> bool {
+    use windows_sys::Win32::Foundation::HWND;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{IsWindowVisible, SendMessageTimeoutW, SMTO_BLOCK, WM_NULL};
+    const ANSWER: Duration = Duration::from_secs(1);
+
+    let mut windows = windows(process);
+    // SAFETY: a window that is gone by now gives an error, and `WM_NULL` does nothing.
+    unsafe {
+        windows.retain(|w| IsWindowVisible(*w) != 0);
+        let answers = |window: &HWND| SendMessageTimeoutW(*window, WM_NULL, 0, 0, SMTO_BLOCK, ANSWER.as_millis() as u32, std::ptr::null_mut()) != 0;
+        !windows.is_empty() && windows.iter().all(answers)
+    }
+}
+
+/// Every window of a process, also those that cannot be seen.
+#[cfg(windows)]
+fn windows(process: u32) -> Vec<windows_sys::Win32::Foundation::HWND> {
     use windows_sys::core::BOOL;
     use windows_sys::Win32::Foundation::{HWND, LPARAM};
-    use windows_sys::Win32::UI::WindowsAndMessaging::{EnumWindows, GetWindowThreadProcessId, IsWindowVisible, SendMessageTimeoutW, SMTO_BLOCK, WM_NULL};
-    const ANSWER: Duration = Duration::from_secs(1);
+    use windows_sys::Win32::UI::WindowsAndMessaging::{EnumWindows, GetWindowThreadProcessId};
 
     struct Windows {
         process: u32,
@@ -31,18 +46,15 @@ pub fn waits(process: u32) -> bool {
         let windows = &mut *(windows as *mut Windows);
         let mut process = 0;
         GetWindowThreadProcessId(window, &mut process);
-        if process == windows.process && IsWindowVisible(window) != 0 {
+        if process == windows.process {
             windows.all.push(window);
         }
         1
     }
     let mut windows = Windows { process, all: Vec::new() };
-    // SAFETY: a window that is gone by now gives an error, and `WM_NULL` does nothing.
-    unsafe {
-        EnumWindows(Some(add), &mut windows as *mut Windows as LPARAM);
-        let answers = |window: &HWND| SendMessageTimeoutW(*window, WM_NULL, 0, 0, SMTO_BLOCK, ANSWER.as_millis() as u32, std::ptr::null_mut()) != 0;
-        !windows.all.is_empty() && windows.all.iter().all(answers)
-    }
+    // SAFETY: `windows` outlives the call, and only `add` uses it.
+    unsafe { EnumWindows(Some(add), &mut windows as *mut Windows as LPARAM) };
+    windows.all
 }
 
 /// Not known on other systems.
