@@ -1048,6 +1048,10 @@ fn swift_refs_after(node: Node, before: Option<Node>, src: &[u8], out: &mut std:
             return;
         }
         "value_argument_label" => return,
+        // `await(x)` and `await { }` can also call a function of that name, and the grammar cannot tell.
+        "await_expression" if node.child_by_field_name("expr").is_some_and(|e| matches!(e.kind(), "tuple_expression" | "lambda_literal")) => {
+            out.insert("await".into());
+        }
         _ => {}
     }
     let declares_func = matches!(node.kind(), "function_declaration" | "protocol_function_declaration");
