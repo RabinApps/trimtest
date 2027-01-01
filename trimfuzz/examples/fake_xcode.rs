@@ -113,6 +113,16 @@ fn test(state: &Path, bug: &str) -> i32 {
         return 65;
     }
     write(json!({ "started": true }));
+    // So many sessions break off once the app has started.
+    let stumbles = state.join("stumbles");
+    if let Some(left) = std::fs::read_to_string(&stumbles).ok().and_then(|n| n.parse::<u32>().ok()) {
+        if left > 1 { std::fs::write(&stumbles, (left - 1).to_string()) } else { std::fs::remove_file(&stumbles) }.expect("the state");
+        return 65;
+    }
+    if bug == "no time" {
+        write(json!({ "end": "time" }));
+        return 0;
+    }
     let tap = |name: &str| json!({ "kind": "tap", "type": "button", "name": name });
     let mut seed = plan["seed"].as_u64().expect("a seed");
     let chosen = (0..plan["count"].as_u64().expect("a count")).map(|_| {
@@ -157,12 +167,22 @@ fn broken(state: &Path, bug: &str) -> bool {
             std::fs::write(state.join("bug"), "swift").expect("the bug");
             return true;
         }
-        "swift" | "once" => json!({ "exception": { "signal": "SIGTRAP" }, "asi": { "libswiftCore.dylib": ["Shop/Cart.swift:42: Fatal error: Index out of range"] } }),
+        "swift" | "once" | "once, then no time" | "swift, then stumbles" => {
+            json!({ "exception": { "signal": "SIGTRAP" }, "asi": { "libswiftCore.dylib": ["Shop/Cart.swift:42: Fatal error: Index out of range"] } })
+        }
         "native" => json!({ "exception": { "signal": "SIGSEGV" } }),
         _ => return false,
     };
-    if bug == "once" {
-        std::fs::write(state.join("bug"), "none").expect("the bug");
+    let next = match bug {
+        "once" => Some("none"),
+        "once, then no time" => Some("no time"),
+        _ => None,
+    };
+    if let Some(next) = next {
+        std::fs::write(state.join("bug"), next).expect("the bug");
+    }
+    if bug == "swift, then stumbles" && !state.join("stumbled").exists() {
+        std::fs::write(state.join("stumbled"), "").and_then(|()| std::fs::write(state.join("stumbles"), "3")).expect("the state");
     }
     let mut body = json!({
         "coalitionName": format!("com.apple.CoreSimulator.SimDevice.{UDID}"),

@@ -120,7 +120,7 @@ fn is_inert(path: &str) -> bool {
 }
 
 /// Extensions of files that are program text some adapter parses for imports.
-const CODE_EXT: &[&str] = &[
+pub const CODE_EXT: &[&str] = &[
     "js", "jsx", "mjs", "cjs", "ts", "tsx", "mts", "cts", "py", "pyi", "rs", "go", "java", "kt", "kts", "rb", "php", "cs", "fs", "vb", "ex", "exs", "erl", "hrl", "dart", "swift", "m", "mm", "h",
     "hpp", "hh", "hxx", "inl", "ipp", "tpp", "c", "cc", "cpp", "cxx", "cu", "zig", "scala", "groovy", "gradle",
 ];
@@ -138,7 +138,7 @@ pub fn is_runtime_data(path: &str) -> bool {
 /// `LICENSE`) anywhere in the tree, or a markup document (`.md`, `.rst`) under a `docs`/`doc` directory.
 /// These are the only inert changes that stay silent. Any other inert file, including a data or text file
 /// under `docs/`, is reported as unobserved, because a test may load it through a path it computes.
-fn is_doc_noise(path: &str) -> bool {
+pub fn is_doc_noise(path: &str) -> bool {
     if !is_inert(path) {
         return false;
     }
@@ -2044,6 +2044,7 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
     let mut mentioned: BTreeSet<String> = BTreeSet::new();
     // The same for adapters over other projects, which turn nothing off for the tests of those.
     let mut settled: BTreeSet<String> = BTreeSet::new();
+    let mut reached_over: BTreeSet<String> = BTreeSet::new();
     // Does it show that a file is tested when the tests of `a` run for it? Not when they run for any file and another
     // project may hold that one.
     let settles = |a: &dyn Adapter, c: &str| !a.runs_for_any_file() || !adapters.iter().any(|x| x.holds_projects() && (under_root(x.root(), c) || under_root(a.root(), x.root())));
@@ -2111,6 +2112,8 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
         if a.holds_projects() {
             observed.extend(local_observed.iter().cloned());
         } else {
+            // A file that no test here reaches is settled by nothing: it stays unobserved.
+            reached_over.extend(local_observed.iter().filter(|c| settles(a.as_ref(), c)).cloned());
             settled.extend(local_observed.union(&own_handled).filter(|c| settles(a.as_ref(), c)).cloned());
         }
         pass.non_code_files(&mut chosen, &mut mentioned);
@@ -2134,7 +2137,7 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
     handled.append(&mut mentioned);
     let mut e2e_missed: BTreeSet<String> = BTreeSet::new();
     let mut seen_whole: BTreeSet<String> = BTreeSet::new();
-    observed.extend(settled.iter().cloned());
+    observed.append(&mut reached_over);
     handled.append(&mut settled);
     for (at, pass, mut chosen, mut local_observed, own) in pending {
         let found = if own.is_empty() { pass.directory_fallback(&mut chosen, &linked) } else { pass.directory_fallback(&mut chosen, &linked.union(&own).cloned().collect()) };

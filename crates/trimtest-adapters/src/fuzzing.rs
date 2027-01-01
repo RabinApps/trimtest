@@ -28,6 +28,7 @@ pub fn projects(text: &str) {
 
 /// The fingerprints and scanners that read source without a grammar.
 pub fn scanners(text: &str) {
+    crate::shell::read(text);
     black_box((crate::sql::clean(text), crate::sql::fp_sql(text), crate::sql::is_pgtap(text)));
     black_box((crate::ruby::fp_ruby(text), crate::php::fp_php(text)));
     black_box((crate::cfamily::fingerprint(text), crate::cfamily::includes(text), crate::cfamily::data_reads(text), crate::cfamily::defines_main(text)));

@@ -37,6 +37,7 @@ language-agnostic core and one adapter per ecosystem. See how it compares with
 | C, C++ (Meson) | `meson test` | sources in `meson.build`, `#include`, linked libraries | Beta |
 | Zig | `zig build test` | `@import("x.zig")`, inline `test` blocks | Experimental |
 | SQL / PostgreSQL | pgTAP (`pg_prove`), plain `psql` scripts | object names (`create table users` and `users`), `\i`/`\ir` includes | Experimental |
+| Shell scripts | bats, shunit2, plain test scripts | what each script sources, runs and reads | Experimental |
 | C, C++ (CMake) | CMake with CTest | what CMake links into each test program, `#include`, see [C and C++](https://trimtest.dev/languages/cpp/) | Experimental |
 | Mobile E2E | Maestro, Android instrumented | static map | Experimental (need a device) |
 

@@ -34,6 +34,7 @@ mod php;
 mod python;
 mod ruby;
 mod rust;
+mod shell;
 mod sql;
 mod swift;
 mod util;
@@ -583,9 +584,11 @@ pub(crate) fn detect_with(root: &Path, cfg: &trimtest_core::config::Config, ws: 
             "ruby" => "Gemfile",
             "php" => "composer.json",
             "sql" => sql::MARKER,
+            // One project covers every script of the repository, wherever it is asked for.
+            "shell" => continue,
             "cmake" => "CMakeLists.txt",
             other => {
-                eprintln!("trimtest: warning: [[project]] kind `{other}` is not recognised (python, js, rust, go, dart, jvm, swift, zig, meson, patrol, maestro, detox, android-instrumented, dotnet, elixir, ruby, php, sql, cmake)");
+                eprintln!("trimtest: warning: [[project]] kind `{other}` is not recognised (python, js, rust, go, dart, jvm, swift, zig, meson, patrol, maestro, detox, android-instrumented, dotnet, elixir, ruby, php, sql, shell, cmake)");
                 continue;
             }
         };
@@ -1071,6 +1074,16 @@ pub(crate) fn detect_with(root: &Path, cfg: &trimtest_core::config::Config, ws: 
             out.push(Box::new(sql::Sql { root: dir, repo: root.to_path_buf(), prefix }));
         }
     }
+    // Shell scripts: bats, shunit2 and plain test scripts, in one project for the whole repository.
+    let asked = cfg.project.iter().any(|p| p.kind == "shell");
+    if asked || shell::possible(root, &markers) {
+        let npm = read(root, "", "package.json").contains("\"bats\"");
+        let bats = match js_runner_prefix(cfg, &["bats"], root, "", if npm { JS_LOCKFILES } else { &[] }) {
+            p if p.is_empty() && npm => vec!["npx".to_string()],
+            p => p,
+        };
+        out.extend(shell::Shell::load(root, asked, &cfg.tests, runner_prefix(cfg, &["shell"], root, "", &[]), bats).map(|s| Box::new(s) as Box<dyn Adapter>));
+    }
     out
 }
 
@@ -1329,6 +1342,8 @@ mod arg_safety {
             std::fs::create_dir_all(&sub).unwrap();
             std::fs::write(sub.join(m), "").unwrap();
         }
+        std::fs::create_dir_all(d.path().join("tests")).unwrap();
+        std::fs::write(d.path().join("tests/a.bats"), "").unwrap();
         all.extend(detect(d.path(), &trimtest_core::config::Config::default()));
         for a in &all {
             for g in a.full_run_triggers() {

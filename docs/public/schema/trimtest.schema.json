@@ -148,7 +148,7 @@
           "type": "string"
         },
         "kind": {
-          "description": "`python`, `js`, `rust`, `go`, `dart`, `jvm`, `swift`, `zig`, `meson`, `ruby`, `php`, `dotnet`, `elixir`, `sql` or `cmake` (plus `patrol`, `maestro`, `detox`, `android-instrumented`).",
+          "description": "`python`, `js`, `rust`, `go`, `dart`, `jvm`, `swift`, `zig`, `meson`, `ruby`, `php`, `dotnet`, `elixir`, `sql`, `shell` or `cmake` (plus `patrol`, `maestro`, `detox`, `android-instrumented`).",
           "type": "string"
         }
       },

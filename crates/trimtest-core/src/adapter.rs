@@ -209,8 +209,8 @@ pub trait Adapter: Send + Sync {
     /// Project root relative to the repo ("" for the repo root).
     fn root(&self) -> &str;
     /// Is a file below [`Adapter::root`] part of this project alone? Not when the adapter lies over other projects, as a
-    /// Claude Code plugin does: what it says about a file must not take a test away from them, and a `Dockerfile` outside
-    /// every project must still run all of them.
+    /// Claude Code plugin and the shell scripts of a repository do: what it says about a file must not take a test away from
+    /// them, and a `Dockerfile` outside every project must still run all of them.
     fn holds_projects(&self) -> bool {
         true
     }

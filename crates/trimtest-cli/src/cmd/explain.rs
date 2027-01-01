@@ -227,7 +227,8 @@ pub(crate) fn every_file_hops(root: &Path, wanted: &BTreeMap<String, BTreeSet<Ho
         let old = map.as_ref().and_then(|m| m.cache.get(&name));
         let resolves = |e: &CacheEntry, from: &str, to: &str| e.ex.imports.iter().filter(|s| s.as_str() != ANY_SPEC).any(|s| a.resolve(from, s, &idx).iter().any(|t| t == to));
         let imports = |from: &str, to: &str| g.get(from).is_some_and(|e| resolves(e, from, to)) || (!g.contains_key(to) && old.and_then(|c| c.get(from)).is_some_and(|e| resolves(e, from, to)));
-        let broad = |f: &str| g.get(f).is_some_and(|e| e.ex.imports.iter().any(|s| s == ANY_SPEC) || e.edges.iter().any(|t| t == ANY_SPEC || t == ANY_UNBUILT_SPEC));
+        let broad =
+            |f: &str| g.get(f).is_some_and(|e| e.ex.imports.iter().any(|s| s == ANY_SPEC) || e.edges.iter().any(|t| t == ANY_SPEC || t == ANY_UNBUILT_SPEC) || e.ex.reads.iter().any(|r| r == "**"));
         let stop = stop_globs(&cfg, &name);
         let causes = |from: &str| -> Vec<String> {
             let mut found = Vec::new();
@@ -273,8 +274,15 @@ pub(crate) fn every_file_hops(root: &Path, wanted: &BTreeMap<String, BTreeSet<Ho
 /// Relabel the chains of a selected test that hold an every-file hop, and say what is behind them.
 fn add_every_file_causes(root: &Path, test: &str, report: &mut Value) -> Result<()> {
     let adapter = report["adapter"].as_str().unwrap_or("").to_string();
-    let chains: Vec<Vec<Hop>> =
-        report["edges"].as_array().into_iter().flatten().map(|e| if e["kind"] == "static_import_chain" { hops_of(e["reason"].as_str().unwrap_or("")) } else { Vec::new() }).collect();
+    let hops = |e: &Value| {
+        let reason = e["reason"].as_str().unwrap_or("");
+        match reason.strip_prefix("reads ") {
+            Some(file) => vec![(file.to_string(), test.to_string())],
+            None if e["kind"] == "static_import_chain" => hops_of(reason),
+            None => Vec::new(),
+        }
+    };
+    let chains: Vec<Vec<Hop>> = report["edges"].as_array().into_iter().flatten().map(hops).collect();
     let found = every_file_hops(root, &BTreeMap::from([(adapter, chains.iter().flatten().cloned().collect())]))?;
     let mut causes: Vec<String> = Vec::new();
     for (i, hops) in chains.iter().enumerate() {
