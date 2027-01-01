@@ -1,0 +1,23 @@
+---
+// Starlight's site title. On phones Starlight moves the header links into the sidebar menu, but pages without a sidebar
+// (the home page) have no menu, so there the Docs and Blog links go next to the title.
+import Default from '@astrojs/starlight/components/SiteTitle.astro';
+import HeaderLinks from './HeaderLinks.astro';
+
+const { hasSidebar } = Astro.locals.starlightRoute;
+---
+
+<Default {...Astro.props}><slot /></Default>
+{!hasSidebar && <div class="sl-flex md:sl-hidden print:hidden phone-links"><HeaderLinks /></div>}
+
+<style>
+	@layer starlight.core {
+		.phone-links {
+			align-items: center;
+			gap: 1rem;
+			margin-inline-start: 1.5rem;
+			/* Room for the last link's padding, which the title wrapper would clip. */
+			padding-inline-end: 0.5rem;
+		}
+	}
+</style>

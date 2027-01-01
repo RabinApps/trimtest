@@ -1,0 +1,27 @@
+---
+// The Docs and Blog text links of the header. SocialIcons.astro shows them on wide screens and in the mobile menu,
+// SiteTitle.astro on phones for the pages that have no menu. Docs opens the first page of the sidebar.
+const base = import.meta.env.BASE_URL.replace(/\/$/, '');
+const links = [
+	{ text: 'Docs', href: `${base}/start/quick-start/` },
+	{ text: 'Blog', href: `${base}/blog/` },
+];
+---
+
+{links.map(({ text, href }) => <a {href} class="header-link sl-flex">{text}</a>)}
+
+<style>
+	@layer starlight.core {
+		.header-link {
+			color: var(--sl-color-text-accent);
+			font-size: var(--sl-text-sm);
+			font-weight: 600;
+			text-decoration: none;
+			padding: 0.5em;
+			margin: -0.5em;
+		}
+		.header-link:hover {
+			color: var(--sl-color-white);
+		}
+	}
+</style>
