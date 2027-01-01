@@ -410,7 +410,8 @@ impl Named {
     fn load(repo: &Path, all: &[String], known: &Known) -> Named {
         let mut out = Named::default();
         let (mut make, mut aside, mut ci): (Vec<String>, Vec<String>, Vec<String>) = Default::default();
-        let mut commands: Vec<String> = [".env", ".bashunitrc"].iter().map(|f| text(repo, f)).collect();
+        let settings = [".env", ".bashunitrc"].map(|f| text(repo, f));
+        let mut main: Vec<String> = Vec::new();
         for f in all {
             let n = file_name(f);
             if matches!(n, "Makefile" | "makefile" | "GNUmakefile" | "Makefile.am") || ext(n) == "mk" {
@@ -426,7 +427,7 @@ impl Named {
                 out.by_build.extend(words(&run, parent(f), known));
                 out.bashunit |= run.contains("bashunit");
                 for (k, v) in scripts.iter().filter(|(k, _)| is_test_target(k)) {
-                    if is_main(k) { &mut commands } else { &mut aside }.extend(v.as_str().map(String::from));
+                    if is_main(k) { &mut main } else { &mut aside }.extend(v.as_str().map(String::from));
                 }
             } else if (f.contains(".github/") || f.contains(".circleci/") || n == ".gitlab-ci.yml" || n == ".travis.yml" || n == "azure-pipelines.yml") && matches!(ext(f), "yml" | "yaml") {
                 let src = text(repo, f);
@@ -437,36 +438,43 @@ impl Named {
         }
         out.by_ci.extend(out.by_build.iter().cloned());
         let sets = start::make_sets(make.iter().map(|m| m.as_str()));
-        let [main, other] = main_and_aside(&make.join("\n")).map(|r| start::of_make(&r, &sets));
-        commands.push(main);
+        let [all, other] = main_and_aside(&make.join("\n")).map(|r| start::of_make(&r, &sets));
+        main.push(all);
         aside.push(other);
-        out.bootstraps = commands.iter().chain(&aside).chain(&ci).flat_map(|c| start::bootstraps(c)).collect();
+        out.bootstraps = settings.iter().chain(&main).chain(&aside).chain(&ci).flat_map(|c| start::bootstraps(c)).collect();
+        let started = |path: &str| {
+            // Without the variable or the dots that it starts with.
+            let end = path.rsplit_once(['$', '}']).map_or(path, |(_, r)| r.split_once('/').map_or(r, |(_, r)| r)).trim_start_matches(['.', '/']);
+            let same = known.by_name.get(file_name(end)).into_iter().flatten();
+            same.filter(|f| trimtest_core::adapter::under_root(end, f) || f.ends_with(&format!("/{end}"))).cloned().collect::<Vec<_>>()
+        };
         let found = |texts: &[String], is_aside: bool| {
             let mut found: BTreeMap<String, BTreeSet<Vec<String>>> = BTreeMap::new();
             for s in trimtest_core::select::in_parallel(texts, |c| start::starts(c)).into_iter().flatten() {
-                // Without the variable or the dots that it starts with.
-                let end = s.path.rsplit_once(['$', '}']).map_or(s.path.as_str(), |(_, r)| r.split_once('/').map_or(r, |(_, r)| r)).trim_start_matches(['.', '/']);
                 // Where they are computed, or would rewrite what the test expects, it runs without them.
                 let args = s.args.filter(|a| !a.iter().any(|a| start::rewrites(a, is_aside))).unwrap_or_default();
-                for f in known.by_name.get(file_name(end)).into_iter().flatten().filter(|f| trimtest_core::adapter::under_root(end, f) || f.ends_with(&format!("/{end}"))) {
-                    found.entry(f.clone()).or_default().insert(args.clone());
+                for f in started(&s.path) {
+                    found.entry(f).or_default().insert(args.clone());
                 }
-            }
-            for f in texts.iter().flat_map(|t| start::loops(t)).flat_map(|l| words(l, "", known)) {
-                found.entry(f).or_default().insert(Vec::new());
             }
             found
         };
-        let (main, mut aside) = (found(&commands, false), found(&aside, true));
-        // What only another target says (`test-list: tests/a.sh --list`) is not all there is to the test.
-        for a in aside.values_mut() {
-            a.insert(Vec::new());
-        }
-        // CI counts for what no target names: its jobs can have other purposes.
+        let one_test = |path: &str| {
+            let files = started(path);
+            !files.is_empty() && files.iter().all(|f| known.shell.contains(f) && stem(f).contains("test") && !runs_tests(&stem(f)))
+        };
+        let complete = main.iter().all(|m| start::only_starts(m, &one_test));
+        // A test also runs without arguments, unless `make test` clearly never does that: `tests/a.sh --list` in another
+        // target or CI job, or beside `tests/run-all.sh`, is no reason to test less.
         let mut starts = found(&ci, true);
         starts.retain(|f, _| !out.by_build.contains(f));
-        starts.extend(aside);
-        starts.extend(main);
+        starts.extend(found(&aside, true));
+        let main = found(&main, false);
+        let needed = |f: &String| complete && main.get(f).is_some_and(|lists| lists.iter().flatten().any(|a| !a.starts_with('-')));
+        starts.extend(main.iter().map(|(f, a)| (f.clone(), a.clone())));
+        for (_, lists) in starts.iter_mut().filter(|(f, _)| !needed(f)) {
+            lists.insert(Vec::new());
+        }
         starts.retain(|f, a| out.by_ci.contains(f) && ext(f) != "bats" && a.iter().any(|a| !a.is_empty()));
         out.args = starts;
         out

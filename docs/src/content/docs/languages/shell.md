@@ -27,8 +27,12 @@ Left out: helpers (`test_helper.sh`, and names like `test_utils.sh` when another
 tests (`run-tests.sh`), everything in `fixtures`, `vendor` and similar folders, and plain scripts in `lib` or `helpers`. Outside test folders, scripts that start a build or work on another machine are left out too.
 Name more with [`tests`](/reference/config/), or leave all of it out with `exclude_projects = ["shell"]`.
 
-Each test file runs on its own, from the top folder of the repository, with the arguments that a `Makefile`, `package.json` or CI gives it. Where those are
-computed (`tests/check.sh "$$name"` in a loop), it runs without, which may test less than `make` does. To set something up first, give a prefix:
+Each test file runs on its own, from the top folder of the repository. Where a `Makefile`, `package.json` or CI starts it with
+arguments, it runs with those and once without. It runs only with them when `make test`, `npm test`, or the targets they need,
+start it with more than options and start nothing else that could run tests. Left out are arguments that are computed
+(`tests/check.sh "$$name"` in a loop) and those that rewrite what a test expects, such as `--update`.
+
+To set something up first, give a prefix:
 
 ```toml
 [runner]
@@ -99,7 +103,8 @@ A recorded test still runs for every change, documentation included, when its ca
 - moves a folder of the repository.
 
 `record` names these tests. A test that fails, leaves a process running, or uses `chroot`, `mount` or `sudo` is not recorded and keeps
-the static graph. So does one with a `[runner]` prefix other than `env`, `timeout` or `nice`, because it may run in a container.
+the static graph. So does one with a `[runner]` prefix other than `env`, `timeout` or `nice`, because it may run in a container. A test that
+runs more than once, with other arguments each time, is not recorded either.
 
 The recording belongs to the system it was made on: one made on x86-64 Linux is not used on a Mac or on ARM. Tests take
 longer under `strace`, those that start many processes most. `io_uring` is switched off for them.

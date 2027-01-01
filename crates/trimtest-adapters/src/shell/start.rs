@@ -20,6 +20,7 @@ const UNKNOWN: &str = "$unknown";
 /// The variables that Makefiles give a value, and the value where it is the same text every time.
 pub fn make_sets<'a>(sources: impl Iterator<Item = &'a str>) -> BTreeMap<String, Option<String>> {
     static SET: OnceLock<Regex> = OnceLock::new();
+    static OF_TARGET: OnceLock<Regex> = OnceLock::new();
     let mut out = BTreeMap::new();
     for src in sources {
         let mut conditions = 0usize;
@@ -29,9 +30,12 @@ pub fn make_sets<'a>(sources: impl Iterator<Item = &'a str>) -> BTreeMap<String,
                 Some("endif") => conditions = conditions.saturating_sub(1),
                 _ => {}
             }
-            if let Some(c) = re(&SET, r"^\s*(?:export\s+|override\s+)?([\w.-]+)\s*[:+?!]{0,2}=[ \t]*(\S.*)$").captures(line) {
+            if let Some(c) = re(&SET, r"^\s*(?:export\s+|override\s+)?([\w.-]+)\s*[:+?!]{0,2}=(.*)$").captures(line) {
                 let value = Some(c[2].trim().to_string()).filter(|v| conditions == 0 && !v.contains(['$', '#', '`']));
                 out.entry(c[1].to_string()).and_modify(|v| *v = None).or_insert(value);
+            } else if let Some(c) = re(&OF_TARGET, r"^[^\s#:=][^:=#]*:\s*(?:export\s+|override\s+)?([\w.-]+)\s*[:+?!]{0,2}=").captures(line) {
+                // `test: ARGS = --quick`
+                out.insert(c[1].to_string(), None);
             }
         }
     }
@@ -52,7 +56,8 @@ pub fn of_make(recipes: &str, set: &BTreeMap<String, Option<String>>) -> String 
             Some(Some(value)) if !first => value.clone(),
             Some(_) => UNKNOWN.to_string(),
             // Built in, or from the environment.
-            None if matches!(name.as_str(), "MAKE" | "SHELL" | "SH" | "BASH" | "ZSH" | "CURDIR" | "HOME" | "PWD" | "CC") => UNKNOWN.to_string(),
+            None if name.as_str() == "MAKE" => "make".to_string(),
+            None if matches!(name.as_str(), "SHELL" | "SH" | "BASH" | "ZSH" | "CURDIR" | "HOME" | "PWD" | "CC") => UNKNOWN.to_string(),
             None => String::new(),
         }
     });
@@ -161,20 +166,62 @@ fn bodies<'a>(cmds: &'a [Cmd], out: &mut Vec<(&'a str, &'a [Cmd])>) {
     }
 }
 
-/// The files of `for t in tests/*.sh`, where each of them is started.
-pub fn loops(text: &str) -> Vec<&str> {
-    static R: OnceLock<Regex> = OnceLock::new();
-    let mut out = Vec::new();
-    for c in re(&R, r"\bfor\s+(\w+)\s+in\s+([^;\n]*\*[^;\n]*)").captures_iter(text) {
-        let rest = &text[c.get(0).unwrap().end()..];
-        let body = &rest[..rest.find("done").unwrap_or(rest.len())];
-        // Not `bash -n $t` or `shellcheck $t`.
-        let started = Regex::new(&format!(r#"(?:^|[;|&(\n]|\b(?:do|then|if)|\b(?:ba|z|k|da)?sh(?:\s+-[a-mo-z]+)*|\$unknown)[\s@!]*["']?(?:\./)?\$\{{?{}\b"#, &c[1]));
-        if started.is_ok_and(|s| s.is_match(body)) {
-            out.push(c.get(2).unwrap().as_str());
+/// Do these recipes start the tests that they name and no others? Any command that is not known could start some.
+pub fn only_starts(recipes: &str, is_test: &dyn Fn(&str) -> bool) -> bool {
+    const HARMLESS: [&str; 27] = [
+        ":",
+        "[",
+        "awk",
+        "cargo",
+        "cat",
+        "cd",
+        "chmod",
+        "cp",
+        "done",
+        "echo",
+        "exit",
+        "export",
+        "fi",
+        "go",
+        "grep",
+        "make",
+        "mkdir",
+        "printf",
+        "rm",
+        "sed",
+        "set",
+        "shellcheck",
+        "shfmt",
+        "sleep",
+        "test",
+        "touch",
+        "true",
+    ];
+    static SET: OnceLock<Regex> = OnceLock::new();
+    static PREFIX: OnceLock<Regex> = OnceLock::new();
+    recipes.lines().all(|line| {
+        if re(&SET, r"^[\w.-]+\s*[:+?!]{0,2}=").is_match(line) {
+            return true;
         }
-    }
-    out
+        // A rule, perhaps with its first command.
+        let line = match line.split_once(':') {
+            Some((_, rest)) if !line.starts_with(['\t', ' ']) && !line.contains(" ./") => rest.split_once(';').map_or("", |(_, r)| r),
+            _ => line,
+        };
+        line.split([';', '|', '&']).all(|part| {
+            let part = re(&PREFIX, r"^(?:[\s@({+-]|(?:do|then|else|if|!)\s|\w+=\S*(?:\s|$))*").replace(part, "");
+            let first = part.split_whitespace().next().unwrap_or("").trim_end_matches([')', '}']);
+            match first {
+                "" => true,
+                // A loop over words.
+                "for" => !part.contains(['*', '`', '$', '/']),
+                // What stands after `2>&`.
+                f if f.bytes().all(|b| b.is_ascii_digit()) => true,
+                f if HARMLESS.contains(&f) => !part.contains("$(") && !part.contains('`'),
+                _ => starts(&part).first().is_some_and(|s| is_test(&s.path)),
+            }
+        })
+    })
 }
 
 /// Does bashunit have to call the functions of this script? It has `test*` functions, and nothing that runs names them.
@@ -254,15 +301,29 @@ mod tests {
 
     #[test]
     fn a_value_that_depends_on_a_condition_is_not_known() {
-        let sets = make_sets(["ifdef QUICK\nARGS = --quick\nendif\nMODE = a\n"].into_iter());
-        assert_eq!((sets["ARGS"].clone(), sets["MODE"].as_deref()), (None, Some("a")));
+        let sets = make_sets(["ifdef QUICK\nARGS = --quick\nendif\nMODE = a\nA = x\nA =\nB = x\ntest: B =\n"].into_iter());
+        assert_eq!(["ARGS", "MODE", "A", "B"].map(|n| sets[n].as_deref()), [None, Some("a"), None, None]);
     }
 
     #[test]
-    fn a_loop_that_only_checks_scripts_does_not_start_them() {
-        assert_eq!(loops("for f in t/*.sh; do bash -n $f; done\nfor f in u/*.sh; do shellcheck $f; done"), Vec::<&str>::new());
-        for body in ["bash $f", "$f", "sh -e \"$f\"", "echo $f; ./$f || exit 1", "if ! ${f}; then exit 1; fi"] {
-            assert_eq!(loops(&format!("for f in t/*.sh; do {body}; done")), ["t/*.sh"], "{body}");
+    fn recipes_that_may_start_other_tests() {
+        let only = |recipe: &str| only_starts(&format!("test: build\n{recipe}"), &|p| p.ends_with("test-a.sh"));
+        for clear in
+            ["\t@./t/test-a.sh one 2>&1 | grep x", "\tmkdir -p out && A=1 bash t/test-a.sh one\n\n.PHONY: test", "\tfor x in a b; do sh t/test-a.sh $x || exit 1; done", "MODE = a\n\tmake sub"]
+        {
+            assert!(only(clear), "{clear}");
+        }
+        for other in [
+            "\t./t/run-all.sh",
+            "\tfor t in t/*.sh; do bash $t; done",
+            "\tls t/*.sh | xargs -n1 bash",
+            "\tfind t -exec bash {} +",
+            "\tprove t",
+            "\t$unknown",
+            "ifdef QUICK\n\tt/test-a.sh -q\nendif",
+            "\techo $(bash t/all.sh)",
+        ] {
+            assert!(!only(&format!("\tt/test-a.sh one\n{other}")), "{other}");
         }
     }
 

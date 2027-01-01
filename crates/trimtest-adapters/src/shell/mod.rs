@@ -397,6 +397,8 @@ mod tests {
         let all = "test:\n\t./tests/run-all.sh\n";
         assert_eq!(argv(&format!("{all}test-update:\n\t./tests/test-a.sh update\n")), ["bash tests/test-a.sh"]);
         assert_eq!(argv(&format!("{all}test-list:\n\t./tests/test-a.sh --list\n")), ["bash tests/test-a.sh", "bash tests/test-a.sh --list"]);
+        assert_eq!(argv(&format!("{all}check:\n\t./tests/test-a.sh quick\n")), ["bash tests/test-a.sh", "bash tests/test-a.sh quick"]);
+        assert_eq!(argv("test:\n\t./tests/test-a.sh --quick\n"), ["bash tests/test-a.sh", "bash tests/test-a.sh --quick"]);
     }
 
     #[test]
