@@ -372,7 +372,7 @@ mod tests {
         let argv = |t: &str| s.run_commands(&[t.to_string()], false).into_iter().map(|c| c.argv.join(" ")).collect::<Vec<_>>();
         assert_eq!(argv("tests/test-args.sh"), ["bash tests/test-args.sh one two", "bash tests/test-args.sh three"]);
         assert_eq!(argv("tests/test-plain.sh"), ["bash tests/test-plain.sh"]);
-        assert_eq!(argv("tests/test-both.sh"), ["bash tests/test-both.sh"]);
+        assert_eq!(argv("tests/test-both.sh"), ["bash tests/test-both.sh", "bash tests/test-both.sh -v"]);
         assert_eq!(argv("tests/test-ci.sh"), ["bash tests/test-ci.sh"]);
         // What the loop gives it is not known. It may do without, and if not, that is seen.
         assert_eq!(argv("tests/test-loop.sh"), ["bash tests/test-loop.sh"]);
@@ -393,6 +393,10 @@ mod tests {
         assert_eq!(argv("test: unit\nunit:\n\t$(MAKE) -C . one\none:\n\t./tests/test-a.sh install update\n"), ["bash tests/test-a.sh install update"]);
         // Computed in one place: that start is not forgotten.
         assert_eq!(argv("MODE = $(shell ls)\ntest:\n\t./tests/test-a.sh $(MODE)\n\t./tests/test-a.sh b\n"), ["bash tests/test-a.sh", "bash tests/test-a.sh b"]);
+        // `test` leaves it to a script, and the other target is no reason to test less.
+        let all = "test:\n\t./tests/run-all.sh\n";
+        assert_eq!(argv(&format!("{all}test-update:\n\t./tests/test-a.sh update\n")), ["bash tests/test-a.sh"]);
+        assert_eq!(argv(&format!("{all}test-list:\n\t./tests/test-a.sh --list\n")), ["bash tests/test-a.sh", "bash tests/test-a.sh --list"]);
     }
 
     #[test]

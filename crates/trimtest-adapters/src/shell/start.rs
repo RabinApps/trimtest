@@ -22,9 +22,17 @@ pub fn make_sets<'a>(sources: impl Iterator<Item = &'a str>) -> BTreeMap<String,
     static SET: OnceLock<Regex> = OnceLock::new();
     let mut out = BTreeMap::new();
     for src in sources {
-        for c in re(&SET, r"(?m)^\s*(?:export\s+|override\s+)?([\w.-]+)\s*[:+?!]{0,2}=[ \t]*(\S.*)$").captures_iter(&src.replace("\\\n", " ")) {
-            let value = Some(c[2].trim().to_string()).filter(|v| !v.contains(['$', '#', '`']));
-            out.entry(c[1].to_string()).and_modify(|v| *v = None).or_insert(value);
+        let mut conditions = 0usize;
+        for line in src.replace("\\\n", " ").lines() {
+            match line.split_whitespace().next() {
+                Some("ifdef" | "ifndef" | "ifeq" | "ifneq") => conditions += 1,
+                Some("endif") => conditions = conditions.saturating_sub(1),
+                _ => {}
+            }
+            if let Some(c) = re(&SET, r"^\s*(?:export\s+|override\s+)?([\w.-]+)\s*[:+?!]{0,2}=[ \t]*(\S.*)$").captures(line) {
+                let value = Some(c[2].trim().to_string()).filter(|v| conditions == 0 && !v.contains(['$', '#', '`']));
+                out.entry(c[1].to_string()).and_modify(|v| *v = None).or_insert(value);
+            }
         }
     }
     out
@@ -76,10 +84,10 @@ pub fn of_ci(src: &str) -> String {
 }
 
 /// `--update`: with that, a test writes down what it should compare with, and passes. A plain `update` can also be the
-/// command under test, so only CI jobs, which can have any purpose, are judged by it.
-pub fn rewrites(arg: &str, in_ci: bool) -> bool {
+/// command under test, so only jobs and targets beside `make test`, which can have any purpose, are judged by it.
+pub fn rewrites(arg: &str, aside: bool) -> bool {
     static R: OnceLock<Regex> = OnceLock::new();
-    (in_ci || arg.starts_with('-'))
+    (aside || arg.starts_with('-'))
         && re(&R, r"(?i)^(?:-u|-{0,2}(?:[a-z]+[-_])*(?:update|bless|accept|approve|overwrite|rewrite|refresh|record|regen|regenerate|generate|write|fix|save)(?:[-_=].*)?)$").is_match(arg)
 }
 
@@ -153,6 +161,22 @@ fn bodies<'a>(cmds: &'a [Cmd], out: &mut Vec<(&'a str, &'a [Cmd])>) {
     }
 }
 
+/// The files of `for t in tests/*.sh`, where each of them is started.
+pub fn loops(text: &str) -> Vec<&str> {
+    static R: OnceLock<Regex> = OnceLock::new();
+    let mut out = Vec::new();
+    for c in re(&R, r"\bfor\s+(\w+)\s+in\s+([^;\n]*\*[^;\n]*)").captures_iter(text) {
+        let rest = &text[c.get(0).unwrap().end()..];
+        let body = &rest[..rest.find("done").unwrap_or(rest.len())];
+        // Not `bash -n $t` or `shellcheck $t`.
+        let started = Regex::new(&format!(r#"(?:^|[;|&(\n]|\b(?:do|then|if)|\b(?:ba|z|k|da)?sh(?:\s+-[a-mo-z]+)*|\$unknown)[\s@!]*["']?(?:\./)?\$\{{?{}\b"#, &c[1]));
+        if started.is_ok_and(|s| s.is_match(body)) {
+            out.push(c.get(2).unwrap().as_str());
+        }
+    }
+    out
+}
+
 /// Does bashunit have to call the functions of this script? It has `test*` functions, and nothing that runs names them.
 pub fn leaves_tests_uncalled(s: &Script) -> bool {
     if s.broken || !s.funcs.iter().any(|f| f.starts_with("test")) {
@@ -175,7 +199,7 @@ pub fn leaves_tests_uncalled(s: &Script) -> bool {
                 }
             }
         }
-        if run.into_iter().any(lists_or_dispatches) {
+        if run.into_iter().any(|c| lists_or_dispatches(c, &s.funcs)) {
             return false;
         }
     }
@@ -183,13 +207,15 @@ pub fn leaves_tests_uncalled(s: &Script) -> bool {
 }
 
 /// `declare -F`, `typeset +f`, or `"$@"` or `test_$name` as the command. `declare -f log` only asks for one function.
-fn lists_or_dispatches(c: &Cmd) -> bool {
+fn lists_or_dispatches(c: &Cmd, funcs: &BTreeSet<String>) -> bool {
     let word = |i: usize| match c.words.get(i).map(|w| w.as_slice()) {
         Some([Part::Text(t)]) => t.as_str(),
         _ => "",
     };
     let dispatches = matches!(c.words.first().map(|w| w.as_slice()), Some([Part::Var { name, .. }]) if name == "@" || name == "*");
-    let builds = c.words.iter().any(|w| matches!(w.as_slice(), [Part::Text(t), Part::Var { .. }, ..] if t.starts_with("test_")));
+    // `mkdir test_$x` runs nothing.
+    let runs = if funcs.contains(word(0)) || matches!(word(0), "eval" | "command") { c.words.len() } else { 1 };
+    let builds = c.words.iter().take(runs).any(|w| matches!(w.as_slice(), [Part::Text(t), Part::Var { .. }, ..] if t.starts_with("test_")));
     dispatches || builds || c.words.len() == 2 && matches!(word(0), "declare" | "typeset" | "functions") && matches!(word(1), "-F" | "-f" | "+f" | "+F")
 }
 
@@ -227,6 +253,20 @@ mod tests {
     }
 
     #[test]
+    fn a_value_that_depends_on_a_condition_is_not_known() {
+        let sets = make_sets(["ifdef QUICK\nARGS = --quick\nendif\nMODE = a\n"].into_iter());
+        assert_eq!((sets["ARGS"].clone(), sets["MODE"].as_deref()), (None, Some("a")));
+    }
+
+    #[test]
+    fn a_loop_that_only_checks_scripts_does_not_start_them() {
+        assert_eq!(loops("for f in t/*.sh; do bash -n $f; done\nfor f in u/*.sh; do shellcheck $f; done"), Vec::<&str>::new());
+        for body in ["bash $f", "$f", "sh -e \"$f\"", "echo $f; ./$f || exit 1", "if ! ${f}; then exit 1; fi"] {
+            assert_eq!(loops(&format!("for f in t/*.sh; do {body}; done")), ["t/*.sh"], "{body}");
+        }
+    }
+
+    #[test]
     fn workflows_start_scripts_and_list_them() {
         let ci = of_ci("paths:\n  - t/a.sh\nsteps:\n  - run: bash t/a.sh ${{ x && '--all' || '' }}\n  - run: |\n      t/a.sh \\\n        one\n      bash t/a.sh ${{ matrix.shell }}\n");
         assert_eq!(args(&ci, "a.sh"), [words(&[]), words(&["one"]), None]);
@@ -251,7 +291,7 @@ mod tests {
         let left = |src: &str| leaves_tests_uncalled(&lex::parse(src));
         assert!(left("mkdir -p out\nif ! command -v jq; then X=1; fi\nfunction test_a() { assert_same 1 1; }"));
         assert!(left("function test_a() { assert_same 1 1; }\nfunction test_b() { test_a; }\nfunction set_up() { d=$(test_dir); }\nfunction test_dir() { pwd; }"));
-        assert!(left("DB=\"test_$RANDOM\"\ndeclare -f log >/dev/null || source src/log.sh\ntest_a() { :; }"));
+        assert!(left("DB=\"test_$RANDOM\"\nmkdir \"test_$$\"\ndeclare -f log >/dev/null || source src/log.sh\ntest_a() { :; }"));
         for own in [
             "test_a() { :; }\nfor t in $(declare -F); do $t; done",
             "main() { test_a; }\ntest_a() { :; }\nmain",

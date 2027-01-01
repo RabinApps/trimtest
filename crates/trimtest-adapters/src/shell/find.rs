@@ -29,7 +29,7 @@ pub struct Named {
     pub by_ci: BTreeSet<String>,
     /// A build file or CI workflow names bashunit.
     pub bashunit: bool,
-    /// Scripts that are always started with arguments there: each list of them, an empty one where they are computed.
+    /// Scripts that are always started with arguments there: each list of them, an empty one for a start without.
     pub args: BTreeMap<String, BTreeSet<Vec<String>>>,
     /// Files that bashunit loads first, and whether it has to be told.
     pub bootstraps: BTreeSet<(String, bool)>,
@@ -409,7 +409,7 @@ fn built(repo: &Path, all: &[String]) -> (BTreeSet<String>, BTreeSet<String>) {
 impl Named {
     fn load(repo: &Path, all: &[String], known: &Known) -> Named {
         let mut out = Named::default();
-        let (mut make, mut ci): (Vec<String>, Vec<String>) = Default::default();
+        let (mut make, mut aside, mut ci): (Vec<String>, Vec<String>, Vec<String>) = Default::default();
         let mut commands: Vec<String> = [".env", ".bashunitrc"].iter().map(|f| text(repo, f)).collect();
         for f in all {
             let n = file_name(f);
@@ -425,7 +425,9 @@ impl Named {
                 let run: String = scripts.iter().filter(|(k, _)| is_test_target(k)).filter_map(|(_, v)| v.as_str()).collect::<Vec<_>>().join("\n");
                 out.by_build.extend(words(&run, parent(f), known));
                 out.bashunit |= run.contains("bashunit");
-                commands.push(run);
+                for (k, v) in scripts.iter().filter(|(k, _)| is_test_target(k)) {
+                    if is_main(k) { &mut commands } else { &mut aside }.extend(v.as_str().map(String::from));
+                }
             } else if (f.contains(".github/") || f.contains(".circleci/") || n == ".gitlab-ci.yml" || n == ".travis.yml" || n == "azure-pipelines.yml") && matches!(ext(f), "yml" | "yaml") {
                 let src = text(repo, f);
                 out.by_ci.extend(words(&src, "", known));
@@ -434,33 +436,39 @@ impl Named {
             }
         }
         out.by_ci.extend(out.by_build.iter().cloned());
-        commands.push(start::of_make(&test_recipes(&make.join("\n"), true), &start::make_sets(make.iter().map(|m| m.as_str()))));
-        out.bootstraps = commands.iter().chain(&ci).flat_map(|c| start::bootstraps(c)).collect();
-        static LOOP: OnceLock<Regex> = OnceLock::new();
-        let found = |texts: &[String], in_ci: bool| {
-            let mut found: BTreeMap<String, Vec<Option<Vec<String>>>> = BTreeMap::new();
+        let sets = start::make_sets(make.iter().map(|m| m.as_str()));
+        let [main, other] = main_and_aside(&make.join("\n")).map(|r| start::of_make(&r, &sets));
+        commands.push(main);
+        aside.push(other);
+        out.bootstraps = commands.iter().chain(&aside).chain(&ci).flat_map(|c| start::bootstraps(c)).collect();
+        let found = |texts: &[String], is_aside: bool| {
+            let mut found: BTreeMap<String, BTreeSet<Vec<String>>> = BTreeMap::new();
             for s in trimtest_core::select::in_parallel(texts, |c| start::starts(c)).into_iter().flatten() {
                 // Without the variable or the dots that it starts with.
                 let end = s.path.rsplit_once(['$', '}']).map_or(s.path.as_str(), |(_, r)| r.split_once('/').map_or(r, |(_, r)| r)).trim_start_matches(['.', '/']);
+                // Where they are computed, or would rewrite what the test expects, it runs without them.
+                let args = s.args.filter(|a| !a.iter().any(|a| start::rewrites(a, is_aside))).unwrap_or_default();
                 for f in known.by_name.get(file_name(end)).into_iter().flatten().filter(|f| trimtest_core::adapter::under_root(end, f) || f.ends_with(&format!("/{end}"))) {
-                    found.entry(f.clone()).or_default().push(s.args.clone().filter(|a| !a.iter().any(|a| start::rewrites(a, in_ci))));
+                    found.entry(f.clone()).or_default().insert(args.clone());
                 }
             }
-            // `for t in tests/*.sh`
-            for l in texts.iter().flat_map(|t| re(&LOOP, r"\bfor\s+\w+\s+in\s+([^;\n]*\*[^;\n]*)").captures_iter(t)) {
-                for f in words(&l[1], "", known) {
-                    found.entry(f).or_default().push(Some(Vec::new()));
-                }
+            for f in texts.iter().flat_map(|t| start::loops(t)).flat_map(|l| words(l, "", known)) {
+                found.entry(f).or_default().insert(Vec::new());
             }
             found
         };
-        // What the test targets say counts, and CI for the rest: its jobs can have other purposes.
+        let (main, mut aside) = (found(&commands, false), found(&aside, true));
+        // What only another target says (`test-list: tests/a.sh --list`) is not all there is to the test.
+        for a in aside.values_mut() {
+            a.insert(Vec::new());
+        }
+        // CI counts for what no target names: its jobs can have other purposes.
         let mut starts = found(&ci, true);
         starts.retain(|f, _| !out.by_build.contains(f));
-        starts.extend(found(&commands, false));
-        // Started without arguments anywhere, it runs without them. Where some are computed, it runs without them too.
-        starts.retain(|f, a| out.by_ci.contains(f) && ext(f) != "bats" && !a.iter().flatten().any(|a| a.is_empty()));
-        out.args = starts.into_iter().map(|(f, a)| (f, a.into_iter().map(Option::unwrap_or_default).collect())).collect();
+        starts.extend(aside);
+        starts.extend(main);
+        starts.retain(|f, a| out.by_ci.contains(f) && ext(f) != "bats" && a.iter().any(|a| !a.is_empty()));
+        out.args = starts;
         out
     }
 }
@@ -470,11 +478,9 @@ fn is_test_target(name: &str) -> bool {
     re(&R, r"(?i)^(?:[\w./-]*[-_.:/])?(?:tests?|check|bats|spec)(?:[-_.:/].*)?$").is_match(name)
 }
 
-/// The rules of a Makefile whose target is a test, and with `all` those that they need or call.
-fn test_recipes(src: &str, all: bool) -> String {
+/// The rules of a Makefile: the targets and the lines of each.
+fn rules(src: &str) -> Vec<(Vec<&str>, Vec<&str>)> {
     static RULE: OnceLock<Regex> = OnceLock::new();
-    static CALL: OnceLock<Regex> = OnceLock::new();
-    // The targets and the lines of each rule.
     let mut rules: Vec<(Vec<&str>, Vec<&str>)> = Vec::new();
     for line in src.lines() {
         if let Some(c) = re(&RULE, r"^([^\s#:=][^:=#]*):(?:[^=]|$)").captures(line) {
@@ -484,21 +490,36 @@ fn test_recipes(src: &str, all: bool) -> String {
             lines.push(line);
         }
     }
-    let mut wanted: BTreeSet<&str> = rules.iter().flat_map(|(t, _)| t).filter(|t| is_test_target(t) || t.starts_with("test")).copied().collect();
-    let mut todo: Vec<&str> = if all { wanted.iter().copied().collect() } else { Vec::new() };
+    rules
+}
+
+fn recipes<'a>(rules: &[(Vec<&'a str>, Vec<&'a str>)], wanted: impl Fn(&str) -> bool) -> String {
+    rules.iter().filter(|(ts, _)| ts.iter().any(|t| wanted(t))).flat_map(|(_, l)| l).flat_map(|l| [*l, "\n"]).collect()
+}
+
+/// A target that runs the tests, and not one thing about them (`test-update`).
+fn is_main(target: &str) -> bool {
+    matches!(target, "test" | "tests" | "check")
+}
+
+/// The recipes of `test` with those that it needs or calls, and then the ones of the other targets for tests.
+fn main_and_aside(src: &str) -> [String; 2] {
+    static CALL: OnceLock<Regex> = OnceLock::new();
+    let rules = rules(src);
+    let mut main: BTreeSet<&str> = rules.iter().flat_map(|(t, _)| t).filter(|t| is_main(t)).copied().collect();
+    let mut todo: Vec<&str> = main.iter().copied().collect();
     while let Some(t) = todo.pop() {
         for (_, lines) in rules.iter().filter(|(ts, _)| ts.contains(&t)) {
             let needs = lines[0].split_once(':').map_or("", |(_, r)| r).split(';').next().unwrap_or("").split_whitespace();
             let calls = lines.iter().flat_map(|l| re(&CALL, r"(?:\$[({]MAKE[)}]|\bmake)\s+([^;|&\n]*)").captures_iter(l)).flat_map(|c| c.get(1).unwrap().as_str().split_whitespace());
-            for n in needs.chain(calls) {
-                if wanted.insert(n) {
-                    todo.push(n);
-                }
-            }
+            todo.extend(needs.chain(calls).filter(|n| main.insert(n)));
         }
     }
-    let lines = rules.into_iter().filter(|(ts, _)| ts.iter().any(|t| wanted.contains(t))).flat_map(|(_, l)| l);
-    lines.flat_map(|l| [l, "\n"]).collect()
+    [recipes(&rules, |t| main.contains(t)), recipes(&rules, |t| is_for_tests(t) && !main.contains(t))]
+}
+
+fn is_for_tests(target: &str) -> bool {
+    is_test_target(target) || target.starts_with("test")
 }
 
 /// The recipes of the test targets of a Makefile, the variables they use, and the `TESTS` of automake.
@@ -510,7 +531,7 @@ fn make_tests(src: &str) -> String {
     for c in re(&SET, r"(?m)^\s*(?:export\s+|override\s+)?([\w.-]+)\s*[:+?!]{0,2}=(.*)$").captures_iter(&src) {
         vars.entry(c[1].to_string()).or_default().push_str(&format!(" {}", &c[2]));
     }
-    let mut out = test_recipes(&src, false);
+    let mut out = recipes(&rules(&src), is_for_tests);
     for name in ["TESTS", "check_SCRIPTS", "dist_check_SCRIPTS", "TEST_PROGS"] {
         if let Some(v) = vars.get(name) {
             out.push_str(v);
