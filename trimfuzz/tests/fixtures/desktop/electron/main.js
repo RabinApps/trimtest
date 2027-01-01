@@ -4,6 +4,8 @@ const kept = [];
 app.whenReady().then(() => {
   ipcMain.on("pay", (_, n) => { if (n >= 2) process.crash(); });
   ipcMain.on("ask", (event) => { event.returnValue = dialog.showMessageBoxSync({ message: "Sure?" }); });
+  // Later than `hang` in the test, and soon after it.
+  ipcMain.on("slow", (event) => setTimeout(() => { event.returnValue = 1; }, 2600));
   // Electron itself answers once the event is collected as garbage.
   ipcMain.on("forgotten", (event) => kept.push(event));
   new BrowserWindow({ webPreferences: { nodeIntegration: true, contextIsolation: false } }).loadFile(page);

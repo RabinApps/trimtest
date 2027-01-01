@@ -492,7 +492,7 @@ goes on after it), an app that is stuck, and too much memory (`memory_mb`).
   The last argument lets trimfuzz ask each page whether it still works. **Without it, a page that is stuck or that crashed is not
   noticed** as long as the main process goes on. Every page of the app counts, also a hidden one that works for longer than `hang`.
   With it, trimfuzz answers `alert` and `confirm` with OK, and while the app runs, other programs on your computer can control it too.
-- An Electron page that waits for a dialog of the main process, or for an answer that never comes, is not called stuck. The session ends there.
+- An Electron page that waits for a dialog of the main process, or for an answer that never comes, is not called stuck. Neither is one that is stuck outside of JavaScript, such as in `execSync`. The session ends there.
 - **Flutter** apps work on Linux, in the debug build that `trimfuzz discover` names. Any other build keeps errors out of the output.
 - **Tauri** apps need nothing more on Linux. Panics are found, and so are errors in the page that nothing handled: trimfuzz asks the inspector of
   WebKitGTK for them, as it does for any app that shows a page with WebKitGTK. Tried with version 2.52. For a promise it does not say

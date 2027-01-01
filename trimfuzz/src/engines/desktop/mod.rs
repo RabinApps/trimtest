@@ -44,6 +44,8 @@ mod webkit;
 const USELESS: u32 = 3;
 /// How often a saved failure is tried again before `replay` says that it is gone.
 const TRIES: u32 = 3;
+/// How long a page that answers again may take for all it still owes.
+const RECOVERY: Duration = Duration::from_secs(1);
 /// How much of what the app wrote is saved.
 const KEEP: usize = 4000;
 /// How long the app may take to show its first window.
@@ -515,8 +517,13 @@ impl Live<'_> {
                 }
             }
             if started.elapsed() > hang {
+                let at_work = pages.at_work();
+                // One whose wait just ended answers that question first.
+                if pages.answered(RECOVERY) {
+                    return Ok(Asked::Fine);
+                }
                 // One that only waits is not stuck.
-                return Ok(match (pages.at_work(), pages.alive()) {
+                return Ok(match (at_work, pages.alive()) {
                     (true, _) => Asked::Over(Ending::PageStuck),
                     (false, true) => Asked::Over(Ending::Hidden),
                     (false, false) => Asked::Nobody,
