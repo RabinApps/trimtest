@@ -3,6 +3,8 @@ import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { trimfuzzPages } from '../src/lib/trimfuzz.mjs';
+
 const here = dirname(fileURLToPath(import.meta.url));
 const repo = resolve(here, '../..');
 const out = resolve(here, '../src/content/docs');
@@ -18,3 +20,9 @@ ${changelog.replace(/^## /gm, '## ').trim()}
 mkdirSync(resolve(out, 'trust'), { recursive: true });
 writeFileSync(resolve(out, 'trust/changelog.md'), page);
 console.log('synced trust/changelog.md');
+
+mkdirSync(resolve(out, 'trimfuzz'), { recursive: true });
+for (const { id, text } of trimfuzzPages(readFileSync(resolve(repo, 'trimfuzz/README.md'), 'utf8'))) {
+  writeFileSync(resolve(out, `trimfuzz/${id}.md`), text);
+  console.log(`synced trimfuzz/${id}.md`);
+}

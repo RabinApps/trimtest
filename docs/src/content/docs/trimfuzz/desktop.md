@@ -1,0 +1,63 @@
+---
+title: "Desktop apps"
+description: "Fuzz desktop apps on Linux and Windows, including Electron, with trimfuzz. Experimental."
+head:
+  - tag: title
+    content: "Desktop apps | trimfuzz"
+---
+
+This page is generated from the [trimfuzz README](https://github.com/RabinApps/trimtest/blob/main/trimfuzz/README.md). New to trimfuzz? Start with the [overview](/trimfuzz/overview/).
+
+Linux and Windows so far. trimfuzz uses the app the way a screen reader does: it asks for the buttons, fields, menus and sliders in
+its window, and presses or fills in one of them. It never moves the mouse or presses a key, so it cannot reach another
+window. Tried on small GTK 3 and Electron apps with planted bugs, GNOME Calculator (GTK 4) and Mousepad (GTK 3), and on
+Windows on a small app with planted bugs.
+
+```toml
+[[desktop]]
+name = "shop"
+command = ["build/shop"]
+```
+
+```sh
+dbus-run-session -- xvfb-run -a trimfuzz fuzz shop --time 600
+```
+
+On Linux that gives the app a screen of its own. On Debian and Ubuntu it needs the packages `dbus`, `xvfb`, `xauth` and
+`at-spi2-core`. Without `dbus-run-session` and `xvfb-run` the windows open on your own screen, as they
+always do on Windows. There, run `trimfuzz --allow-network fuzz shop --time 600`: trimfuzz cannot cut off the network.
+
+On a Wayland desktop trimfuzz tells the app to use X11 whenever `DISPLAY` is set, so that it does not open there. For an app that
+only knows Wayland, set `WAYLAND_DISPLAY`, `XDG_SESSION_TYPE`, and `GDK_BACKEND` or `QT_QPA_PLATFORM` in `env`.
+
+| Key | Meaning |
+|---|---|
+| `name`, `command` | Required. The command must run for as long as the window is open |
+| `folder` | A folder to copy as the app's folder, new for every session. Without it, the app runs in the folder of the config |
+| `setup`, `env` | As for a command-line program. `setup` needs `folder` |
+| `actions` | Steps in one session, 100 by default. Every session starts the app again |
+| `avoid` | Elements to leave alone, as regular expressions for their name |
+| `hang` | Seconds without an answer before the app counts as stuck, 10 by default |
+| `ok_exit`, `fail_output` | As for a command-line program |
+
+What counts as a failure: a crash, a Rust panic, an error in Python, Java, .NET, Dart or an Electron app that nothing handled (also when the app
+goes on after it), an app that is stuck, and too much memory (`memory_mb`).
+
+- **The app gets an empty home folder** for every session, so it does not see or change your settings. On Windows
+  that holds only for apps that look for their folders in the environment: many ask Windows itself, and use your real settings. Let an Electron app use the argument `--user-data-dir`. Anywhere, it can still change
+  other files that you can. On Linux it can also talk to the services on the session bus, and `dbus-run-session` gives it a bus of its own.
+- **A failure is a list of steps**, such as `press button "Pay"`. `replay` does them again, and `minimize` leaves out those that
+  are not needed.
+- It does one to six steps in a second, fewer when a window holds much, so give it time.
+- It finds only what the app tells assistive technology. It cannot draw, drag, or press a shortcut.
+- **Electron** apps need the arguments `--force-renderer-accessibility` and `--enable-logging=stderr`, which
+  `trimfuzz discover` prints. An error in the main process is found when it ends the app, or when it is a promise that nothing handled. Electron shows others in a window of its own, which trimfuzz does not read.
+  **A page that is stuck or that crashed is not noticed**, as long as the main process goes on: Electron still answers for it.
+- GTK 3 tells nothing while it waits for a dialog in `gtk_dialog_run` that a button opened, and neither does WinForms with a message box. The session ends there, and the
+  result says how many did. trimfuzz then uses that button less often.
+- On Windows, an app that is stuck for a while and then goes on can be taken for one that waits for a click.
+- Windows ends an app that crashed while it handled a click or a key with `0xc0000005` at one time and `0xc000041d` at another.
+  trimfuzz calls both `0xc0000005`, a bad memory access. A crash of another kind in a click or a key, such as a division by zero, can
+  still have two names, and `minimize` or `replay` may then say that it is gone.
+- An app that is stuck while it waits for an answer from the network is taken for one that waits for a click.
+- Python code that logs an error it has handled, with its traceback, looks the same as one that nothing handled.
