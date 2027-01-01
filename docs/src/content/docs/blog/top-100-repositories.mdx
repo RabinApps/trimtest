@@ -13,12 +13,25 @@ import Top100 from '../../../components/Top100.astro';
 
 *Written by Alex Rabin · 2027-01-01 · measured with trimtest 0.1.16, except where the text says otherwise*
 
-I [promised](/blog/design-for-selective-tests/) all the results, including the projects where [trimtest](/start/quick-start/) saves nothing.
-trimtest is a free command-line tool that looks at what you changed and runs only the tests that change can affect. None of the projects below
-was set up for it.
+I'm Alex Rabin, the founder and creator of Rabin Apps LLC.
 
-We took the 100 repositories with the most stars on GitHub on 2026-12-30 and fixed the list and the exact commits before measuring anything. The
-short version:
+## Why I build a tool that runs fewer tests
+
+My first iOS app was called Let's Do This. I made it in high school with my friend Jade. My career then took me to Flutter and React Native, and my
+own project [kinhin](https://kinhin.dev) brought me back to Swift. kinhin runs CI jobs on your own Mac or Linux machine.
+
+I'm all in on the Mac, but it has its limits in a business. Apps for Apple's platforms have to be built on one, Apple allows only two macOS virtual
+machines at a time on each, and when the jobs pile up, the answer is a Mac with more cores.
+
+The other answer is to give it less to do. [trimtest](/start/quick-start/) is a free command-line tool that looks at what you changed and runs only the
+tests that change can affect. kinhin's own CI uses it.
+
+That only helps if the tests it skips really didn't matter, so I [promised](/blog/design-for-selective-tests/) to publish all the results, including the projects
+where trimtest saves nothing. None of the projects below was set up for it.
+
+## The short version
+
+We took the 100 repositories with the most stars on GitHub on 2026-12-30 and fixed the list and the exact commits before measuring anything.
 
 - **It found tests in 71 of the 100.** In the other 29 it found none, and 25 of those really have none.
 - **The median project skipped 41.9% of its test files**, over the 72 projects that gave a result.
