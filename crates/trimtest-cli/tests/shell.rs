@@ -337,3 +337,17 @@ fn bats_runs_the_selected_file() {
     let out = trimtest(d.path(), &["run"]);
     assert!(String::from_utf8_lossy(&out.stdout).contains("greets"), "{}", String::from_utf8_lossy(&out.stdout));
 }
+
+#[test]
+fn a_bashunit_test_that_fails_is_reported() {
+    // As `lib/bashunit` does it: load the file, then call its functions.
+    let bashunit = "#!/bin/bash\nfunction assert_same() {\n  [ \"$1\" = \"$2\" ] || exit 1\n}\nsource \"$1\"\nfor t in $(compgen -A function test_); do \"$t\"; done\n";
+    let d = repo(&[("lib/bashunit", bashunit), ("tests/sum_test.sh", "#!/bin/bash\nsource lib/add.sh\nfunction test_sum() {\n  assert_same 3 \"$(add 1 2)\"\n}\n")]);
+    let run = |d: &TempDir| trimtest(d.path(), &["run"]);
+    write(d.path(), "lib/add.sh", "add() { echo $(($1 + $2 + 0)); }\n");
+    assert!(selected(&d).contains("tests/sum_test.sh"));
+    assert!(run(&d).status.success());
+    write(d.path(), "lib/add.sh", "add() { echo 4; }\n");
+    let out = run(&d);
+    assert!(!out.status.success() && String::from_utf8_lossy(&out.stdout).contains("sum_test.sh"), "{}", String::from_utf8_lossy(&out.stdout));
+}

@@ -1,6 +1,7 @@
 //! Which shell scripts of a repository are tests, and how each one is run.
 use super::lex;
 use super::reach::{ends_in, uses, variables, Here, Known, Place, Uses, MAX_ROUNDS};
+use super::start;
 use crate::util::{ext, file_name, re};
 use regex::Regex;
 use std::collections::{BTreeMap, BTreeSet};
@@ -26,6 +27,12 @@ pub struct Named {
     pub by_build: BTreeSet<String>,
     /// Those, and the scripts a CI workflow names.
     pub by_ci: BTreeSet<String>,
+    /// A build file or CI workflow names bashunit.
+    pub bashunit: bool,
+    /// Scripts that are always started with arguments there: each list of them, an empty one for a start without.
+    pub args: BTreeMap<String, BTreeSet<Vec<String>>>,
+    /// Files that bashunit loads first, and whether it has to be told.
+    pub bootstraps: BTreeSet<(String, bool)>,
 }
 
 /// Everything read from the repository at once.
@@ -43,8 +50,10 @@ pub struct Files {
     pub runners: BTreeSet<String>,
     /// Scripts that work on another machine, themselves or through a script they run.
     pub remote: BTreeSet<String>,
-    /// Folders that hold a copy of bats.
+    /// Folders that hold a copy of bats, and files that are a copy of bashunit.
     pub bats: BTreeSet<String>,
+    /// Tests that only define functions, which bashunit calls.
+    pub bashunit: BTreeSet<String>,
 }
 
 pub fn is_shell_line(line: &str) -> bool {
@@ -83,6 +92,7 @@ fn text(repo: &Path, rel: &str) -> String {
 
 impl Files {
     pub fn load(repo: &Path) -> Files {
+        static ASSERT: OnceLock<Regex> = OnceLock::new();
         let mut all: Vec<String> = Vec::new();
         let walker = ignore::WalkBuilder::new(repo).hidden(false).require_git(false).follow_links(true).filter_entry(|e| !trimtest_core::select::skip_entry(e)).build();
         for e in walker.flatten() {
@@ -92,12 +102,14 @@ impl Files {
         }
         all.sort();
         // Not by `bin/bats`, which a `.gitignore` can hide.
-        let bats: BTreeSet<String> = all
+        let mut bats: BTreeSet<String> = all
             .iter()
             .filter_map(|f| f.strip_suffix("libexec/bats-core/bats-exec-test").or_else(|| f.strip_suffix("libexec/bats-exec-test")))
             .map(|d| d.trim_end_matches('/').to_string())
             .filter(|d| !d.is_empty())
             .collect();
+        // Its release is one file with everything in it. In its own repository that file loads the others.
+        bats.extend(all.iter().filter(|f| file_name(f) == "bashunit" && re(&ASSERT, r"(?m)^(?:function\s+)?assert_same\s*\(").is_match(&text(repo, f))).cloned());
         let lines = trimtest_core::select::in_parallel(&all, |f| if SHELL_EXT.contains(&ext(f)) || may_be_script(file_name(f)) { first_line(&repo.join(f)) } else { String::new() });
         let mut known = Known::default();
         let mut shebang = BTreeMap::new();
@@ -194,7 +206,9 @@ impl Files {
             (known.ends, known.running, known.modest, known.modest_funcs, known.loads, known.sweeping) = new;
         }
         let named = Named::load(repo, &all, &known);
-        Files { settled, known, named, shebang, anywhere, anywhere_in, runners, remote, bats }
+        let uses_bashunit = named.bashunit || all.iter().any(|f| matches!(file_name(f), "bashunit" | ".bashunitrc"));
+        let bashunit = shell.iter().zip(&scripts).filter(|(f, s)| uses_bashunit && ext(f) != "bats" && stem(f).ends_with("test") && start::leaves_tests_uncalled(s)).map(|(f, _)| f.clone()).collect();
+        Files { settled, known, named, shebang, anywhere, anywhere_in, runners, remote, bats, bashunit }
     }
 
     /// Is every file with this path ending a shell script, and is there one?
@@ -218,8 +232,11 @@ impl Files {
         if !self.known.shell.contains(rel) || self.vendored(rel) || dirs.iter().any(|d| DATA_DIRS.contains(d)) {
             return false;
         }
-        if self.is_bats(rel) {
+        if self.is_bats(rel) || self.bashunit.contains(rel) {
             return true;
+        }
+        if self.named.bootstraps.iter().any(|(b, _)| b == rel) {
+            return false;
         }
         if dirs.iter().any(|d| SUPPORT.contains(d)) {
             return false;
@@ -236,7 +253,14 @@ impl Files {
         if is_helper(&stem) && !run && (stem.contains("helper") || self.known.loads.iter().any(|(f, l)| l.contains(rel) && !runs_tests(&self::stem(f)))) {
             return false;
         }
-        let runner = is_runner(&stem);
+        // `edit-failed-tests` is a command for people, `list_tests.sh` tests a list.
+        let works_on_tests = || {
+            ext(rel).is_empty()
+                && !self.named.by_ci.contains(rel)
+                && ["edit", "list", "generate", "create", "new", "add", "update", "clean"].iter().any(|v| stem.strip_prefix(v).is_some_and(|r| r.starts_with(['-', '_'])))
+                && stem.ends_with("tests")
+        };
+        let runner = is_runner(&stem) || works_on_tests();
         let prepares = ["setup", "install", "build", "start", "prepare"].iter().any(|p| stem.starts_with(p));
         if dirs.iter().any(|d| TEST_DIRS.contains(d)) {
             return !runner && (is_test_name(&stem) || !prepares && self.named.by_build.contains(rel) && !self.runners.contains(rel));
@@ -385,22 +409,68 @@ fn built(repo: &Path, all: &[String]) -> (BTreeSet<String>, BTreeSet<String>) {
 impl Named {
     fn load(repo: &Path, all: &[String], known: &Known) -> Named {
         let mut out = Named::default();
+        let (mut make, mut aside, mut ci): (Vec<String>, Vec<String>, Vec<String>) = Default::default();
+        let settings = [".env", ".bashunitrc"].map(|f| text(repo, f));
+        let mut main: Vec<String> = Vec::new();
         for f in all {
             let n = file_name(f);
             if matches!(n, "Makefile" | "makefile" | "GNUmakefile" | "Makefile.am") || ext(n) == "mk" {
                 let src = text(repo, f);
                 out.by_build.extend(words(&make_tests(&src), parent(f), known));
                 out.by_ci.extend(words(&src, parent(f), known));
+                out.bashunit |= src.contains("bashunit");
+                make.push(src.replace("\\\n", " "));
             } else if n == "package.json" {
                 let pkg: serde_json::Value = serde_json::from_str(&text(repo, f)).unwrap_or_default();
                 let scripts = pkg["scripts"].as_object().cloned().unwrap_or_default();
                 let run: String = scripts.iter().filter(|(k, _)| is_test_target(k)).filter_map(|(_, v)| v.as_str()).collect::<Vec<_>>().join("\n");
                 out.by_build.extend(words(&run, parent(f), known));
+                out.bashunit |= run.contains("bashunit");
+                for (k, v) in scripts.iter().filter(|(k, _)| is_test_target(k)) {
+                    if is_main(k) { &mut main } else { &mut aside }.extend(v.as_str().map(String::from));
+                }
             } else if (f.contains(".github/") || f.contains(".circleci/") || n == ".gitlab-ci.yml" || n == ".travis.yml" || n == "azure-pipelines.yml") && matches!(ext(f), "yml" | "yaml") {
-                out.by_ci.extend(words(&text(repo, f), "", known));
+                let src = text(repo, f);
+                out.by_ci.extend(words(&src, "", known));
+                out.bashunit |= src.contains("bashunit");
+                ci.push(start::of_ci(&src));
             }
         }
         out.by_ci.extend(out.by_build.iter().cloned());
+        let sets = start::make_sets(make.iter().map(|m| m.as_str()));
+        let [all, other] = main_and_aside(&make.join("\n")).map(|r| start::of_make(&r, &sets));
+        main.push(all);
+        aside.push(other);
+        out.bootstraps = settings.iter().chain(&main).chain(&aside).chain(&ci).flat_map(|c| start::bootstraps(c)).collect();
+        let started = |path: &str| {
+            // Without the variable or the dots that it starts with.
+            let end = path.rsplit_once(['$', '}']).map_or(path, |(_, r)| r.split_once('/').map_or(r, |(_, r)| r)).trim_start_matches(['.', '/']);
+            let same = known.by_name.get(file_name(end)).into_iter().flatten();
+            same.filter(|f| trimtest_core::adapter::under_root(end, f) || f.ends_with(&format!("/{end}"))).cloned().collect::<Vec<_>>()
+        };
+        let found = |texts: &[String], is_aside: bool| {
+            let mut found: BTreeMap<String, BTreeSet<Vec<String>>> = BTreeMap::new();
+            for s in trimtest_core::select::in_parallel(texts, |c| start::starts(c)).into_iter().flatten() {
+                // Where they are computed, or would rewrite what the test expects, it runs without them.
+                let args = s.args.filter(|a| !a.iter().any(|a| start::rewrites(a, is_aside))).unwrap_or_default();
+                for f in started(&s.path) {
+                    found.entry(f).or_default().insert(args.clone());
+                }
+            }
+            found
+        };
+        // `tests/a.sh --list` somewhere is no reason to test less, so a test always runs without arguments, too. Neither a
+        // Makefile nor the script shows for certain that it never does.
+        let mut starts = found(&ci, true);
+        for (f, lists) in found(&aside, true).into_iter().chain(found(&main, false)) {
+            starts.entry(f).or_default().extend(lists);
+        }
+        starts.retain(|f, lists| {
+            lists.remove(&Vec::new());
+            !lists.is_empty() && out.by_ci.contains(f) && ext(f) != "bats"
+        });
+        starts.values_mut().for_each(|lists| lists.extend([Vec::new()]));
+        out.args = starts;
         out
     }
 }
@@ -410,27 +480,60 @@ fn is_test_target(name: &str) -> bool {
     re(&R, r"(?i)^(?:[\w./-]*[-_.:/])?(?:tests?|check|bats|spec)(?:[-_.:/].*)?$").is_match(name)
 }
 
+/// The rules of a Makefile: the targets and the lines of each.
+fn rules(src: &str) -> Vec<(Vec<&str>, Vec<&str>)> {
+    static RULE: OnceLock<Regex> = OnceLock::new();
+    let mut rules: Vec<(Vec<&str>, Vec<&str>)> = Vec::new();
+    for line in src.lines() {
+        if let Some(c) = re(&RULE, r"^([^\s#:=][^:=#]*):(?:[^=]|$)").captures(line) {
+            rules.push((c.get(1).unwrap().as_str().split_whitespace().collect(), Vec::new()));
+        }
+        if let Some((_, lines)) = rules.last_mut() {
+            lines.push(line);
+        }
+    }
+    rules
+}
+
+fn recipes<'a>(rules: &[(Vec<&'a str>, Vec<&'a str>)], wanted: impl Fn(&str) -> bool) -> String {
+    rules.iter().filter(|(ts, _)| ts.iter().any(|t| wanted(t))).flat_map(|(_, l)| l).flat_map(|l| [*l, "\n"]).collect()
+}
+
+/// A target that runs the tests, and not one thing about them (`test-update`).
+fn is_main(target: &str) -> bool {
+    matches!(target, "test" | "tests" | "check")
+}
+
+/// The recipes of `test` with those that it needs or calls, and then the ones of the other targets for tests.
+fn main_and_aside(src: &str) -> [String; 2] {
+    static CALL: OnceLock<Regex> = OnceLock::new();
+    let rules = rules(src);
+    let mut main: BTreeSet<&str> = rules.iter().flat_map(|(t, _)| t).filter(|t| is_main(t)).copied().collect();
+    let mut todo: Vec<&str> = main.iter().copied().collect();
+    while let Some(t) = todo.pop() {
+        for (_, lines) in rules.iter().filter(|(ts, _)| ts.contains(&t)) {
+            let needs = lines[0].split_once(':').map_or("", |(_, r)| r).split(';').next().unwrap_or("").split_whitespace();
+            let calls = lines.iter().flat_map(|l| re(&CALL, r"(?:\$[({]MAKE[)}]|\bmake)\s+([^;|&\n]*)").captures_iter(l)).flat_map(|c| c.get(1).unwrap().as_str().split_whitespace());
+            todo.extend(needs.chain(calls).filter(|n| main.insert(n)));
+        }
+    }
+    [recipes(&rules, |t| main.contains(t)), recipes(&rules, |t| is_for_tests(t) && !main.contains(t))]
+}
+
+fn is_for_tests(target: &str) -> bool {
+    is_test_target(target) || target.starts_with("test")
+}
+
 /// The recipes of the test targets of a Makefile, the variables they use, and the `TESTS` of automake.
 fn make_tests(src: &str) -> String {
     static SET: OnceLock<Regex> = OnceLock::new();
-    static RULE: OnceLock<Regex> = OnceLock::new();
     static USE: OnceLock<Regex> = OnceLock::new();
     let src = src.replace("\\\n", " ");
     let mut vars: BTreeMap<String, String> = BTreeMap::new();
     for c in re(&SET, r"(?m)^\s*(?:export\s+|override\s+)?([\w.-]+)\s*[:+?!]{0,2}=(.*)$").captures_iter(&src) {
         vars.entry(c[1].to_string()).or_default().push_str(&format!(" {}", &c[2]));
     }
-    let mut out = String::new();
-    let mut inside = false;
-    for line in src.lines() {
-        if let Some(c) = re(&RULE, r"^([^\s#:=][^:=#]*):(?:[^=]|$)").captures(line) {
-            inside = c[1].split_whitespace().any(|t| is_test_target(t) || t.starts_with("test"));
-        }
-        if inside {
-            out.push_str(line);
-            out.push('\n');
-        }
-    }
+    let mut out = recipes(&rules(&src), is_for_tests);
     for name in ["TESTS", "check_SCRIPTS", "dist_check_SCRIPTS", "TEST_PROGS"] {
         if let Some(v) = vars.get(name) {
             out.push_str(v);

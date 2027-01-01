@@ -108,13 +108,14 @@ impl Results {
 ///
 /// `rec` must be the recording of `test`; the function refuses recordings that are stale (the test file changed
 /// since), made by another coverage tool version (`cur_tool`), that did not check for spawned processes, or that
-/// may have missed build-output files or did not measure the whole run.
+/// may have missed build-output files or did not measure the whole run. One that saw file accesses is refused, too: a new
+/// file can matter to it, and the key holds no folders.
 pub fn unit_key(snap: &BTreeMap<String, String>, text: &BTreeMap<String, String>, graph: &BTreeMap<String, CacheEntry>, test: &str, rec: &RecEntry, cur_tool: &str, env: &str) -> Option<String> {
     let entry = graph.get(test)?;
     if snap.get(test)? != &entry.fp || rec.fp != entry.fp {
         return None;
     }
-    if rec.tool != cur_tool || !rec.spawn_checked || rec.unbuilt || rec.partial {
+    if rec.tool != cur_tool || !rec.spawn_checked || rec.unbuilt || rec.partial || rec.traced.is_some() {
         return None;
     }
     let mut closure: BTreeSet<String> = BTreeSet::new();
@@ -191,6 +192,7 @@ mod tests {
             unrun: vec![],
             checked: Vec::new(),
             partial: false,
+            traced: None,
             dur: None,
         }
     }

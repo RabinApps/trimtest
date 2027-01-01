@@ -108,7 +108,7 @@ enum Cmd {
         #[arg(long, value_name = "SECONDS")]
         timeout: Option<u64>,
         /// With --coverage: measure up to N test units at once (default 1). For runners whose measurements cannot
-        /// disturb each other (Jest, Vitest, Mocha, node:test, pytest, Go); the others still go one at a time. Only
+        /// disturb each other (Jest, Vitest, Mocha, node:test, pytest, Go, shell tests); the others still go one at a time. Only
         /// use it when the tests themselves can run at the same time: no shared port, database or file.
         #[arg(long, value_name = "N", requires = "coverage", default_value_t = 1, value_parser = clap::builder::RangedU64ValueParser::<usize>::new().range(1..))]
         jobs: usize,

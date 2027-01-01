@@ -496,12 +496,24 @@ jobs:
         env:
           TRIMTEST_REQUIRE_TOOLS: mix
 
+  real-tools-shell:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - run: sudo apt-get update && sudo apt-get install -y strace
+      - run: cargo test -p trimtest --locked --test shell_recorded -- --nocapture
+        env:
+          TRIMTEST_REQUIRE_TOOLS: strace
+
   # Reviews a release pull request into develop (packaging/release/review.py): one version everywhere, a complete
   # changelog, and no failed check on the commit. Any other pull request passes. It only reports: a person still merges,
   # and still approves the `release` environment before release.yml publishes. `always()`, because a skipped required
   # check counts as passed. Every other job belongs in `needs` (packaging/pypi/test_review.py checks that).
   release-review:
-    needs: [changes, fmt, msrv, deny, test, trimtest, npm-package, pypi-package, pub-package, go-package, real-tools, test-macos, windows-tests, windows-installer, test-windows, real-tools-go, real-tools-ruby, real-tools-php, real-tools-dotnet, real-tools-elixir]
+    needs: [changes, fmt, msrv, deny, test, trimtest, npm-package, pypi-package, pub-package, go-package, real-tools, test-macos, windows-tests, windows-installer, test-windows, real-tools-go, real-tools-ruby, real-tools-php, real-tools-dotnet, real-tools-elixir, real-tools-shell]
     if: ${{ always() && github.event_name == 'pull_request' && github.base_ref == 'develop' }}
     runs-on: ubuntu-latest
     permissions:

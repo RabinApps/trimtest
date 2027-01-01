@@ -406,6 +406,7 @@ mod tests {
             exec: BTreeMap::from([("lib.py".to_string(), vec!["f".to_string()])]),
             tool: String::new(),
             partial: false,
+            traced: None,
             dur: None,
         };
         let map = Map {
