@@ -17,6 +17,8 @@ const APP: &str = "com.acme.shop";
 enum Bug {
     None,
     Java,
+    /// A crash that the first seed to hit it does not repeat, and others do.
+    Late,
     /// In the log only, long after monkey has ended.
     Dart,
     Native,
@@ -44,6 +46,7 @@ struct State {
     /// The monkeys that run: monkey goes on without its connection.
     monkeys: HashMap<u32, bool>,
     played: Vec<(u64, u64)>,
+    first_hit: Option<u64>,
     /// Each command, and the network that its client ran in.
     commands: Vec<(String, String)>,
 }
@@ -72,6 +75,7 @@ impl Device {
             next_process: 1000,
             monkeys: HashMap::new(),
             played: Vec::new(),
+            first_hit: None,
             commands: Vec::new(),
         };
         let device = Device { port: listener.local_addr().unwrap().port(), state: Arc::new(Mutex::new(state)) };
@@ -227,9 +231,12 @@ impl Device {
             let stack: String = stack.lines().map(|l| format!("// {l}\n")).collect();
             format!("// CRASH: {name} (pid 4321)\n// Short Msg: {short}\n// Long Msg: {short}: x\n// Build Label: x\n// Build Changelist: x\n// Build Time: 1\n{stack}// \n")
         };
+        let seed = state.played.last().unwrap().0;
         match bug {
             Bug::None | Bug::NoScreen => return false,
-            Bug::Java | Bug::Once => {
+            Bug::Late if state.first_hit == Some(seed) => return false,
+            Bug::Java | Bug::Once | Bug::Late => {
+                state.first_hit.get_or_insert(seed);
                 if bug == Bug::Once {
                     state.bug = Bug::None;
                 }
@@ -418,6 +425,18 @@ fn a_failure_that_does_not_repeat_is_saved_and_says_so() {
     let replay = p.run(&["replay", "shop"]);
     assert_eq!(replay.status.code(), Some(0), "{}", text(&replay));
     assert!(text(&replay).contains("no failure"), "{}", text(&replay));
+}
+
+#[test]
+fn a_round_that_repeats_takes_the_place_of_one_that_does_not() {
+    let p = Project::new(Device::with(Bug::Late), "");
+    let out = p.run(&["fuzz", "--json", "--seed", "1", "--time", "12"]);
+    let summary: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{}", text(&out)));
+    let failure = &summary[0]["failures"][0];
+    assert!(failure["times"].as_u64().unwrap() > 1, "{summary:#}");
+    assert_eq!(failure["repeats"], true, "{summary:#}");
+    let replay = p.run(&["replay", "shop"]);
+    assert_eq!(replay.status.code(), Some(1), "{}", text(&replay));
 }
 
 #[test]

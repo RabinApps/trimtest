@@ -287,19 +287,27 @@ impl<'a> Fuzz<'a> {
 
     fn failed(&mut self, round: &Round, input: &[u8], seen: &Seen, played: &Played) -> Result<()> {
         let id = id_of(&seen.failure);
-        if let Some(found) = self.found.get_mut(&id) {
+        let before = self.found.get_mut(&id).map(|found| {
             found.times += 1;
+            (found.saved.repeats, found.times)
+        });
+        // Whether a round repeats can depend on the moment, such as how fast the app started. So when the saved one did not,
+        // a later one may be better to keep.
+        if before.is_some_and(|(repeats, times)| repeats || times > u64::from(TRIES)) {
             return Ok(());
         }
         // Only the same failure counts. It is saved in any case: that a crash depends on the moment does not make it one
         // less.
         let repeats = !self.stop.load(Ordering::SeqCst) && self.play(round, None)?.seen.iter().any(|s| s.failure == seen.failure);
         let saved = self.app.target.describe(seen, input.len(), played.took, repeats);
+        if before.is_some() && !repeats {
+            return Ok(());
+        }
         let new = !self.known.contains(&id);
         if new {
             self.store.save(&saved, input)?;
         }
-        self.found.insert(id, Found { saved, times: 1, new });
+        self.found.insert(id, Found { saved, times: before.map_or(1, |(_, times)| times), new });
         Ok(())
     }
 

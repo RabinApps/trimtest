@@ -96,6 +96,9 @@ jobs:
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - run: cargo build --locked
       - run: sh tests/fixtures/android/app/build.sh
+      - run: |
+          sudo chown -R "$USER" "$ANDROID_HOME"
+          sh tests/fixtures/android/sdk.sh 34
       - uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 34
@@ -103,6 +106,48 @@ jobs:
           arch: x86_64
           working-directory: trimfuzz
           script: sh tests/fixtures/android/on-emulator.sh
+
+  # Apps made with the frameworks' own templates, to see that their errors look the way the Android engine expects.
+  android-frameworks:
+    strategy:
+      fail-fast: false
+      matrix:
+        framework: [flutter, react-native, expo]
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: trimfuzz
+      - run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - run: cargo build --locked
+      - if: matrix.framework == 'flutter'
+        run: |
+          curl -fsSLo "$RUNNER_TEMP/flutter.tar.xz" https://storage.googleapis.com/flutter_infra_release/releases/stable/linux/flutter_linux_3.50.4-stable.tar.xz
+          echo "42e2c5ae1fb14b1653570b17d5f7b30d11cc3fb412d03e695ef8150bb8abf468  $RUNNER_TEMP/flutter.tar.xz" | sha256sum -c
+          tar xf "$RUNNER_TEMP/flutter.tar.xz" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
+      - if: matrix.framework != 'flutter'
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: sh tests/fixtures/phone/build.sh ${{ matrix.framework }}
+      - run: |
+          sudo chown -R "$USER" "$ANDROID_HOME"
+          sh tests/fixtures/android/sdk.sh 34
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          working-directory: trimfuzz
+          script: sh tests/fixtures/phone/on-emulator.sh ${{ matrix.framework }}
 
   # The only test of the iOS engine on real Apple tools: a simulator, and a small app that breaks in three ways.
   ios:

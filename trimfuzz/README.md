@@ -339,8 +339,9 @@ What to know:
 
 ## Android apps (experimental)
 
-**This has only run on an emulator (Android 14), never on a physical device.** CI starts one, and finds and replays a crash
-behind a button of a small app. The other tests use a stand-in for the device. Expect rough edges with larger apps.
+**This has only run on an emulator (Android 14), never on a physical device.** CI starts one, and finds and replays the
+planted bugs of four small apps: a native one, and one each made with Flutter, React Native and Expo. The other tests use a
+stand-in for the device. Expect rough edges with larger apps.
 
 It installs nothing in your app. It lets [monkey](https://developer.android.com/studio/test/other-testing-tools/monkey), the
 random tapper that is part of Android, loose on it, and reads what crashed. `trimfuzz discover` finds the apps in a
@@ -374,15 +375,19 @@ line of the app's own code.
 - **No network.** The device has a network of its own, which trimfuzz does not cut off with this computer's. So it switches
   on airplane mode, checks that the device is offline, and switches it off again. An app that needs its server can reach one
   on this computer through `adb reverse`, or run with `--allow-network`.
-- **Not every failure repeats.** The same seed gives the same events, but the app may be somewhere else when they arrive. A
-  failure that did not repeat is saved and marked, and `replay` tries it three times. `minimize` does not work here.
+- **Not every failure repeats.** The same seed gives the same events, but the app may be somewhere else when they arrive. So
+  trimfuzz tries each failure with up to three of the rounds that showed it, and keeps one that repeats. Without one it
+  saves the failure and marks it. `replay` tries three times. `minimize` does not work here.
 - **It stays in the app** as far as monkey allows: other apps cannot open, the status bar is locked and no call keys are
   sent. This also blocks permission questions, so grant what the app needs first. The Back key can still lead to the home
   screen until the next start of the app.
 - It types nothing except by tapping the on-screen keyboard, so sign in before you start. It cannot tell which screens it
   reached. The `[limits]` do not apply: the memory of an app is limited by Android.
-- Build Flutter apps for debugging, because a release build logs an error in a widget like any other line. Build React
-  Native apps for release, because a debug build shows an error on the screen instead of crashing.
+- Build Flutter apps with `--debug --dart-define=flutter.inspector.structuredErrors=false`. Without the second part a debug
+  build sends the errors that Flutter catches, such as those in a tap, to a debugger and not to the log, and trimfuzz finds
+  only those in asynchronous code. Of these caught errors, Flutter says only for the first one after a start where it
+  was, so a later one can be reported "at an unknown place".
+- Build React Native apps for release, because a debug build shows an error on the screen instead of crashing.
 - Ctrl-C ends monkey and puts the settings back. If trimfuzz itself is killed, monkey goes on until its round is over, and
   airplane mode and the locked status bar stay: `adb shell cmd connectivity airplane-mode disable` and
   `adb shell cmd statusbar send-disable-flag none`.
@@ -429,7 +434,7 @@ nothing handled.
   seconds, or a minute when it crashes, because macOS is slow to write the report. So give `minimize` time. Not every failure repeats: one that did not is saved and marked.
 - It finds elements through accessibility, so it cannot tap what has no label there, as in many games. XCUITest itself
   answers questions for permission.
-- Build Flutter apps for debugging and React Native apps for release, as for Android.
+- Build Flutter and React Native apps as for Android, with the same options.
 - If trimfuzz itself is killed, the test may go on until its session is over.
 
 ## Safety

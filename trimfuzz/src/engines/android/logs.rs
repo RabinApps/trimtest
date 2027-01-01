@@ -9,7 +9,7 @@
 //!   gives the same text to monkey
 //! - React Native: `ExceptionsManagerModule.kt` and `JSStackTrace.kt`
 //! - Flutter: `runtime/dart_vm_initializer.cc` in the engine, and `foundation/assertions.dart` in the framework
-use super::super::app_errors::{dart, javascript, seen, Seen};
+use super::super::app_errors::{dart_errors, javascript, seen, Seen};
 use crate::oracle::{steady, Kind};
 use regex::Regex;
 use std::collections::HashSet;
@@ -95,13 +95,15 @@ fn monkey_blocks(text: &str, package: &str) -> Blocks {
             blocks.anr.push(anr(&body, &c[2]));
             continue;
         }
-        let body: Vec<&str> = rest.map_while(|l| l.strip_prefix("//")).map(|l| l.strip_prefix(' ').unwrap_or(l)).collect();
-        // The stack comes after a few lines about the crash and the device.
-        let stack = body.iter().position(|l| l.starts_with("Build Time:")).map_or(&body[..], |n| &body[n + 1..]);
-        if body.contains(&"Short Msg: Native crash") {
-            blocks.native.push(native(stack));
+        let rest: Vec<&str> = rest.copied().collect();
+        // The stack comes after a few lines about the crash and the device. Of a message with more than one line, like
+        // that of a JavaScript error, monkey marks only the first as its own.
+        let stack = rest.iter().position(|l| l.starts_with("// Build Time:")).map_or(&rest[..], |n| &rest[n + 1..]);
+        let stack: Vec<&str> = stack.iter().map_while(|l| l.strip_prefix("//")).map(|l| l.strip_prefix(' ').unwrap_or(l)).collect();
+        if rest.contains(&"// Short Msg: Native crash") {
+            blocks.native.push(native(&stack));
         } else {
-            blocks.java.push(java(stack, package));
+            blocks.java.push(java(&stack, package));
         }
     }
     blocks
@@ -171,7 +173,7 @@ impl<'a> Log<'a> {
             .collect();
         // Without a known process, every Flutter line counts: monkey keeps other apps from starting.
         let lines: Vec<&str> = self.lines.iter().filter(|l| l.tag == "flutter" && (ours.is_empty() || ours.contains(l.process))).map(|l| l.message).collect();
-        (0..lines.len()).filter_map(|at| dart(&lines[at..])).collect()
+        dart_errors(&lines)
     }
 }
 
@@ -296,7 +298,10 @@ mod tests {
     fn a_react_native_error_is_the_javascript_one() {
         for text in ["TypeError: Cannot read property 'price' of undefined, stack:", "TypeError: Cannot read property 'price' of undefined, js engine: hermes, stack:"] {
             let stack = format!("com.facebook.react.common.JavascriptException: {text}\ntotal@1:352901\nonPress@1:353002\n\n\tat com.facebook.react.modules.core.ExceptionsManagerModule.reportException(ExceptionsManagerModule.kt:52)\n\tat java.lang.reflect.Method.invoke(Native Method)");
-            assert_eq!(signatures(&crash("com.facebook.react.common.JavascriptException", text, &stack), ""), [(Kind::Uncaught, "JavaScript TypeError at total@1:352901".into())]);
+            assert_eq!(
+                signatures(&crash("com.facebook.react.common.JavascriptException", stack.split("\n\tat").next().unwrap(), &stack), ""),
+                [(Kind::Uncaught, "JavaScript TypeError at total@1:352901".into())]
+            );
         }
     }
 
