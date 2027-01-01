@@ -134,6 +134,31 @@ on every module `config/` names, and `Code.eval_*`, `Module.concat` and `String.
 test on every mutation, so it shows soundness on a small project, not precision. Phoenix wiring that names modules
 indirectly (router `scope` aliases, templates) may not be linked (reported by review, not reproduced); see [Limits](/trust/limits/).
 
+## Bazel
+
+Experimental. In a directory with a `MODULE.bazel`, `WORKSPACE` or `WORKSPACE.bazel`, trimtest finds the source files of test
+rules: `cc_test`, `py_test`, `go_test`, `sh_test` and every other rule or macro that is named as a test. It runs them with
+`bazel test -- //package:target ...`.
+
+- What a test depends on is read from the `BUILD` and `.bzl` files. Bazel itself is not started. A change to a source file, a
+  `BUILD` file or a `.bzl` file selects the tests that it reaches. A change to `MODULE.bazel`, `WORKSPACE` or `.bazelrc` selects
+  all of them.
+- The unit is a whole target, as it is for Bazel. In a project whose targets depend on a few very large ones, most changes still
+  select many tests: in TensorFlow a change in the C++ or Python code often selects between 1,500 and 2,300 of 3,466 test files.
+- A test that another runner already has, such as a `go test` or pytest file, stays with that runner.
+- Tests tagged `manual` and tests in vendored directories such as `third_party` are left out.
+- A target whose name is computed by a macro can't be called by name, so the whole package is run as `//package:all`.
+- Test rules without a source file of their own are not listed. trimtest says how many there are. Run those with `bazel test //...`.
+- Put `bazel-*` in `.gitignore`. Bazel leaves links with these names in the workspace, and an untracked link is a change that
+  trimtest can't trace, so every test runs.
+
+To start Bazel in another way, such as through `bazelisk`, set the command:
+
+```toml
+[runner]
+bazel = "bazelisk"
+```
+
 ## Python runners: unittest, nose2, behave
 
 Beside pytest, trimtest runs plain `unittest`, `nose2` and `behave` projects. `record --coverage` uses coverage.py with the

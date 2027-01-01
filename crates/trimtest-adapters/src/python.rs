@@ -1370,8 +1370,8 @@ mod tests {
 
     #[test]
     fn tests_of_a_bazel_package_are_not_a_loose_project() {
-        assert!(detected(&[("WORKSPACE", ""), ("pkg/BUILD", RULE), ("pkg/a_test.py", UNITTEST_FILE)]).is_empty());
-        assert!(detected(&[("WORKSPACE", ""), ("pkg/BUILD", "py_test(srcs = glob([\"*.py\"]))"), ("pkg/a_test.py", UNITTEST_FILE)]).is_empty());
+        assert!(detected(&[("WORKSPACE", ""), ("pkg/BUILD", RULE), ("pkg/a_test.py", UNITTEST_FILE)]).iter().all(|n| n == "bazel"));
+        assert!(detected(&[("WORKSPACE", ""), ("pkg/BUILD", "py_test(srcs = glob([\"*.py\"]))"), ("pkg/a_test.py", UNITTEST_FILE)]).iter().all(|n| n == "bazel"));
         assert_eq!(detected(&[("MODULE.bazel", ""), ("pkg/BUILD.bazel", "exports_files([\"lint.bzl\"])"), ("pkg/a_test.py", UNITTEST_FILE)]), ["unittest@pkg"], "no rule names it");
         assert_eq!(detected(&[("WORKSPACE", ""), ("pkg/BUILD", "py_test(srcs = [\"test_a.py\"])"), ("pkg/tools/test_a.py", UNITTEST_FILE)]), ["unittest@pkg/tools"], "another file of that name");
         assert_eq!(detected(&[("WORKSPACE", ""), ("BUILD", "py_test(srcs = glob([\"*.py\"]))"), ("scripts/ci/test_a.py", UNITTEST_FILE)]), ["unittest@scripts/ci"], "`*` stays in its directory");
@@ -1381,7 +1381,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         write_all(d.path(), &[("WORKSPACE", ""), ("tools/a_test.py", UNITTEST_FILE), ("tools/sub/BUILD", "py_test(name = \"b_test\")"), ("tools/sub/b_test.py", UNITTEST_FILE)]);
         let all = crate::detect(d.path(), &Default::default());
-        assert!(all.len() == 1 && all[0].extract("tools/a_test.py", UNITTEST_FILE).is_test && !all[0].extract("tools/sub/b_test.py", UNITTEST_FILE).is_test);
+        assert!(all[0].name() == "unittest@tools" && all[0].extract("tools/a_test.py", UNITTEST_FILE).is_test && !all[0].extract("tools/sub/b_test.py", UNITTEST_FILE).is_test);
         assert_eq!(detected(&[("pkg/BUILD", ""), ("pkg/a_test.py", UNITTEST_FILE)]), ["unittest@pkg"]);
         assert!(detected(&[("WORKSPACE", ""), ("pkg/BUILD", "py_test(name = \"a\", srcs = [\"tests/a_test.py\"])"), ("pkg/tests/a_test.py", UNITTEST_FILE)]).is_empty(), "the package above");
         for build in ["py_test(name = \"test_ab\", srcs = [\"test_ab.py\"])", "py_test(srcs = [\"zz_test.py\"])\nfilegroup(srcs = glob([\"*.txt\"]))"] {
@@ -1487,7 +1487,7 @@ mod tests {
         let at = |f: &str| format!("{deep}/{f}");
         assert_eq!(detected(&[(&at("pkg/__init__.py"), ""), (&at("pkg/tests/test_m.py"), UNITTEST_FILE)]), [format!("unittest@{deep}")], "above the package");
         assert_eq!(detected(&[(&at("tests/conftest.py"), ""), (&at("tests/test_m.py"), UNITTEST_FILE)]), [format!("pytest@{deep}")]);
-        assert!(detected(&[("WORKSPACE", ""), (&at("BUILD"), "py_test(name = \"x_test\")"), (&at("x_test.py"), UNITTEST_FILE)]).is_empty());
+        assert!(detected(&[("WORKSPACE", ""), (&at("BUILD"), "py_test(name = \"x_test\")"), (&at("x_test.py"), UNITTEST_FILE)]).iter().all(|n| n == "bazel"));
         assert!(detected(&[(&at("pyproject.toml"), ""), (&at("tests/test_m.py"), UNITTEST_FILE)]).is_empty(), "a configured project needs `max_depth`");
     }
 

@@ -1,5 +1,6 @@
 //! Per-ecosystem adapters and project detection.
 mod android_instr;
+mod bazel;
 mod cfamily;
 mod claudeplugins;
 mod cmake;
@@ -1064,6 +1065,20 @@ pub(crate) fn detect_with(root: &Path, cfg: &trimtest_core::config::Config, ws: 
     for dir in cmake::roots(root, &markers, &|d| forced("cmake", d)) {
         if claim("cmake", &dir) {
             out.push(Box::new(cmake::Cmake::load(root, &dir, cfg.cmake.build_dir.as_deref())));
+        }
+    }
+    // Bazel: the tests that no other runner has. CMake and Meson may build the same C and C++ tests another way.
+    for dir in bazel::roots(&markers) {
+        let others: Vec<&Box<dyn Adapter>> = out.iter().filter(|a| !["ctest", "meson"].iter().any(|n| a.name().starts_with(n))).collect();
+        let taken = |rel: &str| {
+            let mut owners = others.iter().filter(|a| a.owns(rel)).peekable();
+            owners.peek().is_some() && std::fs::read_to_string(root.join(rel)).is_ok_and(|src| owners.any(|a| a.extract(rel, &src).is_test))
+        };
+        let launcher = Some(runner_prefix(cfg, &["bazel"], root, &dir, &[])).filter(|p| !p.is_empty()).unwrap_or_else(|| vec!["bazel".into()]);
+        if let Some(b) = bazel::Bazel::load(root, &dir, launcher, &taken) {
+            if claim("bazel", &dir) {
+                out.push(Box::new(b));
+            }
         }
     }
     // SQL (pgTAP, psql scripts): detected last, so a plain script folder only counts when no other project shares its root.

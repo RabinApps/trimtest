@@ -1,0 +1,330 @@
+//! Tests that Bazel builds and runs: `cc_test`, `py_test`, `go_test` and every other rule or macro that is named as a test.
+//!
+//! A test unit is the source file of a test rule. Its edges come from the BUILD files alone (see [`graph`]): Bazel builds
+//! in a sandbox that holds only what those declare, so a file no rule leads to cannot change a test.
+mod graph;
+mod starlark;
+
+use crate::cfamily;
+use crate::util::*;
+use graph::{Graph, Target, BUILD_FILES, WORKSPACE_FILES};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+use trimtest_core::adapter::{strip_root, under_root};
+use trimtest_core::{glob, hash_str, Adapter, Command, Extracted, Index};
+
+/// Marks an import that names a file.
+const FILE: &str = "bazel:";
+
+pub struct Bazel {
+    root: String,
+    launcher: Vec<String>,
+    /// Test file -> what runs it, as `//package:name`.
+    tests: BTreeMap<String, BTreeSet<String>>,
+    /// Every file a target is made of, and the files it leads to.
+    edges: BTreeMap<String, BTreeSet<String>>,
+    workspace: BTreeSet<String>,
+    /// Test rules whose source file could not be told.
+    without_file: usize,
+}
+
+/// Directories whose tests are input or someone else's.
+fn is_vendored(dir: &str) -> bool {
+    dir.split('/').any(|c| matches!(c, "third_party" | "vendor" | "vendored" | "external" | "node_modules" | "testdata" | "fixtures"))
+}
+
+/// The topmost directories that hold a workspace.
+pub fn roots(markers: &BTreeMap<String, Vec<String>>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for (dir, names) in markers {
+        if names.iter().any(|n| n != "REPO.bazel" && WORKSPACE_FILES.contains(&n.as_str())) && !is_vendored(dir) && !out.iter().any(|r| under_root(r, dir)) {
+            out.push(dir.clone());
+        }
+    }
+    out
+}
+
+fn named_as_test(file: &str) -> bool {
+    let s = stem(file).to_ascii_lowercase();
+    s.split(['_', '-', '.']).any(|w| matches!(w, "test" | "tests" | "unittest" | "unittests" | "spec")) || stem(file).ends_with("Test") || stem(file).ends_with("Tests")
+}
+
+/// Can a test rule run or compile this file?
+fn is_code(file: &str) -> bool {
+    const CODE: &[&str] = &[
+        "c", "cc", "cpp", "cxx", "c++", "C", "cu", "m", "mm", "py", "sh", "bash", "java", "kt", "scala", "groovy", "go", "swift", "rs", "js", "mjs", "cjs", "jsx", "ts", "tsx", "rb", "pl", "php",
+        "lua", "dart", "hs", "ml", "jl", "r", "R", "cs", "zig",
+    ];
+    CODE.contains(&ext(file))
+}
+
+/// The files that stand for a test rule: of its sources those named like it or as tests, else the only one it has.
+fn unit_files(t: &Target, targets: &[Target]) -> Vec<String> {
+    let like = |files: &mut dyn Iterator<Item = &String>, all: bool| -> Vec<String> {
+        let code: Vec<&String> = files.filter(|f| is_code(f)).collect();
+        let own: Vec<String> = code.iter().filter(|f| named_as_test(f) || t.name.as_deref() == Some(stem(f))).map(|f| f.to_string()).collect();
+        if own.is_empty() && all {
+            return code.into_iter().cloned().collect();
+        }
+        own
+    };
+    let found = like(&mut t.sources.iter(), true);
+    if !found.is_empty() {
+        return found;
+    }
+    let found = like(&mut t.files.iter(), false);
+    if !found.is_empty() {
+        return found;
+    }
+    // The tests may be in a library that the rule only links.
+    like(&mut t.deps.iter().map(|d| &targets[*d]).filter(|d| d.package == t.package && !d.test).flat_map(|d| &d.sources), false)
+}
+
+/// Edges between files that reach what the targets reach, and nothing else. A file that only one target has stands for it:
+/// whoever depends on the target leads to that file, and that file to the others of the target and to what the target
+/// depends on. A target without such a file is looked through, since a file of two targets would join what they depend on. So
+/// would a BUILD or `.bzl` file, which every target of a package leads to. A test file never stands for a target: whether
+/// a test leads on to other tests is not for its adapter to say.
+struct Edges<'a> {
+    graph: &'a Graph,
+    /// The file that stands for each target, if one can.
+    stands: Vec<Option<&'a String>>,
+    reach: Reach,
+}
+
+/// Which targets each target leads to, as one row of bits per target.
+struct Reach {
+    words: usize,
+    bits: Vec<u64>,
+}
+
+impl Reach {
+    fn new(targets: &[Target]) -> Reach {
+        let words = targets.len().div_ceil(64);
+        let mut r = Reach { words, bits: vec![0; words * targets.len()] };
+        let order = Self::deps_first(targets);
+        // One round is enough unless targets depend on each other in a circle, which only a label read wrongly can do.
+        loop {
+            let mut changed = false;
+            for &id in &order {
+                let mut row = r.bits[id * words..][..words].to_vec();
+                for &d in &targets[id].deps {
+                    row[d / 64] |= 1 << (d % 64);
+                    row.iter_mut().zip(&r.bits[d * words..][..words]).for_each(|(a, b)| *a |= b);
+                }
+                let old = &mut r.bits[id * words..][..words];
+                changed |= old != row;
+                old.copy_from_slice(&row);
+            }
+            if !changed {
+                return r;
+            }
+        }
+    }
+    fn deps_first(targets: &[Target]) -> Vec<usize> {
+        let (mut seen, mut out) = (vec![false; targets.len()], Vec::new());
+        for start in 0..targets.len() {
+            let mut todo = vec![(start, false)];
+            while let Some((id, done)) = todo.pop() {
+                if done {
+                    out.push(id);
+                } else if !std::mem::replace(&mut seen[id], true) {
+                    todo.push((id, true));
+                    todo.extend(targets[id].deps.iter().map(|d| (*d, false)));
+                }
+            }
+        }
+        out
+    }
+    fn leads(&self, from: usize, to: usize) -> bool {
+        self.bits[from * self.words + to / 64] >> (to % 64) & 1 == 1
+    }
+    fn size(&self, id: usize) -> u32 {
+        self.bits[id * self.words..][..self.words].iter().map(|w| w.count_ones()).sum()
+    }
+}
+
+impl<'a> Edges<'a> {
+    fn new(graph: &'a Graph, tests: &BTreeMap<String, BTreeSet<String>>) -> Edges<'a> {
+        let mut uses: BTreeMap<&String, usize> = BTreeMap::new();
+        for f in graph.targets.iter().flat_map(|t| &t.files) {
+            *uses.entry(f).or_default() += 1;
+        }
+        let stands = graph.targets.iter().map(|t| t.files.iter().find(|f| uses[f] == 1 && !graph.loads.contains_key(*f) && !tests.contains_key(*f))).collect();
+        Edges { graph, stands, reach: Reach::new(&graph.targets) }
+    }
+
+    /// What target `id` is made of and depends on. What one of these leads to anyway is left out: TensorFlow has millions of
+    /// such edges.
+    fn all(&self, id: usize) -> BTreeSet<String> {
+        let targets = &self.graph.targets;
+        let (mut stood_for, mut open) = (Vec::new(), vec![id]);
+        let (mut seen, mut todo) = (BTreeSet::from([id]), vec![id]);
+        while let Some(at) = todo.pop() {
+            for &d in targets[at].deps.iter().filter(|d| seen.insert(**d)) {
+                if self.stands[d].is_some() {
+                    stood_for.push(d);
+                } else {
+                    open.push(d);
+                    todo.push(d);
+                }
+            }
+        }
+        stood_for.sort_by_cached_key(|d| std::cmp::Reverse(self.reach.size(*d)));
+        let mut kept: Vec<usize> = Vec::new();
+        // One that leads back to `id` covers nothing: it may count on `id` for the same file.
+        let covered = |kept: &[usize], t: usize| kept.iter().any(|k| self.reach.leads(*k, t) && !self.reach.leads(*k, id));
+        for d in stood_for {
+            if !covered(&kept, d) {
+                kept.push(d);
+            }
+        }
+        let mut out: BTreeSet<String> = kept.iter().filter_map(|d| self.stands[*d]).cloned().collect();
+        for t in open.into_iter().filter(|t| *t == id || !covered(&kept, *t)).map(|t| &targets[t]) {
+            out.extend(t.files.iter().cloned());
+            out.extend(self.graph.packages.get(&t.package).cloned());
+        }
+        out
+    }
+}
+
+impl Bazel {
+    /// `taken` says whether another runner already has a file as a test.
+    pub fn load(repo: &Path, root: &str, launcher: Vec<String>, taken: &dyn Fn(&str) -> bool) -> Option<Bazel> {
+        let walker = ignore::WalkBuilder::new(repo.join(root)).hidden(false).require_git(false).filter_entry(|e| !trimtest_core::select::skip_entry(e)).build();
+        let files: BTreeSet<String> = walker
+            .flatten()
+            .filter(|e| e.file_type().is_some_and(|t| t.is_file()))
+            .filter_map(|e| Some(trimtest_core::adapter::norm_slashes(&e.path().strip_prefix(repo).ok()?.to_string_lossy())))
+            .collect();
+        let graph = Graph::load(repo, root, &files);
+        let mut tests: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        let mut by_target: Vec<(usize, Vec<String>)> = Vec::new();
+        let mut without_file = 0;
+        let mut known: BTreeMap<String, bool> = BTreeMap::new();
+        for (id, t) in graph.targets.iter().enumerate().filter(|(_, t)| t.test && !is_vendored(strip_root(root, &t.package))) {
+            let units = unit_files(t, &graph.targets);
+            if units.is_empty() {
+                without_file += 1;
+            }
+            // Another runner has this test. What is left of its files are helpers.
+            if units.iter().any(|f| *known.entry(f.clone()).or_insert_with(|| taken(f))) {
+                continue;
+            }
+            let label = format!("//{}:{}", strip_root(root, &t.package), t.name.as_deref().unwrap_or("all"));
+            for u in &units {
+                tests.entry(u.clone()).or_default().insert(label.clone());
+            }
+            by_target.push((id, units));
+        }
+        if tests.is_empty() {
+            return None;
+        }
+        let e = Edges::new(&graph, &tests);
+        let mut edges: BTreeMap<String, BTreeSet<String>> = graph.loads.iter().map(|(f, l)| (f.clone(), l.clone())).collect();
+        for id in 0..graph.targets.len() {
+            if let Some(f) = e.stands[id].cloned() {
+                let all = e.all(id);
+                edges.entry(f).or_default().extend(all);
+            }
+            for f in &graph.targets[id].files {
+                edges.entry(f.clone()).or_default();
+            }
+        }
+        for (id, units) in by_target {
+            for u in units {
+                let all = e.all(id);
+                edges.entry(u).or_default().extend(all);
+            }
+        }
+        for (f, to) in &mut edges {
+            to.remove(f);
+        }
+        Some(Bazel { root: root.to_string(), launcher, tests, edges, workspace: graph.workspace, without_file })
+    }
+}
+
+impl Adapter for Bazel {
+    fn name(&self) -> String {
+        if self.root.is_empty() {
+            "bazel".into()
+        } else {
+            format!("bazel@{}", self.root)
+        }
+    }
+    fn root(&self) -> &str {
+        &self.root
+    }
+    /// A workspace at the top of a repository lies over the projects of the other runners.
+    fn holds_projects(&self) -> bool {
+        false
+    }
+    fn notes(&self) -> Vec<String> {
+        match self.without_file {
+            0 => Vec::new(),
+            n => vec![format!("{n} test rules name no source file of their own, so they are not listed and only run with `bazel test //...`")],
+        }
+    }
+    fn owns(&self, rel: &str) -> bool {
+        self.edges.contains_key(rel)
+    }
+    /// The sources belong to the adapters of their languages too.
+    fn shares_data(&self, _rel: &str) -> bool {
+        true
+    }
+    fn fingerprint(&self, rel: &str, src: &str) -> String {
+        if cfamily::owns_ext(rel) {
+            cfamily::fingerprint(src)
+        } else if BUILD_FILES.contains(&file_name(rel)) || ext(rel) == "bzl" {
+            hash_str(&format!("{:?}", starlark::statements(src)))
+        } else {
+            hash_str(src)
+        }
+    }
+    fn extract(&self, rel: &str, _src: &str) -> Extracted {
+        let imports = self.edges.get(rel).into_iter().flatten().map(|f| format!("{FILE}{f}")).collect();
+        Extracted { imports, provides: vec![], is_test: self.tests.contains_key(rel), reads: vec![] }
+    }
+    fn resolve(&self, _from: &str, spec: &str, idx: &Index) -> Vec<String> {
+        spec.strip_prefix(FILE).filter(|f| idx.has(f)).map(|f| vec![f.to_string()]).unwrap_or_default()
+    }
+    fn traces(&self, rel: &str) -> bool {
+        (BUILD_FILES.contains(&file_name(rel)) || matches!(ext(rel), "bzl" | "proto")) && self.edges.contains_key(rel) && !self.workspace.contains(rel)
+    }
+    fn discovery_key(&self) -> String {
+        hash_str(&format!("{:?}{:?}", self.edges, self.tests))
+    }
+    fn full_run_triggers(&self) -> Vec<String> {
+        let own = ["MODULE.bazel.lock", ".bazelrc", ".bazelversion", ".bazelignore", "*.bazelrc", "*.MODULE.bazel"].iter().map(|n| n.to_string());
+        own.chain(WORKSPACE_FILES.iter().map(|n| n.to_string())).chain(self.workspace.iter().map(|f| glob::escape(f))).collect()
+    }
+    /// One Bazel runs at a time in a workspace, and one command builds what its tests share once.
+    fn batch_size(&self) -> Option<usize> {
+        Some(2000)
+    }
+    fn full_selection_is_unfiltered(&self) -> bool {
+        true
+    }
+    fn unrunnable(&self, tests: &[String]) -> Vec<String> {
+        tests.iter().filter(|t| !self.tests.contains_key(*t)).cloned().collect()
+    }
+    fn run_commands(&self, tests: &[String], all: bool) -> Vec<Command> {
+        let mut argv = self.launcher.clone();
+        argv.push("test".into());
+        if all {
+            // Everything that is no test would be built as well.
+            argv.extend(["--build_tests_only".to_string(), "//...".into()]);
+        } else {
+            let targets: BTreeSet<&String> = tests.iter().filter_map(|t| self.tests.get(t)).flatten().collect();
+            if targets.iter().any(|t| t.ends_with(":all")) {
+                argv.push("--build_tests_only".into());
+            }
+            argv.push("--".into());
+            argv.extend(targets.into_iter().cloned());
+        }
+        vec![Command { cwd: self.root.clone(), argv }]
+    }
+}
+
+#[cfg(test)]
+mod tests;
