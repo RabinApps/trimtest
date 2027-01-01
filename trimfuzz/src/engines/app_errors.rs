@@ -19,6 +19,7 @@ macro_rules! pattern {
     };
 }
 pattern!(JS_FRAME, r"^(.*)@((?:[\w.-]+:)?-?\d+(?::\d+)?)$");
+pattern!(CONSOLE, r#":CONSOLE[:(]\d+\)?\] "Uncaught (?:\(in promise\) )?(.*)", source: (.*) \((\d+)\)$"#);
 pattern!(DART_FRAME, r"^#\d+\s+(.+)$");
 pattern!(DART_THROWN, r"^The following (.+?) was thrown");
 
@@ -37,6 +38,24 @@ pub fn javascript(message: &str) -> String {
 /// `TypeError` of `TypeError: more`. A message without a name stays, without what differs between runs.
 fn error_name(error: &str) -> String {
     steady(error.split_once(": ").map_or(error, |(name, _)| name))
+}
+
+/// Every error that nothing handled in the pages and in Node, as Chromium and Electron write them with the option
+/// `--enable-logging=stderr`:
+/// `[1:0101/1:INFO:CONSOLE:1] "Uncaught TypeError: x", source: file:///a.html (1)`
+pub fn electron_errors(lines: &[&str]) -> Vec<Seen> {
+    let mut found = Vec::new();
+    for (at, line) in lines.iter().enumerate() {
+        if let Some(c) = CONSOLE.captures(line) {
+            let file = c[2].split(['?', '#']).next().unwrap_or_default().rsplit('/').next().unwrap_or_default();
+            found.push(seen(Kind::Uncaught, format!("JavaScript {} at {file}:{}", error_name(&c[1]), &c[3]), &lines[at..=at]));
+        } else if let Some((_, error)) = line.split_once("UnhandledPromiseRejectionWarning: ") {
+            let place = lines[at + 1..].iter().map_while(|l| l.trim().strip_prefix("at ")).next().unwrap_or("an unknown place");
+            let place = place.trim_end_matches(')').rsplit(['/', '(']).next().unwrap_or(place);
+            found.push(seen(Kind::Uncaught, format!("JavaScript {} at {place}", error_name(error)), &lines[at..]));
+        }
+    }
+    found
 }
 
 /// The line for every error that Flutter catches after the first one. It does not say where the error was.
@@ -97,6 +116,20 @@ mod tests {
 
     fn signatures(log: &str) -> Vec<String> {
         dart_errors(&log.lines().collect::<Vec<_>>()).into_iter().map(|s| s.failure.signature).collect()
+    }
+
+    /// As Electron 45 wrote them.
+    #[test]
+    fn reads_the_errors_of_electron() {
+        let log = r#"[4846:0101/035001.401307:INFO:CONSOLE:1] "TypeError: handled", source: file:///tmp/el/e.html (1)
+[4846:0101/035001.602874:INFO:CONSOLE:1] "Uncaught TypeError: Cannot read properties of null (reading 'short')", source: file:///tmp/el/e.html (1)
+[4846:0101/035001.702263:INFO:CONSOLE:1] "Uncaught (in promise) RangeError: bad 5", source: http://localhost:5173/src/a.js?t=12 (40)
+(node:4846) UnhandledPromiseRejectionWarning: Error: main promise
+    at Timeout._onTimeout (/tmp/el/e.js:2:151)
+    at listOnTimeout (node:internal/timers:685:17)"#;
+        let found = electron_errors(&log.lines().collect::<Vec<_>>());
+        let signatures: Vec<&str> = found.iter().map(|s| s.failure.signature.as_str()).collect();
+        assert_eq!(signatures, ["JavaScript TypeError at e.html:1", "JavaScript RangeError at a.js:40", "JavaScript Error at e.js:2:151"]);
     }
 
     #[test]

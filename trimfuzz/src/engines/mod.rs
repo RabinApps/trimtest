@@ -90,7 +90,7 @@ pub trait Engine {
 
 /// Looks through a project for targets of one kind, without running anything. Gives config for them, or nothing.
 type Discover = fn(&Path) -> Result<String>;
-const DISCOVER: &[Discover] = &[cargo_fuzz::discover, api::discover::discover, sql::discover, website::discover, android::discover::discover, ios::discover::discover];
+const DISCOVER: &[Discover] = &[cargo_fuzz::discover, api::discover::discover, sql::discover, website::discover, android::discover::discover, ios::discover::discover, desktop::discover::discover];
 
 /// Config for everything that the engines find in a project, to be read and changed by a person before anything runs.
 pub fn discover(root: &Path) -> Result<String> {

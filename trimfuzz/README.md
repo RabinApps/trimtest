@@ -445,7 +445,7 @@ nothing handled.
 
 Linux only so far. trimfuzz uses the app the way a screen reader does: it asks for the buttons, fields, menus and sliders in
 its window, and presses or fills in one of them. It never moves the mouse or presses a key, so it cannot reach another
-window. Tried on a small GTK 3 app with planted bugs, GNOME Calculator (GTK 4) and Mousepad (GTK 3).
+window. Tried on small GTK 3 and Electron apps with planted bugs, GNOME Calculator (GTK 4) and Mousepad (GTK 3).
 
 ```toml
 [[desktop]]
@@ -463,13 +463,14 @@ That gives the app a screen of its own. On Debian and Ubuntu it needs the packag
 | Key | Meaning |
 |---|---|
 | `name`, `command` | Required. The command must run for as long as the window is open |
-| `folder`, `setup`, `env` | As for a command-line program. Every session gets a new copy of `folder` |
+| `folder` | A folder to copy as the app's folder, new for every session. Without it, the app runs in the folder of the config |
+| `setup`, `env` | As for a command-line program. `setup` needs `folder` |
 | `actions` | Steps in one session, 100 by default. Every session starts the app again |
 | `avoid` | Elements to leave alone, as regular expressions for their name |
 | `hang` | Seconds without an answer before the app counts as stuck, 10 by default |
 | `ok_exit`, `fail_output` | As for a command-line program |
 
-What counts as a failure: a crash, a Rust panic, an error in Python, Java or Dart that nothing handled (also when the app
+What counts as a failure: a crash, a Rust panic, an error in Python, Java, Dart or an Electron app that nothing handled (also when the app
 goes on after it), an app that is stuck, and too much memory (`memory_mb`).
 
 - **The app gets an empty home folder** for every session, so it does not see or change your settings. It can still change
@@ -477,8 +478,9 @@ goes on after it), an app that is stuck, and too much memory (`memory_mb`).
 - **A failure is a list of steps**, such as `press button "Pay"`. `replay` does them again, and `minimize` leaves out those that
   are not needed.
 - It does one to six steps in a second, fewer when a window holds much, so give it time.
-- It finds only what the app tells assistive technology. It cannot draw, drag, or press a shortcut. An Electron app needs
-  the argument `--force-renderer-accessibility`.
+- It finds only what the app tells assistive technology. It cannot draw, drag, or press a shortcut.
+- **Electron** apps need the arguments `--force-renderer-accessibility` and `--enable-logging=stderr`, which
+  `trimfuzz discover` prints. An error in the main process is found when it ends the app, or when it is a promise that nothing handled. Electron shows others in a window of its own, which trimfuzz does not read.
 - GTK 3 tells nothing while it waits for a dialog in `gtk_dialog_run` that a button opened. The session ends there, and the
   result says how many did. trimfuzz then uses that button less often.
 - An app that is stuck while it waits for an answer from the network is taken for one that waits for a click.

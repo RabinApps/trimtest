@@ -112,6 +112,28 @@ fn finds_a_bad_exit_code() {
     }
 }
 
+/// An error in the page, which the app survives, and a crash of the whole app. It needs the program of Electron, whose path
+/// a variable says.
+#[test]
+fn finds_both_bugs_of_an_electron_app() {
+    let Ok(electron) = std::env::var("TRIMFUZZ_TEST_ELECTRON") else {
+        assert_ne!(std::env::var("TRIMFUZZ_REQUIRE_TOOLS").as_deref(), Ok("1"), "TRIMFUZZ_TEST_ELECTRON is not set");
+        return eprintln!("skipped, because Electron is missing");
+    };
+    let app = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/desktop/electron");
+    let shop = Shop::new("", "");
+    let config = format!("[[desktop]]\nname = 'shop'\ncommand = [{electron:?}, {app:?}, '--no-sandbox', '--force-renderer-accessibility', '--enable-logging=stderr']\n");
+    std::fs::write(shop.0.path().join("trimfuzz.toml"), config).unwrap();
+    let mut found = std::collections::BTreeSet::new();
+    for seed in 1..=12 {
+        found.extend(shop.fuzz(10, seed).iter().map(|f| f["signature"].as_str().unwrap().to_string()));
+        if found.len() > 1 {
+            break;
+        }
+    }
+    assert_eq!(found.into_iter().collect::<Vec<_>>(), ["JavaScript TypeError at index.html:5", r#"segmentation fault after press button "Pay""#]);
+}
+
 #[test]
 fn an_app_without_a_bug_has_no_failure() {
     if ready() {

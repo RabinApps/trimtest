@@ -1,0 +1,9 @@
+<title>Shop</title>
+<p id="count">0</p>
+<button onclick="count.textContent = ++cart">Add</button>
+<button onclick="require('electron').ipcRenderer.send('pay', cart)">Pay</button>
+<button onclick="if (cart) null.short">Short</button>
+<input aria-label="Name">
+<script>
+  let cart = 0;
+</script>

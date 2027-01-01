@@ -2,7 +2,7 @@
 //!
 //! The input is the list of steps, so a failure can be replayed and shortened. Every session starts the app again, in a
 //! home folder of its own.
-use super::app_errors::{dart_errors, Seen};
+use super::app_errors::{dart_errors, electron_errors, Seen};
 use super::tool::{Output, Running};
 use super::{Engine, Found, Options, Replayed, Summary};
 use crate::config::Config;
@@ -26,6 +26,7 @@ use std::time::{Duration, Instant};
 use step::{choose, from_lines, to_lines, Element, Step};
 use trimtest_core::proc;
 
+pub mod discover;
 #[cfg_attr(not(feature = "desktop"), path = "no_screen.rs")]
 mod screen;
 mod step;
@@ -50,7 +51,7 @@ pub struct Desktop {
     pub name: String,
     /// The app and its arguments. It must stay running for as long as its window is open.
     command: Vec<String>,
-    /// A folder to copy as the app's folder, for every session. Empty when not given.
+    /// A folder to copy as the app's folder, for every session. Without it, the app runs in the folder of the config.
     folder: Option<PathBuf>,
     /// Commands that prepare that copy, run once.
     #[serde(default)]
@@ -92,6 +93,9 @@ impl Engine for Desktop {
         }
         if self.setup.iter().any(Vec::is_empty) {
             bail!("a command in `setup` is empty");
+        }
+        if self.folder.is_none() && !self.setup.is_empty() {
+            bail!("`setup` needs `folder`, a copy of which it prepares");
         }
         if !(1..=10_000).contains(&self.actions) {
             bail!("`actions` must be from 1 to 10000");
@@ -246,6 +250,8 @@ enum Now {
 struct App<'a> {
     target: &'a Desktop,
     argv: Vec<String>,
+    /// The folder of the config.
+    root: &'a Path,
     base: Base,
     oracle: Oracle,
     avoid: Vec<Regex>,
@@ -256,10 +262,11 @@ struct App<'a> {
 }
 
 impl<'a> App<'a> {
-    fn new(target: &'a Desktop, config: &Config, stop: &'a AtomicBool) -> Result<App<'a>> {
+    fn new(target: &'a Desktop, config: &'a Config, stop: &'a AtomicBool) -> Result<App<'a>> {
         Ok(App {
             target,
             argv: argv_from(&config.root, &target.command),
+            root: &config.root,
             base: Base::prepare(&config.root, target.folder.as_deref(), &target.setup, &target.env)?,
             oracle: Oracle::with(target.ok_exit.clone(), &target.fail_output)?,
             avoid: target.avoided()?,
@@ -271,9 +278,9 @@ impl<'a> App<'a> {
 
     /// Starts the app, does the steps, and reads what broke.
     fn play(&self, session: &Session) -> Result<Played> {
-        let folder = self.base.copy()?;
+        let copy = self.target.folder.is_some().then(|| self.base.copy()).transpose()?;
         let home = tempfile::Builder::new().prefix("trimfuzz-home-").tempdir()?;
-        let mut command = proc::command(&self.argv, folder.path());
+        let mut command = proc::command(&self.argv, copy.as_ref().map_or(self.root, |c| c.path()));
         private_home(&mut command, home.path())?;
         command.envs(&self.target.env);
         let started = Instant::now();
@@ -324,7 +331,7 @@ impl<'a> App<'a> {
         failures.extend(self.oracle.output(out, err));
         let text = format!("{}{}", end(out), end(err));
         let lines: Vec<&str> = out.lines().chain(err.lines()).collect();
-        let all = failures.into_iter().map(|failure| Seen { failure, text: text.clone() }).chain(dart_errors(&lines));
+        let all = failures.into_iter().map(|failure| Seen { failure, text: text.clone() }).chain(dart_errors(&lines)).chain(electron_errors(&lines));
         let mut known = HashSet::new();
         played.seen = all.filter(|s| known.insert(id_of(&s.failure))).collect();
     }
@@ -587,6 +594,7 @@ mod tests {
         for (more, why) in [
             ("command = []", "`command` is empty"),
             ("command = ['a']\nsetup = [[]]", "`setup`"),
+            ("command = ['a']\nsetup = [['b']]", "`setup` needs `folder`"),
             ("command = ['a']\nactions = 0", "`actions`"),
             ("command = ['a']\nhang = 1", "`hang`"),
             ("command = ['a']\navoid = ['(']", "`avoid`"),
