@@ -30,7 +30,8 @@ Name more with [`tests`](/reference/config/), or leave all of it out with `exclu
 Each test file runs on its own, from the top folder of the repository. Where a `Makefile`, `package.json` or CI starts it with
 arguments, it runs once without and once with each list of them. Arguments that are computed (`tests/check.sh "$$name"` in a loop)
 or that rewrite what a test expects (`--update`) are not used. A script that cannot do without arguments fails then; name it in
-[`ignore`](/reference/config/) and run it yourself.
+[`ignore`](/reference/config/) and run it yourself (a change to it then selects nothing, not
+even a test that starts it).
 
 To set something up first, give a prefix:
 
