@@ -27,8 +27,11 @@ mod monkey;
 
 /// Rounds in a row that may end without reaching the app before trimfuzz gives up.
 const USELESS: u32 = 3;
-/// How often a saved failure is tried again before `replay` says that it is gone.
+/// How many of the rounds that showed a failure are tried, to find one that repeats.
 const TRIES: u32 = 3;
+/// How often a saved failure is tried again before `replay` says that it is gone. A round that did repeat may still do so
+/// only every second time, because where its taps land depends on how fast the app starts.
+const REPLAYS: u32 = 8;
 /// How much of a report is saved. The start says what failed and where.
 const KEEP: usize = 4000;
 
@@ -119,7 +122,7 @@ impl Engine for Android {
             let input = if saved.is_some() { store.failing_input(&name)? } else { store.kept(&name)? };
             let round = serde_json::from_slice(&input).with_context(|| format!("the input of {name}"))?;
             let mut failure = None;
-            for _ in 0..if saved.is_some() { TRIES } else { 1 } {
+            for _ in 0..if saved.is_some() { REPLAYS } else { 1 } {
                 let result = app.play(&round, None)?;
                 if stop.load(Ordering::SeqCst) && result.seen.is_empty() {
                     bail!("stopped");

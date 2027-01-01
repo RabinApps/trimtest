@@ -113,7 +113,7 @@ fn an_app_stays_on_the_screen_of_xvfb() {
         let own = std::os::unix::net::UnixListener::bind(shop.0.path().join("wayland-0")).unwrap();
         own.set_nonblocking(true).unwrap();
         for variable in [None, Some("no-such-screen")] {
-            let mut command = shop.command(&["fuzz", "--time", "3"]);
+            let mut command = shop.command(&["fuzz", "--time", "10"]);
             command.env_remove("WAYLAND_DISPLAY").envs(variable.map(|v| ("WAYLAND_DISPLAY", v)));
             let out = command.output().unwrap();
             assert!(out.status.success(), "{variable:?}: {}", text(&out));
