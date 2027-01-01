@@ -5,7 +5,7 @@
 //! actions. So only what a step needs is read here.
 use super::step::{Element, Kind, Step};
 use serde::de::DeserializeOwned;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use zbus::blocking::{connection::Builder, Connection};
 use zbus::zvariant::{OwnedObjectPath, OwnedValue, Type};
 
@@ -15,7 +15,10 @@ const EDITABLE_TEXT: &str = "org.a11y.atspi.EditableText";
 /// Bits of the states of an element, from `atspi-constants.h`.
 const EDITABLE: u32 = 7;
 const ENABLED: u32 = 8;
+const FOCUSED: u32 = 12;
 const VISIBLE: u32 = 30;
+/// How long a field may take to get the cursor.
+const FOCUS: Duration = Duration::from_secs(1);
 /// More than Flutter has for one element.
 const ACTIONS: i32 = 40;
 /// More than any window should have.
@@ -81,8 +84,9 @@ impl Flutter {
         }
         let mut actions = self.actions(place)?;
         if is(EDITABLE) {
-            // A tap only puts the cursor there.
-            actions = vec![(Kind::Type, 0)];
+            // A tap only puts the cursor there, which is a part of typing.
+            actions.retain(|a| a.0 == Kind::Press);
+            actions.iter_mut().for_each(|a| a.0 = Kind::Type);
         }
         if actions.is_empty() {
             return Ok(None);
@@ -111,10 +115,20 @@ impl Flutter {
 impl Handle {
     /// Like every step, it shows its effect when the app is looked at again.
     pub fn act(&self, step: &Step) {
-        let _ = match step.kind {
-            Kind::Type => ask::<bool>(&self.bus, &self.place, EDITABLE_TEXT, "SetTextContents", &(step.text.as_deref().unwrap_or_default(),)),
-            _ => self.actions.iter().find(|a| a.0 == step.kind).map_or(Ok(false), |a| ask(&self.bus, &self.place, ACTION, "DoAction", &(a.1,))),
-        };
+        let Some((kind, number)) = self.actions.iter().find(|a| a.0 == step.kind) else { return };
+        let done = ask::<bool>(&self.bus, &self.place, ACTION, "DoAction", &(number,));
+        if *kind == Kind::Type && done.is_ok() {
+            // Flutter takes a text only for the field that has the cursor.
+            let limit = Instant::now() + FOCUS;
+            while !self.has_cursor() && Instant::now() < limit {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            let _ = ask::<bool>(&self.bus, &self.place, EDITABLE_TEXT, "SetTextContents", &(step.text.as_deref().unwrap_or_default(),));
+        }
+    }
+
+    fn has_cursor(&self) -> bool {
+        ask::<Vec<u32>>(&self.bus, &self.place, ACCESSIBLE, "GetState", &()).is_ok_and(|s| s.first().is_some_and(|s| s & (1 << FOCUSED) != 0))
     }
 }
 
