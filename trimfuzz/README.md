@@ -380,7 +380,7 @@ line of the app's own code.
   on this computer through `adb reverse`, or run with `--allow-network`.
 - **Not every failure repeats.** The same seed gives the same events, but the app may be somewhere else when they arrive. So
   trimfuzz tries each failure with up to three of the rounds that showed it, and keeps one that repeats. Without one it
-  saves the failure and marks it. `replay` tries three times. `minimize` does not work here.
+  saves the failure and marks it. `replay` tries up to eight times. `minimize` does not work here.
 - **It stays in the app** as far as monkey allows: other apps cannot open, the status bar is locked and no call keys are
   sent. This also blocks permission questions, so grant what the app needs first. The Back key can still lead to the home
   screen until the next start of the app.
