@@ -12,7 +12,7 @@ class Shop extends StatefulWidget {
 }
 
 class _ShopState extends State<Shop> {
-  final List<int> _cart = [3, 5];
+  final List<int> _cart = [];
   int _paid = 0;
 
   void _add() => setState(() => _cart.add(3));

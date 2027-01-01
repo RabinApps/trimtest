@@ -394,9 +394,8 @@ line of the app's own code.
 
 ## iOS apps (experimental)
 
-**This has only run on a simulator in CI, with one small SwiftUI app.** It has not been tried with a Flutter, React Native
-or other real app, and it cannot use a physical device. How it reads errors of those frameworks is written after their
-source code and tested with made-up reports. Expect rough edges.
+**This has only run on a simulator.** In CI it finds and replays planted bugs in small SwiftUI, Flutter, React Native and
+Expo apps. It cannot use a physical device. Expect rough edges.
 
 It needs a Mac with Xcode, and installs nothing in your app. It builds a UI test of its own, which Apple's
 [XCUITest](https://developer.apple.com/documentation/xcuiautomation) lets tap, type and swipe in any app, and reads the
@@ -435,6 +434,8 @@ nothing handled.
 - It finds elements through accessibility, so it cannot tap what has no label there, as in many games. XCUITest itself
   answers questions for permission.
 - Build Flutter and React Native apps as for Android, with the same options.
+- On a slow Mac one step can take three seconds, so give it ten minutes or more.
+- An error in JavaScript inside a web view, as in a Capacitor app, is not seen unless it ends the app.
 - If trimfuzz itself is killed, the test may go on until its session is over.
 
 ## Safety

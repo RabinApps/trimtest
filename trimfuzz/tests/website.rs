@@ -298,10 +298,30 @@ fn a_site_that_was_not_reached_is_an_error() {
 /// Ctrl-C ends the browser, Bombadil and the server, and removes their temporary files.
 #[test]
 fn a_signal_stops_everything() {
-    if !ready() {
-        return;
+    if ready() {
+        // Into the first session.
+        stops(&Site::new("static", "", ""), |_| std::thread::sleep(std::time::Duration::from_secs(3)));
     }
-    let site = Site::new("static", "", "");
+}
+
+/// Ctrl-C can also come between two sessions, while the server starts again. What was found until then is still shown.
+#[test]
+fn a_signal_while_the_server_starts_again_stops_everything() {
+    if ready() {
+        let site = Site::new("static", "", "");
+        let config = site.0.path().join("trimfuzz.toml");
+        // A start that is long enough to come in between, and still quick enough to be repeated for every session.
+        let slow = std::fs::read_to_string(&config).unwrap().replace(r#"["node""#, r#"["sh", "-c", "sleep 1; exec \"$@\"", "sh", "node""#);
+        std::fs::write(&config, slow).unwrap();
+        stops(&site, |walks| {
+            while walks() {}
+            std::thread::sleep(std::time::Duration::from_millis(400));
+        });
+    }
+}
+
+/// Starts a run, waits for Bombadil and then for the moment, and presses Ctrl-C.
+fn stops(site: &Site, moment: impl Fn(&dyn Fn() -> bool)) {
     let temp = site.0.path().join("temp");
     std::fs::create_dir(&temp).unwrap();
     let child = site.command(&["fuzz", "--time", "60"]).env("TMPDIR", &temp).stdout(Stdio::piped()).spawn().unwrap();
@@ -317,8 +337,7 @@ fn a_signal_stops_everything() {
         assert!(started.elapsed().as_secs() < 50, "{:?}", running());
         std::thread::sleep(std::time::Duration::from_millis(200));
     }
-    // Then into the first session.
-    std::thread::sleep(std::time::Duration::from_secs(3));
+    moment(&|| walks(&running()));
     Command::new("kill").args(["-INT", &child.id().to_string()]).status().unwrap();
     let out = child.wait_with_output().unwrap();
     assert!(String::from_utf8_lossy(&out.stdout).contains("t: "), "{}", text(&out));
