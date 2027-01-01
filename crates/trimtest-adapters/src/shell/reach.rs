@@ -523,7 +523,7 @@ impl<'a> Reader<'a> {
                 each(b, &mut |c| {
                     let at = self.name_at(c).0;
                     sweeps |= c.words.get(at).is_some_and(|w| matches!(w.as_slice(), [Part::Var { name, .. }] if !is_argument(name)) && self.eval(w, 0).iter().any(|v| v == "*"));
-                    runs |= matches!(c.words.get(at).map(Vec::as_slice), Some([Part::Var { name, .. }]) if is_argument(name)) || c.words.first().and_then(literal).as_deref() == Some("eval");
+                    runs |= matches!(c.words.get(at).map(Vec::as_slice), Some([Part::Var { name, .. }]) if is_argument(name)) || c.words.get(at).and_then(literal).as_deref() == Some("eval");
                 });
             }
             if sweeps {
@@ -1301,7 +1301,9 @@ impl<'a> Reader<'a> {
                 }
                 return self.arguments("", &args[(k + 2).min(args.len())..]);
             }
-            if matches!(t.as_str(), "-o" | "+o" | "-O" | "--rcfile" | "--init-file") {
+            // `-euo pipefail`: the last letter takes the next word.
+            let option = t.starts_with(['-', '+']) && !t.starts_with("--") && t.ends_with(['o', 'O']);
+            if option || matches!(t.as_str(), "--rcfile" | "--init-file") {
                 k += 2;
             } else if t.starts_with(['-', '+']) {
                 k += 1;

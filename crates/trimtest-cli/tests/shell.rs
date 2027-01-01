@@ -214,6 +214,9 @@ fn common_ways_to_name_a_file_are_followed() {
         ("check() { sh -c \"$1\" || exit 1; }\ncheck \"./build.sh --fast\"", &[("build.sh", "#!/bin/sh\nmake\n")], "src/a.c"),
         ("check() { out=$(bash -c \"$2\" 2>&1) || exit 1; }\ncheck x \"./build.sh --fast | grep done\"", &[("build.sh", "#!/bin/sh\nmake\n")], "src/a.c"),
         ("check() { eval \"$1\"; }\ncheck \"out=\\$(./build.sh)\"", &[("build.sh", "#!/bin/sh\nmake\n")], "src/a.c"),
+        ("bash -euo pipefail -c \"./build.sh\"", &[("build.sh", "#!/bin/sh\nmake\n")], "src/a.c"),
+        ("bash -euo pipefail build.sh", &[("build.sh", "#!/bin/sh\nmake\n")], "src/a.c"),
+        ("check() { command eval \"$1\"; }\ncheck \"./build.sh -x\"", &[("build.sh", "#!/bin/sh\nmake\n")], "src/a.c"),
         // Arguments with an ending.
         ("check() { cmp \"$1\" \"${1%.in}.out\"; }\nfor i in \"$ROOT\"/cases/*.in; do check \"$i\"; done", &[("cases/a.in", "x\n")], "cases/a.out"),
         ("check() { cmp \"$1.in\" \"$1.c\"; }\ncheck cases/a", &[("cases/a.in", "x\n")], "cases/a.c"),
