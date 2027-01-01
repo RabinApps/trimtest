@@ -1,0 +1,1 @@
+- The website's home page links to the docs and the blog from its header, on phones too.

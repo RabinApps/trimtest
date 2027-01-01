@@ -22,6 +22,7 @@ export default defineConfig({
       routeMiddleware: './src/routeData.ts',
       components: {
         SocialIcons: './src/components/SocialIcons.astro',
+        SiteTitle: './src/components/SiteTitle.astro',
         Hero: './src/components/Hero.astro',
       },
       head: [
