@@ -1070,6 +1070,7 @@ pub(crate) fn detect_with(root: &Path, cfg: &trimtest_core::config::Config, ws: 
         }
     }
     // Bazel: the tests that no other runner has. CMake and Meson may build the same C and C++ tests another way.
+    let mut run_by_bazel = std::collections::BTreeSet::new();
     for dir in bazel::roots(&markers) {
         let others: Vec<&Box<dyn Adapter>> = out.iter().filter(|a| !["ctest", "meson"].iter().any(|n| a.name().starts_with(n))).collect();
         let taken = |rel: &str| {
@@ -1079,6 +1080,7 @@ pub(crate) fn detect_with(root: &Path, cfg: &trimtest_core::config::Config, ws: 
         let launcher = Some(runner_prefix(cfg, &["bazel"], root, &dir, &[])).filter(|p| !p.is_empty()).unwrap_or_else(|| vec!["bazel".into()]);
         for b in bazel::Bazel::load(root, &dir, launcher, &taken) {
             if claim("bazel", b.root()) {
+                run_by_bazel.extend(b.test_files().cloned());
                 out.push(Box::new(b));
             }
         }
@@ -1099,7 +1101,7 @@ pub(crate) fn detect_with(root: &Path, cfg: &trimtest_core::config::Config, ws: 
             p if p.is_empty() && npm => vec!["npx".to_string()],
             p => p,
         };
-        out.extend(shell::Shell::load(root, asked, &cfg.tests, runner_prefix(cfg, &["shell"], root, "", &[]), bats).map(|s| Box::new(s) as Box<dyn Adapter>));
+        out.extend(shell::Shell::load(root, asked, &cfg.tests, runner_prefix(cfg, &["shell"], root, "", &[]), bats, run_by_bazel).map(|s| Box::new(s) as Box<dyn Adapter>));
     }
     out
 }

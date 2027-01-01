@@ -244,6 +244,11 @@ impl<'a> Edges<'a> {
 }
 
 impl Bazel {
+    /// The test files that Bazel runs, as paths in the repository.
+    pub fn test_files(&self) -> impl Iterator<Item = &String> {
+        self.tests.keys()
+    }
+
     /// The workspace at `root`, and those below it that it does not use. `taken` says whether another runner already has a file as a test.
     pub fn load(repo: &Path, root: &str, launcher: Vec<String>, taken: &dyn Fn(&str) -> bool) -> Vec<Bazel> {
         let walker = ignore::WalkBuilder::new(repo.join(root)).hidden(false).require_git(false).filter_entry(|e| !trimtest_core::select::skip_entry(e)).build();

@@ -30,6 +30,8 @@ pub struct Shell {
     prefix: Vec<String>,
     /// The command that runs bats files.
     bats: Vec<String>,
+    /// Tests of a Bazel `sh_test`. They need the folder that Bazel makes for them, so they are not run from here.
+    run_by_bazel: BTreeSet<String>,
 }
 
 /// Read a script without a repository around it, for the fuzz targets.
@@ -47,10 +49,10 @@ pub fn possible(repo: &Path, markers: &std::collections::BTreeMap<String, Vec<St
 
 impl Shell {
     /// The shell tests of `repo`, if it has any or `forced` says so.
-    pub fn load(repo: &Path, forced: bool, globs: &[String], prefix: Vec<String>, bats: Vec<String>) -> Option<Shell> {
+    pub fn load(repo: &Path, forced: bool, globs: &[String], prefix: Vec<String>, bats: Vec<String>, run_by_bazel: BTreeSet<String>) -> Option<Shell> {
         let files = Files::load(repo);
         let is_test = |f: &String| globs.iter().any(|g| glob::matches(g, f)) || files.is_test(f, &String::from_utf8_lossy(&std::fs::read(repo.join(f)).unwrap_or_default()));
-        if !forced && !files.known.shell.iter().any(is_test) {
+        if !forced && !files.known.shell.iter().filter(|f| !run_by_bazel.contains(*f)).any(is_test) {
             return None;
         }
         // A copy of bats in the repository is the version the tests were written for.
@@ -59,7 +61,7 @@ impl Shell {
             Some(b) if bats.is_empty() => vec!["bash".to_string(), b],
             _ => bats.into_iter().chain(["bats".to_string()]).collect(),
         };
-        Some(Shell { files, prefix, bats })
+        Some(Shell { files, prefix, bats, run_by_bazel })
     }
 
     fn uses(&self, src: &str) -> Uses {
@@ -123,7 +125,7 @@ impl Adapter for Shell {
     }
     fn extract(&self, rel: &str, src: &str) -> Extracted {
         let u = self.uses(src);
-        let is_test = self.files.is_test(rel, src);
+        let is_test = !self.run_by_bazel.contains(rel) && self.files.is_test(rel, src);
         let mut imports: BTreeSet<String> = u.paths.iter().map(|p| format!("{PATH}{p}")).collect();
         imports.extend(u.trees.iter().map(|t| format!("{TREE}{t}")));
         let reads = if self.any(&u, is_test).is_some() {
@@ -168,7 +170,8 @@ impl Adapter for Shell {
         let mut programs: Vec<&String> = k.programs.iter().collect();
         programs.sort();
         format!(
-            "{all:?}{programs:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}",
+            "{all:?}{programs:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}",
+            self.run_by_bazel,
             k.shell,
             k.funcs,
             k.vars,
@@ -216,7 +219,7 @@ mod tests {
             std::fs::create_dir_all(d.path().join(p).parent().unwrap()).unwrap();
             std::fs::write(d.path().join(p), src).unwrap();
         }
-        let s = Shell::load(d.path(), true, &[], vec![], vec![]).unwrap();
+        let s = Shell::load(d.path(), true, &[], vec![], vec![], BTreeSet::new()).unwrap();
         (d, s)
     }
 

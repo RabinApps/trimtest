@@ -251,3 +251,23 @@ fn a_target_that_is_gone_counts_however_it_was_found() {
     let found = select_after(d.path(), &files, &|d| std::fs::write(d.join("tc/BUILD"), "toolchain(name = \"t2\")\n").unwrap());
     assert!(of(&found, "bazel").0, "{found:?}");
 }
+
+/// The script of an `sh_test` needs the folder that Bazel makes for it. Other scripts are still run by their shell.
+#[test]
+fn a_script_that_bazel_runs_is_not_run_by_its_shell_too() {
+    let mut files = vec![
+        ("WORKSPACE", ""),
+        ("tests/BUILD", "sh_test(name = \"a_test\", srcs = [\"a_test.sh\"], data = [\"//lib:x.sh\"])\n"),
+        ("tests/a_test.sh", "#!/bin/bash\n. lib/x.sh\n"),
+        ("lib/BUILD", "exports_files([\"x.sh\"])\n"),
+        ("lib/x.sh", "x=1\n"),
+    ];
+    let found = select(&files, "lib/x.sh", "x=2\n");
+    assert_eq!(of(&found, "bazel"), (false, vec!["tests/a_test.sh".to_string()]), "{found:?}");
+    assert!(found.iter().all(|(n, ..)| n != "shell"), "{found:?}");
+
+    files.push(("tests/b_test.sh", "#!/bin/bash\n. lib/x.sh\n"));
+    let found = select(&files, "lib/x.sh", "x=2\n");
+    assert_eq!(of(&found, "bazel"), (false, vec!["tests/a_test.sh".to_string()]), "{found:?}");
+    assert_eq!(of(&found, "shell"), (false, vec!["tests/b_test.sh".to_string()]), "{found:?}");
+}
