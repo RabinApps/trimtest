@@ -56,6 +56,8 @@ impl Screen {
         };
         for app in apps.into_iter().filter(|a| a.pid.is_some_and(|p| processes.contains(&p))) {
             if app.children().is_ok_and(|c| !c.is_empty()) {
+                #[cfg(target_os = "macos")]
+                app.pid.into_iter().for_each(super::flutter_mac::describe);
                 return Ok(Ok(Screen {
                     #[cfg(target_os = "linux")]
                     flutter: app.pid.zip(app.data.raw.get("bus_name").and_then(|n| n.as_str())).and_then(|(process, name)| super::flutter::Flutter::of(process, name, READ)),

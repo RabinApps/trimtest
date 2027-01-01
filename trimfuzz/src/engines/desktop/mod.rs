@@ -32,6 +32,8 @@ use webkit::Webkit;
 pub mod discover;
 #[cfg(all(target_os = "linux", feature = "desktop"))]
 mod flutter;
+#[cfg(all(target_os = "macos", feature = "desktop"))]
+mod flutter_mac;
 mod pages;
 #[cfg_attr(not(feature = "desktop"), path = "no_screen.rs")]
 mod screen;
