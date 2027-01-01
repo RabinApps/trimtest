@@ -35,9 +35,14 @@ impl Shop {
     }
 
     /// On a screen and a bus of its own. The second bus, for assistive technology, has its place in the runtime folder.
+    fn command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new("dbus-run-session");
+        command.args(["--", "xvfb-run", "-a", env!("CARGO_BIN_EXE_trimfuzz")]).args(args).current_dir(self.0.path()).env("XDG_RUNTIME_DIR", self.0.path());
+        command
+    }
+
     fn run(&self, args: &[&str]) -> Output {
-        let trimfuzz = env!("CARGO_BIN_EXE_trimfuzz");
-        Command::new("dbus-run-session").args(["--", "xvfb-run", "-a", trimfuzz]).args(args).current_dir(self.0.path()).env("XDG_RUNTIME_DIR", self.0.path()).output().unwrap()
+        self.command(args).output().unwrap()
     }
 
     fn fuzz(&self, time: u32, seed: u32) -> Vec<Value> {
@@ -80,7 +85,40 @@ fn finds_a_crash() {
 #[test]
 fn finds_an_error_that_the_app_survives() {
     if ready() {
-        Shop::new("error", "").finds("uncaught", r#"ValueError: cannot pay for _ at shop.py:42"#, 3);
+        Shop::new("error", "").finds("uncaught", r#"ValueError: cannot pay for _ at shop.py:48"#, 3);
+    }
+}
+
+/// The error is still in the output when the app crashes, and must not pass for the reason.
+#[test]
+fn finds_a_crash_after_an_error_that_the_app_survives() {
+    if ready() {
+        let shop = Shop::new("both", "");
+        let mut found = std::collections::BTreeSet::new();
+        for seed in 1..=12 {
+            found.extend(shop.fuzz(10, seed).iter().map(|f| f["signature"].as_str().unwrap().to_string()));
+            if found.len() > 1 {
+                break;
+            }
+        }
+        assert_eq!(found.into_iter().collect::<Vec<_>>(), ["ValueError: no money at shop.py:42", r#"aborted after press button "Pay""#]);
+    }
+}
+
+/// On a Wayland desktop the variables still lead to the person's own screen, and so does the usual name without them.
+#[test]
+fn an_app_stays_on_the_screen_of_xvfb() {
+    if ready() {
+        let shop = Shop::new("screen", "");
+        let own = std::os::unix::net::UnixListener::bind(shop.0.path().join("wayland-0")).unwrap();
+        own.set_nonblocking(true).unwrap();
+        for variable in [None, Some("no-such-screen")] {
+            let mut command = shop.command(&["fuzz", "--time", "3"]);
+            command.env_remove("WAYLAND_DISPLAY").envs(variable.map(|v| ("WAYLAND_DISPLAY", v)));
+            let out = command.output().unwrap();
+            assert!(out.status.success(), "{variable:?}: {}", text(&out));
+            assert!(own.accept().is_err(), "{variable:?}: it went to the other screen");
+        }
     }
 }
 

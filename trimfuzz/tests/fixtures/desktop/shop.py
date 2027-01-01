@@ -11,10 +11,11 @@ from gi.repository import Gtk
 
 signal.signal(signal.SIGINT, signal.SIG_DFL)
 bug = sys.argv[1] if len(sys.argv) > 1 else ""
-if bug == "start":
+if bug == "start" or (bug == "screen" and "WAYLAND_DISPLAY" in os.environ):
     os.abort()
 cart = 0
 eaten = []
+paid = []
 
 
 def show():
@@ -34,6 +35,11 @@ def empty(_):
 
 
 def pay(_):
+    if bug == "both" and paid:
+        os.abort()
+    if bug == "both":
+        paid.append(cart)
+        raise ValueError("no money")
     if cart < 2:
         return
     if bug == "crash":

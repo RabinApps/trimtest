@@ -7,7 +7,7 @@ use super::tool::{Output, Running};
 use super::{Engine, Found, Options, Replayed, Summary};
 use crate::config::Config;
 use crate::minimize::minimize;
-use crate::oracle::{uncaught_while_running, Failure, Kind, Oracle};
+use crate::oracle::{sanitizer, uncaught_while_running, Failure, Kind, Oracle};
 use crate::rng::Rng;
 use crate::runner::{tree_of, uses_more_than, End, Run, MEMORY_EVERY};
 use crate::sandbox::{argv_from, Base};
@@ -282,9 +282,12 @@ impl<'a> App<'a> {
         let home = tempfile::Builder::new().prefix("trimfuzz-home-").tempdir()?;
         let mut command = proc::command(&self.argv, copy.as_ref().map_or(self.root, |c| c.path()));
         private_home(&mut command, home.path())?;
+        if std::env::var_os("DISPLAY").is_some_and(|d| !d.is_empty()) {
+            only_x11(&mut command);
+        }
         command.envs(&self.target.env);
         let started = Instant::now();
-        let mut live = Live { app: self, process: Running::start(&mut command)?, measured: started };
+        let mut live = Live { app: self, process: Running::start(&mut command)?, measured: started, acted: 0 };
         let mut played = Played::default();
         let mut ending = live.session(session, &mut played);
         // A crash can take a moment to end the app, when the system writes down its memory.
@@ -297,12 +300,15 @@ impl<'a> App<'a> {
         live.process.kill_if_running()?;
         crate::runner::kill_rest(live.process.id());
         let wrote = live.process.output(false)?;
+        let last = live.process.errors_after(live.acted)?;
         played.took = started.elapsed();
-        self.judge(ending?, &wrote, &mut played);
+        self.judge(ending?, &wrote, last, &mut played);
         Ok(played)
     }
 
-    fn judge(&self, ending: Ending, wrote: &Output, played: &mut Played) {
+    /// `last` is what it wrote to stderr since the last step. Only that can say why the app ended: it may have gone on after
+    /// an earlier error.
+    fn judge(&self, ending: Ending, wrote: &Output, last: String, played: &mut Played) {
         let (out, err) = (&wrote.stdout, &wrote.stderr);
         let end = |text: &str| text.chars().rev().take(KEEP).collect::<Vec<_>>().into_iter().rev().collect::<String>();
         // What was going on, for a failure that does not say where it is.
@@ -313,7 +319,7 @@ impl<'a> App<'a> {
         let mut failures: Vec<Failure> = uncaught_while_running(err).into_iter().map(|signature| Failure { kind: Kind::Uncaught, signature }).collect();
         match &ending {
             Ending::App(status) => {
-                let run = Run { end: End::Exited(*status), stdout: out.clone().into_bytes(), stderr: err.clone().into_bytes(), took: played.took };
+                let run = Run { end: End::Exited(*status), stdout: out.clone().into_bytes(), stderr: last.into_bytes(), took: played.took };
                 failures.extend(self.oracle.judge(&run).map(|f| match f.kind {
                     Kind::Crash => Failure { signature: format!("{} {after}", f.signature.split(':').next().unwrap_or_default()), ..f },
                     _ => f,
@@ -328,6 +334,7 @@ impl<'a> App<'a> {
             Ending::Hidden => played.hidden = true,
             Ending::Done => {}
         }
+        failures.extend(sanitizer(err));
         failures.extend(self.oracle.output(out, err));
         let text = format!("{}{}", end(out), end(err));
         let lines: Vec<&str> = out.lines().chain(err.lines()).collect();
@@ -343,6 +350,8 @@ struct Live<'a> {
     process: Running,
     /// When its memory was last measured.
     measured: Instant,
+    /// How much it had written to stderr before the last step.
+    acted: u64,
 }
 
 impl Live<'_> {
@@ -361,6 +370,7 @@ impl Live<'_> {
                     };
                     let Some((at, step)) = choose(&elements, &self.app.avoid, &self.app.ended.borrow(), &mut rng) else { break };
                     played.steps.push(step.clone());
+                    self.acted = self.process.errors()?;
                     act(&handles[at], &step);
                 }
             }
@@ -375,12 +385,14 @@ impl Live<'_> {
                         continue;
                     };
                     played.steps.push(step.clone());
+                    self.acted = self.process.errors()?;
                     act(&handles[at], step);
                 }
             }
         }
         // The last step has to have its effect too.
         Ok(match self.look(&screen, |_| true)? {
+            Now::Ready(..) if self.eats() => Ending::Memory,
             Now::Ready(..) => Ending::Done,
             Now::Over(ending) => ending,
         })
@@ -447,11 +459,15 @@ impl Live<'_> {
         }
         if self.measured.elapsed() > MEMORY_EVERY * 5 {
             self.measured = Instant::now();
-            if uses_more_than(self.process.id(), self.app.memory) {
+            if self.eats() {
                 return Ok(Some(Ending::Memory));
             }
         }
         Ok(None)
+    }
+
+    fn eats(&self) -> bool {
+        uses_more_than(self.process.id(), self.app.memory)
     }
 }
 
@@ -463,6 +479,13 @@ fn waits(process: u32) -> bool {
         std::thread::sleep(MOMENT);
         std::fs::read_to_string(format!("/proc/{process}/wchan")).is_ok_and(|w| w.contains("poll"))
     })
+}
+
+/// Keeps the app on the screen that DISPLAY names. `xvfb-run` makes one, but leaves the variables of a Wayland desktop as they
+/// are, and an app would rather open its windows there. Without WAYLAND_DISPLAY it still tries the usual name.
+fn only_x11(command: &mut Command) {
+    command.env_remove("WAYLAND_DISPLAY").env_remove("WAYLAND_SOCKET");
+    command.env("XDG_SESSION_TYPE", "x11").env("GDK_BACKEND", "x11").env("QT_QPA_PLATFORM", "xcb");
 }
 
 /// Gives the app a home folder of its own: every session starts the same, and nothing reaches the settings and files of

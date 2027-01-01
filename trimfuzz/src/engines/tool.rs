@@ -1,7 +1,7 @@
 //! Runs a developer tool, such as adb or xcodebuild, and keeps what it writes.
 use anyhow::{bail, Context, Result};
 use std::fs::File;
-use std::io::Read;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 use std::process::{Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
@@ -63,13 +63,25 @@ impl Running {
     }
 
     pub fn output(&self, ok: bool) -> Result<Output> {
-        let read = |f: &tempfile::NamedTempFile| -> Result<String> {
-            let mut bytes = Vec::new();
-            File::open(f.path())?.take(MAX_OUTPUT).read_to_end(&mut bytes)?;
-            Ok(String::from_utf8_lossy(&bytes).into_owned())
-        };
-        Ok(Output { ok, stdout: read(&self.stdout)?, stderr: read(&self.stderr)? })
+        Ok(Output { ok, stdout: read(&self.stdout, 0)?, stderr: read(&self.stderr, 0)? })
     }
+
+    /// How much it has written to stderr so far.
+    pub fn errors(&self) -> Result<u64> {
+        Ok(self.stderr.path().metadata()?.len())
+    }
+
+    /// What it wrote to stderr after that much.
+    pub fn errors_after(&self, start: u64) -> Result<String> {
+        read(&self.stderr, start)
+    }
+}
+
+fn read(file: &tempfile::NamedTempFile, start: u64) -> Result<String> {
+    let (mut file, mut bytes) = (File::open(file.path())?, Vec::new());
+    file.seek(SeekFrom::Start(start))?;
+    file.take(MAX_OUTPUT).read_to_end(&mut bytes)?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 /// Starts it, with these variables on top of the environment.

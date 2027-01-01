@@ -459,6 +459,8 @@ dbus-run-session -- xvfb-run -a trimfuzz fuzz shop --time 600
 
 That gives the app a screen of its own. On Debian and Ubuntu it needs the packages `dbus`, `xvfb`, `xauth` and
 `at-spi2-core`. Without `dbus-run-session` and `xvfb-run` the windows open on your own screen.
+On a Wayland desktop trimfuzz tells the app to use X11 whenever `DISPLAY` is set, so that it does not open there. An app that only
+knows Wayland needs `WAYLAND_DISPLAY` and the like in `env`.
 
 | Key | Meaning |
 |---|---|
@@ -481,6 +483,7 @@ goes on after it), an app that is stuck, and too much memory (`memory_mb`).
 - It finds only what the app tells assistive technology. It cannot draw, drag, or press a shortcut.
 - **Electron** apps need the arguments `--force-renderer-accessibility` and `--enable-logging=stderr`, which
   `trimfuzz discover` prints. An error in the main process is found when it ends the app, or when it is a promise that nothing handled. Electron shows others in a window of its own, which trimfuzz does not read.
+  **A page that is stuck or that crashed is not noticed**, as long as the main process goes on: Electron still answers for it.
 - GTK 3 tells nothing while it waits for a dialog in `gtk_dialog_run` that a button opened. The session ends there, and the
   result says how many did. trimfuzz then uses that button less often.
 - An app that is stuck while it waits for an answer from the network is taken for one that waits for a click.

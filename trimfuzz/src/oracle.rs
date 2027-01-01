@@ -87,8 +87,8 @@ impl Oracle {
         };
         let err = String::from_utf8_lossy(&run.stderr);
         // Before the exit status: these say where it went wrong.
-        if let Some(m) = SANITIZER.find(&err) {
-            return fail(Kind::Sanitizer, steady(m.as_str()));
+        if let Some(failure) = sanitizer(&err) {
+            return Some(failure);
         }
         let crash = crashed(status);
         if crash.is_some() || !status.success() {
@@ -131,6 +131,11 @@ impl Oracle {
         let hash = blake3::hash(format!("{code}\0{slowness}\0{}\0{}", lines(&run.stdout), lines(&run.stderr)).as_bytes());
         u64::from_le_bytes(hash.as_bytes()[..8].try_into().expect("8 bytes"))
     }
+}
+
+/// What a sanitizer reported. Some let the program go on.
+pub fn sanitizer(err: &str) -> Option<Failure> {
+    SANITIZER.find(err).map(|m| Failure { kind: Kind::Sanitizer, signature: steady(m.as_str()) })
 }
 
 /// Where a program's output says that it ended with an error nobody handled.

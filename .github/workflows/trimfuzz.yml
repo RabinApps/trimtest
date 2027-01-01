@@ -98,7 +98,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libxkbcommon-dev dbus xvfb xauth at-spi2-core python3-gi gir1.2-gtk-3.0
       - run: |
-          npm install --no-audit --no-fund --prefix "$RUNNER_TEMP/shop" electron@45.8.3
+          npm install --ignore-scripts --no-audit --no-fund --prefix "$RUNNER_TEMP/shop" electron@45.8.3
           node "$RUNNER_TEMP/shop/node_modules/electron/install.js"
           echo "TRIMFUZZ_TEST_ELECTRON=$RUNNER_TEMP/shop/node_modules/electron/dist/electron" >> "$GITHUB_ENV"
       - run: cargo clippy --all-targets --features desktop --locked -- -D warnings
