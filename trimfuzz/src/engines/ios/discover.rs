@@ -70,7 +70,7 @@ pub fn discover(root: &Path) -> Result<String> {
         app.from.dedup();
     }
     unnamed.dedup();
-    Ok(propose(&apps, &unnamed))
+    Ok(propose(root, &apps, &unnamed))
 }
 
 /// The name and the bundle id of each app that a project builds for iOS. Not of its tests and extensions.
@@ -147,14 +147,16 @@ fn expo_ids(name: &str, text: &str) -> Option<Vec<String>> {
     Some(ios.filter_map(|b| EXPO_ID.captures(b)).flat_map(|c| names(&c[1], text, &BUNDLE_ID)).collect())
 }
 
-fn propose(apps: &BTreeMap<String, App>, unnamed: &[String]) -> String {
+fn propose(root: &Path, apps: &BTreeMap<String, App>, unnamed: &[String]) -> String {
     let mut out = String::new();
     for (id, app) in apps {
         // Android and iOS often share an id, and two targets cannot share a name.
         let name = format!("{}-ios", id.replace('.', "-"));
         let _ = writeln!(out, "# From {}. Experimental: random taps in the simulator of Xcode, on a Mac.\n[[ios]]\nname = \"{name}\"\nbundle_id = \"{id}\"\n# {}", app.from.join(" and "), app.build);
         if !app.app.is_empty() {
-            let _ = writeln!(out, "# app = {}", serde_json::to_string(&app.app).expect("a string"));
+            // An app is a folder.
+            let built = if root.join(&app.app).is_dir() { "" } else { "# " };
+            let _ = writeln!(out, "{built}app = {}", serde_json::to_string(&app.app).expect("a string"));
         }
         out.push('\n');
     }

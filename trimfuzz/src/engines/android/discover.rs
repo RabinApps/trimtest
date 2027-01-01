@@ -71,7 +71,7 @@ pub fn discover(root: &Path) -> Result<String> {
             apps.entry(id).or_insert_with(|| App { from: Vec::new(), apk: apk.clone(), build }).from.push(shown(path));
         }
     }
-    Ok(propose(&apps, &unnamed))
+    Ok(propose(root, &apps, &unnamed))
 }
 
 /// Where the module in `folder` leaves its app, and how it is built.
@@ -135,12 +135,14 @@ pub fn names(value: &str, text: &str, valid: &Regex) -> Vec<String> {
     definition.captures(text).map(|c| ids(&c[1])).unwrap_or_default()
 }
 
-fn propose(apps: &BTreeMap<String, App>, unnamed: &[String]) -> String {
+fn propose(root: &Path, apps: &BTreeMap<String, App>, unnamed: &[String]) -> String {
     let mut out = String::new();
     for (id, app) in apps {
         let name = id.replace('.', "-");
         let apk = serde_json::to_string(&app.apk).expect("a string");
-        let _ = writeln!(out, "# From {}. Experimental: random taps on an emulator.\n[[android]]\nname = \"{name}\"\npackage = \"{id}\"\n# {}\n# apk = {apk}\n", app.from.join(" and "), app.build);
+        let built = if root.join(&app.apk).is_file() { "" } else { "# " };
+        let _ =
+            writeln!(out, "# From {}. Experimental: random taps on an emulator.\n[[android]]\nname = \"{name}\"\npackage = \"{id}\"\n# {}\n{built}apk = {apk}\n", app.from.join(" and "), app.build);
     }
     for file in unnamed {
         let _ = writeln!(out, "# {file} is about an app, but trimfuzz finds no Android application id in it.\n");
@@ -181,6 +183,14 @@ mod tests {
         ]);
         assert_eq!(ids, ["com.acme.shop", "com.acme.short", "com.acme.till", "com.acme.till.us"], "{text}");
         assert!(text.contains("app/build/outputs/apk/debug/app-debug.apk"), "{text}");
+    }
+
+    #[test]
+    fn an_app_that_is_built_can_be_used_at_once() {
+        let gradle = ("android/app/build.gradle", "apply plugin: 'com.android.application'\nandroid { defaultConfig {\n applicationId 'com.acme.shop'\n} }\n");
+        assert!(project(&[("pubspec.yaml", ""), gradle]).0.contains("\n# apk = "));
+        let (text, _) = project(&[("pubspec.yaml", ""), gradle, ("build/app/outputs/flutter-apk/app-debug.apk", "")]);
+        assert!(text.contains("\napk = \"build/app/outputs/flutter-apk/app-debug.apk\""), "{text}");
     }
 
     #[test]

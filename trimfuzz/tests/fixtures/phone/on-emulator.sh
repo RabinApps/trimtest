@@ -20,7 +20,7 @@ trimfuzz() {
 failed=0
 trimfuzz fuzz com-acme-shop --time 240 --json > found.json || failed=$?
 cat found.json
-test "$failed" = 1 || { adb logcat -d -v threadtime | tail -300; exit 1; }
+test "$failed" = 1 || { adb logcat -d -v threadtime | grep -iE "flutter|ReactNative|AndroidRuntime|monkey" | tail -150; exit 1; }
 echo "$bugs" | while read -r bug; do
     grep -F "$bug" found.json || { echo "not found: $bug"; adb logcat -d -v threadtime | grep -iE "flutter|ReactNative|AndroidRuntime" | tail -100; exit 1; }
 done
