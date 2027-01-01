@@ -9,9 +9,17 @@ use xa11y::{capture::CaptureOptions, App, AppExt, Error, Role};
 const READ: Duration = Duration::from_secs(3);
 
 /// An element on the screen, to act on.
-pub struct Handle(xa11y::Element);
+pub enum Handle {
+    Seen(Box<xa11y::Element>),
+    #[cfg(target_os = "linux")]
+    Flutter(super::flutter::Handle),
+}
 
-pub struct Screen(App);
+pub struct Screen {
+    app: App,
+    #[cfg(target_os = "linux")]
+    flutter: Option<super::flutter::Flutter>,
+}
 
 pub enum Look {
     Elements(Vec<(Element, Handle)>),
@@ -49,7 +57,11 @@ impl Screen {
         };
         for app in apps.into_iter().filter(|a| a.pid.is_some_and(|p| processes.contains(&p))) {
             if app.children().is_ok_and(|c| !c.is_empty()) {
-                return Ok(Ok(Screen(app)));
+                return Ok(Ok(Screen {
+                    #[cfg(target_os = "linux")]
+                    flutter: app.pid.zip(app.data.raw.get("bus_name").and_then(|n| n.as_str())).and_then(|(process, name)| super::flutter::Flutter::of(process, name, READ)),
+                    app,
+                }));
             }
         }
         Ok(Err("An Electron app needs the argument --force-renderer-accessibility".into()))
@@ -57,13 +69,21 @@ impl Screen {
 
     /// The process that shows it, which need not be the one that was started.
     pub fn process(&self) -> Option<u32> {
-        self.0.pid
+        self.app.pid
     }
 
     /// Everything that a person could use now.
     pub fn look(&self) -> Look {
+        #[cfg(target_os = "linux")]
+        if let Some(flutter) = &self.flutter {
+            return match flutter.look() {
+                Ok(all) => Look::Elements(all.into_iter().map(|(e, h)| (e, Handle::Flutter(h))).collect()),
+                Err(e) if super::flutter::silent(&e) => Look::Silent,
+                Err(_) => Look::Gone,
+            };
+        }
         let silent = |e: &Error| matches!(e, Error::Timeout { .. });
-        let all = match self.0.capture(&CaptureOptions::new().timeout(READ)) {
+        let all = match self.app.capture(&CaptureOptions::new().timeout(READ)) {
             Ok(all) => all,
             Err(e) if silent(&e) => return Look::Silent,
             Err(_) => return Look::Gone,
@@ -82,7 +102,7 @@ impl Screen {
         // A person cannot use what is behind a dialog that asks for an answer first. The newest one comes last.
         let modal = all.nodes.iter().rposition(|n| n.data().states.modal && n.data().states.visible);
         let within = modal.map_or_else(|| (0..all.nodes.len()).collect(), |at| all.subtree(at));
-        let found = within.into_iter().filter_map(|at| element(&all.nodes[at].element).map(|e| (e, Handle(all.nodes[at].element.clone()))));
+        let found = within.into_iter().filter_map(|at| element(&all.nodes[at].element).map(|e| (e, Handle::Seen(Box::new(all.nodes[at].element.clone())))));
         Look::Elements(found.collect())
     }
 }
@@ -111,7 +131,12 @@ fn element(element: &xa11y::Element) -> Option<Element> {
 
 /// Does the step. Whether it worked shows when the app is looked at again: one that just crashed gives an error here, and
 /// so does one that took the element away a moment ago.
-pub fn act(Handle(element): &Handle, step: &Step) {
+pub fn act(handle: &Handle, step: &Step) {
+    let element = match handle {
+        Handle::Seen(element) => element,
+        #[cfg(target_os = "linux")]
+        Handle::Flutter(handle) => return handle.act(step),
+    };
     let _ = match step.kind {
         Kind::Press => element.press(),
         Kind::Toggle => element.toggle(),

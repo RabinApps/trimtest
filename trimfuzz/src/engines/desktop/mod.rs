@@ -28,6 +28,8 @@ use trimtest_core::proc;
 use waits::waits;
 
 pub mod discover;
+#[cfg(all(target_os = "linux", feature = "desktop"))]
+mod flutter;
 #[cfg_attr(not(feature = "desktop"), path = "no_screen.rs")]
 mod screen;
 mod step;
