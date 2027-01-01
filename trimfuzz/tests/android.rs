@@ -493,6 +493,16 @@ fn adb_that_is_missing_says_how_to_install_it() {
     assert!(text(&out).contains("developer.android.com/tools/releases/platform-tools"), "{}", text(&out));
 }
 
+/// On Windows that server got hold of our output, and a program that read it to its end waited for as long as the server ran.
+#[test]
+fn the_server_that_adb_starts_does_not_keep_our_output_open() {
+    let p = Project::new(Device::with(Bug::None), "");
+    let started = std::time::Instant::now();
+    let out = p.command(&["replay", "shop", "none"]).env("FAKE_ADB_STARTS_A_SERVER", "1").output().unwrap();
+    assert!(std::fs::read_to_string(p.path("adb.log")).is_ok_and(|log| !log.is_empty()), "adb did not run: {}", text(&out));
+    assert!(started.elapsed() < Duration::from_secs(40), "{:?}", started.elapsed());
+}
+
 /// Neither trimfuzz nor the app has a network, and adb still works.
 #[cfg(target_os = "linux")]
 #[test]

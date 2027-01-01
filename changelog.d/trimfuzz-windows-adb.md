@@ -1,0 +1,1 @@
+- `trimfuzz` no longer keeps a program waiting that reads its output on Windows, when it was the one to start `adb`.

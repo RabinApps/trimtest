@@ -75,6 +75,8 @@ enum Cmd {
 static STOP: AtomicBool = AtomicBool::new(false);
 
 fn main() -> ExitCode {
+    #[cfg(windows)]
+    keep_output();
     match run(Cli::parse()) {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::from(1),
@@ -82,6 +84,18 @@ fn main() -> ExitCode {
             eprintln!("trimfuzz: {e:#}");
             ExitCode::from(2)
         }
+    }
+}
+
+/// Keeps our output from the programs that we start. Windows gives every one of them all handles that can be passed on. The server
+/// that adb starts would hold on to ours for good, and whoever reads our output to its end would wait forever.
+#[cfg(windows)]
+fn keep_output() {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::{SetHandleInformation, HANDLE_FLAG_INHERIT};
+    for handle in [std::io::stdout().as_raw_handle(), std::io::stderr().as_raw_handle()] {
+        // SAFETY: both are open for as long as we run. Without an output there is no handle, and the call only says that it failed.
+        unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0) };
     }
 }
 
