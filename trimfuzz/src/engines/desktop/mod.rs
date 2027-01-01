@@ -27,6 +27,7 @@ use std::time::{Duration, Instant};
 use step::{choose, from_lines, to_lines, Element, Step};
 use trimtest_core::proc;
 use waits::waits;
+use webkit::Webkit;
 
 pub mod discover;
 #[cfg(all(target_os = "linux", feature = "desktop"))]
@@ -37,6 +38,7 @@ mod screen;
 mod socket;
 mod step;
 mod waits;
+mod webkit;
 
 /// Sessions in a row that may end without a step before trimfuzz gives up.
 const USELESS: u32 = 3;
@@ -295,11 +297,16 @@ impl<'a> App<'a> {
         if std::env::var_os("DISPLAY").is_some_and(|d| !d.is_empty()) {
             only_x11(&mut command);
         }
+        let webkit = if cfg!(target_os = "linux") { Webkit::new() } else { None };
+        if let Some(webkit) = &webkit {
+            command.env(webkit::VARIABLE, webkit.address());
+        }
         command.envs(&self.target.env);
         let started = Instant::now();
-        let mut live = Live { app: self, process: Running::start(&mut command)?, measured: started, acted: 0, pages: None };
+        let mut live = Live { app: self, process: Running::start(&mut command)?, measured: started, acted: 0, pages: None, webkit };
         let mut played = Played::default();
         let mut ending = live.session(session, &mut played);
+        played.seen = live.webkit.take().map(Webkit::into_errors).unwrap_or_default();
         // A crash can take a moment to end the app, when the system writes down its memory.
         if let Ok(Ending::Done) = ending {
             if let Some(status) = live.process.status()? {
@@ -349,7 +356,7 @@ impl<'a> App<'a> {
         failures.extend(self.oracle.output(out, err));
         let text = format!("{}{}", end(out), end(err));
         let lines: Vec<&str> = out.lines().chain(err.lines()).collect();
-        let all = failures.into_iter().map(|failure| Seen { failure, text: text.clone() }).chain(dart_errors(&lines)).chain(electron_errors(&lines));
+        let all = failures.into_iter().map(|failure| Seen { failure, text: text.clone() }).chain(dart_errors(&lines)).chain(electron_errors(&lines)).chain(std::mem::take(&mut played.seen));
         let mut known = HashSet::new();
         played.seen = all.filter(|s| known.insert(id_of(&s.failure))).collect();
     }
@@ -365,6 +372,7 @@ struct Live<'a> {
     acted: u64,
     /// The pages of an Electron app that has the option for it.
     pages: Option<Pages>,
+    webkit: Option<Webkit>,
 }
 
 /// What came of asking the pages.
@@ -468,6 +476,9 @@ impl Live<'_> {
                         // Before the next step, or that one would be named as the cause.
                         if self.eats() {
                             return Ok(Now::Over(Ending::Memory));
+                        }
+                        if let Some(webkit) = &mut self.webkit {
+                            webkit.listen();
                         }
                         match self.ask_pages()? {
                             Asked::Fine => return Ok(Now::Ready(elements, handles)),

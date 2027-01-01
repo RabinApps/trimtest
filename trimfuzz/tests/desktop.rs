@@ -211,6 +211,21 @@ fn with_pages(electron: &str, page: &str) -> [String; 7] {
     [electron, app, page, "--no-sandbox", "--force-renderer-accessibility", "--enable-logging=stderr", "--remote-debugging-port=0"].map(String::from)
 }
 
+/// Both are errors in a page, which the app survives, and one does not say where it is. It also needs WebKitGTK for Python.
+#[test]
+fn finds_the_errors_in_a_page_of_webkitgtk() {
+    if ready() {
+        let python = python();
+        let webkit = Command::new(&python).args(["-c", "import gi; gi.require_version('WebKit2', '4.1')"]).output().unwrap();
+        if !webkit.status.success() {
+            assert_ne!(std::env::var("TRIMFUZZ_REQUIRE_TOOLS").as_deref(), Ok("1"), "{}", text(&webkit));
+            return eprintln!("skipped, because WebKitGTK is missing");
+        }
+        let app = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/desktop/webkit.py");
+        finds_all(&format!("command = [{python:?}, {app:?}]"), &["JavaScript RangeError at an unknown place", "JavaScript TypeError at shop.html:4"]);
+    }
+}
+
 /// The variable names the app that `tests/fixtures/phone/build.sh flutter linux` builds.
 #[test]
 fn finds_both_bugs_of_a_flutter_app() {

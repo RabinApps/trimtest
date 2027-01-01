@@ -40,7 +40,7 @@ only knows Wayland, set `WAYLAND_DISPLAY`, `XDG_SESSION_TYPE`, and `GDK_BACKEND`
 | `hang` | Seconds without an answer before the app counts as stuck, 10 by default |
 | `ok_exit`, `fail_output` | As for a command-line program |
 
-What counts as a failure: a crash, a Rust panic, an error in Python, Java, .NET, Dart or an Electron app that nothing handled (also when the app
+What counts as a failure: a crash, a Rust panic, an error in Python, Java, .NET, Dart, or JavaScript in an Electron or Tauri app, that nothing handled (also when the app
 goes on after it), an app that is stuck, and too much memory (`memory_mb`).
 
 - **The app gets an empty home folder** for every session, so it does not see or change your settings. On Windows
@@ -57,7 +57,10 @@ goes on after it), an app that is stuck, and too much memory (`memory_mb`).
   With it, trimfuzz answers `alert` and `confirm` with OK, and while the app runs, other programs on your computer can control it too.
 - An Electron page that waits for a dialog of the main process, or for an answer that never comes, is not called stuck. The session ends there.
 - **Flutter** apps work on Linux, in the debug build that `trimfuzz discover` names. Any other build keeps errors out of the output.
-- **Tauri** apps need nothing more on Linux. Panics are found, and errors in the page are not: WebKitGTK does not write them down.
+- **Tauri** apps need nothing more on Linux. Panics are found, and so are errors in the page that nothing handled: trimfuzz asks the inspector of
+  WebKitGTK for them, as it does for any app that shows a page with WebKitGTK. Tried with version 2.52. For a promise it does not say
+  where the error was. While the app runs, other programs on your computer can use that inspector too. To switch it off, set
+  `WEBKIT_INSPECTOR_HTTP_SERVER = ""` in `env`. **A page that is stuck is not noticed**: the session ends there.
 - GTK 3 tells nothing while it waits for a dialog in `gtk_dialog_run` that a button opened, and neither does WinForms with a message box. The session ends there, and the
   result says how many did. trimfuzz then uses that button less often.
 - On Windows, an app that is stuck for a while and then goes on can be taken for one that waits for a click.

@@ -96,7 +96,7 @@ jobs:
       - run: |
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           sudo apt-get update
-          sudo apt-get install -y libxkbcommon-dev dbus xvfb xauth at-spi2-core python3-gi gir1.2-gtk-3.0
+          sudo apt-get install -y libxkbcommon-dev dbus xvfb xauth at-spi2-core python3-gi gir1.2-gtk-3.0 gir1.2-webkit2-4.1
       - run: |
           npm install --ignore-scripts --no-audit --no-fund --prefix "$RUNNER_TEMP/shop" electron@45.8.3
           node "$RUNNER_TEMP/shop/node_modules/electron/install.js"
