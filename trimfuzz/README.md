@@ -492,7 +492,8 @@ goes on after it), an app that is stuck, and too much memory (`memory_mb`).
   result says how many did. trimfuzz then uses that button less often.
 - On Windows, an app that is stuck for a while and then goes on can be taken for one that waits for a click.
 - Windows ends an app that crashed while it handled a click or a key with `0xc0000005` at one time and `0xc000041d` at another.
-  trimfuzz calls both `0xc0000005`, a bad memory access, which is nearly always what it was.
+  trimfuzz calls both `0xc0000005`, a bad memory access. A crash of another kind in a click or a key, such as a division by zero, can
+  still have two names, and `minimize` or `replay` may then say that it is gone.
 - An app that is stuck while it waits for an answer from the network is taken for one that waits for a click.
 - Python code that logs an error it has handled, with its traceback, looks the same as one that nothing handled.
 

@@ -1,4 +1,5 @@
 //! Whether an app that does not say what it shows is stuck, or only waits for a click.
+#[cfg(any(target_os = "linux", windows))]
 use std::time::Duration;
 
 /// Whether a process waits for something to happen, such as a click, as an app does that is not stuck. Linux says in which
