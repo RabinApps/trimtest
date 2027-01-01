@@ -51,7 +51,7 @@ impl Screen {
     pub fn open(processes: &[u32]) -> Result<Result<Screen, String>> {
         let apps = match App::list() {
             // A window does not answer. It can be one that is still starting, or on Windows one of another app.
-            Err(e @ Error::Timeout { .. }) => return Ok(Err(e.to_string())),
+            Err(e) if silent(&e) => return Ok(Err(e.to_string())),
             apps => apps.context("cannot see the apps on this screen. On Linux this needs the package at-spi2-core")?,
         };
         for app in apps.into_iter().filter(|a| a.pid.is_some_and(|p| processes.contains(&p))) {
@@ -83,7 +83,6 @@ impl Screen {
                 Err(_) => Look::Gone,
             };
         }
-        let silent = |e: &Error| matches!(e, Error::Timeout { .. });
         let all = match self.app.capture(&CaptureOptions::new().timeout(READ)) {
             Ok(all) => all,
             Err(e) if silent(&e) => return Look::Silent,
@@ -109,6 +108,12 @@ impl Screen {
         let found = within.into_iter().filter(|at| !menu_bar.contains(at)).filter_map(|at| element(&all.nodes[at].element).map(|e| (e, Handle::Seen(Box::new(all.nodes[at].element.clone())))));
         Look::Elements(found.collect())
     }
+}
+
+/// Whether the app did not answer, or not in time. macOS waits two seconds for each answer, and then says `kAXErrorCannotComplete`. It
+/// says the same about an app that is just ending, which shows soon after.
+fn silent(error: &Error) -> bool {
+    matches!(error, Error::Timeout { .. }) || cfg!(target_os = "macos") && matches!(error, Error::Platform { code: -25204, .. })
 }
 
 /// `None` when nothing can be done with it.
