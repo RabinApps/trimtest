@@ -76,7 +76,7 @@ push, and the soundness bench reports zero misses on each, over a smaller set of
 
 - Xcode projects that reference targets of another `.xcodeproj`, and binary or XCFramework targets.
 - Android-specific test runners and Android Gradle modules (they fall back to the static graph).
-- C and C++ projects built with Bazel, GN, plain Makefiles or Visual Studio, without CMake or Meson.
+- C and C++ projects built with GN, plain Makefiles or Visual Studio, without CMake, Meson or Bazel.
 - Recorded tier for Zig, C and C++, and for Playwright pages in Firefox or WebKit (Chromium only).
 
 Recordings are tied to the coverage tool version and the commit they were made at; against another `--base`
