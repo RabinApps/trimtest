@@ -19,10 +19,12 @@ struct Open {
 /// A scalar on the line of its key: without its quotes, or without a comment.
 fn scalar(v: &str) -> String {
     let v = v.trim();
-    if let Some(inner) = v.strip_prefix('"').and_then(|v| v.strip_suffix('"')) {
+    // The closing quote may be followed by a comment.
+    let quoted = |q: char| v.strip_prefix(q).and_then(|v| v.split(" #").next()?.trim_end().strip_suffix(q).or_else(|| v.strip_suffix(q)));
+    if let Some(inner) = quoted('"') {
         return inner.replace("\\\"", "\"").replace("\\\\", "\\");
     }
-    if let Some(inner) = v.strip_prefix('\'').and_then(|v| v.strip_suffix('\'')) {
+    if let Some(inner) = quoted('\'') {
         return inner.replace("''", "'");
     }
     v.split(" #").next().unwrap_or(v).trim().to_string()
@@ -104,7 +106,7 @@ jobs:
 
           node x.js
         working-directory: "a"
-      - run: 'node y.js' 
+      - run: 'node y.js' # twice
       # - run: node off.js
   two:
     steps:

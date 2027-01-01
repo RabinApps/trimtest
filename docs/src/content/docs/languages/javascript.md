@@ -38,12 +38,15 @@ Some tests use no runner: `node tests/login.test.js` passes when it exits with 0
   `test:*` script and a workflow step, a `process.exit`.
 
 Each test runs alone, with the same directory, variables, flags and arguments, and once for each way the test scripts
-start it. Scripts with a chore in their name (`test:reset-db`, `test:update`) and commands that debug or update are left
-out, and so is a file written for a framework (it calls `describe` without declaring it).
+start it. Left out are commands that debug or update (`--inspect`, `--update`, `UPDATE_SNAPSHOTS=1`), a script with a chore
+in its name (`test:reset-db`) unless the file is named as a test, and a file that belongs to a framework of the package
+(it calls `describe` without declaring it).
 
-When the started file is a runner that searches its folder for a name such as `*.test.js`, the files it finds are the
-tests. They run from the directory of the script, or the runner's own with `cwd: __dirname`; other variables and flags the
-runner sets are not carried over. Not listed: a script started with a shell variable, and a file nothing starts.
+When the started file is a runner that says which files it starts (`'tests/**/*.test.js'`), those are the tests. They run
+from the directory of the script, or the runner's own with `cwd: __dirname`; other variables and flags the runner sets are
+not carried over, nor are the `env:` blocks of a workflow. A runner that finds its files in another way is one test by
+itself, which runs on every change to the project's files. Not listed: a script started with a shell variable, and a file
+nothing starts.
 
 `node:test` files need no `package.json`. Without one they run as `node --test <file>` from the repository root, when
 they are at most `max_depth` directories deep.

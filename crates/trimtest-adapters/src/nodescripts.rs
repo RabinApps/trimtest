@@ -38,7 +38,9 @@ impl NodeScript {
 
     /// Does it wait for someone, or write what it should check?
     fn is_for_people(&self) -> bool {
-        self.flags.iter().any(|f| f.starts_with("--inspect")) || self.args.iter().any(|a| matches!(a.as_str(), "-u" | "--update" | "--update-snapshots" | "--accept" | "--write" | "--fix" | "--watch"))
+        self.flags.iter().any(|f| f.starts_with("--inspect"))
+            || self.env.iter().any(|v| v.starts_with("UPDATE"))
+            || self.args.iter().any(|a| matches!(a.as_str(), "-u" | "--update" | "--update-snapshots" | "--accept" | "--write" | "--fix" | "--watch"))
     }
 }
 
@@ -52,6 +54,8 @@ enum Start {
     Workflow,
     /// Any other package script.
     Other,
+    /// A package script that changes things (`test:reset-db`): only the name of a file makes that one a test.
+    Chore,
 }
 
 /// What [`find`] found, by the directory of the project it belongs to.
@@ -98,31 +102,34 @@ fn is_test_file(rel: &str, start: Start, src: &str) -> bool {
             Start::Variant => in_test_folder(rel) && (asserts() || fails()),
             Start::Workflow => in_test_folder(rel) && asserts() || matches!(file_name(parent(rel)), "test" | "tests") && fails(),
             Start::Other => in_test_folder(rel) && asserts(),
+            Start::Chore => false,
         }
 }
 
-/// How a package script called `name` starts tests. `None` for one that changes things instead (`test:reset-db`).
-fn start_of(name: &str) -> Option<Start> {
-    const CHORES: &[&str] = &["reset", "seed", "clean", "setup", "teardown", "update", "accept", "debug", "watch", "bench", "fix", "record"];
+fn start_of(name: &str) -> Start {
+    const CHORES: &[&str] = &["reset", "seed", "clean", "setup", "teardown", "update", "accept", "debug", "watch", "bench", "fix", "record", "snapshot", "snapshots"];
     let mut parts = name.split([':', '-', '_', '.']);
     if parts.clone().any(|p| CHORES.contains(&p)) {
-        return None;
+        return Start::Chore;
     }
-    Some(if name == "test" {
+    if name == "test" {
         Start::Test
     } else if parts.next() == Some("test") {
         Start::Variant
     } else {
         Start::Other
-    })
+    }
 }
 
-/// Does plain `node` run this file? Not one written for a framework, which says so in an import or by using functions
-/// the framework provides (`describe(..)` that the file neither declares nor imports).
-fn runs_plain(src: &str) -> bool {
+/// Does plain `node` run this file? Not one written for a framework, which says so in an import or, in a project that
+/// has a framework, by using functions that the file neither declares nor imports (`describe(..)`).
+fn runs_plain(src: &str, has_framework: bool) -> bool {
     static CALL: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     if source_signal(src).is_some() {
         return false;
+    }
+    if !has_framework {
+        return true;
     }
     let calls: BTreeSet<&str> =
         crate::util::re(&CALL, r#"(?m)^[ \t]*(describe|it|test|suite)(?:\.(?:only|skip|todo|concurrent|serial))?\(\s*['"`]"#).captures_iter(src).filter_map(|c| c.get(1)).map(|m| m.as_str()).collect();
@@ -147,6 +154,8 @@ fn node_command(segment: &str, cwd: &str) -> Option<NodeScript> {
     }
     let mut words = crate::jsrunners::shell_words(segment).into_iter().peekable();
     let is_assignment = |w: &String| w.split_once('=').is_some_and(|(k, _)| !k.is_empty() && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'));
+    // Words of the shell, and coverage tools that run what follows them.
+    while words.next_if(|w| matches!(w.as_str(), "if" | "then" | "!" | "time" | "c8" | "nyc")).is_some() {}
     let cross = words.next_if(|w| w == "cross-env").is_some();
     let mut env: Vec<String> = std::iter::from_fn(|| words.next_if(is_assignment)).collect();
     if !env.is_empty() {
@@ -197,15 +206,25 @@ fn without_comment(line: &str) -> &str {
 /// The commands of one script, with the directory each runs in.
 fn commands(script: &str, cwd: &str) -> Vec<NodeScript> {
     let mut cwd = Some(cwd.to_string());
+    let mut outside = None;
     let mut out = Vec::new();
     let script: Vec<String> = script.replace("\\\n", " ").lines().map(|l| without_comment(l).to_string()).collect();
     for segment in script.iter().flat_map(|l| l.split(['&', ';', '|'])) {
-        let segment = segment.trim();
+        let mut segment = segment.trim();
+        if let Some(rest) = segment.strip_prefix('(') {
+            outside = Some(cwd.clone());
+            segment = rest.trim_start();
+        }
+        let closes = outside.is_some() && segment.ends_with(')');
+        segment = if closes { &segment[..segment.len() - 1] } else { segment };
         if let Some(to) = segment.strip_prefix("cd ") {
             cwd = cwd.filter(|_| !to.contains('$')).and_then(|c| normalize(&join(&c, to.trim().trim_matches(['"', '\'']))));
-            continue;
+        } else {
+            out.extend(cwd.as_ref().and_then(|c| node_command(segment, c)));
         }
-        out.extend(cwd.as_ref().and_then(|c| node_command(segment, c)));
+        if closes {
+            cwd = outside.take().flatten();
+        }
     }
     out
 }
@@ -216,36 +235,47 @@ fn resolve(root: &Path, rel: &str) -> Option<String> {
     tries.into_iter().find(|r| is_script(r) && root.join(r).is_file())
 }
 
-/// Does this script start every file below its folder whose name ends like this (`.test.js`)? Then those are the
-/// tests, and it is their runner.
-fn runs_files_ending(src: &str) -> Option<String> {
-    static SUFFIX: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-    let lists = ["readdir", "glob"].iter().any(|w| src.contains(w));
-    if !lists || !src.contains("child_process") {
+/// The globs, relative to the repository, of the test files that the runner `script` starts: string literals such as
+/// `'tests/**/*.test.js'`. `None` when `src` is no runner, or when it names test files in a way that does not say where
+/// they are (`endsWith('.test.js')`).
+fn runner_globs(script: &NodeScript, src: &str) -> Option<Vec<String>> {
+    static NAMES: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    if !["readdir", "glob"].iter().any(|w| src.contains(w)) || !src.contains("child_process") {
         return None;
     }
-    crate::util::re(&SUFFIX, r#"['"`][\w*./-]*(\.(?:test|spec)\.[cm]?[jt]s)['"`]"#).captures(src).map(|c| c[1].to_string())
+    let names = crate::util::re(&NAMES, r#"['"`]([^'"`\s]*\.(?:test|spec)\.[cm]?[jt]s)['"`]"#).captures_iter(src).map(|c| c[1].to_string());
+    let globs: Option<Vec<String>> =
+        names.map(|g| Some(g).filter(|g| g.contains("/*") && !g.starts_with(['*', '/', '$', '!']) && !g.contains("${")).and_then(|g| normalize(&join(&script.cwd, &g)))).collect();
+    globs.filter(|g| !g.is_empty())
 }
 
-/// The files below the folder of the runner `script` that it starts. `None` when `src` is no runner, or finds nothing
-/// (it looks elsewhere), so that it is a test by itself.
+/// The files that the runner `script` starts. `None` when that is not known: then the runner itself is the test.
 fn started_by_runner(root: &Path, script: &NodeScript, src: &str) -> Option<Vec<NodeScript>> {
-    let suffix = runs_files_ending(src)?;
-    let dir = parent(&script.rel);
-    let walk = ignore::WalkBuilder::new(root.join(dir)).hidden(false).filter_entry(|e| e.file_name() != "node_modules" && e.file_name() != ".git").build();
-    let files = walk.flatten().filter(|e| e.file_type().is_some_and(|t| t.is_file()) && e.file_name().to_string_lossy().ends_with(&suffix));
-    let mut rels: Vec<String> = files.filter_map(|e| Some(e.path().strip_prefix(root).ok()?.to_string_lossy().replace('\\', "/"))).filter(|r| own(r) && *r != script.rel).collect();
-    rels.sort();
+    let globs = runner_globs(script, src)?;
+    let mut rels = BTreeSet::new();
+    for glob in &globs {
+        let base = parent(&glob[..glob.find('*')?]);
+        // Here `*` also matches `/`, which it does not in JavaScript.
+        let same_depth = |rel: &str| glob.contains("**") || rel.matches('/').count() == glob.matches('/').count();
+        let walk = ignore::WalkBuilder::new(root.join(base)).hidden(false).filter_entry(|e| e.file_name() != "node_modules" && e.file_name() != ".git").build();
+        for e in walk.flatten().filter(|e| e.file_type().is_some_and(|t| t.is_file())) {
+            let rel = e.path().strip_prefix(root).ok()?.to_string_lossy().replace('\\', "/");
+            if rel != script.rel && own(&rel) && same_depth(&rel) && trimtest_core::glob::matches(glob, &rel) {
+                rels.insert(rel);
+            }
+        }
+    }
     // The one directory that is written out; anything else is taken to be the runner's own.
-    let cwd = if src.contains("cwd: __dirname") { dir } else { &script.cwd };
+    let cwd = if src.contains("cwd: __dirname") { parent(&script.rel) } else { &script.cwd };
     let found = rels.into_iter().map(|rel| NodeScript { rel, cwd: cwd.to_string(), env: script.env.clone(), flags: vec![], args: vec![] });
     Some(found.collect::<Vec<_>>()).filter(|f| !f.is_empty())
 }
 
-/// Does a runner script hand its files to a framework? Then that framework's own project finds them.
-fn hands_to_framework(src: &str) -> bool {
+/// The framework a runner script hands its files to.
+fn framework_of_runner(src: &str) -> Option<&str> {
     static NAME: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-    src.contains("child_process") && crate::util::re(&NAME, r#"(?:\[\s*['"`]|spawn\w*\(\s*['"`]|npx |\.bin/)(?:jest|mocha|vitest|ava|playwright|cypress)\b|['"]--test['"]"#).is_match(src)
+    let calls = crate::util::re(&NAME, r#"(?:\[\s*['"`]|spawn\w*\(\s*['"`]|npx |\.bin/)(jest|mocha|vitest|playwright|cypress)\b|['"](--test)['"]"#);
+    calls.captures(src).filter(|_| src.contains("child_process")).and_then(|c| c.get(1).or(c.get(2))).map(|m| m.as_str())
 }
 
 /// The directories of packages, and how to find the one a file belongs to.
@@ -288,9 +318,8 @@ fn started(root: &Path, markers: &Markers) -> Vec<(Start, NodeScript)> {
     for dir in markers.iter().filter(|(_, n)| n.iter().any(|n| n == "package.json")).map(|(d, _)| d) {
         let pkg: serde_json::Value = serde_json::from_str(&crate::read(root, dir, "package.json")).unwrap_or_default();
         for (name, script) in pkg["scripts"].as_object().into_iter().flatten().filter_map(|(k, v)| Some((k, v.as_str()?))) {
-            if let Some(start) = start_of(name) {
-                out.extend(commands(script, dir).into_iter().map(|s| (start, s)));
-            }
+            let start = start_of(name);
+            out.extend(commands(script, dir).into_iter().map(|s| (start, s)));
         }
     }
     for name in markers.get(".github/workflows").into_iter().flatten().filter(|n| n.ends_with(".yml") || n.ends_with(".yaml")) {
@@ -310,8 +339,12 @@ fn started(root: &Path, markers: &Markers) -> Vec<(Start, NodeScript)> {
 /// counts only for a file that no test script or workflow starts.
 fn plain_scripts(root: &Path, markers: &Markers) -> BTreeMap<String, Vec<NodeScript>> {
     let read = |rel: &str| std::fs::read_to_string(root.join(rel)).unwrap_or_default();
+    let packages = Packages::new(markers);
+    // The frameworks the package of a file depends on, whose tests are found through them.
+    let uses = |rel: &str, name: &str| packages.of(parent(rel)).is_some_and(|d| crate::read(root, &d, "package.json").contains(&format!("\"{name}\"")));
+    let has_framework = |rel: &str| ["jest", "mocha", "vitest", "@playwright/test", "jasmine", "ava", "cypress"].iter().any(|n| uses(rel, n));
     let mut scripts: BTreeMap<String, Vec<NodeScript>> = BTreeMap::new();
-    let (others, sure): (Vec<_>, Vec<_>) = started(root, markers).into_iter().partition(|(s, _)| *s == Start::Other);
+    let (others, sure): (Vec<_>, Vec<_>) = started(root, markers).into_iter().partition(|(s, _)| matches!(s, Start::Other | Start::Chore));
     let mut add = |s: NodeScript, only_if_new: bool| {
         let ways = scripts.entry(s.rel.clone()).or_default();
         let known = ways.iter().any(|w| (&w.env, &w.flags, &w.args) == (&s.env, &s.flags, &s.args));
@@ -321,15 +354,17 @@ fn plain_scripts(root: &Path, markers: &Markers) -> BTreeMap<String, Vec<NodeScr
     };
     for (start, s) in sure.into_iter().chain(others) {
         let src = read(&s.rel);
-        if !is_test_file(&s.rel, start, &src) || !runs_plain(&src) || hands_to_framework(&src) {
+        if !is_test_file(&s.rel, start, &src) || !runs_plain(&src, has_framework(&s.rel)) {
             continue;
         }
-        let Some(files) = started_by_runner(root, &s, &src) else {
-            add(s, start == Start::Other);
+        // A file that is named as a test is one, whatever else it starts.
+        let runner = !named_as_test(&s.rel);
+        if runner && framework_of_runner(&src).is_some_and(|name| name == "--test" || uses(&s.rel, name)) {
             continue;
-        };
-        for file in files.into_iter().filter(|f| runs_plain(&read(&f.rel))) {
-            add(file, true);
+        }
+        match started_by_runner(root, &s, &src).filter(|_| runner) {
+            Some(files) => files.into_iter().filter(|f| runs_plain(&read(&f.rel), has_framework(&f.rel))).for_each(|f| add(f, true)),
+            None => add(s, matches!(start, Start::Other | Start::Chore)),
         }
     }
     scripts
@@ -483,7 +518,7 @@ mod tests {
     fn a_file_for_a_framework_is_left_to_it_and_so_is_a_runner_that_calls_one() {
         let runner = "const { spawnSync } = require('child_process');\nfor (const f of require('fs').readdirSync(__dirname)) if (f.endsWith('.test.js')) spawnSync('npx', ['mocha', f]);\n";
         let f = found(&[
-            ("package.json", r#"{"scripts":{"test":"node test/run.js","a":"node a.test.js","b":"node b.test.js","c":"node c.test.js","d":"node loop.test.js"}}"#),
+            ("package.json", r#"{"devDependencies":{"mocha":"11"},"scripts":{"test":"node test/run.js","a":"node a.test.js","b":"node b.test.js","c":"node c.test.js","d":"node loop.test.js"}}"#),
             ("test/run.js", runner),
             ("test/x.test.js", "describe('x', () => {});\n"),
             ("a.test.js", "describe('a', () => { it('b', () => {}); });\n"),
@@ -497,7 +532,7 @@ mod tests {
     #[test]
     fn a_runner_that_looks_elsewhere_is_the_test_and_one_that_changes_directory_is_followed() {
         let runner = |extra: &str| format!("const cp = require('child_process');\nconst all = require('fs').readdirSync('src').filter((f) => f.endsWith('.test.js'));\n{extra}");
-        let (plain, moved) = (runner(""), runner("cp.spawnSync('node', all, { cwd: __dirname });"));
+        let (plain, moved) = (runner(""), runner("").replace("'.test.js'", "'deep/test/**/*.test.js'") + "cp.spawnSync('node', all, { cwd: __dirname });");
         let files = [
             ("package.json", r#"{"scripts":{"test":"node tests/run.js && node deep/test/run.js"}}"#),
             ("tests/run.js", plain.as_str()),
@@ -543,5 +578,73 @@ mod tests {
             assert!(found(&[(marker, ""), ("tests/a.test.ts", t)]).loose.is_empty(), "{marker}");
         }
         assert!(found(&[("app/deno.json", ""), ("app/a.test.ts", t)]).loose.is_empty());
+    }
+
+    const RUNS: &str = "const cp = require('child_process');\nconst files = require('glob').sync(";
+
+    #[test]
+    fn a_runner_starts_only_what_its_globs_name() {
+        let runner = format!("{RUNS}'src/**/*.test.js').concat(glob('lib/*.test.mjs'));");
+        let f = found(&[
+            ("package.json", r#"{"scripts":{"test":"node test.js"}}"#),
+            ("test.js", runner.as_str()),
+            ("src/a/a.test.js", ASSERT),
+            ("lib/b.test.mjs", ASSERT),
+            ("lib/deep/c.test.mjs", ASSERT),
+            ("examples/x/z.test.js", ASSERT),
+        ]);
+        assert_eq!(rels(&f, ""), ["lib/b.test.mjs", "src/a/a.test.js"]);
+    }
+
+    #[test]
+    fn a_runner_that_does_not_say_where_it_looks_is_the_test() {
+        for names in ["'**/*.test.js')", "'tests/**/*.test.js').filter((f) => f.endsWith('.test.mjs'))", "`${dir}/*.test.js`)"] {
+            let runner = format!("{RUNS}{names};");
+            let f = found(&[
+                ("package.json", r#"{"scripts":{"test":"node scripts/run-tests.js"}}"#),
+                ("scripts/run-tests.js", runner.as_str()),
+                ("scripts/a.test.js", ASSERT),
+                ("tests/b.test.js", ASSERT),
+            ]);
+            assert_eq!(rels(&f, ""), ["scripts/run-tests.js"], "{names}");
+        }
+    }
+
+    #[test]
+    fn a_test_by_name_is_no_runner_whatever_it_starts() {
+        let cli = format!("{RUNS}'tests/*.test.js');\ncp.execFileSync('node', ['bin.js', '--test']);\n");
+        let f = found(&[("package.json", r#"{"scripts":{"test":"node tests/cli.test.js"}}"#), ("tests/cli.test.js", cli.as_str()), ("tests/wip.test.js", ASSERT)]);
+        assert_eq!(rels(&f, ""), ["tests/cli.test.js"]);
+    }
+
+    #[test]
+    fn a_framework_trimtest_does_not_know_runs_through_its_runner() {
+        let runner = "const { spawnSync } = require('child_process');\nspawnSync('npx', ['ava', ...require('fs').readdirSync('test')]);\n";
+        let f = found(&[("package.json", r#"{"devDependencies":{"ava":"7"},"scripts":{"test":"node test/run.js"}}"#), ("test/run.js", runner)]);
+        assert_eq!(rels(&f, ""), ["test/run.js"]);
+    }
+
+    #[test]
+    fn a_harness_may_provide_the_functions_of_a_framework() {
+        let f = found(&[("package.json", r#"{"scripts":{"test":"node tests/a.test.js"}}"#), ("tests/a.test.js", "require('./harness');\ntest('x', () => {});\n")]);
+        assert_eq!(rels(&f, ""), ["tests/a.test.js"]);
+    }
+
+    #[test]
+    fn the_name_of_a_test_wins_over_a_chore_but_a_switch_to_update_does_not_run() {
+        let f = found(&[
+            ("package.json", r#"{"scripts":{"test:record":"node tests/record.test.js","test:snapshots":"UPDATE_SNAPSHOTS=1 node tests/g.test.js","test":"node tests/g.test.js"}}"#),
+            ("tests/record.test.js", ASSERT),
+            ("tests/g.test.js", ASSERT),
+        ]);
+        assert_eq!(lines(&f), ["> node tests/g.test.js", "> node tests/record.test.js"]);
+    }
+
+    #[test]
+    fn a_test_is_found_behind_shell_words_coverage_tools_and_subshells() {
+        let found_in = |script: &str| commands(script, "").iter().map(|s| format!("{}>{}", s.cwd, s.rel)).collect::<Vec<_>>();
+        assert_eq!(found_in("c8 node a.test.js"), [">a.test.js"]);
+        assert_eq!(found_in("if ! node a.test.js; then exit 1; fi"), [">a.test.js"]);
+        assert_eq!(found_in("(cd sub && node a.test.js) && node b.test.js"), ["sub>sub/a.test.js", ">b.test.js"]);
     }
 }
