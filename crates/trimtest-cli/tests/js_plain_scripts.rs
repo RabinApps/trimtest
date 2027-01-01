@@ -234,3 +234,22 @@ fn a_plugin_takes_no_selection_away_from_other_runners() {
         assert_eq!(selected(true, recorded, &rename), selected(false, recorded, &rename), "{file} {recorded} moved");
     }
 }
+
+#[test]
+fn a_plugin_does_not_hide_a_script_that_no_shell_test_reaches() {
+    for plugin in [true, false] {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path();
+        if plugin {
+            write(p, ".claude-plugin/plugin.json", "{}\n");
+            write(p, "kit/a.test.ts", "import { test } from 'claude-code/testing'\n");
+        }
+        write(p, "tests/add_test.sh", "#!/bin/bash\n. lib/add.sh\nadd 1 || exit 1\n");
+        write(p, "lib/add.sh", "add() { echo 1; }\n");
+        write(p, "tools/deploy.sh", "echo d\n");
+        commit(p);
+        write(p, "tools/deploy.sh", "echo e\n");
+        let v = json(p, &["select", "--base", "HEAD", "--json"]);
+        assert_eq!(v["unobserved"], serde_json::json!(["tools/deploy.sh"]), "plugin: {plugin}: {v}");
+    }
+}

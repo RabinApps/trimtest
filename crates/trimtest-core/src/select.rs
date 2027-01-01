@@ -2046,8 +2046,9 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
     let mut settled: BTreeSet<String> = BTreeSet::new();
     let mut reached_over: BTreeSet<String> = BTreeSet::new();
     // Does it show that a file is tested when the tests of `a` run for it? Not when they run for any file and another
-    // project may hold that one.
-    let settles = |a: &dyn Adapter, c: &str| !a.runs_for_any_file() || !adapters.iter().any(|x| x.holds_projects() && (under_root(x.root(), c) || under_root(a.root(), x.root())));
+    // project may hold that one, or another adapter reads it.
+    let others = |x: &dyn Adapter, root: &str, c: &str| x.holds_projects() && (under_root(x.root(), c) || under_root(root, x.root())) || !x.runs_for_any_file() && x.owns(c);
+    let settles = |a: &dyn Adapter, c: &str| !a.runs_for_any_file() || !adapters.iter().any(|x| others(x.as_ref(), a.root(), c));
     let tests_by_adapter: Vec<Vec<&String>> = scan.graphs.iter().map(|g| g.iter().filter(|(_, e)| e.ex.is_test).map(|(p, _)| p).collect()).collect();
     // Adapters that do not run everything, finished once every adapter has had its say.
     let mut pending = Vec::new();
