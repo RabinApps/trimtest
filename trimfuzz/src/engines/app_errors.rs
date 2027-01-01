@@ -68,7 +68,8 @@ pub fn webkit_error(message: &Value) -> Option<Seen> {
     if message["source"] != "javascript" || message["level"] != "error" {
         return None;
     }
-    let text = message["text"].as_str()?;
+    // WebKit says the last one when a page is slow to settle. The specification calls it harmless.
+    let text = message["text"].as_str().filter(|t| !t.starts_with("ResizeObserver loop"))?;
     let error = error_name(text.strip_prefix("Unhandled Promise Rejection: ").unwrap_or(text));
     let (url, line) = (message["url"].as_str().unwrap_or_default(), message["line"].as_u64().unwrap_or(0));
     if line == 0 {
@@ -162,9 +163,10 @@ mod tests {
         assert_eq!(signature(&short.replace("localhost/", "localhost/src/a.js?t=1")).unwrap(), "JavaScript TypeError at a.js:5");
         let promise = r#"{"source":"javascript","level":"error","text":"Unhandled Promise Rejection: TypeError: p","type":"log","line":0,"column":0,"url":"","repeatCount":1}"#;
         assert_eq!(signature(promise).unwrap(), "JavaScript TypeError at an unknown place");
-        // What the app wrote itself, and a file that is missing.
+        // What the app wrote itself, a layout that was slow to settle, and a file that is missing.
         for other in [
             r#"{"source":"console-api","level":"error","text":"TypeError: handled","type":"log","line":1,"column":14,"url":"","repeatCount":1}"#,
+            r#"{"source":"javascript","level":"error","text":"ResizeObserver loop completed with undelivered notifications.","type":"log","line":0,"column":0,"url":"","repeatCount":1}"#,
             r#"{"source":"network","level":"error","text":"Failed to load resource: Error resolving “nope.invalid”: Name or service not known","type":"log","line":0,"column":0,"url":"http://nope.invalid/","repeatCount":1}"#,
         ] {
             assert_eq!(signature(other), None, "{other}");

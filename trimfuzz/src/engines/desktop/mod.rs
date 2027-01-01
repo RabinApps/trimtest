@@ -502,23 +502,27 @@ impl Live<'_> {
     fn ask_pages(&mut self) -> Result<Asked> {
         let hang = Duration::from_secs(self.app.target.hang.into());
         let started = Instant::now();
-        let mut before = None;
+        let mut alive = false;
         loop {
             let Some(pages) = &mut self.pages else { return Ok(Asked::Fine) };
             pages.ask();
             if pages.answered(MOMENT) {
                 return Ok(Asked::Fine);
             }
-            if before.is_none() && started.elapsed() > hang / 2 {
-                before = pages.spent();
-                if before.is_none() {
+            // Without the main process, no page answers.
+            if !alive && started.elapsed() > hang / 2 {
+                alive = pages.alive();
+                if !alive {
                     return Ok(Asked::Nobody);
                 }
             }
-            if let (Some(before), true) = (&before, started.elapsed() > hang) {
-                let Some(now) = pages.spent() else { return Ok(Asked::Nobody) };
+            if started.elapsed() > hang {
                 // One that only waits is not stuck.
-                return Ok(Asked::Over(if now.busy_since(before) { Ending::PageStuck } else { Ending::Hidden }));
+                return Ok(match (pages.at_work(), pages.alive()) {
+                    (true, _) => Asked::Over(Ending::PageStuck),
+                    (false, true) => Asked::Over(Ending::Hidden),
+                    (false, false) => Asked::Nobody,
+                });
             }
             if let Some(ending) = self.over()? {
                 return Ok(Asked::Over(ending));

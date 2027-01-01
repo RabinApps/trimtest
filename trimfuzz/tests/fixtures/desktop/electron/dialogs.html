@@ -6,4 +6,6 @@
 <button onclick="require('electron').ipcRenderer.sendSync('forgotten')">Wait</button>
 <script>
   let cart = 0;
+  // Busy, while the page itself is not.
+  new Worker(URL.createObjectURL(new Blob(["for (;;);"])));
 </script>
