@@ -102,7 +102,7 @@ order selected tests, but that is ordering, not detection.
   - Dependency injection (Spring, CDI, Hilt, Dagger, Quarkus, Micronaut): Spring beans are matched by name and
     qualifier, but wiring decided by classpath scanning or configuration the test never names may not be modelled for
     every framework.
-- Python: unittest and nose2 see only `test*.py`; a hyphenated test name runs `unittest discover` (nose2: its whole
+- Python: unittest and nose2 see only `test*.py` (unittest also `*_test.py` in a project without config files); a hyphenated test name runs `unittest discover` (nose2: its whole
   directory). unittest is chosen only without a pytest marker and with a `TestCase` present.
 - Mocha with `spec` in `.mocharc` still runs the whole configured set, and flags that live only in `package.json`
   scripts are not carried over (put them in `.mocharc`).

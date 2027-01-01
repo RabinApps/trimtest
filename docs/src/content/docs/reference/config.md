@@ -23,7 +23,7 @@ line of the file.
 | `run_full_on_default_branch = true` | on the repository's default branch, run the whole suite, with the reason `default branch (run_full_on_default_branch)`. The default branch is `origin/HEAD` when git knows it, otherwise `main` or `master`; a detached HEAD (a PR merge ref) is never the default branch. Default `false` |
 | `timeout = secs` | kill a runner command that runs longer (and its descendants); its tests count as failed. `run --timeout` overrides; 0 = no limit |
 | `total_timeout = secs` | stop the whole run after this long: the running command is killed (with its descendants), the rest are not started, and their tests count as failed. `run --total-timeout` overrides; 0 = no limit |
-| `max_depth = n` | how deep project markers are searched (default 6) |
+| `max_depth = n` | how deep project markers are searched (default 6; Python and Android device test files without it, 12) |
 | `[full_run] extra = [globs]` | files that force a full run |
 | `[full_run] defaults = false` | turn off the built-in cross-cutting triggers (CI config, Dockerfile, docker-compose, `.env*`, Makefile, tox.ini, lockfiles and manifests); default `true` |
 | `[full_run] exclude = [globs]` | changed files that never fire a built-in trigger (`extra` and each language's own triggers are unaffected) |
