@@ -56,6 +56,20 @@ class WorkflowTest(unittest.TestCase):
                 self.assertRegex(jobs()[name], r"(?m)^    runs-on: ubuntu-latest$", f"{channel} waits for {name}")
                 waiting += needs(jobs()[name])
 
+    def test_one_approval_covers_every_channel(self):
+        """GitHub asks once for all jobs that wait at that moment, so they all have to reach the `release` environment together."""
+        gated = {name: text for name, text in jobs().items() if "environment: release" in text}
+        for name, text in gated.items():
+            self.assertEqual(sorted(needs(text)), ["npm-pack", "pub-pack", "publish", "pypi-pack"], name)
+
+    def test_a_channel_needs_its_own_package_and_not_the_others(self):
+        for name, text in jobs().items():
+            if "environment: release" in text:
+                required = ["publish"] + [f"{name}-pack"] * (f"{name}-pack" in jobs())
+                condition = re.search(r"^    if: (.*)$", text, re.M).group(1)
+                self.assertTrue(condition.startswith("!cancelled() && ") or condition.startswith("${{ !cancelled() && "), name)
+                self.assertEqual(re.findall(r"needs\.([\w-]+)\.result == 'success'", condition), required, name)
+
 
 class CompleteTest(unittest.TestCase):
     def run_check(self, tag="v1.2.3", open_issues=(), gh_exit=0, **results):
