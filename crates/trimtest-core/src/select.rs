@@ -938,7 +938,7 @@ fn full_run_reason(ch: &Change, a: &dyn Adapter, graph: &BTreeMap<String, CacheE
             || (ch.cfg.full_run.default_hit(c)
                 && match ci_scope(c) {
                     Some(dir) => under_root(dir, a.root()) || under_root(a.root(), dir),
-                    None => trigger_applies(a.root(), c) || !ch.adapters.iter().any(|x| trigger_applies(x.root(), c)),
+                    None => trigger_applies(a.root(), c) || !ch.adapters.iter().any(|x| x.holds_projects() && trigger_applies(x.root(), c)),
                 });
         if t_hit || extra.iter().any(|g| glob::matches_trigger(g, c)) {
             covered.insert(c.clone());
@@ -1937,6 +1937,9 @@ impl<'a> Pass<'a> {
     /// Returns the files it linked.
     fn directory_fallback(&self, chosen: &mut Chosen, linked: &BTreeSet<String>) -> Vec<String> {
         let mut found = Vec::new();
+        if !self.a.reads_nearby() {
+            return found;
+        }
         let excluded = |c: &str| self.ch.cfg.unobserved_exclude.iter().any(|g| glob::matches(g, c));
         for c in self.data_changes().filter(|c| !linked.contains(*c) && !excluded(c)) {
             for t in self.tests {
@@ -2087,7 +2090,12 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
         }
         let mut chosen = Chosen { graph, picked: BTreeMap::new(), dropped: BTreeMap::new() };
         let mut local_observed: BTreeSet<String> = BTreeSet::new();
-        let orphan_deleted = pass.reach(&mut chosen, &mut handled, &mut local_observed, &mut unobserved);
+        // What an adapter beside the projects traces says nothing about their tests, so they keep the directory fallback.
+        let mut own_handled: BTreeSet<String> = BTreeSet::new();
+        let orphan_deleted = pass.reach(&mut chosen, &mut own_handled, &mut local_observed, &mut unobserved);
+        if a.holds_projects() {
+            handled.append(&mut own_handled);
+        }
         pass.narrow_by_recording(&mut chosen);
         pass.new_tests(&mut chosen);
         pass.user_mappings(&mut chosen, &mut handled, &mut local_observed);
@@ -2097,10 +2105,11 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
         if let Some(r) = orphan_deleted {
             sel.selected = tests.iter().map(|t| SelectedTest::full(t, &r)).collect();
             sel.full = Some(r);
+            covered.append(&mut own_handled);
             out.push(sel);
             continue;
         }
-        pending.push((out.len(), pass, chosen, local_observed));
+        pending.push((out.len(), pass, chosen, local_observed, own_handled));
         out.push(sel);
     }
 
@@ -2113,8 +2122,9 @@ pub fn select(scan: &Scan, adapters: &[Box<dyn Adapter>], cfg: &Config, baseline
     handled.append(&mut mentioned);
     let mut e2e_missed: BTreeSet<String> = BTreeSet::new();
     let mut seen_whole: BTreeSet<String> = BTreeSet::new();
-    for (at, pass, mut chosen, mut local_observed) in pending {
-        let found = pass.directory_fallback(&mut chosen, &linked);
+    handled.extend(pending.iter().flat_map(|(.., own)| own).cloned());
+    for (at, pass, mut chosen, mut local_observed, own) in pending {
+        let found = if own.is_empty() { pass.directory_fallback(&mut chosen, &linked) } else { pass.directory_fallback(&mut chosen, &linked.union(&own).cloned().collect()) };
         handled.extend(found.iter().cloned());
         local_observed.extend(found.iter().cloned());
         local_observed.extend(mentioned_all.iter().cloned());

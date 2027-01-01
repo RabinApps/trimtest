@@ -621,8 +621,15 @@ impl Adapter for Js {
         }
         tracked(rel) && (under_root(&self.root, rel) || self.extra_dirs.iter().any(|d| under_root(d, rel)) || self.outside.contains(rel))
     }
-    fn shares_data(&self, rel: &str) -> bool {
-        self.flavor == Flavor::ClaudePlugin && !tracked(rel)
+    /// A plugin holds every file below it, also those that the tests of another runner read or lie beside.
+    fn holds_projects(&self) -> bool {
+        self.flavor != Flavor::ClaudePlugin
+    }
+    fn reads_nearby(&self) -> bool {
+        self.flavor != Flavor::ClaudePlugin
+    }
+    fn shares_data(&self, _rel: &str) -> bool {
+        self.flavor == Flavor::ClaudePlugin
     }
     fn borrows(&self, rel: &str) -> bool {
         self.outside.contains(rel)

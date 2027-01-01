@@ -177,3 +177,37 @@ fn any_file_of_a_claude_code_plugin_selects_its_tests_and_an_inner_plugin_runs_o
     std::fs::remove_file(p.join("mods/a/hooks/guard.py")).unwrap();
     assert!(plugins(adapters(&json(p, &["select", "--base", "HEAD", "--json"]))).contains_key("claude-plugin@mods/a"), "a deleted file");
 }
+
+#[test]
+fn a_plugin_takes_no_selection_away_from_other_runners() {
+    let selected = |plugin: bool, change: &dyn Fn(&Path)| {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path();
+        if plugin {
+            write(p, ".claude-plugin/plugin.json", "{\"name\":\"x\"}");
+            write(p, "kit/a.test.ts", "import { test } from 'claude-code/testing'\ntest('a', () => {})\n");
+        }
+        write(p, "web/package.json", "{\"name\":\"x\",\"devDependencies\":{\"vitest\":\"3.0.0\"}}");
+        write(p, "web/src/a.ts", "import { readFileSync } from 'node:fs'\nexport const load = (n: string) => readFileSync(n, 'utf8')\n");
+        write(p, "web/src/u.test.ts", "import { test } from 'vitest'\nimport { load } from './a'\ntest('u', () => { load('x') })\n");
+        write(p, "web/src/data.yaml", "a: 1\n");
+        write(p, "py/pyproject.toml", "[project]\nname = \"x\"\n");
+        write(p, "py/tests/test_x.py", "def test_x():\n    open('py/tests/d.json')\n");
+        write(p, "py/tests/d.json", "{}\n");
+        write(p, "py/tests/e.yaml", "a: 1\n");
+        write(p, "py/tests/f.ts", "let a = 1\n");
+        commit(p);
+        change(p);
+        let mut found = adapters(&json(p, &["select", "--base", "HEAD", "--json"]));
+        assert_eq!(found.remove("claude-plugin").is_some_and(|t| !t.is_empty()), plugin);
+        found
+    };
+    for file in ["web/src/data.yaml", "py/tests/d.json", "py/tests/e.yaml", "py/tests/f.ts"] {
+        let edit = |p: &Path| write(p, file, "[2]\n");
+        let found = selected(true, &edit);
+        assert_eq!(found, selected(false, &edit), "{file}");
+        assert!(found.values().any(|t| !t.is_empty()), "{file}: {found:?}");
+        let delete = |p: &Path| std::fs::remove_file(p.join(file)).unwrap();
+        assert_eq!(selected(true, &delete), selected(false, &delete), "{file} deleted");
+    }
+}
