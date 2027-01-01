@@ -217,7 +217,7 @@ pub(crate) fn reuse_recordings(measured_with: &dyn Fn(&str, &String) -> bool, re
         let Some(recs) = rec.get(&a.name()) else { continue };
         let tool = a.tool_version(&sc.root);
         for (test, e) in recs {
-            let unchanged_test = graph.get(test).map(|g| g.ex.is_test && g.fp == e.fp).unwrap_or(false) && (e.tool.is_empty() || e.tool == tool);
+            let unchanged_test = graph.get(test).map(|g| g.ex.is_test && g.fp == e.fp).unwrap_or(false) && e.made_with(a.as_ref(), &tool);
             let unchanged_deps = e.files.iter().all(|f| sc.snap.get(f).is_some_and(|fp| measured_with(f, fp)));
             // A narrow recording made before this check cannot be trusted for a test that reaches spawning code.
             let finds_now = graph.get(test).is_some_and(|g| g.edges.iter().any(|d| d == trimtest_core::adapter::ANY_SPEC));
@@ -419,6 +419,10 @@ impl Measurer<'_> {
             if covered.loaded.is_none() {
                 ran.clear();
             }
+        }
+        // Beside files known function by function, one that is never measured would look like one where nothing ran.
+        if !exec.is_empty() && whole.is_empty() {
+            whole = files.iter().filter(|f| covered.unmeasured.contains(*f)).cloned().collect();
         }
         let edge = |spec: &str| graph.get(test).is_some_and(|g| g.edges.iter().any(|d| d == spec));
         let unbuilt = edge(trimtest_core::adapter::ANY_UNBUILT_SPEC) && !edge(trimtest_core::adapter::ANY_SPEC);

@@ -32,7 +32,11 @@ Coverage cannot vouch for everything, so these stay attached to the tests that s
 - constants and statics, `macro_rules!`, and `include_str!` users,
 - files declaring `struct`, `enum`, `trait`, `type`, `impl` or derives, which have no executable line of their own,
 - proc-macro crates and every crate that depends on one,
-- everything under `tests/`, `benches/` and `examples/` (llvm-cov leaves those out).
+- everything under `tests/`, `benches/` and `examples/`, and files named `tests.rs`, `*_tests.rs` or `*-tests.rs`.
+
+`cargo llvm-cov` leaves the files of the last point out of its report unless told otherwise. trimtest tells it to (0.7 and
+later), so a helper such as `tests/common/mod.rs` is function-level too. With an older version, any change to one selects
+every test that uses it. So does a change in a proc-macro crate, whose code runs in the compiler.
 
 Deleting a file that no test depends on runs the whole project, because it can still break the build (a Cargo
 `[[bench]]` target, for example).
@@ -40,4 +44,5 @@ Deleting a file that no test depends on runs the whole project, because it can s
 ## Things to know
 
 - Tests that use `Command::new` or `CARGO_BIN_EXE_*` start other processes, so they run on any change.
-- Doctest-only units cannot be measured; recording continues past them.
+- Doctest-only units cannot be measured; recording continues past them. A file with doctests and inline tests is recorded
+  file by file instead of by function, because what its doctests ran is not known.

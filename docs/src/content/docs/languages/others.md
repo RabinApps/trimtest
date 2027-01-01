@@ -100,6 +100,8 @@ not run by trimtest. Files calling `patrolTest(` (or in `patrol_test/`) are Patr
 With `record --coverage` (`flutter test --coverage`, `dart test --coverage`) selection is function-level: a
 `testWidgets` test that never builds a widget or calls a method is not selected when that code changes. Files
 with `part`/`part of` (including generated `.g.dart` and `.freezed.dart`) stay file-level.
+`flutter test --coverage` measures only the package's own `lib/`. A change in a helper under `test/`, or in a local package
+that the test imports, therefore selects every test that uses the file.
 
 Non-Dart inputs are handled conservatively:
 

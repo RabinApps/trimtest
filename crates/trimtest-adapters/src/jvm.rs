@@ -1168,6 +1168,13 @@ impl Adapter for Jvm {
         static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
         crate::util::re(&RE, r"\bProcessBuilder\b|Runtime\.getRuntime\(\)\.exec").is_match(src)
     }
+    fn tool_version(&self, _abs_root: &Path) -> String {
+        // Recordings made before test helpers were kept apart can miss tests, and carry no version at all.
+        "jacoco (test helpers apart)".into()
+    }
+    fn retires_unversioned_recordings(&self) -> bool {
+        true
+    }
     fn coverage(&self, test: &str, abs_root: &Path, scratch: &Path) -> Option<CoverageRun> {
         let tr = self.test_ref(test)?;
         let (module, set, classes) = (tr.module, tr.source_set, tr.classes);
@@ -1271,6 +1278,8 @@ impl Adapter for Jvm {
                 }
                 let mut cov = Covered::default();
                 cov.opaque.extend(opaque_static.iter().cloned());
+                // JaCoCo reports on the main classes only.
+                cov.unmeasured = opaque_static.iter().filter(|f| test_path_re().is_match(f)).cloned().collect();
                 let mut parsed = Vec::new();
                 for r in &reports {
                     parsed.extend(crate::cov::jacoco_xml(&std::fs::read_to_string(r)?)?);

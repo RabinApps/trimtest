@@ -742,6 +742,10 @@ fn inject_rec_for(d: &TempDir, adapter: &str, test: &str, files: &[&str], exec: 
     let mut m: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
     let fp = m["cache"][adapter][test]["fp"].as_str().unwrap().to_string();
     m["rec"] = serde_json::json!({ adapter: { test: { "fp": fp, "files": files, "exec": exec } } });
+    if adapter == "gradle" {
+        // A JVM recording without a version is from before test helpers were kept apart, and is not trusted.
+        m["rec"][adapter][test]["tool"] = "jacoco (test helpers apart)".into();
+    }
     std::fs::write(p, serde_json::to_string(&m).unwrap()).unwrap();
 }
 

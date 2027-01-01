@@ -70,7 +70,8 @@ pub struct RecEntry {
     /// The `[playwright] by_function` globs `exec` was built with, with the same rule.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub by_function: Vec<String>,
-    /// Files of `files` that `exec` says nothing about although it has other files: any change to one counts.
+    /// Files of `files` that `exec` says nothing about, or not everything, although it has other files: any change to one
+    /// counts.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub whole: Vec<String>,
     /// Files of `whole` that ran nowhere the test was measured and can only read others by running, so a glob in one
@@ -94,6 +95,10 @@ impl RecEntry {
     /// Did the recording look for everything `a` knows to use files that the measurement cannot see?
     pub fn checked_for(&self, a: &dyn crate::adapter::Adapter) -> bool {
         self.spawn_checked && (self.bundles_checked || !a.bundles_code())
+    }
+    /// Was it made with `tool`, the version `a` measures with now? An unknown version passes, unless `a` retired those.
+    pub fn made_with(&self, a: &dyn crate::adapter::Adapter, tool: &str) -> bool {
+        self.tool == tool || (self.tool.is_empty() && !a.retires_unversioned_recordings())
     }
 }
 

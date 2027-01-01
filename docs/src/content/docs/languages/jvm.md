@@ -50,7 +50,8 @@ grammar trimtest uses and stays at file level.
 
 JaCoCo cannot vouch for compile-time constants (`static final`, `const val`), `inline` code, statement-less classes
 (interfaces, annotations, abstract and sealed types, enums) or test helpers (only main classes are measured). Those
-files stay attached to every test that statically depends on them, as do classes a test mocks by name.
+files stay attached to every test that statically depends on them, as do classes a test mocks by name. Which functions of a
+test helper ran is not known, so any change to one selects every test that uses it.
 
 Build files (`pom.xml`, `build.gradle*`, `settings.gradle*`, version catalogs, `buildSrc/`, `.mvn/`, wrapper
 properties) force a full run of the project.
