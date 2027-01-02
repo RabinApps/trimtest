@@ -947,7 +947,7 @@ fn full_run_reason(ch: &Change, a: &dyn Adapter, graph: &BTreeMap<String, CacheE
                 && !a.traces(c)
                 && match ci_scope(c) {
                     Some(dir) => under_root(dir, a.root()) || under_root(a.root(), dir),
-                    None => trigger_applies(a.root(), c) || !ch.adapters.iter().any(|x| x.reads_alone(c) || x.holds_projects() && trigger_applies(x.root(), c)),
+                    None => trigger_applies(a.root(), c) || !ch.adapters.iter().any(|x| x.holds_projects() && trigger_applies(x.root(), c) || x.keeps_from(c, a)),
                 });
         if t_hit || extra.iter().any(|g| glob::matches_trigger(g, c)) {
             covered.insert(c.clone());
