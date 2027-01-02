@@ -4,7 +4,7 @@
 //! a test can start Bazel. Both show in the files of that project, so those are searched for it. A path that is put
 //! together in another way is not seen, as with any other file that a program opens.
 use super::is_code;
-use crate::util::{file_name, re};
+use crate::util::{ext, file_name, re};
 use regex::Regex;
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -39,7 +39,7 @@ fn is_comment(line: &str) -> bool {
 impl Mentions {
     /// `files` are all files of the repository.
     pub fn load(repo: &Path, files: &BTreeSet<String>, other: &dyn Adapter) -> Mentions {
-        let own: Vec<&String> = files.iter().filter(|f| under_root(other.root(), f) && !is_doc_noise(f) && !super::reads_as_build_file(f)).collect();
+        let own: Vec<&String> = files.iter().filter(|f| under_root(other.root(), f) && !is_doc_noise(f) && !matches!(ext(f), "md" | "markdown" | "rst") && !super::reads_as_build_file(f)).collect();
         let texts: Vec<(&String, String)> = in_parallel(&own, |f| {
             let path = repo.join(f);
             let small = path.metadata().is_ok_and(|m| m.len() <= MAX_SIZE);
@@ -92,7 +92,7 @@ fn above(line: &str) -> impl Iterator<Item = &str> {
 
 /// Does a line name the file `rel`, as far as it says which one it means?
 fn names(line: &str, rel: &str) -> bool {
-    let (name, folder) = (file_name(rel), file_name(parent(rel)));
+    let name = file_name(rel);
     let bzl = name.ends_with(".bzl");
     if bzl && ["*.bzl", "\".bzl", "'.bzl", "`.bzl", "}.bzl", ").bzl"].iter().any(|p| line.contains(p)) {
         return true;
@@ -104,10 +104,24 @@ fn names(line: &str, rel: &str) -> bool {
             return false;
         }
         match before.strip_suffix('/') {
-            // A variable, `..` or a wildcard can be any folder.
-            Some(b) => {
-                let last = &b[b.rfind(|c| !in_name(c)).map_or(0, |j| j + b[j..].chars().next().map_or(1, char::len_utf8))..];
-                last == folder || last.is_empty() || last.starts_with('.') || b[..b.len() - last.len()].ends_with('$')
+            // As far as it is written out: a variable, `..` or a wildcard can be any folder.
+            Some(mut b) => {
+                let mut folders = parent(rel).rsplit('/');
+                loop {
+                    let start = b.rfind(|c| !in_name(c)).map_or(0, |j| j + b[j..].chars().next().map_or(1, char::len_utf8));
+                    let last = &b[start..];
+                    if last.is_empty() || last.starts_with('.') || b[..start].ends_with('$') {
+                        return true;
+                    }
+                    match folders.next() {
+                        Some(f) if f == last => {}
+                        f => return f.is_none_or(str::is_empty),
+                    }
+                    match b[..start].strip_suffix('/') {
+                        Some(rest) => b = rest,
+                        None => return true,
+                    }
+                }
             }
             None if bzl => !before.ends_with(in_name),
             None => before.ends_with(['"', '\'', '`']),
@@ -127,10 +141,10 @@ mod tests {
         for l in ["other/vars.bzl", "myvars.bzl", "vars.bzl.txt", "defs.bzl"] {
             assert!(!names(l, "a/lib/vars.bzl"), "{l}");
         }
-        for l in ["\"../a/BUILD\"", "join(root, 'a', 'BUILD')", "**/BUILD", "{dir}/BUILD"] {
+        for l in ["\"../a/BUILD\"", "join(root, 'a', 'BUILD')", "**/BUILD", "{dir}/BUILD", "\"/work/x/a/BUILD\"", "$D/a/BUILD", "$D/BUILD"] {
             assert!(names(l, "x/a/BUILD"), "{l}");
         }
-        for l in ["BUILD=1", "b/BUILD", "set(BUILD_TESTS ON)", "\"a/BUILD.gn\""] {
+        for l in ["BUILD=1", "b/BUILD", "\"y/a/BUILD\"", "set(BUILD_TESTS ON)", "\"a/BUILD.gn\""] {
             assert!(!names(l, "x/a/BUILD"), "{l}");
         }
     }
