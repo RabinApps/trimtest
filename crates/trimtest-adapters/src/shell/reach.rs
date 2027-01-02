@@ -8,12 +8,15 @@
 //!
 //! An argument (`"$1/$x"`) is judged where it is passed: handing the repository's folder to a function or script
 //! counts as using any file.
+use super::learned::{Asked, Learned};
 use super::lex::{self, literal, Cmd, Flow, Part, Word};
 use super::names::*;
+pub use super::paths::ends_in;
+use super::paths::{component, Paths};
 use crate::util::{ext, file_name};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// Starts a value that lies outside the repository: a temporary file, the home folder, a system path.
 const OUTSIDE: char = '\u{1}';
@@ -53,19 +56,10 @@ pub struct Known {
     /// Shell scripts.
     pub shell: BTreeSet<String>,
     pub funcs: BTreeSet<String>,
-    /// See [`Uses::ends`], for each script that has such functions.
-    pub ends: BTreeMap<String, BTreeMap<String, Place>>,
-    /// See [`Uses::sweeping`].
-    pub sweeping: BTreeSet<String>,
     /// The scripts that define a function.
     pub defined: BTreeMap<String, Vec<String>>,
-    /// The scripts that a script sources.
-    pub loads: BTreeMap<String, BTreeSet<String>>,
-    /// See [`Uses::running`].
-    pub running: BTreeMap<String, BTreeSet<Place>>,
-    /// Scripts that are not [`Uses::widens`], by path, and functions that only such scripts define.
-    pub modest: BTreeSet<String>,
-    pub modest_funcs: BTreeSet<String>,
+    /// What the scripts do for each other, as far as it is known yet.
+    pub learned: Learned,
     /// Variables the scripts set, with their possible values.
     pub vars: BTreeMap<String, BTreeSet<String>>,
     /// Names that the build files of the repository contain. A command with such a name may be built from it; any other
@@ -75,6 +69,10 @@ pub struct Known {
     pub declared: BTreeSet<String>,
     /// Files found for a path ending, see [`Known::matching`].
     pub found: Mutex<HashMap<String, Arc<Vec<String>>>>,
+    /// The names of `programs` up to the first dot.
+    modules: OnceLock<HashSet<String>>,
+    /// Every file of `by_name`, to search at once.
+    paths: OnceLock<Paths>,
 }
 
 impl Known {
@@ -86,7 +84,7 @@ impl Known {
             return hit;
         }
         let mut out: Vec<String> = if last.contains('*') {
-            self.by_name.iter().filter(|(n, _)| component(&last[last.rfind('*').unwrap_or(0)..], n)).flat_map(|(_, f)| f).filter(|f| ends_in(f, comps)).cloned().collect()
+            self.paths.get_or_init(|| Paths::new(self.by_name.values().flatten())).ending_in(&key)
         } else {
             self.by_name.get(last).into_iter().flatten().filter(|f| ends_in(f, comps)).cloned().collect()
         };
@@ -98,15 +96,14 @@ impl Known {
         out
     }
 
-    /// The scripts that `from` names and all that those source.
-    fn loaded(&self, from: &BTreeSet<String>) -> BTreeSet<String> {
-        let mut out = BTreeSet::new();
-        let mut next: Vec<String> = from.iter().flat_map(|p| self.matching(&p.split('/').map(String::from).collect::<Vec<_>>()).iter().cloned().collect::<Vec<_>>()).collect();
-        while let Some(f) = next.pop() {
-            next.extend(self.loads.get(&f).into_iter().flatten().filter(|l| !out.contains(*l)).cloned());
-            out.insert(f);
-        }
-        out
+    /// The files for a path ending written as one text.
+    pub fn named(&self, path: &str) -> Arc<Vec<String>> {
+        self.matching(&path.split('/').map(String::from).collect::<Vec<_>>())
+    }
+
+    /// Is there a program in another language with this name, whatever its extension?
+    fn has_module(&self, name: &str) -> bool {
+        self.modules.get_or_init(|| self.programs.iter().filter_map(|p| file_name(p).split('.').next()).map(String::from).collect()).contains(name)
     }
 }
 
@@ -157,12 +154,18 @@ pub struct Here {
 
 /// The variables a script sets, each with what it can hold.
 pub fn variables(script: &lex::Script, known: &Known) -> BTreeMap<String, BTreeSet<String>> {
-    let r = Reader::new(script, known);
+    let asked = Asked::default();
+    let r = Reader::new(script, known, &asked);
     r.own.keys().map(|n| (n.clone(), r.values_of(n, 0).into_iter().collect())).collect()
 }
 
 pub fn uses(script: &lex::Script, known: &Known) -> Uses {
-    let mut r = Reader::new(script, known);
+    uses_asking(script, known, &Asked::default())
+}
+
+/// The same, and notes what it depends on in `known.learned`.
+pub fn uses_asking(script: &lex::Script, known: &Known, asked: &Asked) -> Uses {
+    let mut r = Reader::new(script, known, asked);
     if script.broken {
         // What was read is not reliable, and every file is covered now.
         r.any("which could not be read to the end");
@@ -176,7 +179,7 @@ pub fn uses(script: &lex::Script, known: &Known) -> Uses {
         }
         // Now it is known where the current folder was when a variable kept it, and which functions run what they get.
         let (noted, runs) = (std::mem::take(&mut r.noted), std::mem::take(&mut r.runs));
-        r = Reader::new(script, known);
+        r = Reader::new(script, known, asked);
         (r.saved, r.ran_before) = (noted, runs);
         r.whole(&script.cmds);
     }
@@ -290,32 +293,6 @@ fn known_end(path: &str) -> Vec<String> {
     out
 }
 
-/// Does a name or path match a pattern with `*`?
-fn component(pattern: &str, name: &str) -> bool {
-    let mut parts = pattern.split('*');
-    let first = parts.next().unwrap_or("");
-    let Some(mut rest) = name.strip_prefix(first) else { return false };
-    let mut parts: Vec<&str> = parts.collect();
-    let Some(last) = parts.pop() else { return rest.is_empty() };
-    for p in parts {
-        match rest.find(p) {
-            Some(i) => rest = &rest[i + p.len()..],
-            None => return false,
-        }
-    }
-    rest.len() >= last.len() && rest.ends_with(last)
-}
-
-/// Does `path` end in `comps`? A `*` can stand for more than one folder: what a variable holds is not known.
-pub fn ends_in(path: &str, comps: &[String]) -> bool {
-    if comps.iter().any(|c| c.contains('*')) {
-        let pattern = comps.join("/");
-        return component(&pattern, path) || path.match_indices('/').any(|(i, _)| component(&pattern, &path[i + 1..]));
-    }
-    let p: Vec<&str> = path.split('/').collect();
-    p.len() >= comps.len() && p[p.len() - comps.len()..].iter().zip(comps).all(|(n, c)| n == c)
-}
-
 /// Is `path` below a folder whose path ends in `comps`?
 pub fn is_below(path: &str, comps: &[String]) -> bool {
     path.match_indices('/').any(|(i, _)| ends_in(&path[..i], comps))
@@ -385,6 +362,7 @@ fn is_folder(v: &str) -> bool {
 
 struct Reader<'a> {
     known: &'a Known,
+    asked: &'a Asked,
     funcs: &'a BTreeSet<String>,
     /// Functions, each with every definition.
     bodies: BTreeMap<&'a str, Vec<&'a [Cmd]>>,
@@ -422,7 +400,7 @@ struct Reader<'a> {
 static UNKNOWN: [Part; 1] = [Part::Any];
 
 impl<'a> Reader<'a> {
-    fn new(script: &'a lex::Script, known: &'a Known) -> Reader<'a> {
+    fn new(script: &'a lex::Script, known: &'a Known, asked: &'a Asked) -> Reader<'a> {
         let mut own: BTreeMap<String, Vec<&[Part]>> = BTreeMap::new();
         let mut bodies: BTreeMap<&str, Vec<&[Cmd]>> = BTreeMap::new();
         let mut tests: Vec<&[Cmd]> = Vec::new();
@@ -444,6 +422,7 @@ impl<'a> Reader<'a> {
         });
         Reader {
             known,
+            asked,
             funcs: &script.funcs,
             bodies,
             tests,
@@ -795,16 +774,16 @@ impl<'a> Reader<'a> {
         self.goes_on(|h| {
             h.funcs.insert(name.to_string());
         });
-        if self.known.sweeping.contains(name) {
+        if self.known.learned.is_sweeping(name, self.asked) {
             self.dispatch("*", depth);
         }
         // The one that this script loads, or else any of them.
-        if self.known.ends.values().any(|l| l.contains_key(name)) {
+        if let Some(ends) = self.known.learned.ends(name, self.asked) {
             let mut by: Vec<String> = self.defined_by(name, true).collect();
             if by.is_empty() {
                 by = self.defined_by(name, false).collect();
             }
-            let ends = by.iter().map(|f| self.known.ends.get(f).and_then(|l| l.get(name)).copied().unwrap_or(self.place));
+            let ends = by.iter().map(|f| ends.get(f).copied().unwrap_or(self.place));
             self.place = ends.reduce(Place::or).unwrap_or(self.place);
         }
     }
@@ -812,7 +791,7 @@ impl<'a> Reader<'a> {
     /// The scripts that define the function `name`; `loaded`: only those that this script sources.
     fn defined_by(&self, name: &str, loaded: bool) -> impl Iterator<Item = String> {
         let all = self.known.defined.get(name).cloned().unwrap_or_default();
-        let by = if loaded && !all.is_empty() { self.known.loaded(&self.out.loads) } else { BTreeSet::new() };
+        let by = if loaded && !all.is_empty() { self.known.learned.loaded(self.out.loads.iter().flat_map(|p| self.known.named(p).to_vec()).collect(), self.asked) } else { BTreeSet::new() };
         all.into_iter().filter(move |f| !loaded || by.contains(f))
     }
 
@@ -1032,7 +1011,7 @@ impl<'a> Reader<'a> {
             if let Some(f) = found.iter().find(|f| self.known.programs.contains(*f)) {
                 self.any(format!("which sources {f}"));
             }
-            if found.iter().any(|f| self.known.sweeping.contains(f)) {
+            if found.iter().any(|f| self.known.learned.is_sweeping(f, self.asked)) {
                 self.dispatch("*", 0);
             }
             // Helper libraries of the test frameworks are often installed or checked out apart from the repository.
@@ -1183,7 +1162,7 @@ impl<'a> Reader<'a> {
 
     /// Files of the repository are run as commands.
     fn ran(&mut self, comps: &[String], found: &[String]) {
-        self.modest = !found.is_empty() && found.iter().all(|f| self.known.modest.contains(f));
+        self.modest = !found.is_empty() && found.iter().all(|f| self.known.learned.is_modest(f, self.asked));
         self.out.paths.insert(comps.join("/"));
         if found.iter().any(|f| self.known.shell.contains(f)) {
             self.goes_on(|h| {
@@ -1422,7 +1401,7 @@ impl<'a> Reader<'a> {
         for (t, loads) in text.lines().flat_map(|l| l.split(word).map(move |t| (t, loads(l)))).filter(|(t, _)| !t.is_empty()) {
             let t = t.trim_matches('.');
             let module = t.trim_start_matches("./").split('.').next().unwrap_or(t);
-            if loads && !module.is_empty() && self.known.programs.iter().any(|p| file_name(p).split('.').next() == Some(file_name(module))) {
+            if loads && !module.is_empty() && self.known.has_module(file_name(module)) {
                 return self.any(format!("which runs code that can load {module}"));
             }
             if !t.contains('/') && self.known.dirs.contains(t) {
@@ -1533,11 +1512,11 @@ impl<'a> Reader<'a> {
         let how = if !ours && (READERS.contains(&name) || printer || matches!(name, "for" | "env")) { How::Read } else { How::Run };
         let how = if args.iter().any(|w| matches!(literal(w).as_deref(), Some("-exec" | "-execdir" | "-ok"))) { How::Run } else { how };
         let exists = !ours && (matches!(name, "[" | "[[" | "test") || printer);
-        let modest = self.known.modest_funcs.contains(name) || name.is_empty() && self.modest;
+        let modest = self.known.learned.is_modest_func(name, self.asked) || name.is_empty() && self.modest;
         // `assert_ok cargo build`: a function that runs its arguments.
         let runs = match self.bodies.contains_key(name) {
             true => self.runs.get(name).or_else(|| self.ran_before.get(name)),
-            false => self.known.running.get(name),
+            false => self.known.learned.running(name, self.asked),
         };
         let runs = runs.cloned().unwrap_or_default();
         let running = !runs.is_empty();

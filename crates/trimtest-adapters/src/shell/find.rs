@@ -1,15 +1,18 @@
 //! Which shell scripts of a repository are tests, and how each one is run.
+use super::learned::{Asked, Learned};
 use super::lex;
-use super::reach::{ends_in, uses, variables, Here, Known, Place, Uses, MAX_ROUNDS};
+use super::reach::{ends_in, uses, uses_asking, variables, Here, Known, Uses, MAX_ROUNDS};
 use super::start;
 use crate::util::{ext, file_name, re};
 use regex::Regex;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 use std::sync::OnceLock;
 use trimtest_core::adapter::{join, normalize, parent, to_key};
-use trimtest_core::glob;
+use trimtest_core::{glob, hash_str};
 
+/// Following one script can take a tenth of a second, so a few are worth a core.
+const SCRIPTS_A_CORE: usize = 4;
 const SHELL_EXT: &[&str] = &["sh", "bash", "zsh", "ksh", "bats"];
 /// Folders of somebody else's code.
 const VENDORED: &[&str] =
@@ -39,6 +42,8 @@ pub struct Named {
 pub struct Files {
     /// What the functions do was worked out to the end.
     pub settled: bool,
+    /// What each script uses, by the hash of its text.
+    pub read: HashMap<String, Uses>,
     pub known: Known,
     pub named: Named,
     /// First lines (`#!`) of the shell scripts that have one.
@@ -133,11 +138,14 @@ impl Files {
         (known.built, known.declared) = built(repo, &all);
 
         // A sourced file is a script whatever it is called, and can source others.
-        let mut scripts: BTreeMap<String, lex::Script> = BTreeMap::new();
+        let mut scripts: BTreeMap<String, (String, lex::Script)> = BTreeMap::new();
         for _ in 0..5 {
             let new: Vec<String> = known.shell.iter().filter(|f| !scripts.contains_key(*f)).cloned().collect();
-            let parsed = trimtest_core::select::in_parallel(&new, |f| lex::parse(&text(repo, f)));
-            let named = trimtest_core::select::in_parallel(&parsed, |s| uses(s, &known).scripts);
+            let parsed = trimtest_core::select::in_parallel_from(SCRIPTS_A_CORE, &new, |f| {
+                let src = text(repo, f);
+                (hash_str(&src), lex::parse(&src))
+            });
+            let named = trimtest_core::select::in_parallel_from(SCRIPTS_A_CORE, &parsed, |(_, s)| uses(s, &known).scripts);
             let before = known.shell.len();
             for p in named.into_iter().flatten().filter(|p| !p.is_empty()) {
                 let found = known.matching(&p.split('/').map(String::from).collect::<Vec<_>>());
@@ -149,7 +157,7 @@ impl Files {
             }
         }
         let shell: Vec<String> = scripts.keys().cloned().collect();
-        let scripts: Vec<lex::Script> = scripts.into_values().collect();
+        let (hashes, scripts): (Vec<String>, Vec<lex::Script>) = scripts.into_values().unzip();
         let mut remote: BTreeSet<String> = BTreeSet::new();
         let (mut runners, mut anywhere, mut anywhere_in): (BTreeSet<String>, BTreeMap<String, String>, BTreeMap<String, String>) = Default::default();
         known.funcs = scripts.iter().flat_map(|s| s.funcs.iter().cloned()).collect();
@@ -158,7 +166,7 @@ impl Files {
                 known.defined.entry(n.clone()).or_default().push(f.clone());
             }
         }
-        let vars = trimtest_core::select::in_parallel(&scripts, |s| variables(s, &known));
+        let vars = trimtest_core::select::in_parallel_from(SCRIPTS_A_CORE, &scripts, |s| variables(s, &known));
         for v in vars {
             for (name, values) in v {
                 known.vars.entry(name).or_default().extend(values);
@@ -168,47 +176,42 @@ impl Files {
             *values = BTreeSet::from(["*".to_string()]);
         }
         let mut settled = false;
+        // What each script was found to use, and what that depends on.
+        let mut found: Vec<(Uses, Asked)> = Vec::new();
+        let mut stale: Vec<usize> = (0..scripts.len()).collect();
         for _ in 0..MAX_ROUNDS {
             // What a function does decides where its callers go on, and what they can use through it. Nothing is
             // taken for granted at first, and every round adds what the one before has shown.
-            let found = trimtest_core::select::in_parallel(&scripts, |s| uses(s, &known));
-            let of: BTreeMap<&String, &Uses> = shell.iter().zip(&found).collect();
-            let ends = of.iter().filter(|(f, u)| ext(f) != "bats" && !u.ends.is_empty()).map(|(f, u)| (f.to_string(), u.ends.clone())).collect();
-            let mut running: BTreeMap<String, BTreeSet<Place>> = BTreeMap::new();
-            for (n, at) in of.iter().filter(|(f, _)| ext(f) != "bats").flat_map(|(_, u)| &u.running) {
-                running.entry(n.clone()).or_default().extend(at);
+            let read = trimtest_core::select::in_parallel_from(SCRIPTS_A_CORE, &stale, |i| {
+                let asked = Asked::default();
+                (uses_asking(&scripts[*i], &known, &asked), asked)
+            });
+            if found.is_empty() {
+                found = read;
+            } else {
+                stale.iter().zip(read).for_each(|(i, r)| found[*i] = r);
             }
-            // Functions, and the scripts that do it as soon as they are sourced.
-            let mut sweeping: BTreeSet<String> = of.iter().filter(|(f, _)| ext(f) != "bats").flat_map(|(_, u)| u.sweeping.iter().cloned()).collect();
-            sweeping.extend(of.iter().filter(|(_, u)| u.sweeps).map(|(f, _)| f.to_string()));
-            let loads = of
-                .iter()
-                .filter(|(_, u)| !u.loads.is_empty())
-                .map(|(f, u)| (f.to_string(), u.loads.iter().flat_map(|p| known.matching(&p.split('/').map(String::from).collect::<Vec<_>>()).iter().cloned().collect::<Vec<_>>()).collect()))
-                .collect();
-            remote = of
-                .iter()
-                .filter(|(_, u)| {
-                    u.remote || u.here.scripts.iter().chain(&u.there.scripts).any(|p| known.matching(&p.split('/').map(String::from).collect::<Vec<_>>()).iter().any(|f| remote.contains(f)))
-                })
-                .map(|(f, _)| f.to_string())
-                .collect();
+            let of: BTreeMap<&String, &Uses> = shell.iter().zip(&found).map(|(f, (u, _))| (f, u)).collect();
+            remote =
+                of.iter().filter(|(_, u)| u.remote || u.here.scripts.iter().chain(&u.there.scripts).any(|p| known.named(p).iter().any(|f| remote.contains(f)))).map(|(f, _)| f.to_string()).collect();
             runners = of.iter().filter(|(_, u)| u.starts_tools).map(|(f, _)| f.to_string()).collect();
             (anywhere, anywhere_in) = reach_current(&of, &known);
-            let wide: BTreeSet<&String> = shell.iter().zip(&found).zip(&scripts).filter(|((_, u), _)| u.widens).flat_map(|(_, s)| &s.funcs).collect();
-            let modest_funcs = known.funcs.iter().filter(|f| !wide.contains(f)).cloned().collect();
-            let modest = shell.iter().zip(&found).filter(|(_, u)| !u.widens).map(|(f, _)| f.clone()).collect();
-            let new = (ends, running, modest, modest_funcs, loads, sweeping);
-            if (&known.ends, &known.running, &known.modest, &known.modest_funcs, &known.loads, &known.sweeping) == (&new.0, &new.1, &new.2, &new.3, &new.4, &new.5) {
+            let all: Vec<_> = shell.iter().zip(&scripts).zip(&found).map(|((f, s), (u, _))| (f, &s.funcs, u)).collect();
+            let new = Learned::new(&all, |p| known.named(p).to_vec());
+            if known.learned == new {
                 settled = true;
                 break;
             }
-            (known.ends, known.running, known.modest, known.modest_funcs, known.loads, known.sweeping) = new;
+            let changed = known.learned.changed(&new);
+            stale = (0..found.len()).filter(|i| found[*i].1.is_stale(&changed)).collect();
+            known.learned = new;
         }
         let named = Named::load(repo, &all, &known);
         let uses_bashunit = named.bashunit || all.iter().any(|f| matches!(file_name(f), "bashunit" | ".bashunitrc"));
         let bashunit = shell.iter().zip(&scripts).filter(|(f, s)| uses_bashunit && ext(f) != "bats" && stem(f).ends_with("test") && start::leaves_tests_uncalled(s)).map(|(f, _)| f.clone()).collect();
-        Files { settled, known, named, shebang, anywhere, anywhere_in, runners, remote, bats, bashunit }
+        // What was read last is what every later reading would find. Without an end to it, that is not so.
+        let read = if settled { hashes.into_iter().zip(found.into_iter().map(|(u, _)| u)).collect() } else { HashMap::new() };
+        Files { settled, read, known, named, shebang, anywhere, anywhere_in, runners, remote, bats, bashunit }
     }
 
     /// Is every file with this path ending a shell script, and is there one?
@@ -250,7 +253,7 @@ impl Files {
         }
         // `test_config.sh` can be either: it is a test when it is run as one, or when nothing sources it.
         let run = self.named.by_build.contains(rel) && !stem.contains("helper");
-        if is_helper(&stem) && !run && (stem.contains("helper") || self.known.loads.iter().any(|(f, l)| l.contains(rel) && !runs_tests(&self::stem(f)))) {
+        if is_helper(&stem) && !run && (stem.contains("helper") || self.known.learned.loaders(rel).any(|f| !runs_tests(&self::stem(f)))) {
             return false;
         }
         // `edit-failed-tests` is a command for people, `list_tests.sh` tests a list.
@@ -666,5 +669,60 @@ mod tests {
         let (_d, f) = repo(&[("tests/test-a.sh", ". ./common\n"), ("tests/common", ". ../conf/more.inc\n"), ("conf/more.inc", "helper() { true; }\n"), ("conf/other.inc", "x\n")]);
         assert!(f.known.shell.contains("tests/common") && f.known.shell.contains("conf/more.inc") && !f.known.shell.contains("conf/other.inc"));
         assert!(f.known.funcs.contains("helper"));
+    }
+
+    /// A script is read again only when something it asked about has changed. So at the end, reading all of them once more
+    /// must find nothing else, however they depend on each other.
+    #[test]
+    fn every_script_is_read_as_often_as_it_has_to_be() {
+        const LINES: &[&str] = &[
+            ". lib/NAME.sh",
+            "source \"$(dirname \"$0\")/NAME.sh\"",
+            "fNAME",
+            "fNAME make",
+            "run fNAME",
+            "cd /tmp/x",
+            "fNAME() { cd /tmp/x; }",
+            "fNAME() { \"$@\"; }",
+            "fNAME() { cat \"$1/$2\"; }",
+            "fNAME() { make; }",
+            "fNAME() { fOTHER; }",
+            "fNAME() { fOTHER \"$@\"; }",
+            "for t in $(compgen -A function); do \"$t\"; done",
+            "fNAME() { for t in $(compgen -A function); do $t; done; }",
+            "sh lib/NAME.sh \"$PWD\"",
+            "fNAME \"$(dirname \"$0\")/..\"",
+            "make",
+            "fNAME() { . lib/OTHER.sh; }",
+        ];
+        let mut seed = 7u64;
+        let mut pick = |n: usize| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 33) as usize % n
+        };
+        let mut later = 0;
+        for round in 0..150 {
+            let d = tempfile::tempdir().unwrap();
+            std::fs::create_dir_all(d.path().join("lib")).unwrap();
+            let names = ["a", "b", "c", "d", "e"];
+            let mut texts = Vec::new();
+            for n in names {
+                let lines: Vec<String> = (0..1 + pick(5)).map(|_| LINES[pick(LINES.len())].replace("NAME", names[pick(5)]).replace("OTHER", names[pick(5)])).collect();
+                let text = lines.join("\n") + "\n";
+                std::fs::write(d.path().join(format!("lib/{n}.sh")), &text).unwrap();
+                texts.push(text);
+            }
+            let mut f = Files::load(d.path());
+            if !f.settled {
+                continue;
+            }
+            for t in &texts {
+                let script = lex::parse(t);
+                assert_eq!(f.read[&hash_str(t)], uses(&script, &f.known), "round {round}: {t}\nof {texts:#?}");
+            }
+            f.known.learned = Learned::default();
+            later += texts.iter().filter(|t| f.read[&hash_str(t)] != uses(&lex::parse(t), &f.known)).count();
+        }
+        assert!(later > 20, "only {later} scripts depend on what others do, so this says little");
     }
 }

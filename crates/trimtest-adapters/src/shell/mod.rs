@@ -6,8 +6,10 @@
 //! another language, a compiled one, a computed path) makes the script depend on every file. The recorded tier sees
 //! those, too (see [`trace`]).
 mod find;
+mod learned;
 mod lex;
 mod names;
+mod paths;
 mod reach;
 mod start;
 mod trace;
@@ -15,6 +17,7 @@ mod trace;
 use crate::util::*;
 use find::Files;
 use reach::{ends_in, is_below, uses, Uses};
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::path::Path;
 use trimtest_core::adapter::{join, normalize, parent};
@@ -80,8 +83,11 @@ impl Shell {
         Some(Shell { files, prefix, bats, bashunit, bashunit_copy: own, run_by_bazel })
     }
 
-    fn uses(&self, src: &str) -> Uses {
-        uses(&lex::parse(src), &self.files.known)
+    fn uses(&self, src: &str) -> Cow<'_, Uses> {
+        match self.files.read.get(&hash_str(src)) {
+            Some(u) => Cow::Borrowed(u),
+            None => Cow::Owned(uses(&lex::parse(src), &self.files.known)),
+        }
     }
 
     /// Why this script can use any file. A test starts in the folder of the repository.
@@ -202,17 +208,14 @@ impl Adapter for Shell {
         let mut programs: Vec<&String> = k.programs.iter().collect();
         programs.sort();
         format!(
-            "{all:?}{programs:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}",
+            "{all:?}{programs:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}",
             self.run_by_bazel,
             k.shell,
             k.funcs,
             k.vars,
             k.built,
             k.declared,
-            (&k.ends, &k.loads, &k.sweeping, &k.defined),
-            k.running,
-            k.modest,
-            k.modest_funcs,
+            (&k.learned, &k.defined),
             self.files.anywhere,
             self.files.anywhere_in,
             n.by_build,

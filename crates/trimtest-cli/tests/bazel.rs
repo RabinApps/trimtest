@@ -67,6 +67,56 @@ fn a_workspace_at_the_top_leaves_the_other_projects_their_full_runs() {
     assert!(of(&found, "pytest@py").0, "{found:?}");
 }
 
+/// TensorFlow has a CMake project beside hundreds of `BUILD` files that CMake never reads.
+#[test]
+fn a_build_file_leaves_a_project_in_another_folder_alone() {
+    let more: &[(&str, &str)] = &[
+        ("BUILD", ""),
+        ("a/defs.bzl", "X = 1\n"),
+        ("py/BUILD", ""),
+        ("c/CMakeLists.txt", "project(c)\nenable_testing()\nadd_executable(t t_test.c)\nadd_test(NAME t COMMAND t)\n"),
+        ("c/t_test.c", "int main(void) { return 0; }\n"),
+    ];
+    let repo: Vec<_> = REPO.iter().chain(more).copied().collect();
+    let full = |repo: &[(&str, &str)], file: &str| {
+        let found = select(repo, file, "# x\ny = 1\n");
+        (of(&found, "pytest@py").0, of(&found, "ctest@c").0)
+    };
+    assert_eq!(full(&repo, "a/BUILD"), (false, false));
+    assert_eq!(full(&repo, "a/defs.bzl"), (false, false));
+    assert_eq!(full(&repo, "py/BUILD"), (true, false), "it lies in that project");
+    assert_eq!(full(&repo, "BUILD"), (true, true), "it lies above both");
+    // Bazel does not read this one, so it can belong to another tool.
+    let ignored: Vec<_> = repo.iter().copied().chain([(".bazelignore", "third\n"), ("third/BUILD", "")]).collect();
+    assert_eq!(full(&ignored, "third/BUILD"), (true, true));
+    // Nothing says what these are for where Bazel has no tests: Pants and Buck have files with the same name.
+    let without: Vec<_> = repo.iter().filter(|(f, _)| *f != "WORKSPACE").copied().collect();
+    assert_eq!(full(&without, "a/BUILD"), (true, true));
+}
+
+#[test]
+fn a_build_file_that_another_project_uses_runs_it_in_full() {
+    let cmake = "project(c)\nenable_testing()\nadd_executable(t t_test.c)\nadd_test(NAME t COMMAND t)\n";
+    let full = |more: &[(&str, &str)], file: &str| {
+        let repo: Vec<_> = REPO.iter().copied().chain([("a/defs.bzl", "X = 1\n"), ("c/t_test.c", "int main(void) { return 0; }\n")]).chain(more.iter().copied()).collect();
+        let repo: Vec<_> = repo.into_iter().map(|(f, s)| if f == "a/BUILD" { (f, "load(\":defs.bzl\", \"X\")\n") } else { (f, s) }).collect();
+        let found = select(&repo, file, "# x\ny = 1\n");
+        (of(&found, "pytest@py").0, of(&found, "ctest@c").0)
+    };
+    let reads = format!("{cmake}file(STRINGS ../a/defs.bzl SOURCES)\n");
+    assert_eq!(full(&[("c/CMakeLists.txt", &reads)], "a/defs.bzl"), (false, true));
+    assert_eq!(full(&[("c/CMakeLists.txt", &reads)], "a/BUILD"), (false, false));
+    let folder = format!("{cmake}file(COPY ../a DESTINATION x)\n");
+    assert_eq!(full(&[("c/CMakeLists.txt", &folder)], "a/BUILD"), (false, true));
+    let plain = ("c/CMakeLists.txt", cmake);
+    assert_eq!(full(&[plain, ("py/build.py", "import subprocess\nsubprocess.check_call(['bazel', 'build', '//a'])\n")], "a/BUILD"), (true, false));
+    // A script that nobody runs says nothing about the tests.
+    let script = ("c/tools/gen.sh", "#!/bin/sh\nbazel build //a\n");
+    assert_eq!(full(&[plain, script], "a/BUILD"), (false, false));
+    let runs = format!("{cmake}execute_process(COMMAND tools/gen.sh)\n");
+    assert_eq!(full(&[("c/CMakeLists.txt", &runs), script], "a/BUILD"), (false, true));
+}
+
 /// Go tests read files that their code does not name. That a Bazel rule names one too takes nothing from them.
 #[test]
 fn data_that_a_bazel_test_reaches_still_selects_the_tests_around_it() {

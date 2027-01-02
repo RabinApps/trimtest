@@ -864,6 +864,7 @@ dependencies = [
  "dunce",
  "globset",
  "ignore",
+ "memchr",
  "quick-xml",
  "regex",
  "serde_json",

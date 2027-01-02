@@ -308,6 +308,11 @@ pub trait Adapter: Send + Sync {
     fn traces(&self, _rel: &str) -> bool {
         false
     }
+    /// Is this a build file of this adapter's tool alone, which nothing in the project of `other` reads? Then it does not
+    /// matter to that one, which lies in another folder. Every other build file outside all projects runs them all.
+    fn keeps_from(&self, _rel: &str, _other: &dyn Adapter) -> bool {
+        false
+    }
     /// Files whose change affects every test below the returned directory (conftest.py, ...).
     fn scope_dir(&self, _rel: &str) -> Option<String> {
         None

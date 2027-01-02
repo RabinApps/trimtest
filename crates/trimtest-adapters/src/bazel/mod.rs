@@ -3,13 +3,15 @@
 //! A test unit is the source file of a test rule. Its edges come from the BUILD files alone (see [`graph`]): Bazel builds
 //! in a sandbox that holds only what those declare, so a file no rule leads to cannot change a test.
 mod graph;
+mod others;
 mod starlark;
 
 use crate::cfamily;
 use crate::util::*;
 use graph::{Graph, Target, BUILD_FILES, WORKSPACE_FILES};
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use trimtest_core::adapter::{strip_root, under_root};
 use trimtest_core::{glob, hash_str, Adapter, Command, Extracted, Index};
 
@@ -42,6 +44,9 @@ pub struct Bazel {
     workspace: BTreeSet<String>,
     /// Test rules whose source file could not be told.
     without_file: usize,
+    repo: PathBuf,
+    /// By the name of another project.
+    others: Mutex<BTreeMap<String, Arc<others::Mentions>>>,
 }
 
 /// `glob` calls: what each includes and excludes.
@@ -72,6 +77,11 @@ pub fn roots(markers: &BTreeMap<String, Vec<String>>) -> Vec<String> {
 
 fn is_build_file(rel: &str) -> bool {
     BUILD_FILES.contains(&file_name(rel)) || matches!(ext(rel), "bzl" | "proto")
+}
+
+/// Is it written for Bazel, if Bazel reads it at all?
+fn reads_as_build_file(rel: &str) -> bool {
+    BUILD_FILES.contains(&file_name(rel)) || WORKSPACE_FILES.contains(&file_name(rel)) || ext(rel) == "bzl"
 }
 
 fn named_as_test(file: &str) -> bool {
@@ -263,12 +273,12 @@ impl Bazel {
         while let Some(root) = todo.pop() {
             let graph = Graph::load(repo, &root, &files);
             todo.extend(graph.apart.iter().filter(|d| !is_vendored(d)).cloned());
-            out.extend(Self::from_graph(graph, &root, launcher.clone(), &files, taken));
+            out.extend(Self::from_graph(repo, graph, &root, launcher.clone(), &files, taken));
         }
         out
     }
 
-    fn from_graph(graph: Graph, root: &str, launcher: Vec<String>, files: &BTreeSet<String>, taken: &dyn Fn(&str) -> bool) -> Option<Bazel> {
+    fn from_graph(repo: &Path, graph: Graph, root: &str, launcher: Vec<String>, files: &BTreeSet<String>, taken: &dyn Fn(&str) -> bool) -> Option<Bazel> {
         let mut tests: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         let mut by_target: Vec<(usize, Vec<String>)> = Vec::new();
         let mut inner = BTreeSet::new();
@@ -338,6 +348,8 @@ impl Bazel {
             edges,
             workspace: graph.workspace,
             without_file,
+            repo: repo.to_path_buf(),
+            others: Mutex::default(),
         })
     }
 }
@@ -401,6 +413,21 @@ impl Adapter for Bazel {
             return true;
         }
         is_build_file(rel) && self.edges.contains_key(rel) && !self.workspace.contains(rel)
+    }
+    fn keeps_from(&self, rel: &str, other: &dyn Adapter) -> bool {
+        // A file that this workspace does not read can belong to another tool: Pants and Buck have files with the same name.
+        if !reads_as_build_file(rel) || !(self.edges.contains_key(rel) || self.workspace.contains(rel)) {
+            return false;
+        }
+        let known = self.others.lock().ok().and_then(|o| o.get(&other.name()).cloned());
+        let mentions = known.unwrap_or_else(|| {
+            let new = Arc::new(others::Mentions::load(&self.repo, &self.files, other));
+            if let Ok(mut o) = self.others.lock() {
+                o.insert(other.name(), new.clone());
+            }
+            new
+        });
+        !mentions.reach(other.root(), rel)
     }
     fn discovery_key(&self) -> String {
         hash_str(&format!("{:?}{:?}{:?}", self.edges, self.tests, self.compiled))
