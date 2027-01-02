@@ -2,6 +2,7 @@
 //! key, so a step can only reach the app itself and never another window.
 use super::step::{Element, Kind, Step};
 use anyhow::{bail, Context, Result};
+use std::collections::HashSet;
 use std::time::Duration;
 use xa11y::{capture::CaptureOptions, App, AppExt, Error, Role};
 
@@ -31,11 +32,9 @@ pub enum Look {
 
 /// Whether apps can be seen here at all. It must not start a thread: the network is cut off only after it.
 pub fn ready() -> Result<()> {
-    if cfg!(windows) {
-        return Ok(());
-    }
     if !cfg!(target_os = "linux") {
-        bail!("trimfuzz can use desktop apps only on Linux and Windows so far");
+        // On a Mac this says which permission is missing.
+        return xa11y::provider().map(|_| ()).context("cannot see the apps on this screen");
     }
     let set = |name: &str| std::env::var_os(name).is_some_and(|v| !v.is_empty());
     if !set("DISPLAY") && !set("WAYLAND_DISPLAY") {
@@ -57,6 +56,8 @@ impl Screen {
         };
         for app in apps.into_iter().filter(|a| a.pid.is_some_and(|p| processes.contains(&p))) {
             if app.children().is_ok_and(|c| !c.is_empty()) {
+                #[cfg(target_os = "macos")]
+                app.pid.into_iter().for_each(super::flutter_mac::describe);
                 return Ok(Ok(Screen {
                     #[cfg(target_os = "linux")]
                     flutter: app.pid.zip(app.data.raw.get("bus_name").and_then(|n| n.as_str())).and_then(|(process, name)| super::flutter::Flutter::of(process, name, READ)),
@@ -101,19 +102,28 @@ impl Screen {
         // A person cannot use what is behind a dialog that asks for an answer first. The newest one comes last.
         let modal = all.nodes.iter().rposition(|n| n.data().states.modal && n.data().states.visible);
         let within = modal.map_or_else(|| (0..all.nodes.len()).collect(), |at| all.subtree(at));
-        let found = within.into_iter().filter_map(|at| element(&all.nodes[at].element).map(|e| (e, Handle::Seen(Box::new(all.nodes[at].element.clone())))));
+        // The menu bar of a Mac belongs to the app, and in it is the menu that shuts down the computer.
+        let menu_bar: HashSet<usize> =
+            if cfg!(target_os = "macos") { all.nodes.iter().filter(|n| n.data().role == Role::MenuBar).flat_map(|n| all.subtree(n.index)).collect() } else { HashSet::new() };
+        let found = within.into_iter().filter(|at| !menu_bar.contains(at)).filter_map(|at| element(&all.nodes[at].element).map(|e| (e, Handle::Seen(Box::new(all.nodes[at].element.clone())))));
         Look::Elements(found.collect())
     }
 }
 
-/// Whether the app did not answer, or not in time.
+/// Whether the app did not answer, or not in time. A Mac says the same about an app that is just ending, which shows soon after.
 fn silent(error: &Error) -> bool {
-    /// The crate passes on as it is what Windows says: `ERROR_TIMEOUT` now and then, and to be safe also `UIA_E_TIMEOUT`, which it mostly
-    /// turns into a timeout itself.
-    const TIMEOUTS: [u32; 2] = [0x8007_05b4, 0x8013_1505];
+    /// What the system says about it and the crate passes on as it is: `kAXErrorCannotComplete` on a Mac, and `ERROR_TIMEOUT` and
+    /// `UIA_E_TIMEOUT` on Windows.
+    const TIMEOUTS: &[i32] = if cfg!(target_os = "macos") {
+        &[-25204]
+    } else if cfg!(windows) {
+        &[0x8007_05b4_u32 as i32, 0x8013_1505_u32 as i32]
+    } else {
+        &[]
+    };
     match error {
         Error::Timeout { .. } => true,
-        Error::Platform { code, .. } => cfg!(windows) && TIMEOUTS.iter().any(|t| i64::from(*t as i32) == *code),
+        Error::Platform { code, .. } => TIMEOUTS.iter().any(|t| i64::from(*t) == *code),
         _ => false,
     }
 }
@@ -170,9 +180,9 @@ mod tests {
     #[test]
     fn knows_when_an_app_did_not_answer() {
         assert!(silent(&Error::timeout(READ)));
-        // `ERROR_TIMEOUT` and `UIA_E_TIMEOUT`, as Windows gives them. Elsewhere these numbers mean nothing.
-        for code in [-2_147_023_436, -2_146_233_083] {
-            assert_eq!(silent(&Error::platform(code, "")), cfg!(windows), "{code}");
+        // `ERROR_TIMEOUT` and `UIA_E_TIMEOUT` of Windows, and `kAXErrorCannotComplete` of a Mac. Elsewhere these numbers mean nothing.
+        for (code, system) in [(-2_147_023_436, "windows"), (-2_146_233_083, "windows"), (-25204, "macos")] {
+            assert_eq!(silent(&Error::platform(code, "")), std::env::consts::OS == system, "{code}");
         }
         // `UIA_E_ELEMENTNOTAVAILABLE`: the window is gone.
         assert!(!silent(&Error::platform(-2_147_220_991, "")));

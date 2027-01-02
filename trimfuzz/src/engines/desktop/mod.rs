@@ -32,6 +32,8 @@ use webkit::Webkit;
 pub mod discover;
 #[cfg(all(target_os = "linux", feature = "desktop"))]
 mod flutter;
+#[cfg(all(target_os = "macos", feature = "desktop"))]
+mod flutter_mac;
 mod pages;
 #[cfg_attr(not(feature = "desktop"), path = "no_screen.rs")]
 mod screen;
@@ -42,7 +44,7 @@ mod webkit;
 
 /// Sessions in a row that may end without a step before trimfuzz gives up.
 const USELESS: u32 = 3;
-/// How often a saved failure is tried again before `replay` says that it is gone.
+/// How often a saved failure is tried again before `replay` and `minimize` say that it is gone.
 const TRIES: u32 = 3;
 /// How long a page that answers again may take for all it still owes.
 const RECOVERY: Duration = Duration::from_secs(1);
@@ -173,8 +175,13 @@ impl Engine for Desktop {
             }
             Ok(played.failure(&saved.id).is_some())
         };
-        if !fails(&before)? {
-            bail!("{} did not fail this way again", saved.id);
+        // As often as `replay` does, so that the two agree.
+        let mut tries = 1;
+        while !fails(&before)? {
+            if tries == TRIES {
+                bail!("{} did not fail this way again in {TRIES} tries", saved.id);
+            }
+            tries += 1;
         }
         let input = to_lines(&minimize(before, deadline, fails)?);
         store.save(&Saved { size: input.len(), ..saved.clone() }, &input)?;
@@ -580,6 +587,12 @@ fn private_home(command: &mut Command, home: &Path) -> Result<()> {
         }
     }
     command.env("HOME", home);
+    // What a Mac app gets when it asks the system for its home folder.
+    if cfg!(target_os = "macos") {
+        command.env("CFFIXED_USER_HOME", home);
+        std::fs::create_dir_all(home.join("Library/Preferences"))?;
+        return Ok(());
+    }
     // Many apps on Windows ask the system for these folders instead, and get the real ones.
     if cfg!(windows) {
         command.env("USERPROFILE", home);

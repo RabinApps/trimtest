@@ -9,9 +9,8 @@ head:
 This page is generated from the [trimfuzz README](https://github.com/RabinApps/trimtest/blob/main/trimfuzz/README.md). New to trimfuzz? Start with the [overview](/trimfuzz/overview/).
 
 **This has only run on an emulator (Android 14), never on a physical device.** CI starts one, and finds and replays the
-planted bugs of four small apps: a native one, and one each made with Flutter, React Native and Expo. The other tests use a
-stand-in for the device. Support for Capacitor is new: it follows Capacitor's own code, and has not run on an emulator yet.
-Expect rough edges with larger apps.
+planted bugs of five small apps: a native one, and one each made with Flutter, React Native, Expo and Capacitor. The other
+tests use a stand-in for the device. Expect rough edges with larger apps.
 
 It installs nothing in your app. It lets [monkey](https://developer.android.com/studio/test/other-testing-tools/monkey), the
 random tapper that is part of Android, loose on it, and reads what crashed. `trimfuzz discover` finds the apps in a

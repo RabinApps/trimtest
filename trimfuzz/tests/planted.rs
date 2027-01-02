@@ -54,7 +54,8 @@ impl Project {
     }
 
     /// Fuzzes until there is a failure, which must be the only one and of this kind. Starting a program takes several
-    /// times longer on some systems, so a slow computer gets more rounds, each with a new seed.
+    /// times longer on some systems, so a slow computer gets more rounds. Each has a new seed and starts from nothing,
+    /// because the inputs of a round that found nothing make the next one less likely to find something.
     fn finds(&self, kind: &str) -> Value {
         let found = |s: &Value| !s["failures"].as_array().unwrap().is_empty();
         let mut summary = self.fuzz("8");
@@ -62,6 +63,7 @@ impl Project {
             if found(&summary) {
                 break;
             }
+            std::fs::remove_dir_all(self.path().join(".trimfuzz")).unwrap();
             summary = self.fuzz_from(seed, "8");
         }
         let failures = summary["failures"].as_array().unwrap();

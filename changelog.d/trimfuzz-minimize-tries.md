@@ -1,0 +1,1 @@
+- `trimfuzz minimize` tries a failure of an iOS or desktop app up to three times before it says that it is gone, as `replay` does.

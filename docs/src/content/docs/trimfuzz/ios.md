@@ -8,9 +8,8 @@ head:
 
 This page is generated from the [trimfuzz README](https://github.com/RabinApps/trimtest/blob/main/trimfuzz/README.md). New to trimfuzz? Start with the [overview](/trimfuzz/overview/).
 
-**This has only run on a simulator.** In CI it finds and replays planted bugs in small SwiftUI, Flutter, React Native and
-Expo apps. Support for Capacitor is new: it follows Capacitor's own code, and has not run on a simulator yet. It cannot use a
-physical device. Expect rough edges.
+**This has only run on a simulator.** In CI it finds and replays planted bugs in small SwiftUI, Flutter, React Native,
+Expo and Capacitor apps. It cannot use a physical device. Expect rough edges.
 
 It needs a Mac with Xcode, and installs nothing in your app. It builds a UI test of its own, which Apple's
 [XCUITest](https://developer.apple.com/documentation/xcuiautomation) lets tap, type and swipe in any app, and reads the

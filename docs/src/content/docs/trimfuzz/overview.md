@@ -28,7 +28,7 @@ it only on software that you own or may test, and never with real accounts or da
 | [A website](/trimfuzz/websites/) | `[[website]]` | Linux, in Chromium |
 | [An Android app](/trimfuzz/android/) | `[[android]]` | Emulator with Android 14 |
 | [An iOS app](/trimfuzz/ios/) | `[[ios]]` | Simulator, on a Mac |
-| [A desktop app](/trimfuzz/desktop/) | `[[desktop]]` | Linux and Windows |
+| [A desktop app](/trimfuzz/desktop/) | `[[desktop]]` | Linux, Windows and macOS |
 
 ## Install
 
@@ -79,15 +79,13 @@ yours. The build matters: with the wrong one, the framework hides its errors fro
 
 | Made with | Android | iOS simulator | Desktop |
 |---|---|---|---|
-| Native | Yes | Yes | Linux and Windows, without `discover` |
-| [Flutter](#flutter) | Yes | Yes | Linux |
-| [React Native](#react-native) | Yes | Yes | Not yet |
+| Native | Yes | Yes | Linux, Windows and macOS, without `discover` |
+| [Flutter](#flutter) | Yes | Yes | Linux, Windows, macOS |
+| [React Native](#react-native) | Yes | Yes | Windows, macOS |
 | [Expo](#expo) | Yes | Yes | Does not apply |
-| [Capacitor](#capacitor) | New, not tried on an emulator yet | New, not tried on a simulator yet | Does not apply |
-| [Electron](#electron) | Does not apply | Does not apply | Linux. Not tried on Windows |
+| [Capacitor](#capacitor) | Yes | Yes | Does not apply |
+| [Electron](#electron) | Does not apply | Does not apply | Linux, Windows, macOS |
 | Tauri | Not tried | Not tried | Linux, without `discover` |
-
-A Mac as the desktop is not supported yet.
 
 For Android, start an emulator first. For iOS, start a simulator on a Mac with Xcode, for example with
 `xcrun simctl boot "iPhone 17"`.
@@ -99,7 +97,7 @@ Build a debug version with its errors going to the log:
 ```bash
 flutter build apk --debug --dart-define=flutter.inspector.structuredErrors=false               # Android
 flutter build ios --simulator --debug --dart-define=flutter.inspector.structuredErrors=false   # iOS
-flutter build linux --debug --dart-define=flutter.inspector.structuredErrors=false             # Linux
+flutter build linux --debug --dart-define=flutter.inspector.structuredErrors=false             # Or windows, or macos
 ```
 
 Without the last option a debug build hides the errors that Flutter catches itself, such as those in a tap.
@@ -114,6 +112,9 @@ cd android && ./gradlew assembleRelease   # Android
 
 For iOS, run `pod install` in `ios`, and then the `xcodebuild` command that `trimfuzz discover` prints. It builds for
 release and for the simulator.
+
+On Windows and macOS the app itself needs small changes before trimfuzz can press its buttons and see its errors. They are
+under [desktop apps](/trimfuzz/desktop/).
 
 ### Expo
 
@@ -148,6 +149,8 @@ page that is stuck or that crashed:
 name = "shop"
 command = ["./node_modules/electron/dist/electron", ".", "--force-renderer-accessibility", "--enable-logging=stderr", "--remote-debugging-port=0"]
 ```
+
+The program is `electron.exe` on Windows, and `Electron.app/Contents/MacOS/Electron` on a Mac. `trimfuzz discover` prints the right one.
 
 If Electron says that its sandbox cannot start, as it does in many containers, add `--no-sandbox` too.
 

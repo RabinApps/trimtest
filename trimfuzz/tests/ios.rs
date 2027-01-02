@@ -196,6 +196,21 @@ fn a_failure_that_does_not_repeat_is_saved_and_says_so() {
 }
 
 #[test]
+fn a_failure_that_stays_away_once_is_still_replayed_and_shrunk() {
+    let p = Project::new("swift", "");
+    p.finds("uncaught", SWIFT);
+    let id = p.fuzz()["failures"][0]["id"].as_str().unwrap().to_string();
+    for (args, code) in [(&["replay", "shop"][..], 1), (&["minimize", "shop", &id], 0)] {
+        p.state("bug", "swift, but not now");
+        let out = p.run(args);
+        assert_eq!(out.status.code(), Some(code), "{}", text(&out));
+    }
+    p.state("bug", "none");
+    let out = p.run(&["minimize", "shop", &id]);
+    assert!(text(&out).contains("did not fail this way again in 3 tries"), "{}", text(&out));
+}
+
+#[test]
 fn a_session_that_breaks_off_is_tried_again() {
     let p = Project::new("swift", "");
     p.finds("uncaught", SWIFT);

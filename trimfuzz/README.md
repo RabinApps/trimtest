@@ -14,7 +14,7 @@ One tool for every repository: a repository needs only a `trimfuzz.toml`. It can
 | [`[[website]]`](#websites) | A site, by clicking and typing in Chromium | Bombadil |
 | [`[[android]]`](#android-apps-experimental) | An Android app. Experimental, and only tried on an emulator | monkey |
 | [`[[ios]]`](#ios-apps-experimental) | An iOS app, in the simulator of a Mac. Experimental | XCUITest |
-| [`[[desktop]]`](#desktop-apps-experimental) | A desktop app on Linux or Windows. Experimental | trimfuzz itself, through xa11y |
+| [`[[desktop]]`](#desktop-apps-experimental) | A desktop app on Linux, Windows or a Mac. Experimental | trimfuzz itself, through xa11y |
 
 It is not published. Use it only on software that you own or may test.
 
@@ -343,9 +343,8 @@ What to know:
 ## Android apps (experimental)
 
 **This has only run on an emulator (Android 14), never on a physical device.** CI starts one, and finds and replays the
-planted bugs of four small apps: a native one, and one each made with Flutter, React Native and Expo. The other tests use a
-stand-in for the device. Support for Capacitor is new: it follows Capacitor's own code, and has not run on an emulator yet.
-Expect rough edges with larger apps.
+planted bugs of five small apps: a native one, and one each made with Flutter, React Native, Expo and Capacitor. The other
+tests use a stand-in for the device. Expect rough edges with larger apps.
 
 It installs nothing in your app. It lets [monkey](https://developer.android.com/studio/test/other-testing-tools/monkey), the
 random tapper that is part of Android, loose on it, and reads what crashed. `trimfuzz discover` finds the apps in a
@@ -402,9 +401,8 @@ by the error and the first line of the app's own code.
 
 ## iOS apps (experimental)
 
-**This has only run on a simulator.** In CI it finds and replays planted bugs in small SwiftUI, Flutter, React Native and
-Expo apps. Support for Capacitor is new: it follows Capacitor's own code, and has not run on a simulator yet. It cannot use a
-physical device. Expect rough edges.
+**This has only run on a simulator.** In CI it finds and replays planted bugs in small SwiftUI, Flutter, React Native,
+Expo and Capacitor apps. It cannot use a physical device. Expect rough edges.
 
 It needs a Mac with Xcode, and installs nothing in your app. It builds a UI test of its own, which Apple's
 [XCUITest](https://developer.apple.com/documentation/xcuiautomation) lets tap, type and swipe in any app, and reads the
@@ -452,10 +450,10 @@ handled in Dart or in the web view of a Capacitor app.
 
 ## Desktop apps (experimental)
 
-Linux and Windows so far. trimfuzz uses the app the way a screen reader does: it asks for the buttons, fields, menus and sliders in
+trimfuzz uses the app the way a screen reader does: it asks for the buttons, fields, menus and sliders in
 its window, and presses or fills in one of them. It never moves the mouse or presses a key, so it cannot reach another
 window. Tried on small GTK 3, Electron, Flutter and Tauri apps with planted bugs, GNOME Calculator (GTK 4) and Mousepad (GTK 3), and on
-Windows on a small app with planted bugs.
+Windows and a Mac on a small app with planted bugs.
 
 ```toml
 [[desktop]]
@@ -469,7 +467,7 @@ dbus-run-session -- xvfb-run -a trimfuzz fuzz shop --time 600
 
 On Linux that gives the app a screen of its own. On Debian and Ubuntu it needs the packages `dbus`, `xvfb`, `xauth` and
 `at-spi2-core`. Without `dbus-run-session` and `xvfb-run` the windows open on your own screen, as they
-always do on Windows. There, run `trimfuzz --allow-network fuzz shop --time 600`: trimfuzz cannot cut off the network.
+always do on Windows and a Mac. There, run `trimfuzz --allow-network fuzz shop --time 600`: trimfuzz cannot cut off the network.
 
 On a Wayland desktop trimfuzz tells the app to use X11 whenever `DISPLAY` is set, so that it does not open there. For an app that
 only knows Wayland, set `WAYLAND_DISPLAY`, `XDG_SESSION_TYPE`, and `GDK_BACKEND` or `QT_QPA_PLATFORM` in `env`.
@@ -487,7 +485,11 @@ only knows Wayland, set `WAYLAND_DISPLAY`, `XDG_SESSION_TYPE`, and `GDK_BACKEND`
 What counts as a failure: a crash, a Rust panic, an error in Python, Java, .NET, Dart, or JavaScript in an Electron or Tauri app, that nothing handled (also when the app
 goes on after it), an app that is stuck, and too much memory (`memory_mb`).
 
-- **The app gets an empty home folder** for every session, so it does not see or change your settings. On Windows
+- On a Mac, allow your terminal under System Settings, Privacy & Security, Accessibility. macOS 26 also wants Screen Recording.
+  Name the program inside the app, as in `Shop.app/Contents/MacOS/Shop`. trimfuzz leaves the menu bar alone, because the
+  menu that shuts down the Mac is there.
+- **The app gets an empty home folder** for every session, so it does not see or change your settings. On a Mac, an app with the App
+  Sandbox, which the templates of Flutter and react-native-macos switch on, keeps using its own folder in `~/Library/Containers`. On Windows
   that holds only for apps that look for their folders in the environment: many ask Windows itself, and use your real settings. Let an Electron app use the argument `--user-data-dir`. Anywhere, it can still change
   other files that you can. On Linux it can also talk to the services on the session bus, and `dbus-run-session` gives it a bus of its own.
 - **A failure is a list of steps**, such as `press button "Pay"`. `replay` does them again, and `minimize` leaves out those that
@@ -500,7 +502,31 @@ goes on after it), an app that is stuck, and too much memory (`memory_mb`).
   noticed** as long as the main process goes on. Every page of the app counts, also a hidden one that works for longer than `hang`.
   With it, trimfuzz answers `alert` and `confirm` with OK, and while the app runs, other programs on your computer can control it too.
 - An Electron page that waits for a dialog of the main process, or for an answer that never comes, is not called stuck. Neither is one that is stuck outside of JavaScript, such as in `execSync`. The session ends there.
-- **Flutter** apps work on Linux, in the debug build that `trimfuzz discover` names. Any other build keeps errors out of the output.
+- **Flutter** apps need the debug build that `trimfuzz discover` names. Any other build keeps errors out of the output. On Windows,
+  Flutter lets assistive technology press things but not type, so fields stay empty.
+- **React Native** apps need a release build. trimfuzz can only press what has `onAccessibilityTap`, the same function as
+  `onPress`: without it, neither react-native-windows nor react-native-macos offers a view to assistive technology as something to press.
+  - On a Mac, build with `RCT_NEW_ARCH_ENABLED=0`, for `pod install` too. With the new architecture, which is the only one in
+    react-native-macos 0.83, no view can be pressed this way, and trimfuzz cannot use the app.
+  - On Windows, a release build tells nobody about a JavaScript error, and the app stands still after it. Add a logger to the
+    C++ file of the app, where it sets the other `settings`. trimfuzz then finds its lines with the `fail_output` that
+    `trimfuzz discover` prints:
+
+    ```cpp
+    settings.NativeLogger([] (auto level, winrt::hstring const &message) {
+      if (level < winrt::Microsoft::ReactNative::LogLevel::Error) return;
+      auto text = winrt::to_string(message) + "\n";
+      DWORD written;
+      WriteFile(GetStdHandle(STD_ERROR_HANDLE), text.data(), static_cast<DWORD>(text.size()), &written, nullptr);
+    });
+    ```
+
+    Build it to run without being installed: `npx react-native run-windows --release --no-launch --no-deploy --no-packager
+    --msbuildprops WindowsPackageType=None,WindowsAppSDKSelfContained=true`. Then copy the folder `windows/<name>/Bundle` beside the program.
+
+    An error that the app catches and gives to `console.error(error)` looks the same there, so trimfuzz reports it too. With a text
+    before it, as in `console.error('Could not pay', error)`, it does not.
+- Electron and Flutter are tried on Linux, Windows and a Mac, and React Native on Windows and a Mac, each with a small app with planted bugs.
 - **Tauri** apps need nothing more on Linux. Panics are found, and so are errors in the page that nothing handled: trimfuzz asks the inspector of
   WebKitGTK for them, as it does for any app that shows a page with WebKitGTK. Tried with version 2.52. For a promise it does not say
   where the error was. While the app runs, other programs on your computer can use that inspector too. To switch it off, set

@@ -1,5 +1,6 @@
 //! Decides whether a run was a failure, and gives failures with the same cause the same signature.
 use crate::config::Target;
+use crate::engines::app_errors::javascript;
 use crate::runner::{End, Run};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -68,6 +69,7 @@ pattern!(PYTHON_ERROR, r"(?m)^\w[\w.]*(?:Error|Exception|Interrupt|Exit|Warning)
 pattern!(NODE, r"(?m)^(?:Uncaught )?(\w*Error)\b.*\n(?:.*\n)*?\s+at (.+)$");
 pattern!(JAVA, r#"(?m)^Exception in thread ".*?" ([\w.$]+).*(?:\n\s+at (.+)$)?"#);
 pattern!(DOTNET, r"(?m)^Unhandled (?:exception\. |Exception: )([\w+`]+(?:\.[\w+`]+)+|[\w+`]+:).*(?:\n(?:.*\n)*?\s+at (\S+\(.*?\))(?: in .*)?\r?$)?");
+pattern!(APPLE, r"(?s)Terminating app due to uncaught exception '(.+?)', reason: '(.*)");
 pattern!(VARIES, r#"0x[0-9a-fA-F]+|\d+|'[^']*'|"[^"]*"|`[^`]*`"#);
 
 impl Oracle {
@@ -159,6 +161,13 @@ pub fn uncaught(err: &str) -> Option<String> {
     if let Some(c) = DOTNET.captures(err) {
         return Some(format!("{} at {}", c[1].trim_end_matches(':'), c.get(2).map_or("", |m| m.as_str())));
     }
+    if let Some(c) = APPLE.captures(err) {
+        // React Native ends a release build this way, with the error of JavaScript and where it was.
+        return Some(match c[2].split_once("Unhandled JS Exception: ") {
+            Some((_, error)) => javascript(error),
+            None => format!("{}: {}", &c[1], steady(c[2].lines().next().unwrap_or_default().trim_end_matches('\''))),
+        });
+    }
     NODE.captures(err).map(|c| format!("{} at {}", &c[1], file_name(c[2].trim_end_matches(')'))))
 }
 
@@ -231,6 +240,9 @@ fn crashed(status: std::process::ExitStatus) -> Option<String> {
         // An exception while the app handled a message to its window, whatever it was. The same crash ends with this at one
         // time and with its own code at another, so it has to have one name.
         0xc000_041d => 0xc000_0005,
+        // Chromium ends this way when it crashed and has nowhere to send a report to, as in an Electron app without a crash reporter.
+        // See `kTerminationCodeNotConnectedToHandler` in Crashpad.
+        0xffff_7003 => return Some("crash of Chromium".into()),
         code => code,
     };
     // Windows reports an exception as an error status, such as 0xc0000005 for a bad memory access.
@@ -251,6 +263,7 @@ mod tests {
         assert_eq!(name(0xc000_0005).unwrap(), "exception 0xc0000005");
         assert_eq!(name(0xc000_041d), name(0xc000_0005));
         assert_eq!(name(0xc000_013a), None);
+        assert_eq!(name(0xffff_7003).unwrap(), "crash of Chromium");
     }
 
     #[test]
@@ -290,5 +303,14 @@ mod tests {
         assert_eq!(uncaught(framework).unwrap(), "System.Exception at Shop.Cart.Pay()");
         assert_eq!(uncaught("Unhandled exception. CartException: empty\n   at Cart.Pay()\n").unwrap(), "CartException at Cart.Pay()");
         assert_eq!(uncaught("error: no such file\n"), None);
+    }
+
+    /// The form is that of Core Foundation, and the second reason what `RCTFormatError` in React Native makes.
+    #[test]
+    fn knows_an_exception_that_ends_a_mac_app() {
+        let cocoa = "2027-01-01 10:00:00.000 Shop[1:2] *** Terminating app due to uncaught exception 'NSRangeException', reason: '*** -[__NSArray0 objectAtIndex:]: index 5 beyond bounds for empty array'\n*** First throw call stack:\n(\n\t0   CoreFoundation  0x1 a + 1\n)\n";
+        assert_eq!(uncaught(cocoa).unwrap(), "NSRangeException: *** -[__NSArray_ objectAtIndex:]: index _ beyond bounds for empty array");
+        let react = "*** Terminating app due to uncaught exception 'RCTFatalException: Unhandled JS Exception: TypeError: Cannot read property 'price' of undefined', reason: 'Unhandled JS Exception: TypeError: Cannot read property 'price' of undefined, stack:\npay@1:234\nonPress@1:9\n'\n";
+        assert_eq!(uncaught(react).unwrap(), "JavaScript TypeError at pay@1:234");
     }
 }

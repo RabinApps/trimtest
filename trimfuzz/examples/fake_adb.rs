@@ -8,6 +8,12 @@ use std::net::TcpStream;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args == ["be a server"] {
+        return std::thread::sleep(std::time::Duration::from_secs(60));
+    }
+    if std::env::var_os("FAKE_ADB_STARTS_A_SERVER").is_some() {
+        start_a_server();
+    }
     if let Some(path) = std::env::var_os("FAKE_ADB_LOG") {
         let mut log = std::fs::File::options().create(true).append(true).open(path).expect("the log");
         writeln!(log, "{}", args.join(" ")).expect("the log");
@@ -20,6 +26,14 @@ fn main() {
             ask(TcpStream::connect(("127.0.0.1", port)), &args)
         }
     });
+}
+
+/// As the real one does when none runs yet.
+#[expect(clippy::zombie_processes, reason = "it goes on without us")]
+fn start_a_server() {
+    let null = std::process::Stdio::null;
+    let this = std::env::current_exe().expect("a path");
+    std::process::Command::new(this).arg("be a server").stdin(null()).stdout(null()).stderr(null()).spawn().expect("a server");
 }
 
 fn ask<S: Read + Write>(server: std::io::Result<S>, args: &[String]) -> i32 {
