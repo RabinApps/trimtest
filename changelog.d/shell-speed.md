@@ -1,0 +1,2 @@
+- Finding the shell tests of a large repository is much faster: the Linux kernel takes a tenth of the time it took with the first version of the shell support, and the same tests are selected.
+- A changed Bazel `BUILD` or `.bzl` file no longer runs every test of a CMake, Python or other project in another folder when the Bazel tests of the repository are found. One in the project's own folder, or above it, still does.

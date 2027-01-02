@@ -402,6 +402,9 @@ impl Adapter for Bazel {
         }
         is_build_file(rel) && self.edges.contains_key(rel) && !self.workspace.contains(rel)
     }
+    fn reads_alone(&self, rel: &str) -> bool {
+        under_root(&self.root, rel) && (BUILD_FILES.contains(&file_name(rel)) || WORKSPACE_FILES.contains(&file_name(rel)) || ext(rel) == "bzl")
+    }
     fn discovery_key(&self) -> String {
         hash_str(&format!("{:?}{:?}{:?}", self.edges, self.tests, self.compiled))
     }

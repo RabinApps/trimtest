@@ -15,6 +15,7 @@ trimtest-core = { path = "../trimtest-core", version = "0.1.17" }
 trimtest-graph = { path = "../trimtest-graph", version = "0.1.17" }
 anyhow.workspace = true
 dunce.workspace = true
+memchr.workspace = true
 regex.workspace = true
 serde_json.workspace = true
 ignore.workspace = true

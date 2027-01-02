@@ -308,6 +308,11 @@ pub trait Adapter: Send + Sync {
     fn traces(&self, _rel: &str) -> bool {
         false
     }
+    /// Is this a build file that no tool but the one of this adapter reads? Then it can change no project in another folder.
+    /// Every other build file outside all projects runs them all, as nothing says which of them it is for.
+    fn reads_alone(&self, _rel: &str) -> bool {
+        false
+    }
     /// Files whose change affects every test below the returned directory (conftest.py, ...).
     fn scope_dir(&self, _rel: &str) -> Option<String> {
         None

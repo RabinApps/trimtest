@@ -467,7 +467,12 @@ fn read_file(abs: &Path, rel: &str, owner: Option<&dyn Adapter>) -> (String, Opt
 
 /// `f` of every item, in the order of the items, on all cores: parsing is most of a scan.
 pub fn in_parallel<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
-    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(items.len().div_ceil(64));
+    in_parallel_from(64, items, f)
+}
+
+/// The same for work that is worth another core for every `least` items.
+pub fn in_parallel_from<T: Sync, R: Send>(least: usize, items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(items.len().div_ceil(least));
     if threads <= 1 {
         return items.iter().map(f).collect();
     }
@@ -942,7 +947,7 @@ fn full_run_reason(ch: &Change, a: &dyn Adapter, graph: &BTreeMap<String, CacheE
                 && !a.traces(c)
                 && match ci_scope(c) {
                     Some(dir) => under_root(dir, a.root()) || under_root(a.root(), dir),
-                    None => trigger_applies(a.root(), c) || !ch.adapters.iter().any(|x| x.holds_projects() && trigger_applies(x.root(), c)),
+                    None => trigger_applies(a.root(), c) || !ch.adapters.iter().any(|x| x.reads_alone(c) || x.holds_projects() && trigger_applies(x.root(), c)),
                 });
         if t_hit || extra.iter().any(|g| glob::matches_trigger(g, c)) {
             covered.insert(c.clone());
